@@ -1,0 +1,97 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+-- Classes declared in functions and loops: each run of the statement creates another class
+
+local function fails(f, text)
+    local ok, message = pcall(f)
+    assert(not ok and string.find(tostring(message), text, 1, true), tostring(message))
+end
+
+-- each call makes a class that captures the call's locals
+local function maker(greeting: string)
+    local count = 0
+    class Hello(public name: string, private secret: number = 7)
+        public static made: number = 0
+        public function hi(self)
+            count += 1
+            Hello.made += 1
+            return greeting .. self.name .. count
+        end
+        public function peek(self, other: any) return other.secret end
+        public function own(self) return self.secret end
+        public static function make(name: string) return Hello(name) end
+        public function __eq(self, other) return self.name == other.name end
+    end
+    local g = Hello("local")
+    assert(g:hi() == greeting .. "local1")
+    return Hello
+end
+const A = maker("hey ")
+const B = maker("yo ")
+assert(A ~= B)
+const a, b = A("a"), B("b")
+assert(a:hi() == "hey a2" and b:hi() == "yo b2" and a:hi() == "hey a3")
+assert(A.made == 3 and B.made == 2)
+assert(class.of(a) == A and class.of(b) == B)
+assert(class.isinstance(a, A) and not class.isinstance(a, B))
+assert(a:peek(A.make("z")) == 7 and b:own() == 7 and a:own() == 7)
+fails(function() return (a :: any).secret end, "private")
+fails(function() return A.hi(b :: any) end, "hi")
+assert(A("q") == A("q") and A("q") ~= A("r"))
+
+-- loops, with one class per iteration
+local classes = {}
+for i = 1, 3 do
+    class Step
+        value: number = i
+        function get(self) return i * 10 + self.value end
+        static const TEN: number = 10
+    end
+    table.insert(classes, Step)
+    assert(Step():get() == i * 11 and Step.TEN == 10)
+end
+assert(classes[1]():get() == 11 and classes[3]():get() == 33 and classes[1] ~= classes[2])
+
+-- traits declared in a function, recursion and hoisting
+local function depth(n: number): any
+    const function later() return Last end
+    trait Named
+        expect name: string
+        function hello(self) return self.name .. n end
+    end
+    class First(name: string) implements Named
+        function last(self) return Last(self.name) end
+    end
+    const inner = if n > 0 then depth(n - 1) else nil
+    class Last(name: string) implements Named
+    end
+    assert(later() == Last and First("f"):last():hello() == "f" .. n)
+    assert(class.implements(First("x"), Named))
+    return { made = First("d"), inner = inner }
+end
+const d = depth(2)
+assert(d.made:hello() == "d2" and d.inner.made:hello() == "d1" and d.inner.inner.made:hello() == "d0")
+assert(class.of(d.made) ~= class.of(d.inner.made))
+
+-- garbage collection and many runs
+local kept = {}
+for i = 1, 3000 do
+    const C = maker("n" .. i)
+    if i % 500 == 0 then
+        table.insert(kept, C("k"))
+    end
+end
+collectgarbage("collect")
+assert(kept[1]:hi() == "n500k2" and kept[6]:hi() == "n3000k2")
+
+-- coroutines and methods that yield
+local function co()
+    class Y(n: number)
+        function go(self) coroutine.yield(self.n) return self.n + 1 end
+    end
+    return Y(1):go()
+end
+const t = coroutine.create(co)
+local _, one = coroutine.resume(t)
+local _, two = coroutine.resume(t)
+assert(one == 1 and two == 2)
+return "OK"

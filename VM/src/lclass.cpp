@@ -140,6 +140,7 @@ LuauClass* luaR_newclass(
     classdef->isopaque = false;
     classdef->outerclass = NULL;
     classdef->membername = NULL;
+    classdef->declaration = NULL;
 
     classdef->offsettomember = luaM_newarray(L, classdef->numberofallmembers, TString*, classdef->memcat);
     for (uint32_t i = 0; i < classdef->numberofallmembers; i++)
@@ -322,6 +323,48 @@ void luaR_mapmembername(
     luaR_mapshadow(L, staticshadows, name, shadow);
 }
 
+LuauClass* luaR_newclassfor(lua_State* L, LuauClass* declaration)
+{
+    const ScopedSetGCThreshold pauseGC{L->global, SIZE_MAX};
+
+    LUAU_ASSERT(!declaration->declaration && !declaration->traits && !declaration->constructor && declaration->tagid < 0);
+    uint32_t objectfields = declaration->numberofinstancemembers;
+    uint32_t members = declaration->numberofallmembers;
+    LuauClass* classdef = luaR_newclass(L, declaration->name, objectfields, members - objectfields, declaration->memberdefaults != NULL);
+    classdef->declaration = declaration;
+
+    memcpy(classdef->offsettomember, declaration->offsettomember, members * sizeof(TString*));
+    memcpy(classdef->memberflags, declaration->memberflags, members * sizeof(uint32_t));
+    if (declaration->memberdefaults)
+        memcpy(classdef->memberdefaults, declaration->memberdefaults, objectfields * sizeof(TValue));
+    if (declaration->expecttargets)
+    {
+        classdef->expecttargets = luaM_newarray(L, members, uint8_t, classdef->memcat);
+        memcpy(classdef->expecttargets, declaration->expecttargets, members * sizeof(uint8_t));
+    }
+
+    // these are readonly once the shape is sealed: implementing a trait gives the class new ones
+    classdef->memberstooffset = declaration->memberstooffset;
+    classdef->staticshadows = declaration->staticshadows;
+    classdef->scopedtooffset = declaration->scopedtooffset;
+
+    classdef->numberofobjectmembers = declaration->numberofobjectmembers;
+    classdef->initoffset = declaration->initoffset;
+    classdef->hasprivatemembers = declaration->hasprivatemembers;
+    classdef->hasconstmembers = declaration->hasconstmembers;
+    classdef->hasprivatevaluetostring = declaration->hasprivatevaluetostring;
+    classdef->istrait = declaration->istrait;
+    classdef->isenum = declaration->isenum;
+    classdef->isvariant = declaration->isvariant;
+    classdef->traitspending = declaration->traitspending;
+    return classdef;
+}
+
+bool luaR_isownedby(const Proto* p, const LuauClass* classdef)
+{
+    return p->ownerclass && (p->ownerclass == classdef || p->ownerclass == classdef->declaration);
+}
+
 size_t luaR_classsize(const LuauClass* classdef)
 {
     uint32_t numberofstaticmembers = classdef->numberofallmembers - classdef->numberofinstancemembers;
@@ -380,7 +423,7 @@ bool luaR_closureownsprivateaccess(const LuauClass* classdef, const Closure* cl)
 
     // Covers all closures lexically scoped inside a private access owning closure
     // as well (luaR_stampownerclass stamps every proto nested in a method).
-    return !cl->isC && cl->l.p->ownerclass == classdef;
+    return !cl->isC && luaR_isownedby(cl->l.p, classdef);
 }
 
 // Finds the Luwu code on whose behalf a VM-internal C function is acting: the nearest Lua frame,
@@ -662,6 +705,9 @@ void luaR_checkconstassign(lua_State* L, const TValue* key, const LuauObject* ob
 // within it.
 static void luaR_stampownerclass(lua_State* L, Proto* p, LuauClass* classdef)
 {
+    if (classdef->declaration)
+        classdef = classdef->declaration;
+
     p->ownerclass = classdef;
     luaC_objbarrier(L, p, classdef);
 
@@ -758,7 +804,7 @@ static void luaR_checkscopedaccess(lua_State* L, const LuauClass* trait, const L
         return;
 
     const Closure* caller = luaR_callinglua(L);
-    bool owner = caller && !caller->isC && (caller->l.p->ownerclass == trait || caller->l.p->ownerclass == cls);
+    bool owner = caller && !caller->isC && (luaR_isownedby(caller->l.p, trait) || luaR_isownedby(caller->l.p, cls));
     if (!owner)
         luaG_runerror(L, "'%s.%s' is private to '%s' and the classes implementing it", getstr(trait->name), getstr(name), getstr(trait->name));
 }
@@ -877,7 +923,7 @@ static int luaR_traitmethod(lua_State* L)
     // method as private, and calling through the trait doesn't launder that. The trait's own code is the exception, as
     // for private constructors (luaR_checkprivateconstructor): the method is the trait's, whoever defines it.
     const Closure* caller = luaR_callinglua(L);
-    bool traitsowncode = caller && !caller->isC && caller->l.p->ownerclass == trait;
+    bool traitsowncode = caller && !caller->isC && luaR_isownedby(caller->l.p, trait);
     if (!traitsowncode)
     {
         TValue key;

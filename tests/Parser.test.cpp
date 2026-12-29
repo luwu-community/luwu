@@ -6125,32 +6125,37 @@ TEST_CASE_FIXTURE(Fixture, "large_classes_example")
     REQUIRE_EQ(result.errors.size(), 0);
 }
 
-TEST_CASE_FIXTURE(Fixture, "classes_cant_be_declared_where_they_run_twice")
+TEST_CASE_FIXTURE(Fixture, "a_class_in_a_function_or_loop_is_new_each_run")
 {
     ScopedFastFlag _{FFlag::LuwuClasses, true};
 
-    matchParseError(
-        R"(
-            return function ()
-                class DynamicPlayer
-                    public level: number
-                end
-                return DynamicPlayer
+    ParseResult result = tryParse(R"(
+        do
+            class Once
             end
-        )",
-        "Cannot declare class 'DynamicPlayer' inside another statement or expression"
-    );
+        end
+        for _ = 1, 2 do
+            class EachIteration
+            end
+        end
+        function make()
+            class EachCall
+            end
+        end
+    )");
+    REQUIRE(result.errors.empty());
 
-    matchParseError(
-        R"(
-            for _ = 1, 2 do
-                class DynamicPlayer
-                    public level: number
-                end
-            end
-        )",
-        "Cannot declare class 'DynamicPlayer' inside another statement or expression"
-    );
+    auto isNewEachRun = [](AstStatBlock* block)
+    {
+        AstStatClass* cls = block->body.data[0]->as<AstStatClass>();
+        REQUIRE(cls);
+        CHECK(cls->isBlockScoped);
+        return cls->isNewEachRun;
+    };
+    AstArray<AstStat*>& body = result.root->body;
+    CHECK(!isNewEachRun(body.data[0]->as<AstStatBlock>()));
+    CHECK(isNewEachRun(body.data[1]->as<AstStatFor>()->body));
+    CHECK(isNewEachRun(body.data[2]->as<AstStatFunction>()->func->body));
 }
 
 TEST_CASE_FIXTURE(Fixture, "classes_work_after_other_statements")

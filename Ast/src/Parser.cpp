@@ -4141,8 +4141,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 
     // Luwu Classes (rfcs/classes): in a block, the class's name is a local. At the top level it isn't pushed as one: this
     // is what makes hoisted classes work.
-    bool canDeclareHere = functionStack.size() == 1 && functionStack.back().loopDepth == 0;
-    bool blockScoped = tagKind == AstTagKind::None && !declared && (outerClassLocal ? inBlockScopedClass : recursionCounter > 1 && canDeclareHere);
+    bool blockScoped = tagKind == AstTagKind::None && !declared && (outerClassLocal ? inBlockScopedClass : recursionCounter > 1);
     AstLocal* nameLocal =
         blockScoped && !outerClassLocal
             ? pushLocal(Binding(Name(localName, name->location), nullptr, {0, 0}, /* isConst= */ true))
@@ -4473,6 +4472,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         );
         cls->isLocalTag = localTag;
         cls->isBlockScoped = blockScoped;
+        cls->isNewEachRun = blockScoped && (functionStack.size() > 1 || functionStack.back().loopDepth > 0);
         cls->hasEnd = hasEnd;
         cls->inheritPatterns = copy(inheritPatternsWritten.data(), inheritPatternsWritten.size());
         cls->attributes = classAttributes;

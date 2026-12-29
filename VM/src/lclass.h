@@ -94,6 +94,12 @@ inline Luau::Placement luaR_placement(uint32_t flags)
  * @param numberofinstancemembers The number of instance members (fields) this class has.
  * @param numberofstaticmembers The number of static members (methods, including `__init`) this class has.
  */
+/**
+ * Creates the class of one run of a class statement: a copy of the class constant `declaration`, whose members the statement
+ * then fills in.
+ */
+LUAI_FUNC LuauClass* luaR_newclassfor(lua_State* L, LuauClass* declaration);
+
 LUAI_FUNC LuauClass* luaR_newclass(
     lua_State* L,
     TString* name,
@@ -166,6 +172,11 @@ LUAI_FUNC bool luaR_closureistraitinit(const LuauClass* classdef, const Closure*
 // `__traitinit`, `__needs`, the trait initializer runner and a native class's `__init`). lua_getinfo never hands one out:
 // their code trusts that construction called them on a new object of their class.
 LUAI_FUNC bool luaR_isvminternalfunction(lua_State* L, const Closure* cl);
+
+/**
+ * Returns whether `p` is a function written in the body of `classdef`.
+ */
+LUAI_FUNC bool luaR_isownedby(const Proto* p, const LuauClass* classdef);
 
 /**
  * Returns true if `cl` is one of `classdef`'s own method closures (including `__init`), or a

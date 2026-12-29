@@ -1782,6 +1782,8 @@ public:
     // block. It hoists to the start of the block as a top-level one does to the start of the module. Set for the ones
     // nested in its body too.
     bool isBlockScoped = false;
+    // Luwu Classes (rfcs/classes): declared in a function or loop, where each run of the statement creates another class
+    bool isNewEachRun = false;
 
     // whether code reads this declaration through the local `name`, not through a global of that name
     bool bindsLocal() const

@@ -3916,6 +3916,15 @@ reentry:
                 VM_CASE_STKID ra = VM_REG(LUAU_INSN_A(insn));
                 VM_CASE_STKID rc = VM_REG(LUAU_INSN_C(insn));
 
+                // Luwu Classes (rfcs/classes): the class of this run of the statement
+                if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_NEWCLASS)
+                {
+                    VM_PROTECT_PC();
+                    setclassvalue(L, ra, luaR_newclassfor(L, classvalue(ra)));
+                    VM_PROTECT(luaC_checkGC(L));
+                    VM_NEXT();
+                }
+
                 // Luwu Traits (rfcs/classes/traits.md): the class's `implements` list
                 if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_IMPLEMENTS)
                 {

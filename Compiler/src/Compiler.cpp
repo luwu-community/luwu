@@ -804,13 +804,13 @@ struct Compiler
                 // capture forced on a method that would otherwise have none (which would cost it
                 // DUPCLOSURE sharing). See LBC_SELFCLASS_OWNER. Inline sites cannot use this form --
                 // they run under the caller's proto -- and still pass a register.
-                emitSelfClassCheck(selfCheck->methodName, args, LBC_SELFCLASS_OWNER, /* selfCall= */ false, func->location, false, selfCheck->tag);
+                emitSelfClassCheck(selfCheck->methodName, args, selfClassOperand(func), /* selfCall= */ false, func->location, false, selfCheck->tag);
             }
             else if (const AstClassMethod* classMethod = classMethodOf(func))
             {
                 // Luwu Traits (rfcs/classes/traits.md): a class method's `Self` is the class it belongs to, checked the
                 // same way
-                emitSelfClassCheck(classMethod->functionName, args, LBC_SELFCLASS_OWNER, /* selfCall= */ false, func->location, true);
+                emitSelfClassCheck(classMethod->functionName, args, selfClassOperand(func), /* selfCall= */ false, func->location, true);
             }
         }
 
@@ -875,7 +875,7 @@ struct Compiler
         bool terminatesEarly = false;
         Location terminationLocation;
 
-        if (FFlag::LuwuClasses && atTopLevel())
+        if (FFlag::LuwuClasses)
             preallocateHoistedClasses(stat);
 
         std::vector<AssertProof> assertProofs;
@@ -1010,7 +1010,7 @@ struct Compiler
         // record information for inlining
         if (options.optimizationLevel >= 2 && !func->vararg && !func->self && !getfenvUsed && !setfenvUsed)
         {
-            f.canInline = !readsCallStack && !isNoinline;
+            f.canInline = !readsCallStack && !isNoinline && !declaresClass;
             f.stackSize = stackSize;
             f.costModel = costModel == 0 ? modelCost(moduleIndex, func->body, func->args.data, func->args.size, builtins, constants) : costModel;
 
@@ -1039,6 +1039,7 @@ struct Compiler
         argCount = 0;
 
         hasLoops = false;
+        declaresClass = false;
         hasMultiRet = false;
         hasRequire = false;
         readsCallStack = false;
@@ -2754,6 +2755,19 @@ struct Compiler
     //
     // `selfCall`: the check is emitted at an inline site for a `:` call. Only affects the error message.
     // Luwu Traits (rfcs/classes/traits.md): `classMethod`: the check is a class method's, whose `Self` is the class itself.
+    // Luwu Classes (rfcs/classes): the class operand of the check that starts `func`, a method. Every run of a class
+    // statement in a function creates a class whose methods have the same protos, so those read the class from its local.
+    uint8_t selfClassOperand(AstExprFunction* func)
+    {
+        AstStatClass* cls = lexicalClassOf(func);
+        if (!cls || !cls->isNewEachRun)
+            return LBC_SELFCLASS_OWNER;
+
+        uint8_t reg = allocReg(func, 1u);
+        compileClassLocal(cls->name, reg);
+        return reg;
+    }
+
     void emitSelfClassCheck(
         AstName methodName,
         uint8_t selfReg,
@@ -6420,6 +6434,13 @@ struct Compiler
         // have added the class constant to the constant table.
         size_t auxOffset = bytecode.emitLabel();
         bytecode.emitAux(0xDEADBEEF);
+
+        if (decl->isNewEachRun)
+        {
+            declaresClass = true;
+            bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, LBC_NEWCLASSMEMBER_NEWCLASS, dest);
+            bytecode.emitAux(0);
+        }
 
         BytecodeBuilder::ClassShape shape;
         // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class's name is the one written after `class`,
@@ -10543,6 +10564,12 @@ struct Compiler
         size_t conditionLocals = 0;
         std::vector<AssertProof> assertProofs;
 
+        if (FFlag::LuwuClasses)
+            preallocateHoistedClasses(body);
+
+        if (FFlag::LuwuClasses)
+            preallocateHoistedClasses(body);
+
         for (size_t i = 0; i < body->body.size; ++i)
         {
             compileStat(body->body.data[i]);
@@ -10811,6 +10838,20 @@ struct Compiler
         int tripCount = (fromc.type == Constant::Type_Number && toc.type == Constant::Type_Number && stepc.type == Constant::Type_Number)
                             ? getTripCount(fromc.valueNumber, toc.valueNumber, stepc.valueNumber)
                             : -1;
+
+        bool bodyDeclaresClass = false;
+        moduleIndex.forEachIn<AstStatClass>(
+            stat->body,
+            [&](AstStatClass* decl)
+            {
+                bodyDeclaresClass |= decl->isBlockScoped;
+            }
+        );
+        if (bodyDeclaresClass)
+        {
+            bytecode.addDebugRemark("loop unroll failed: the loop declares a class");
+            return false;
+        }
 
         if (tripCount < 0)
         {
@@ -13398,6 +13439,10 @@ struct Compiler
     unsigned int stackSize = 0;
     size_t argCount = 0;
     bool hasLoops = false;
+    // some class statement is in a function or loop (AstStatClass::isNewEachRun)
+    bool anyClassIsNewEachRun = false;
+    // the function being compiled has a class statement, whose functions can only be compiled once
+    bool declaresClass = false;
     bool hasMultiRet = false;
     bool hasRequire = false;
     // Luwu: the function being compiled calls debug.info or debug.traceback
@@ -13737,6 +13782,7 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
             [&](AstStatClass* node)
             {
                 declaresLocalTag = declaresLocalTag || node->isLocalTag;
+                compiler.anyClassIsNewEachRun |= node->isNewEachRun;
                 classMemberSynthesis.add(node);
                 compiler.addClassBlock(node);
                 if (compiler.classByLocal.contains(node->name))
@@ -13953,6 +13999,17 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
 
             compiler.functionTypes[copy] = std::move(copied);
         }
+    }
+
+    // Luwu Classes (rfcs/classes): the functions the compiler adds to a class are last in the list, but a class in a function
+    // needs them compiled before that function is
+    if (compiler.anyClassIsNewEachRun)
+    {
+        auto isDeeper = [](const AstExprFunction* a, const AstExprFunction* b)
+        {
+            return a->functionDepth > b->functionDepth;
+        };
+        std::stable_sort(functions.begin(), functions.end(), isDeeper);
     }
 
     for (AstExprFunction* expr : functions)

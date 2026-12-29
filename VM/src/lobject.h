@@ -992,6 +992,9 @@ typedef struct LuauClass
     // with `outerclass`.
     TString* membername;
 
+    // Luwu Classes (rfcs/classes): the class constant this class was copied from, when its statement can run more than once
+    // (luaR_newclassfor). Proto::ownerclass of its functions is that constant because every run has the same protos.
+    struct LuauClass* declaration;
 } LuauClass;
 
 #define LUAR_NO_LENGTH_FIELD UINT32_MAX

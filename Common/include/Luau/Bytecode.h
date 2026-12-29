@@ -985,6 +985,9 @@ enum LuauClassExpectTarget
 // (`inherit(objects) class Inner end`). A field only the class value reads may share its name, so the VM finds the slot
 // through the name objects read.
 #define LBC_NEWCLASSMEMBER_OBJECTSFIELD 19
+// Luwu Classes (rfcs/classes): operand B of LOP_NEWCLASSMEMBER for a class statement that can run more than once. It comes
+// right after the class constant is loaded into A and replaces it with a new class of the same shape. C and AUX are unused.
+#define LBC_NEWCLASSMEMBER_NEWCLASS 20
 #define LBC_NEWCLASSMEMBER_ISFIELD(b) \
     ((b) == LBC_NEWCLASSMEMBER_FIELD || (b) == LBC_NEWCLASSMEMBER_SCOPEDFIELD || (b) == LBC_NEWCLASSMEMBER_OBJECTSFIELD)
 #define LBC_NEWCLASSMEMBER_ISTRAITCOPY(b) \
