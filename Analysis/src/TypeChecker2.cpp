@@ -2511,6 +2511,12 @@ void TypeChecker2::checkTraitFieldExpectations(AstStatClass* stat, const AstClas
 
     const PlacementWord instances = stat->instanceWord();
 
+    // Luwu Tags (rfcs/tags.md): the functions of a tag are in its `with` body
+    std::optional<AstClassMemberIndex> bodyMembers;
+    if (stat->tagStatement.body)
+        bodyMembers.emplace(*stat->tagStatement.body);
+    const AstClassMemberIndex& written = bodyMembers ? *bodyMembers : members;
+
     // every member the class is missing, grouped by the `implements` entry it's reported on, so a class missing several
     // gets one error listing them rather than one error each
     std::vector<MissingTraitMembers> missing;
@@ -2622,7 +2628,7 @@ void TypeChecker2::checkTraitFieldExpectations(AstStatClass* stat, const AstClas
             if (name == "__init" || !expected || !found || !expected->readTy || !found->readTy)
                 continue;
 
-            Location location = members.location(name).value_or(traitRefLocation(scope, stat, traitType));
+            Location location = written.location(name).value_or(traitRefLocation(scope, stat, traitType));
 
             if (member.isField())
             {
