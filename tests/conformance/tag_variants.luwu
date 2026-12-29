@@ -392,8 +392,8 @@ return A, Wrap, Plain, Base, Over]])
     raises(function() Base.hi(Plain) end, "'Base.hi' expects an object implementing 'Base'")
     raises(function() A.hi(Plain) end, "hi")
     assert(A:reveal() == "secret" and #A == 42)
-    raises(function() return A.secret end, "'secret' is a private member of 'A'")
-    raises(function() return Base.secret(A) end, "'secret' is a private member of 'Base'")
+    raises(function() return A.secret end, "'secret' is a private member of 'A', it cannot be accessed outside A's tag scope")
+    raises(function() return Base.secret(A) end, "'secret' is a private member of 'Base', it cannot be accessed outside Base's trait scope")
     assert(tostring(A) == "A" and tostring(wrapped) == "Wrap(3)")
 
     -- a constructor stands for the class value

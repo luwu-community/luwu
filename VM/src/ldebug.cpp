@@ -1268,10 +1268,10 @@ l_noret luaG_readonlyerror(lua_State* L, const TValue* target)
     luaG_raiseluauerror(L, LUWU_BUILTIN_ERR_READONLY, 0, LUWU_ERRORAT_RUNNING, NULL, fields, 1);
 }
 
-l_noret luaG_privateaccesserror(lua_State* L, const TValue* p2, const TString* className)
+l_noret luaG_privateaccesserror(lua_State* L, const TValue* p2, const TString* declaration, const char* kind)
 {
-    const char* t1 = getstr(className);
-    runtimeerror(L, LUWU_RUNTIME_MEMBER, "'%s' is a private member of '%s', it cannot be accessed outside %s's class scope", getstr(tsvalue(p2)), t1, t1);
+    const char* t1 = getstr(declaration);
+    runtimeerror(L, LUWU_RUNTIME_MEMBER, "'%s' is a private member of '%s', it cannot be accessed outside %s's %s scope", getstr(tsvalue(p2)), t1, t1, kind);
 }
 
 // Raises a ReadOnly error for a write to const field `key` of `object`. Subkind 1 is a write from outside the class's

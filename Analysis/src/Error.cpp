@@ -135,10 +135,15 @@ static std::optional<std::string> nominalDisplayName(TypeId t)
     return std::string(kind) + "<" + etv->name + ">";
 }
 
-// Luwu Traits (rfcs/classes/traits.md): what to call the declaration `t` (a class or trait value, or an object) comes
+// Luwu Traits (rfcs/classes/traits.md): what to call the declaration `t` (a class, trait or tag value, or an object) comes
 // from in a message about one of its members
 static const char* declarationKind(TypeId t)
 {
+    std::optional<LuwuNominalKind> kind = luwuNominalKindOf(t);
+    bool isTag = kind == LuwuNominalKind::Tag || kind == LuwuNominalKind::TagConstructor;
+    if (isTag)
+        return "tag";
+
     const ExternType* etv = get<ExternType>(follow(t));
     if (!etv)
         return "class";

@@ -365,7 +365,7 @@ void luaY_index(lua_State* L, const TValue* sym, const TValue* key, StkId val, c
     if (tsvalue(key) == info->field && luaY_getpayload(sym, &payload))
     {
         if (info->privatefield && !lclass && !luaR_ownstag(info->traits, accessor))
-            luaG_privateaccesserror(L, key, info->name);
+            luaG_privateaccesserror(L, key, info->name, "tag");
 
         setobj2s(L, val, &payload);
         return;

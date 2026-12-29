@@ -545,7 +545,7 @@ void luaR_checkprivatemember(lua_State* L, const TValue* key, const LuauClass* c
     if (classdef->isopaque && ttisstring(key))
         luaG_classmembererror(L, classdef, offset < classdef->numberofinstancemembers, tsvalue(key));
 
-    luaG_privateaccesserror(L, key, classdef->name);
+    luaG_privateaccesserror(L, key, classdef->name, luaR_kindname(classdef));
 }
 
 bool luaR_isopaque(lua_State* L, const TValue* value)
@@ -933,7 +933,7 @@ static int luaR_traitmethod(lua_State* L)
         {
             TValue key;
             setsvalue(L, &key, name);
-            luaG_privateaccesserror(L, &key, trait->name);
+            luaG_privateaccesserror(L, &key, trait->name, luaR_kindname(trait));
         }
         return luaR_calltraitmethod(L, &dispatcher->c.upvals[2], nargs);
     }
@@ -2603,7 +2603,7 @@ const TValue* luaR_traitcopy(lua_State* L, LuauClass* trait, const TValue* key, 
     bool isprivate = (provider->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_PRIVATE) != 0;
     bool owns = cl && (cl->isC || luaR_closureownsprivateaccess(trait, cl) || luaR_iswrittenin(cl, provider));
     if (isprivate && !owns)
-        luaG_privateaccesserror(L, &keycopy, trait->name);
+        luaG_privateaccesserror(L, &keycopy, trait->name, luaR_kindname(trait));
 
     return copy;
 }
@@ -4729,7 +4729,7 @@ bool luaR_readtagmember(lua_State* L, const TValue* sym, TString* name, const Cl
     {
         TValue key;
         setsvalue(L, &key, name);
-        luaG_privateaccesserror(L, &key, info->name);
+        luaG_privateaccesserror(L, &key, info->name, "tag");
     }
 
     if (flags & LBC_CLASSMEMBER_EXPECTED)

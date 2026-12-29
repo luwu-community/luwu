@@ -12211,6 +12211,7 @@ TEST_CASE_FIXTURE(ClassesFixture, "tag_bodies_have_private_access")
 
     LUAU_REQUIRE_ERROR_COUNT(3, result);
     CHECK_EQ(result.errors[0].location.begin.line, 12);
+    CHECK(toString(result.errors[0]).find("'inner' of tag 'Name'") != std::string::npos);
     CHECK(get<PrivateConstructorAccess>(result.errors[1]));
     CHECK_EQ(result.errors[1].location.begin.line, 13);
     CHECK_EQ(result.errors[2].location.begin.line, 15);

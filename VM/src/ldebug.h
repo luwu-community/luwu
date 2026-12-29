@@ -43,7 +43,8 @@ LUAI_FUNC l_noret luaG_classmembererror(lua_State* L, const LuauClass* classdef,
 LUAI_FUNC l_noret luaG_instancefieldonclasserror(lua_State* L, const TValue* p1, const TValue* p2);
 // Luwu structured runtime errors: `target` is the readonly table, when the raise site has it
 LUAI_FUNC l_noret luaG_readonlyerror(lua_State* L, const TValue* target = NULL);
-LUAI_FUNC l_noret luaG_privateaccesserror(lua_State* L, const TValue* p2, const TString* className);
+// `kind` says what `declaration` names: "class", "trait", "enum" or "tag"
+LUAI_FUNC l_noret luaG_privateaccesserror(lua_State* L, const TValue* p2, const TString* declaration, const char* kind);
 LUAI_FUNC l_noret luaG_constassignerror(lua_State* L, const TValue* object, const TValue* key);
 LUAI_FUNC l_noret luaG_blockedinitaccesserror(lua_State* L, const LuauClass* classdef);
 LUAI_FUNC l_noret luaG_constassignnotselferror(lua_State* L, const TValue* object, const TValue* key);
