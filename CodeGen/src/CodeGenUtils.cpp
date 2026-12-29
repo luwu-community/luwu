@@ -292,26 +292,8 @@ Closure* callProlog(lua_State* L, TValue* ra, StkId argtop, int nresults)
 
 void callEpilogC(lua_State* L, int nresults, int n)
 {
-    // ci is our callinfo, cip is our parent
-    CallInfo* ci = L->ci;
-    CallInfo* cip = ci - 1;
-
-    // copy return values into parent stack (but only up to nresults!), fill the rest with nil
-    // note: in MULTRET context nresults starts as -1 so i != 0 condition never activates intentionally
-    StkId res = ci->func;
-    StkId vali = L->top - n;
-    StkId valend = L->top;
-
-    int i;
-    for (i = nresults; i != 0 && vali < valend; i--)
-        setobj2s(L, res++, vali++);
-    while (i-- > 0)
-        setnilvalue(res++);
-
-    // pop the stack frame
-    L->ci = cip;
-    L->base = cip->base;
-    L->top = (nresults == LUA_MULTRET) ? res : cip->top;
+    LUAU_ASSERT(L->ci->nresults == nresults); // callProlog stored it
+    luau_poscall(L, L->top - n);
 }
 
 Udata* newUserdata(lua_State* L, size_t s, int tag)
