@@ -5679,6 +5679,358 @@ TEST_CASE("ErrorVariants")
     optimizationLevel = previouslevel;
 }
 
+// Checks that `raise` raises an error of the variant named `variant` that prints as `text`, whichever way it's caught.
+// `pcall` gives `text` itself when Luau raises the error too.
+static void checkraises(lua_State* L, lua_CFunction raise, const char* variant, const char* text, bool isstring = false)
+{
+    static const char kSource[] = R"(
+        const raise, variant, text, isstring = ...
+        const function check(err)
+            assert(typeof(err) == variant and tostring(err) == text, `expected {variant} "{text}", got {typeof(err)} "{err}"`)
+        end
+        const _, caught = pcall(raise)
+        if isstring then
+            assert(caught == text, `expected "{text}", got {caught}`)
+        else
+            check(caught)
+        end
+        const _, raw = rawpcall(raise)
+        check(raw)
+        check(debug.rescue(raise).error)
+    )";
+
+    luwu_CompileOptions copts = defaultOptions();
+    size_t size = 0;
+    char* bytecode = luwu_compile(kSource, strlen(kSource), &copts, &size);
+    REQUIRE(luau_load(L, "=checkraises", bytecode, size, 0) == 0);
+    free(bytecode);
+    lua_pushcfunction(L, raise, "raise");
+    lua_pushstring(L, variant);
+    lua_pushstring(L, text);
+    lua_pushboolean(L, isstring);
+    int status = lua_pcall(L, 4, 0, 0);
+    if (status != LUA_OK)
+        FAIL_CHECK(luaL_tolstring(L, -1, nullptr));
+    lua_settop(L, 0);
+}
+
+// A new namespace each time. A test can then declare the same class for every way it catches the error.
+static const char* newnamespace()
+{
+    static int count = 0;
+    static std::string name;
+    name = "@test/variants" + std::to_string(count++);
+    return name.c_str();
+}
+
+// Pushes a new class with one public field
+static void pushplainclass(lua_State* L, const char* name)
+{
+    lua_ClassMember members[] = {{"value", 0}};
+    lua_newclass(L, newnamespace(), name, members, 1, 0);
+}
+
+static void pushtakenclass(lua_State* L)
+{
+    lua_ClassMember members[] = {{"value", 0}};
+    lua_newclass(L, "@test/variants", "Taken", members, 1, 0);
+}
+
+TEST_CASE("CApiErrorVariants")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    const char* const kType = "Error.InvalidType";
+    const char* const kValue = "Error.InvalidValue";
+    const char* const kState = "Error.InvalidState";
+    const char* const kContract = "Error.ContractBroken";
+
+    // values of the wrong type
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_pushnumber(L, 1);
+            lua_setclassopaque(L, -1);
+            return 0;
+        },
+        kType,
+        "expected a class or object, got number"
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_pushnumber(L, 1);
+            lua_newobject(L, -1);
+            return 0;
+        },
+        kType,
+        "attempt to construct a number value"
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_pushnumber(L, 1);
+            lua_pushnumber(L, 1);
+            return lua_classimplements(L, -1, -2);
+        },
+        kType,
+        "expected a trait, got number"
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_pushnumber(L, 1);
+            lua_pushnumber(L, 1);
+            return lua_classis(L, -1, -2);
+        },
+        kType,
+        "expected a class, got number"
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_pushnumber(L, 1);
+            lua_implementtraits(L, -1, 0);
+            return 0;
+        },
+        kType,
+        "expected a class or trait from lua_newclass or lua_newtrait, got "
+        "number"
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            pushplainclass(L, "NotTrait");
+            lua_traitneeds(L, -1, 0);
+            return 0;
+        },
+        kType,
+        "lua_traitneeds expects a trait, but 'NotTrait' is a class; use "
+        "lua_implementtraits"
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_pushnumber(L, 1);
+            return lua_getfieldslot(L, -1, 1);
+        },
+        kType,
+        "expected an object, got number"
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            pushplainclass(L, "Meta");
+            lua_newtable(L);
+            lua_setmetatable(L, -2);
+            return 0;
+        },
+        "Error.Unsupported",
+        "cannot set the metatable of a class"
+    );
+
+    // names, sizes and flags of declared classes
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_newclass(L, newnamespace(), "end", nullptr, 0, 0);
+            return 1;
+        },
+        kValue,
+        "'end' isn't a valid class name: use an identifier"
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_newclass(L, "my lib", "Path", nullptr, 0, 0);
+            return 1;
+        },
+        kValue,
+        "'my lib' isn't a valid namespace for class 'Path': use a "
+        "require-by-string path, like '@std/fs'"
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_newclass(L, newnamespace(), "Huge", nullptr, 0, size_t(UINT32_MAX) + 1);
+            return 1;
+        },
+        "Error.Overflow",
+        "class 'Huge' can't have more than 4294967295 bytes of native data"
+    );
+    pushtakenclass(L);
+    lua_settop(L, 0);
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            pushtakenclass(L);
+            return 1;
+        },
+        "Error.AlreadyExists",
+        "native class '@test/variants.Taken' is already registered"
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_ClassMember members[] = {{"two words", 0}};
+            lua_newclass(L, newnamespace(), "Broken", members, 1, 0);
+            return 1;
+        },
+        kValue,
+        "'two words' isn't a valid member name for class 'Broken'"
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_ClassMember members[] = {{"value", 0}, {"value", 0}};
+            lua_newclass(L, newnamespace(), "Broken", members, 2, 0);
+            return 1;
+        },
+        kContract,
+        "class 'Broken' has two members named 'value'"
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_ClassMember members[] = {{"value", LUA_CLASSMEMBER_FINAL}};
+            lua_newclass(L, newnamespace(), "Broken", members, 1, 0);
+            return 1;
+        },
+        kContract,
+        "member 'value' of class 'Broken' can't use FINAL, EXPECTED, OPTIONAL, "
+        "SCOPED or TRAITS: only traits have those flags"
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_ClassMember members[] = {{"call", LUA_CLASSMEMBER_METHOD}};
+            lua_pushnumber(L, 1);
+            lua_newclass(L, newnamespace(), "Broken", members, 1, 0);
+            return 1;
+        },
+        kContract,
+        "member 'call' of class 'Broken' needs a function, got number"
+    );
+
+    // steps of a declaration in the wrong order
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_newtrait(L, newnamespace(), "Twice", nullptr, 0);
+            lua_traitneeds(L, -1, 0);
+            lua_newtrait(L, newnamespace(), "Needed", nullptr, 0);
+            lua_traitneeds(L, -2, 1);
+            lua_newtrait(L, newnamespace(), "Needed2", nullptr, 0);
+            lua_traitneeds(L, -2, 1);
+            return 0;
+        },
+        kState,
+        "trait 'Twice' already says what it needs"
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_newtrait(L, newnamespace(), "Wrong", nullptr, 0);
+            lua_pushnumber(L, 1);
+            lua_traitneeds(L, -2, 1);
+            return 0;
+        },
+        kContract,
+        "trait 'Wrong' can only need traits, but got number"
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_newtrait(L, newnamespace(), "Implementer", nullptr, 0);
+            lua_implementtraits(L, -1, 0);
+            return 0;
+        },
+        kContract,
+        "trait 'Implementer' can't implement traits: give it a '__needs' "
+        "instead"
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            pushplainclass(L, "Built");
+            lua_pushvalue(L, -1);
+            lua_newobject(L, -1);
+            lua_implementtraits(L, 1, 0);
+            return 0;
+        },
+        kState,
+        "class 'Built' can't implement traits: it has already constructed an "
+        "object"
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            pushplainclass(L, "NoField");
+            lua_pushnil(L);
+            lua_setmemberdefault(L, 1, "nope");
+            return 0;
+        },
+        "Error.MissingMember",
+        "'NoField' has no field 'nope' to give a value"
+    );
+
+    // objects
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            pushplainclass(L, "Slots");
+            lua_newobject(L, 1);
+            return lua_getfieldslot(L, -1, 7);
+        },
+        "Error.OutOfRange",
+        "class 'Slots' has no field slot 7"
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_newtrait(L, newnamespace(), "NoObjects", nullptr, 0);
+            lua_setnativeobjectdtor(L, 1, nullptr);
+            return 0;
+        },
+        "Error.Unsupported",
+        "trait 'NoObjects' has no objects to destroy"
+    );
+}
+
 // Hands everything on the stack, the results of a protected call, to the function in the first upvalue
 static int variantpcallcont(lua_State* L, int status)
 {
@@ -5800,6 +6152,14 @@ TEST_CASE("ClassErrorVariants")
         CAPTURE(name);
         runConformance(name, setvariantpcall);
     }
+    runConformance(
+        "classes.luwu",
+        [](lua_State* L)
+        {
+            setupclassestest(L);
+            setvariantpcall(L);
+        }
+    );
 }
 
 TEST_CASE("ProtectedCallErrorObjects")
