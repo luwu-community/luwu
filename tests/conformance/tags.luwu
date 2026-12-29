@@ -6,8 +6,8 @@
 -- allow-file(naming): older test names that this file already used
 print("testing tags")
 
-tag class Wins(count: number) end
-tag class Losses(count: number) end
+tag Wins(count: number)
+tag Losses(count: number)
 tag Continue
 tag Cats, Dogs
 
@@ -28,7 +28,7 @@ assert(w.count == 40)
 assert(Continue)
 assert(type(w) == "tag")
 assert(typeof(w) == "tag")
-assert(type(Wins) == "class")
+assert(type(Wins) == "tag")
 assert(type(Continue) == "tag")
 
 -- tostring shows the constructor call
@@ -71,7 +71,7 @@ nan_entries:dedupe()
 assert(#nan_entries == 3)
 
 -- A Vec or VecDeque takes the tags of one declaration, whether or not their payloads are GC objects
-tag class Tick(n: unknown) end
+tag Tick(n: unknown)
 const ticks = collections.Vec()
 ticks:push(Tick(1))
 ticks:push(Tick({}))
@@ -85,7 +85,7 @@ end)
 assert(string.find(tostring(mixed), "argument 'value' must be a 'Tick' tag, got a 'Wins' tag", 1, true))
 
 -- A tag of another declaration with the same name says so
-const tmp_source = "tag class Tmp(n: unknown) end return Tmp"
+const tmp_source = "tag Tmp(n: unknown) return Tmp"
 const first_tmp, second_tmp = loadstring(tmp_source)(), loadstring(tmp_source)()
 const tmps = collections.Vec()
 tmps:push(first_tmp(1))
@@ -144,11 +144,11 @@ end))
 local function make(n: number)
     return Later(n)
 end
-tag class Later(n: number) end
+tag Later(n: number)
 assert(make(2) == Later(2))
 
--- Tag classes: methods and metamethods with the payload as the field
-tag class Meters(value: number)
+-- A `with` body: methods and metamethods with the payload as the field
+tag Meters(value: number) with
     function add(self, other: Meters): Meters
         return Meters(self.value + other.value)
     end
@@ -170,7 +170,7 @@ const m = Meters(3)
 assert(m == Meters(3))
 assert(m.value == 3)
 assert(type(m) == "tag")
-assert(type(Meters) == "class")
+assert(type(Meters) == "tag")
 assert(m:add(Meters(4)) == Meters(7))
 assert(m + Meters(10) == Meters(13))
 assert(m < Meters(4))
@@ -182,9 +182,9 @@ assert(not pcall(function()
 end))
 
 -- A private primary constructor with static functions as the public constructors
-tag class Color private (
+tag Color private (
     public bits: number
-)
+) with
     public static function grey(v: number): Color
         return Color(v)
     end
@@ -199,10 +199,10 @@ assert(not pcall(function()
     return Color(5)
 end))
 
--- `tostring` shows a private field only to its class's code
-tag class PinCode(
+-- `tostring` shows a private field only to code in the tag's body
+tag PinCode(
     private digits: number
-)
+) with
     public static function make(digits: number): PinCode
         return PinCode(digits)
     end
@@ -218,7 +218,7 @@ assert(`{pin}` == "PinCode(<private>)")
 assert(tostring(Losses(pin)) == "Losses(PinCode(<private>))")
 assert(pin:show() == "PinCode(1234)")
 
--- The class library: a tag's type is its tag class, and a bodyless tag is its own type
+-- The class library: a tag's type is the tag that makes it, and a tag that holds nothing is its own type
 assert(class.isinstance(m, Meters))
 assert(not class.isinstance(m, Color))
 assert(class.isinstance(Wins(1), Wins))
@@ -242,7 +242,7 @@ for _ = 1, 3 do
 end
 
 -- A tag holding a string has a different type in the VM than a tag holding a number. class.isinstance accepts both.
-tag class Label(value: unknown) end
+tag Label(value: unknown)
 
 local function countLabels(...: unknown): number
     local labels = 0
@@ -293,9 +293,7 @@ end
 assert(steps[1] ~= steps[2] and steps[2] ~= steps[3] and steps[1] ~= steps[3])
 
 -- `__wrap` takes the call's arguments and returns the value the tag holds
-tag class Celsius
-    value: number
-
+tag Celsius(value: number) with
     function __wrap(degrees: number): number
         return math.floor(degrees * 10) / 10
     end
@@ -308,9 +306,7 @@ local ok, built = pcall(Celsius, 5)
 assert(ok and built == Celsius(5))
 
 -- `__wrap` can take several arguments and pack them into the one field
-tag class Rgb
-    rgb: u32
-
+tag Rgb(rgb: u32) with
     function __wrap(r: u8, g: u8, b: u8): u32
         const red = integer.lshift(integer.cast(r, integer.u32), 16int)
         const green = integer.lshift(integer.cast(g, integer.u32), 8int)
@@ -327,7 +323,7 @@ assert(type(teal) == "tag" and teal.rgb == 32896u32 and teal:red() == 0u8)
 assert(teal == Rgb(0u8, 128u8, 128u8) and teal ~= Rgb(1u8, 128u8, 128u8))
 assert(Rgb(255u8, 0u8, 0u8):red() == 255u8)
 
--- a call the compiler can't see through runs the class's constructor, which calls `__wrap` the same way
+-- a call the compiler can't see through runs the tag's constructor, which calls `__wrap` the same way
 const constructors = { Rgb }
 assert(constructors[1](0u8, 128u8, 128u8) == teal)
 local wrapped_ok, wrapped = pcall(Rgb, 0u8, 128u8, 128u8)
@@ -349,7 +345,7 @@ trait Describe
     static kind = "describable"
 end
 
-tag class Feet(value: number) implements Describe
+tag Feet(value: number) implements Describe with
     function name(self): string
         return `{self.value} feet`
     end
@@ -362,15 +358,14 @@ assert(Feet(3) == Feet(3))
 assert(Describe.describe(Feet(3)) == "this is 3 feet")
 assert(not pcall(Describe.describe, Celsius(1)))
 
--- A trait's function placed on classes and objects but not on tags is read through the tag class only
+-- A trait's function placed on classes and objects but not on tags is read through the constructor only
 trait Labelled
     inherit(classes & objects) function label(): string
         return "label"
     end
 end
 
-tag class Furlongs(count: number) implements Labelled
-end
+tag Furlongs(count: number) implements Labelled
 
 class Ruler implements Labelled
 end
@@ -386,17 +381,16 @@ trait Tagged
     tag: string = "x"
 end
 
-tag class Bad(v: number) implements Tagged
-end
+tag Bad(v: number) implements Tagged
 ]])
 const implemented, message = pcall(tagged)
 assert(not implemented and string.find(message, "can't implement 'Tagged': its field 'tag'", 1, true))
 
 -- Tags declared in a class body are members of the class value
 class Status
-    tag class Start(date: number) end
+    tag Start(date: number)
     tag InProgress
-    tag class Finish(date: number)
+    tag Finish(date: number) with
         function took(self, start: number): number
             return self.date - start
         end
@@ -413,7 +407,7 @@ assert(tostring(Status.InProgress) == "InProgress")
 assert(class.parent(Status.Start) == Status)
 
 -- A chain of tags as deep as a list compares, hashes and prints without overflowing the C stack
-tag class Nest(inner: unknown) end
+tag Nest(inner: unknown)
 local deep_a: unknown, deep_b: unknown = 1, 1
 for _ = 1, 300000 do
     deep_a = Nest(deep_a)
@@ -425,37 +419,8 @@ const deep_keys = { [deep_a] = true }
 assert(deep_keys[deep_b])
 assert(not pcall(tostring, deep_a))
 
--- a tag class's value takes its own metamethods, like any class value's
-tag class Tally(count: number)
-    static function __len(Self)
-        return 3
-    end
-
-    static function __iter(Self)
-        local i = 0
-        return function()
-            i += 1
-            return if i <= 3 then Self(i) else nil
-        end
-    end
-
-    static function __add(Self, other)
-        return Self(other)
-    end
-end
-
-do
-    assert(#Tally == 3)
-    local total = 0
-    for tally in Tally do
-        total += tally.count
-    end
-    assert(total == 6)
-    assert(Tally + 5 == Tally(5))
-end
-
 -- A nil argument takes the primary constructor parameter's default, called directly or through a function -O2 inlines
-tag class Dflt(public n: number = 42) end
+tag Dflt(public n: number = 42)
 
 do
     local function make_dflt(x: number?)
@@ -827,7 +792,7 @@ do
 end
 
 -- errors about what a tag class makes call it a tag, never an object
-tag class Tallied(count: number)
+tag Tallied(count: number) with
     static total = 0
 end
 

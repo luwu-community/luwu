@@ -12063,12 +12063,12 @@ TEST_CASE_FIXTURE(ClassesFixture, "reflected_operators_are_typed_without_cascade
 // Luwu Tags (rfcs/tags.md): a tag is a class type, and a tag without a field names its one value
 TEST_CASE_FIXTURE(ClassesFixture, "tags_are_class_types")
 {
-    ScopedFastFlag tags{FFlag::DebugLuwuTags, true};
+    ScopedFastFlag flags[] = {{FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
 
     CheckResult result = check(R"(
         tag Continue
-        tag class Wins(count: number) end
-        tag class Meters(value: number)
+        tag Wins(count: number)
+        tag Meters(value: number) with
             function add(self, other: Meters): Meters
                 return Meters(self.value + other.value)
             end
@@ -12087,15 +12087,13 @@ TEST_CASE_FIXTURE(ClassesFixture, "tags_are_class_types")
     CHECK_EQ("Meters", toString(requireType("m")));
 }
 
-// Luwu Tags (rfcs/tags.md): calling a tag class with `__wrap` takes `__wrap`'s arguments, and `__wrap` returns the field
-TEST_CASE_FIXTURE(ClassesFixture, "tag_classes_construct_through_wrap")
+// Luwu Tags (rfcs/tags.md): calling a tag with `__wrap` takes `__wrap`'s arguments, and `__wrap` returns the field
+TEST_CASE_FIXTURE(ClassesFixture, "tags_construct_through_wrap")
 {
-    ScopedFastFlag tags{FFlag::DebugLuwuTags, true};
+    ScopedFastFlag flags[] = {{FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
 
     CheckResult result = check(R"(
-        tag class Celsius
-            value: number
-
+        tag Celsius(value: number) with
             function __wrap(degrees: number): number
                 return degrees
             end
@@ -12105,9 +12103,7 @@ TEST_CASE_FIXTURE(ClassesFixture, "tag_classes_construct_through_wrap")
         local v: number = c.value
         local bad = Celsius("hot")
 
-        tag class Named
-            value: number
-
+        tag Named(value: number) with
             function __wrap(text: string): string
                 return text
             end
@@ -12118,9 +12114,9 @@ TEST_CASE_FIXTURE(ClassesFixture, "tag_classes_construct_through_wrap")
     LUAU_REQUIRE_ERROR_COUNT(2, result);
     CHECK_EQ("Celsius", toString(requireType("c")));
     // the argument `__wrap` doesn't take
-    CHECK_EQ(result.errors[0].location.begin.line, 11);
+    CHECK_EQ(result.errors[0].location.begin.line, 9);
     // the value `__wrap` returns doesn't fit the field
-    CHECK_EQ(result.errors[1].location.begin.line, 16);
+    CHECK_EQ(result.errors[1].location.begin.line, 12);
 }
 
 // Luwu Tags (rfcs/tags.md): `self` and `Self` in a `with` body are the tag. `__wrap` types the call on the tag.
@@ -12331,13 +12327,13 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "a_failed_check_for_an_unknown_tag_rules_out_
     CHECK_EQ("Top", toString(requireTypeAtPosition({11, 28})));
 }
 
-// Luwu Tags (rfcs/tags.md): what a tag class makes is a tag, and no error or help calls it an object
-TEST_CASE_FIXTURE(BuiltinsFixture, "errors_call_what_a_tag_class_makes_a_tag")
+// Luwu Tags (rfcs/tags.md): no error or help calls a tag an object
+TEST_CASE_FIXTURE(BuiltinsFixture, "errors_call_a_tag_a_tag")
 {
     ScopedFastFlag flags[] = {{FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true}, {FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}, {FFlag::LuwuTraits, true}};
 
     CheckResult result = check(R"(
-        tag class Wins(count: number)
+        tag Wins(count: number) with
             shared label = "l"
         end
         local wins = Wins(3)
@@ -12358,7 +12354,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "errors_call_what_a_tag_class_makes_a_tag")
     }
 
     CheckResult comparison = check(R"(
-        tag class Wins(count: number) end
+        tag Wins(count: number)
         local wins = Wins(3)
         local never = type(wins) == "object"
     )");
@@ -12487,7 +12483,7 @@ TEST_CASE_FIXTURE(ClassesFixture, "tags_nest_in_class_bodies")
 
     CheckResult result = check(R"(
         class Status
-            tag class Start(date: number) end
+            tag Start(date: number)
             tag InProgress
         end
 
@@ -12505,12 +12501,12 @@ TEST_CASE_FIXTURE(ClassesFixture, "tags_nest_in_class_bodies")
 
 TEST_CASE_FIXTURE(ClassesFixture, "tags_are_constant_and_field_less_ones_are_not_callable")
 {
-    ScopedFastFlag tags{FFlag::DebugLuwuTags, true};
+    ScopedFastFlag flags[] = {{FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
 
     CheckResult result = check(R"(
         tag Continue
-        tag class Wins(count: number) end
-        tag class Meters(value: number)
+        tag Wins(count: number)
+        tag Meters(value: number) with
             function grow(self)
                 self.value += 1
             end
@@ -12538,7 +12534,7 @@ TEST_CASE_FIXTURE(ClassesFixture, "tags_have_the_tag_type")
 
     CheckResult result = check(R"(
         tag Continue
-        tag class Wins(count: number) end
+        tag Wins(count: number)
         class Cat(public name: string) end
 
         local function describe(value: tag): string
@@ -12563,15 +12559,17 @@ TEST_CASE_FIXTURE(ClassesFixture, "tags_have_the_tag_type")
     CHECK_EQ("Wins", toString(requireTypeAtPosition({14, 34})));
     CHECK_EQ("Cat", toString(requireTypeAtPosition({16, 29})));
 
-    const char* before = "tag class Wins(count: number) end\n";
+    const char* before = "tag Wins(count: number)\n";
     checkTypewriting(*this, before, "local value: tag = Wins(4)\nprint(value)", "\nlocal unrelated = 1\nprint(unrelated)\n");
 }
 
-// Luwu Tags (rfcs/tags.md): tags and objects are both made by classes, so a tag class implements traits, and
+// Luwu Tags (rfcs/tags.md): a tag that holds a value implements traits, and
 // `class.isinstance` and `class.of` narrow tags as they do objects
-TEST_CASE_FIXTURE(ClassesFixture, "tags_get_what_classes_give_objects")
+TEST_CASE_FIXTURE(BuiltinsFixture, "tags_get_what_classes_give_objects")
 {
     ScopedFastFlag flags[] = {
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::LuwuClasses, true},
         {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuTags, true},
     };
@@ -12580,7 +12578,7 @@ TEST_CASE_FIXTURE(ClassesFixture, "tags_get_what_classes_give_objects")
         trait Scored
             expect function score(self): number
         end
-        tag class Wins(count: number) implements Scored
+        tag Wins(count: number) implements Scored with
             function score(self): number
                 return self.count
             end
@@ -12630,10 +12628,10 @@ TEST_CASE_FIXTURE(ClassesFixture, "trait_members_of_one_name_for_tags_and_object
         end
         class Box(size: number) implements Kinds end
         tag None implements Kinds
-        tag class Meters(value: number) implements Kinds end
+        tag Meters(value: number) implements Kinds
         local onObject = Box(1):kind()
         local onTag = None:kind()
-        local onTagClass = Meters(1):kind()
+        local onValueTag = Meters(1):kind()
         local negatedObject = -Box(1)
         local negatedTag = -Meters(1)
     )");
@@ -12641,22 +12639,22 @@ TEST_CASE_FIXTURE(ClassesFixture, "trait_members_of_one_name_for_tags_and_object
     LUAU_REQUIRE_NO_ERRORS(result);
     CHECK_EQ(toString(requireType("onObject")), "string");
     CHECK_EQ(toString(requireType("onTag")), "number");
-    CHECK_EQ(toString(requireType("onTagClass")), "number");
+    CHECK_EQ(toString(requireType("onValueTag")), "number");
     CHECK_EQ(toString(requireType("negatedObject")), "string");
     CHECK_EQ(toString(requireType("negatedTag")), "number");
 }
 
-// Luwu Tags (rfcs/tags.md): a function for tags that a tag class declares is found on its tags and on its value
-TEST_CASE_FIXTURE(ClassesFixture, "tag_class_functions_for_tags")
+// Luwu Tags (rfcs/tags.md): a function for tags in a `with` body is found on the tags and on their constructor
+TEST_CASE_FIXTURE(ClassesFixture, "tag_body_functions_for_tags")
 {
     ScopedFastFlag sffs[] = {{FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
 
     CheckResult result = check(R"(
-        tag class Meters(value: number)
+        tag Meters(value: number) with
             inherit(tags) function f(self): number
                 return self.value
             end
-            inherit(own & tags) function g(self): string
+            inherit(classes & tags) function g(self): string
                 return ""
             end
         end
@@ -12681,7 +12679,7 @@ TEST_CASE_FIXTURE(ClassesFixture, "trait_expectations_of_tags_or_objects")
             expect inherit(tags) function ofTags(self): number
             expect inherit(objects) function ofObjects(self): string
         end
-        tag class Meters(value: number) implements T
+        tag Meters(value: number) implements T with
             inherit(tags) function ofTags(self): number
                 return 1
             end
@@ -12693,7 +12691,7 @@ TEST_CASE_FIXTURE(ClassesFixture, "trait_expectations_of_tags_or_objects")
         end
         tag None implements T
         class Empty implements T end
-        tag class Wrong(value: number) implements T
+        tag Wrong(value: number) implements T with
             inherit(tags) function ofTags(self): string
                 return ""
             end
@@ -12712,8 +12710,8 @@ TEST_CASE_FIXTURE(ClassesFixture, "trait_expectations_of_tags_or_objects")
     CHECK_EQ(result.errors[2].location.begin.line, 18);
 }
 
-// Luwu Tags (rfcs/tags.md): a trait's `inherit(tags)` members go to tag classes only. Its `inherit(objects)` members go to
-// the other classes only.
+// Luwu Tags (rfcs/tags.md): a trait's `inherit(tags)` members go to tags only. Its `inherit(objects)` members go to classes
+// only.
 TEST_CASE_FIXTURE(ClassesFixture, "trait_members_for_tags_or_objects")
 {
     ScopedFastFlag sffs[] = {{FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
@@ -12736,7 +12734,7 @@ TEST_CASE_FIXTURE(ClassesFixture, "trait_members_for_tags_or_objects")
                 return other
             end
         end
-        tag class Meters(value: number) implements Signs end
+        tag Meters(value: number) implements Signs
         class Box(size: number) implements Signs end
         local negated = -Meters(1)
         local length = #Box(1)

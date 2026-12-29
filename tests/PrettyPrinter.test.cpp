@@ -2495,8 +2495,7 @@ trait Named
 end
 export tag Idle implements Named
 tag Busy implements  Named
-export tag class Wins(count: number)
-end
+export tag Wins(count: number)
 tag Cats, Dogs
 tag Birds, Fish implements Named
 tag Losses(count: number);
@@ -2509,7 +2508,7 @@ local function f()
     tag Step(n: number)
     return Step
 end
-tag class Meters(value: number)
+tag Meters(value: number) with
     function add(self, other: Meters): Meters
         return Meters(self.value + other.value)
     end

@@ -3521,7 +3521,7 @@ TEST_CASE("ApiType")
 }
 
 // Luwu Tags (rfcs/tags.md): the representation, through the C API
-// Luwu Tags (rfcs/tags.md): lua_newobject builds tags from a tag class declared in a function
+// Luwu Tags (rfcs/tags.md): lua_newobject builds tags from a tag declared in a function
 TEST_CASE("ApiConstructsLocalTags")
 {
     ScopedFastFlag flags[] = {
@@ -3576,7 +3576,7 @@ TEST_CASE("ApiClassOfTag")
         end
         tag Plain
         tag Labeled implements Named
-        tag class Score(count: number) end
+        tag Score(count: number)
         return Score, Score(3), Plain, Labeled
     )";
     size_t bytecodeSize = 0;
@@ -3585,11 +3585,9 @@ TEST_CASE("ApiClassOfTag")
     free(bytecode);
     REQUIRE(lua_pcall(L, 0, 4, 0) == LUA_OK);
 
-    CHECK(lua_classof(L, 2) == 1);
-    CHECK(lua_rawequal(L, 1, -1));
-    lua_settop(L, 4);
-
-    CHECK(lua_classof(L, 1) == 0); // a class
+    // a tag has no class, with a value or without
+    CHECK(lua_classof(L, 1) == 0);
+    CHECK(lua_classof(L, 2) == 0);
     CHECK(lua_classof(L, 3) == 0);
     CHECK(lua_classof(L, 4) == 0);
     CHECK(lua_gettop(L) == 4);

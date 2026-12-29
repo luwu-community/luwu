@@ -3,7 +3,7 @@
 print("testing tags and the GC")
 
 const source = [[
-tag class Tick(n: unknown)
+tag Tick(n: unknown) with
     function next(self): Tick
         return Tick(self.n + 1)
     end

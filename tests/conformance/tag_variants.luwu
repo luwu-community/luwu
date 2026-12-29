@@ -13,9 +13,7 @@ enum Status
 
     variant tag Working
     variant tag Done, Cancelled
-    variant tag class Failed
-        reason: string
-    end
+    variant tag Failed(reason: string)
     variant class Paused(since: number) end
     associated tag Unrelated
 
@@ -218,7 +216,7 @@ trait Job
     private variant tag Hidden implements Job.Ready
     public variant tag Todo, Backlog implements Job.Ready
     public variant tag Done implements Job.Markers.Complete
-    public variant tag class Waiting(public whom: string) implements Job.Markers.Blocked end
+    public variant tag Waiting(public whom: string) implements Job.Markers.Blocked
 
     public function is_ready(self): boolean
         return class.implements(self, Job.Ready)
@@ -247,7 +245,7 @@ trait Ticket
     variant tag Fresh, Stale implements Marks.Ready
     variant enum Waiting needs Marks.Closed
         associated tag Boss, Peer
-        variant tag class On(who: Boss | Peer) end
+        variant tag On(who: Boss | Peer)
     end
     function boss(self): Ticket
         return Waiting.On(Waiting.Boss)
@@ -348,19 +346,20 @@ raises(function()
 end, "attempt to get length")
 
 trait Measured
-    -- `inherit(classes)` gives `#` to the tag class's value
+    -- `inherit(classes)` gives `#` to a class's value
     inherit(classes) function __len(Self)
         return 7
     end
-    -- `shared` gives `-` to the tag class's tags
+    -- `shared` gives `-` to tags
     shared function __unm(self)
         return self
     end
 end
 
-tag class Meters(value: number) implements Measured end
+tag Meters(value: number) implements Measured
+class Measuring implements Measured end
 
-assert(#Meters == 7)
+assert(#Measuring == 7)
 assert(-Meters(3) == Meters(3))
 
 -- A tag runs the functions written in its traits, and the trait that needs the others has the last word
@@ -582,13 +581,13 @@ end
 
 class KindClass implements Kinds end
 tag KindTag implements Kinds
-tag class KindTagClass(value: number) implements Kinds end
+tag KindValueTag(value: number) implements Kinds
 
 do
-    assert(KindClass():kind() == "object" and KindTag:kind() == "tag" and KindTagClass(1):kind() == "tag")
-    assert(KindClass.kind() == "value" and KindTagClass.kind() == "value" and Kinds.kind() == "value")
-    assert(#KindClass() == 1 and #KindTag == 2 and #KindTagClass(1) == 2)
-    assert(KindTag:only_tags() and KindTagClass(1):only_tags())
+    assert(KindClass():kind() == "object" and KindTag:kind() == "tag" and KindValueTag(1):kind() == "tag")
+    assert(KindClass.kind() == "value" and KindValueTag.kind() == "value" and Kinds.kind() == "value")
+    assert(#KindClass() == 1 and #KindTag == 2 and #KindValueTag(1) == 2)
+    assert(KindTag:only_tags() and KindValueTag(1):only_tags())
     raises(function()
         const object: any = KindClass()
         object:only_tags()
@@ -598,7 +597,7 @@ do
         return value:kind()
     end
     for _ = 1, 3 do
-        assert(kind_of(KindClass()) == "object" and kind_of(KindTag) == "tag" and kind_of(KindTagClass(1)) == "tag")
+        assert(kind_of(KindClass()) == "object" and kind_of(KindTag) == "tag" and kind_of(KindValueTag(1)) == "tag")
     end
 end
 
@@ -609,10 +608,10 @@ end
 
 class LouderClass implements LouderKinds end
 tag LouderTag implements LouderKinds
-tag class LouderTagClass(value: number) implements LouderKinds end
+tag LouderValueTag(value: number) implements LouderKinds
 
 assert(LouderClass():kind() == "object")
-assert(LouderTag:kind() == "louder tag" and LouderTagClass(1):kind() == "louder tag")
+assert(LouderTag:kind() == "louder tag" and LouderValueTag(1):kind() == "louder tag")
 
 -- A member expected of tags is only expected of tags, and one expected of objects only of objects
 trait KindExpected
@@ -620,14 +619,14 @@ trait KindExpected
     expect inherit(objects) function of_objects(self): string
 end
 
-tag class ExpectedTagClass(value: number) implements KindExpected
+tag ExpectedTag(value: number) implements KindExpected with
     inherit(tags) function of_tags(self): number return self.value end
 end
 class ExpectedClass implements KindExpected
     inherit(objects) function of_objects(self): string return "object" end
 end
 
-assert(ExpectedTagClass(4):of_tags() == 4 and ExpectedClass():of_objects() == "object")
+assert(ExpectedTag(4):of_tags() == 4 and ExpectedClass():of_objects() == "object")
 raises(loadstring([[
 trait T expect inherit(tags) function of_tags(self): number end
 tag Missing implements T]]), "of_tags", "Missing", "T")
@@ -650,8 +649,9 @@ trait Ordered
     static function __lt(Self, other) return true end
     function __lt(self, other) return false end
 end
-tag class Rank(value: number) implements Ordered end
-assert(Rank < Rank and not (Rank(1) < Rank(2)))
+tag Rank(value: number) implements Ordered
+class Ranked implements Ordered end
+assert(Ranked < Ranked and not (Rank(1) < Rank(2)))
 
 --- An enum's functions use its private members on every variant. The variants here are tags and a class.
 enum Priority

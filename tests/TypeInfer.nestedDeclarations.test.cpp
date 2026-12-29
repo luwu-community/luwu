@@ -552,7 +552,7 @@ trait Status
     variant enum WaitingOn needs Markers.Blocked
         associated tag Manager, Director
         type Whom = Manager | Director
-        variant tag class Approval(who: Whom) end
+        variant tag Approval(who: Whom)
     end
     variant tag Finished, WasAlreadyDone implements Markers.Complete
 
@@ -1188,7 +1188,7 @@ class Task(name: string, status = Status.Todo)
     end
 end
 
-tag class Boxed(status = Status.Todo) end
+tag Boxed(status = Status.Todo)
 local function update(status = Status.Todo)
     return status
 end
