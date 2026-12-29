@@ -1271,9 +1271,9 @@ void luaR_addclassmember(lua_State* L, LuauClass* classdef, TString* name, TValu
             luaR_addvaluemetamethod(L, classdef, name, value, (flags & LBC_CLASSMEMBER_PRIVATE) != 0);
     }
 
-    // Luwu Traits (rfcs/classes/traits.md): a trait's method is read through the trait (a scoped one as `Trait:Self.name`) as a
-    // dispatcher to the receiver's class, which keeps the trait's own closure for luaR_implementtraits to copy. A static is
-    // read as itself. No code can read a method through a tag's `with` body.
+    // Luwu Traits (rfcs/classes/traits.md): reading a trait's method through the trait (a scoped one as `Trait:Self.name`) gives a
+    // dispatcher to the receiver's class. The dispatcher keeps the closure written in the trait for luaR_implementtraits to
+    // copy. A static is read as itself. No code can read a method through a tag's `with` body.
     bool takesreceiver = (classdef->memberflags[offsetint] & (LBC_CLASSMEMBER_TAKESSELF | LBC_CLASSMEMBER_TAKESCLASS)) != 0;
     if (classdef->istrait && !classdef->origin.istagbody && takesreceiver)
     {
@@ -5338,7 +5338,12 @@ static bool luaR_hastagtraits(const LuaTable* traits, const TValue* listed, uint
 }
 
 // Records the current values of the fields of `trait` in `traits` (LuwuTagInfo::traits)
-static void luaR_settagvalues(lua_State* L, LuaTable* traits, LuauClass* trait, bool isbody)
+static void luaR_settagvalues(
+    lua_State* L,
+    LuaTable* traits,
+    LuauClass* trait,
+    bool isbody
+)
 {
     TValue key = luaR_tagvalueskey(trait, isbody);
     LuaTable* values = NULL;
@@ -5389,7 +5394,12 @@ static LuaTable* luaR_withtagbody(lua_State* L, const LuaTable* traits, LuauClas
 // Keeps the checked `traits` of a run on the constant `declaration` that the tag was copied from. The next runs only make a
 // new `body`, and nothing the checks read changes with it. Does nothing when a run can differ in more than the body: when
 // the body copies functions, or a trait is made each run too. Keeping one of those would also keep what it captured.
-static void luaR_keeptagtraits(lua_State* L, int declaration, const LuaTable* traits, const LuauClass* body)
+static void luaR_keeptagtraits(
+    lua_State* L,
+    int declaration,
+    const LuaTable* traits,
+    const LuauClass* body
+)
 {
     LuauClass* constant = body->origin.declaration;
     if (!constant || body->fromtraits || luaY_info(L->global, declaration)->traits)
@@ -5411,7 +5421,12 @@ static void luaR_keeptagtraits(lua_State* L, int declaration, const LuaTable* tr
 }
 
 // Gives the tag `id` the traits an earlier run was checked with (luaR_keeptagtraits), and the `body` of this run
-static void luaR_reusetagtraits(lua_State* L, int id, const LuaTable* known, LuauClass* body)
+static void luaR_reusetagtraits(
+    lua_State* L,
+    int id,
+    const LuaTable* known,
+    LuauClass* body
+)
 {
     const LuauClass* constant = body->origin.declaration;
     LUAU_ASSERT(constant && constant->traitcopies == LUAR_TRAITCOPIES_RESOLVED);
