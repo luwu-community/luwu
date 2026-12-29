@@ -5246,6 +5246,8 @@ static void checkresults(lua_State* L, const char* function)
 }
 
 // Pushes an empty table for a Parse's `originals`, with weak keys
+// allow(copied-code): Serialization's pushWeakKeyedTable is the same few stack operations. The two libraries share only the
+// VM's public API. It has no function for a weak table.
 static void pushoriginals(lua_State* L)
 {
     lua_newtable(L);
