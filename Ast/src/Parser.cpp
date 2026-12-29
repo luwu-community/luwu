@@ -3072,7 +3072,7 @@ void Parser::reportValuelessExports(AstStatBlock* root)
         if (isForwardDeclaration && FFlag::DebugLuwuFinalBindings)
             report(
                 valueless.location,
-                "Declare '%s' once and give it a value there. Functions above an export can already read the export",
+                "Declare '%s' once with a value. Functions above an export can already read the export",
                 stat->vars.data[0]->name.value
             );
         else if (isForwardDeclaration)

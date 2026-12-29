@@ -426,7 +426,7 @@ TEST_CASE_FIXTURE(FinalBindingsFixture, "every_export_is_final")
     // keywords an export doesn't take
     checkError("export local x = 1", 1, "Remove this 'local' keyword, exports are always final");
     checkError("export const x = 1", 1, "Remove this 'const' keyword, exported values are always const");
-    checkError("export local x", 1, "Declare 'x' once and give it a value there");
+    checkError("export local x", 1, "Declare 'x' once with a value");
     checkError("export x", 1, "Exported values are const and must be initialized");
     // the assignment is an error too
     CHECK_EQ(errors("export x\nx = 1").size(), 2);
