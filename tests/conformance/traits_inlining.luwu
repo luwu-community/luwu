@@ -118,7 +118,7 @@ do
     assert(made:name() == "vault")
 end
 
--- only the code of the class or trait reads its private text
+-- code in the class or trait that declares a private `__tostring` gets the text it returns. Other code gets the default text.
 trait Signed
     private function __tostring(self): string return "signed" end
     public function sign(self, other: any): string return tostring(other) end
@@ -165,7 +165,7 @@ do
     fails(function() return (square :: any):color() end, "nil")
 end
 
--- arguments run once and in order, with missing and extra ones
+-- each argument runs once, from left to right. A call can leave out arguments or pass too many.
 trait Echo
     function echo(self, a: any, b: any?): string return tostring(b) .. tostring(a) end
 end
