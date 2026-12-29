@@ -484,12 +484,10 @@ static void traverseclass(global_State* g, Class* classdef)
     if (classdef->constructor)
         markobject(g, classdef->constructor);
     for (uint32_t i = 0; i < classdef->traitcount; i++)
-        markobject(g, classdef->traits[i]);
-    for (uint32_t i = 0; i < classdef->numpendinghooks; i++)
-        markobject(g, classdef->pendinghooks[i]);
-
-    for (uint32_t i = 0; i < classdef->numtraitinits; i++)
-        markvalue(g, &classdef->traitinits[i]);
+    {
+        markobject(g, classdef->traits[i].trait);
+        markvalue(g, &classdef->traits[i].initializer);
+    }
     if (classdef->overriddendefaults)
         markobject(g, classdef->overriddendefaults);
     if (classdef->compiledcopies)

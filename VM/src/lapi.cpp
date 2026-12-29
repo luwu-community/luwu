@@ -1863,7 +1863,7 @@ static bool finalintrait(const Class* classdef, TString* name)
 {
     for (uint32_t i = 0; i < classdef->traitcount; i++)
     {
-        const Class* trait = classdef->traits[i];
+        const Class* trait = classdef->traits[i].trait;
         uint32_t offset = luaR_memberoffset(trait, name);
         if (offset != LUAR_NOMEMBER && (trait->members[offset].flags & LBC_CLASSMEMBER_FINAL))
             return true;

@@ -644,6 +644,28 @@ enum class ClassStage : uint8_t
     Ready,
 };
 
+/**
+ * Luwu Traits (rfcs/classes/traits.md): one entry per trait that a class implements. The
+ * VM scans a class's array to test whether it implements a trait (luaR_implements), and every construction with trait
+ * fields to compute reads it (LOP_INITTRAITS).
+ */
+typedef struct ImplementedTrait
+{
+    struct Class* trait;
+    // The class's copy of the trait's `__traitinit`. It computes the trait's fields for a new object. Nil when every
+    // field of the trait is a constant.
+    TValue initializer;
+    // The arguments `initializer` takes, as an offset into the arguments of the whole `implements` list and a count. The
+    // count is 0 for a trait the class didn't list.
+    uint32_t firstarg;
+    uint32_t argcount;
+    // The index in the class's `traits` of the trait whose initializer and `__implemented` hook run in this entry's place.
+    // The traits a trait needs run before it: the value left in a field is the overriding trait's.
+    uint32_t initorder;
+    // The trait's `__implemented` hook is still to run (luaR_runimplementedhooks)
+    bool hookpending;
+} ImplementedTrait;
+
 typedef struct Class
 {
     CommonHeader;
@@ -745,26 +767,8 @@ typedef struct Class
 
     // Luwu Traits (rfcs/classes/traits.md): every trait this class implements, listed or implied through `needs`, in the
     // order luaR_implementtraits attached them. NULL when there are none. Owned by this class; marked in traverseclass.
-    struct Class** traits;
+    ImplementedTrait* traits;
     uint32_t traitcount;
-
-    // Luwu Traits (rfcs/classes/traits.md): the traits whose `__implemented` hooks are still to run, in dependency order,
-    // from luaR_implementtraits until LBC_NEWCLASSMEMBER_IMPLEMENTED runs them. NULL otherwise. Owned by this class; every
-    // entry is also in `traits`, which keeps it alive.
-    struct Class** pendinghooks;
-    uint32_t numpendinghooks;
-
-    // Luwu Traits (rfcs/classes/traits.md): how construction initializes the fields the class gets from its traits
-    // (LOP_INITTRAITS, luaR_nexttraitinit). NULL when no trait has a field that needs computing. Owned by this class;
-    // marked in traverseclass.
-    // - `traitinits` holds the class's copy of each trait's `__traitinit`, in dependency order: a trait's needed traits
-    //   come before it, so an overriding trait's value is the one left in the field.
-    // - `traitinitargs` says which `implements` arguments each copy takes: two entries per copy, the offset into the
-    //   class's `implements` arguments (all entries' arguments, in list order) and the count. A copy of a trait the
-    //   class didn't list, or listed without arguments, takes none.
-    TValue* traitinits;
-    uint32_t* traitinitargs;
-    uint32_t numtraitinits;
 
     // Luwu Traits (rfcs/classes/traits.md): the offsets of the overridden fields whose overriding value is a constant
     // default. The overridden trait's initializer writes the field by name after allocation copied the constant in, so

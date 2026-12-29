@@ -104,11 +104,6 @@ Class* luaR_newclass(
     classdef->numberofownmembers = fieldcount;
     classdef->traits = NULL;
     classdef->traitcount = 0;
-    classdef->pendinghooks = NULL;
-    classdef->numpendinghooks = 0;
-    classdef->traitinits = NULL;
-    classdef->traitinitargs = NULL;
-    classdef->numtraitinits = 0;
     classdef->constantoverrides = NULL;
     classdef->constantoverridecount = 0;
     classdef->overriddendefaults = NULL;
@@ -307,8 +302,7 @@ size_t luaR_classsize(const Class* classdef)
            // ... plus the constant field defaults, when the class carries them ...
            (classdef->fielddefaults ? classdef->fieldcount * sizeof(TValue) : 0) +
            // ... plus what it keeps about the traits it implements.
-           ((classdef->traitcount + classdef->numpendinghooks) * sizeof(Class*)) + (classdef->numtraitinits * (sizeof(TValue) + 2 * sizeof(uint32_t))) +
-           (classdef->constantoverridecount * sizeof(uint32_t));
+           (classdef->traitcount * sizeof(ImplementedTrait)) + (classdef->constantoverridecount * sizeof(uint32_t));
 }
 
 bool luaR_closureisinit(const Class* classdef, const Closure* cl)
@@ -329,9 +323,12 @@ bool luaR_closureisinit(const Class* classdef, const Closure* cl)
 bool luaR_closureistraitinit(const Class* classdef, const Closure* cl)
 {
     // The class's copies of its traits' `__traitinit` initialize the trait fields, const and final ones included
-    for (uint32_t i = 0; i < classdef->numtraitinits; i++)
-        if (clvalue(&classdef->traitinits[i]) == cl)
+    for (uint32_t i = 0; i < classdef->traitcount; i++)
+    {
+        const TValue* initializer = &classdef->traits[i].initializer;
+        if (ttisfunction(initializer) && clvalue(initializer) == cl)
             return true;
+    }
 
     return false;
 }
@@ -488,7 +485,7 @@ const TValue* luaR_objectmiss(lua_State* L, const TValue* object, const TValue* 
 
     for (uint32_t i = 0; i < classdef->traitcount && ttisstring(key); i++)
     {
-        const Class* trait = classdef->traits[i];
+        const Class* trait = classdef->traits[i].trait;
         uint32_t off = luaR_memberoffset(trait, tsvalue(key));
         if (off == LUAR_NOMEMBER || !luaR_isforwardedfield(trait, off))
             continue;
@@ -1425,13 +1422,7 @@ void luaR_freeclass(lua_State* L, Class* classdef, lua_Page* page)
     uint32_t numberofstaticmembers = classdef->membercount - classdef->fieldcount;
 
     if (classdef->traits)
-        luaM_freearray(L, classdef->traits, classdef->traitcount, Class*, classdef->memcat);
-    if (classdef->pendinghooks)
-        luaM_freearray(L, classdef->pendinghooks, classdef->numpendinghooks, Class*, classdef->memcat);
-    if (classdef->traitinits)
-        luaM_freearray(L, classdef->traitinits, classdef->numtraitinits, TValue, classdef->memcat);
-    if (classdef->traitinitargs)
-        luaM_freearray(L, classdef->traitinitargs, 2 * classdef->numtraitinits, uint32_t, classdef->memcat);
+        luaM_freearray(L, classdef->traits, classdef->traitcount, ImplementedTrait, classdef->memcat);
     if (classdef->constantoverrides)
         luaM_freearray(L, classdef->constantoverrides, classdef->constantoverridecount, uint32_t, classdef->memcat);
 
@@ -3467,6 +3458,10 @@ void luaR_implementtraits(lua_State* L, Class* classdef, StkId listed, uint32_t 
     L->top++;
     TString* initname = luaS_newliteral(L, "__init");
 
+    bool hasinitializers = false;
+    for (int i = 0; i < numtraits; i++)
+        hasinitializers = hasinitializers || luaR_findstaticmember(L, traitat(i), "__traitinit") != NULL;
+
     Member* newmembers = luaM_newarray(L, newall, Member, classdef->memcat);
     TValue* newstaticmembers = luaM_newarray(L, newnstatic, TValue, classdef->memcat);
     // A trait's constant field defaults are in its shape, like a class's; they join the class's so that luaR_newobject
@@ -3628,8 +3623,9 @@ void luaR_implementtraits(lua_State* L, Class* classdef, StkId listed, uint32_t 
         return !ttisnil(entry);
     };
 
+    // without an initializer, nothing overwrites the constants
     uint32_t constantoverridecount = 0;
-    for (uint32_t off = 0; off < newninst; off++)
+    for (uint32_t off = 0; off < newninst && hasinitializers; off++)
         constantoverridecount += isoverriddenconst(off) ? 1 : 0;
 
     uint32_t* constantoverrides = NULL;
@@ -3752,15 +3748,6 @@ void luaR_implementtraits(lua_State* L, Class* classdef, StkId listed, uint32_t 
 
     luaR_implementqualified(L, classdef, first, numtraits, n, firstscoped);
 
-    classdef->traits = luaM_newarray(L, numtraits, Class*, classdef->memcat);
-    classdef->traitcount = uint32_t(numtraits);
-
-    for (int i = 0; i < numtraits; i++)
-    {
-        classdef->traits[i] = traitat(i);
-        luaC_objbarrier(L, classdef, traitat(i));
-    }
-
     // What construction runs for the trait fields that aren't constants (LOP_INITTRAITS): the class's copy of each
     // trait's `__traitinit`. They run in dependency order, so a trait that overrides a field of a trait it needs writes
     // that field last and its value is the one that stays. A copy writes the fields by name, so its slot caches learn
@@ -3808,53 +3795,44 @@ void luaR_implementtraits(lua_State* L, Class* classdef, StkId listed, uint32_t 
         }
     };
 
-    // Each copy is anchored on the stack until it is stored
-    int copiesbase = cast_int(L->top - L->base);
-    uint32_t numinits = 0;
+    // Every entry is complete before the array is the class's. The copies below allocate, and the garbage collector may
+    // visit the class then.
+    ImplementedTrait* implementedtraits = luaM_newarray(L, numtraits, ImplementedTrait, classdef->memcat);
+    for (int i = 0; i < numtraits; i++)
+    {
+        ImplementedTrait* entry = &implementedtraits[i];
+        entry->trait = traitat(i);
+        setnilvalue(&entry->initializer);
+        argsof(entry->trait, &entry->firstarg, &entry->argcount);
+        entry->hookpending = false;
+    }
 
     for (int i = 0; i < numtraits; i++)
     {
-        Class* trait = classvalue(L->base + orderbase + i);
-        const TValue* init = luaR_findstaticmember(L, trait, "__traitinit");
+        const Class* trait = classvalue(L->base + orderbase + i);
+        uint32_t index = 0;
+        while (implementedtraits[index].trait != trait)
+            index++;
+        implementedtraits[i].initorder = index;
+    }
+
+    classdef->traits = implementedtraits;
+    classdef->traitcount = uint32_t(numtraits);
+    for (int i = 0; i < numtraits; i++)
+        luaC_objbarrier(L, classdef, traitat(i));
+
+    for (int i = 0; i < numtraits && hasinitializers; i++)
+    {
+        ImplementedTrait* entry = &classdef->traits[i];
+        const TValue* init = luaR_findstaticmember(L, entry->trait, "__traitinit");
         if (!init)
             continue;
 
         LUAU_ASSERT(ttisfunction(init) && !clvalue(init)->isC);
         Closure* copy = luaR_classtraitfunction(L, classdef, init);
-
-        luaD_checkstack(L, 1);
-        setclvalue(L, L->top, copy);
-        L->top++;
+        setclvalue(L, &entry->initializer, copy);
+        luaC_barrier(L, classdef, &entry->initializer);
         luaR_stampownerclass(L, copy->l.p, classdef);
-        numinits++;
-    }
-
-    if (numinits > 0)
-    {
-        // each array is installed as soon as it exists, so luaR_freeclass frees it if the next allocation raises
-        TValue* inits = luaM_newarray(L, numinits, TValue, classdef->memcat);
-        for (uint32_t i = 0; i < numinits; i++)
-            setnilvalue(&inits[i]);
-        classdef->traitinits = inits;
-        classdef->numtraitinits = numinits;
-
-        uint32_t* initargs = luaM_newarray(L, 2 * numinits, uint32_t, classdef->memcat);
-        classdef->traitinitargs = initargs;
-
-        uint32_t next = 0;
-        for (int i = 0; i < numtraits; i++)
-        {
-            Class* trait = classvalue(L->base + orderbase + i);
-            if (!luaR_findstaticmember(L, trait, "__traitinit"))
-                continue;
-
-            setobj(L, &inits[next], L->base + copiesbase + next);
-            argsof(trait, &initargs[2 * next], &initargs[2 * next + 1]);
-            next++;
-        }
-
-        for (uint32_t i = 0; i < numinits; i++)
-            luaC_barrier(L, classdef, &inits[i]);
     }
 
     for (uint32_t off = 0; off < classdef->membercount; off++)
@@ -3867,56 +3845,35 @@ void luaR_implementtraits(lua_State* L, Class* classdef, StkId listed, uint32_t 
     // every compiled copy the class uses is a member, a trait default or a trait initializer by now
     classdef->compiledcopies = NULL;
 
-    // The traits with an `__implemented` hook, in dependency order: a trait's needed traits' hooks run before its own.
-    // LBC_NEWCLASSMEMBER_IMPLEMENTED runs them once the fields on the class value have their values.
-    uint32_t numhooks = 0;
+    // LBC_NEWCLASSMEMBER_IMPLEMENTED runs the `__implemented` hooks once the fields on the class value have their values
     for (int i = 0; i < numtraits; i++)
-    {
-        if (luaR_findstaticmember(L, classvalue(L->base + orderbase + i), "__implemented"))
-            numhooks++;
-    }
-
-    if (numhooks > 0)
-    {
-        Class** hooks = luaM_newarray(L, numhooks, Class*, classdef->memcat);
-        uint32_t next = 0;
-        for (int i = 0; i < numtraits; i++)
-        {
-            Class* trait = classvalue(L->base + orderbase + i);
-            if (luaR_findstaticmember(L, trait, "__implemented"))
-                hooks[next++] = trait;
-        }
-        classdef->pendinghooks = hooks;
-        classdef->numpendinghooks = numhooks;
-    }
+        classdef->traits[i].hookpending = luaR_findstaticmember(L, traitat(i), "__implemented") != NULL;
 
     L->top = restorestack(L, oldtop);
 }
 
 void luaR_runimplementedhooks(lua_State* L, Class* classdef)
 {
-    if (!classdef->pendinghooks)
-        return;
-
-    // Each hook goes on the stack before the array is freed, so the array is gone even when a hook raises. The hooks
-    // run once: a class statement that runs again finds none pending.
-    uint32_t numhooks = classdef->numpendinghooks;
-    luaD_checkstack(L, int(numhooks) + 2);
-    StkId first = L->top;
-    for (uint32_t i = 0; i < numhooks; i++)
+    // A trait's hook runs after the hooks of the traits it needs. No hook is pending once the first one runs: a class
+    // statement that runs again after a hook raised runs none.
+    luaD_checkstack(L, int(classdef->traitcount) + 2);
+    ptrdiff_t firstslot = savestack(L, L->top);
+    uint32_t numhooks = 0;
+    for (uint32_t i = 0; i < classdef->traitcount; i++)
     {
-        const TValue* hook = luaR_findstaticmember(L, classdef->pendinghooks[i], "__implemented");
+        ImplementedTrait* entry = &classdef->traits[classdef->traits[i].initorder];
+        if (!entry->hookpending)
+            continue;
+
+        entry->hookpending = false;
+        const TValue* hook = luaR_findstaticmember(L, entry->trait, "__implemented");
         LUAU_ASSERT(hook);
         setobj2s(L, L->top, hook);
         L->top++;
+        numhooks++;
     }
 
-    luaM_freearray(L, classdef->pendinghooks, numhooks, Class*, classdef->memcat);
-    classdef->pendinghooks = NULL;
-    classdef->numpendinghooks = 0;
-
     // Each hook is given the finished class. An error in one is raised from the class statement.
-    ptrdiff_t firstslot = savestack(L, first);
     for (uint32_t i = 0; i < numhooks; i++)
     {
         StkId hook = restorestack(L, firstslot) + i;
@@ -3937,16 +3894,21 @@ bool luaR_nexttraitinit(lua_State* L, StkId state, StkId frame, int nargs)
     Class* classdef = object->lclass;
     uint32_t next = uint32_t(nvalue(state));
 
-    if (next < classdef->numtraitinits)
+    while (next < classdef->traitcount)
     {
-        uint32_t argoffset = classdef->traitinitargs[2 * next];
-        uint32_t argcount = classdef->traitinitargs[2 * next + 1];
+        const ImplementedTrait* entry = &classdef->traits[classdef->traits[next].initorder];
+        next++;
+        if (ttisnil(&entry->initializer))
+            continue;
+
+        uint32_t argoffset = entry->firstarg;
+        uint32_t argcount = entry->argcount;
 
         // the compiler passes every `implements` entry's arguments, which the class's entries index into
         LUAU_ASSERT(argoffset + argcount <= uint32_t(nargs));
 
-        setnvalue(state, double(next + 1));
-        setobj2s(L, frame, &classdef->traitinits[next]);
+        setnvalue(state, double(next));
+        setobj2s(L, frame, &entry->initializer);
         setobj2s(L, frame + 1, state + 1);
 
         for (uint32_t a = 0; a < uint32_t(nargs); a++)
@@ -3964,7 +3926,7 @@ bool luaR_nexttraitinit(lua_State* L, StkId state, StkId frame, int nargs)
         return true;
     }
 
-    if (!classdef->traitinits)
+    if (classdef->constantoverridecount == 0)
         return false;
 
     // An overridden field's constant goes back in last: allocation copied it in, then the overridden trait's initializer
@@ -4012,7 +3974,7 @@ bool luaR_anyimplements(lua_State* L, const TValue* value, Class* trait)
 bool luaR_implements(const Class* classdef, const Class* trait)
 {
     for (uint32_t i = 0; i < classdef->traitcount; i++)
-        if (classdef->traits[i] == trait)
+        if (classdef->traits[i].trait == trait)
             return true;
 
     return false;
