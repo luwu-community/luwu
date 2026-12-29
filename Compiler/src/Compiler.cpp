@@ -6002,8 +6002,8 @@ struct Compiler
         return false;
     }
 
-    // Luwu Traits (rfcs/classes/traits.md): what the compiler knows of the traits of `cls`. A tag gets no copies of their
-    // functions, and buildTraitFunctionCopies leaves it out.
+    // Luwu Traits (rfcs/classes/traits.md): what the compiler knows of the traits of `cls`. The first call for a tag fills
+    // in its entry. buildTraitFunctionCopies only does that for classes.
     const ClassTraits* traitsOf(AstStatClass* cls)
     {
         if (const ClassTraits* known = classTraits.find(cls))
