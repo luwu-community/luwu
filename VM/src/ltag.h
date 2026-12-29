@@ -44,7 +44,7 @@ struct LuwuTagInfo
     bool hookspending;        // the traits' `__implemented` hooks haven't run for this tag yet
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the class or trait a tag is declared in. NULL at the top
     // level.
-    struct LuauClass* outerclass;
+    struct Class* outerclass;
     // Gives the field its value when a call on the constructor passes nil. NULL for a field without a default, and when
     // every call was compiled with the default in place.
     struct Closure* fielddefault;
@@ -118,9 +118,9 @@ LUAI_FUNC void luaY_declare(lua_State* L, StkId ra, const TValue* like, const TV
 // Gives the tag `id` the traits it implements (LuwuTagInfo::traits)
 LUAI_FUNC void luaY_settraits(lua_State* L, int id, struct LuaTable* traits);
 // Whether the tag or constructor `sym` implements `trait`, listed or implied through `needs`
-LUAI_FUNC bool luaY_implements(global_State* g, const TValue* sym, const struct LuauClass* trait);
+LUAI_FUNC bool luaY_implements(global_State* g, const TValue* sym, const struct Class* trait);
 // Says that the tag `id` is declared in the body of `outerclass`.
-LUAI_FUNC void luaY_setouterclass(lua_State* L, int id, struct LuauClass* outerclass);
+LUAI_FUNC void luaY_setouterclass(lua_State* L, int id, struct Class* outerclass);
 
 // Whether a payload of type `tag` can't share the tag's TValue, so luaY_settag boxes it
 inline bool luaY_needsbox(int tag)

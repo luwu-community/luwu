@@ -324,7 +324,7 @@ static bool replacerecord(lua_State* L)
     if (!luaG_iserrorrecord(L, L->top - 1))
         return false;
 
-    LuauObject* variant = luaR_newerrorvariant(L);
+    Object* variant = luaR_newerrorvariant(L);
     if (!variant)
     {
         luaG_replaceerrorrecord(L, L->top - 1);
@@ -645,7 +645,7 @@ static void makerescued(lua_State* L, void* ud)
 
     TValue notes[LUWU_MAXTRYNOTES];
     int numnotes = luaG_savepassedtries(L, L->ci, ci, NULL, &error, notes);
-    LuauObject* err = luaR_newcaughterr(L, &error, luaG_levelsdownto(L, ci, -1), notes, numnotes, luaE_catcher(ci));
+    Object* err = luaR_newcaughterr(L, &error, luaG_levelsdownto(L, ci, -1), notes, numnotes, luaE_catcher(ci));
     LUAU_ASSERT(err); // both functions need the result library
     setobjectvalue(L, L->top - 1, err);
 
@@ -1158,7 +1158,7 @@ static void resumeintry(lua_State* L, CallInfo* ci, const LuauTryRange& range, c
     setobj(L, &error, L->top - 1);
 
     // made while the frames that raised the error are still there
-    LuauObject* err = NULL;
+    Object* err = NULL;
     if (range.flags & LBC_TRYRANGE_NEEDSERR)
     {
         TValue notes[LUWU_MAXTRYNOTES];

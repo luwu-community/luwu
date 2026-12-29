@@ -317,7 +317,7 @@ int luaL_getmetafield(lua_State* L, int obj, const char* event)
         }
         else
         {
-            LuaTable* mt = ttisobject(value) ? objectvalue(value)->lclass->instancemetatable : classvalue(value)->metatable;
+            LuaTable* mt = ttisobject(value) ? objectvalue(value)->lclass->objectmetatable : classvalue(value)->classmetatable;
             field = mt ? luaH_getstr(mt, name) : luaO_nilobject;
         }
         if (ttisnil(field))
@@ -497,7 +497,7 @@ void luaL_traceback(lua_State* L, lua_State* L1, const char* msg, int level)
     }
 
     char saved[4096];
-    const LuauObject* err = NULL;
+    const Object* err = NULL;
     // Luwu try expressions: a coroutine that died keeps the frames that its error passed
     TValue notes[LUWU_MAXTRYNOTES];
     int numnotes = 0;
@@ -509,7 +509,7 @@ void luaL_traceback(lua_State* L, lua_State* L1, const char* msg, int level)
     for (bool found = luaG_getframe(L1, level, &frame); found; found = luaG_callerframe(L1, &frame), level++)
     {
         // Luwu try expressions: the frames of the first raise replace the ones that raise the error again
-        const LuauObject* again = err ? NULL : luaG_errraisedagain(L1, frame.ci);
+        const Object* again = err ? NULL : luaG_errraisedagain(L1, frame.ci);
         if (again)
         {
             err = again;

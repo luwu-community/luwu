@@ -157,43 +157,43 @@ static void validateproto(global_State* g, Proto* f)
 // Luwu Classes (rfcs/classes): a class whose construction failed with LUA_ERRMEM (luaR_newclass) stays
 // in the heap until it is swept, with any of its buffers and tables still NULL, and the heap walks below
 // visit it like any other object.
-static void validateclass(global_State* g, LuauClass* lco)
+static void validateclass(global_State* g, Class* lco)
 {
     GCObject* obj = obj2gco(lco);
     validateobjref(g, obj, obj2gco(lco->name));
-    if (lco->memberstooffset)
-        validateobjref(g, obj, obj2gco(lco->memberstooffset));
+    if (lco->offsetsbyname)
+        validateobjref(g, obj, obj2gco(lco->offsetsbyname));
     if (lco->staticshadows)
         validateobjref(g, obj, obj2gco(lco->staticshadows));
-    if (lco->scopedtooffset)
-        validateobjref(g, obj, obj2gco(lco->scopedtooffset));
-    if (lco->fromtraits)
-        validateobjref(g, obj, obj2gco(lco->fromtraits));
-    if (lco->fromtraitsby)
-        validateobjref(g, obj, obj2gco(lco->fromtraitsby));
+    if (lco->scopedoffsetsbyname)
+        validateobjref(g, obj, obj2gco(lco->scopedoffsetsbyname));
+    if (lco->copiesfromneeded)
+        validateobjref(g, obj, obj2gco(lco->copiesfromneeded));
+    if (lco->copyowners)
+        validateobjref(g, obj, obj2gco(lco->copyowners));
     if (lco->offsettomember)
-        for (uint32_t i = 0; i < lco->numberofallmembers; i++)
+        for (uint32_t i = 0; i < lco->membercount; i++)
             if (lco->offsettomember[i])
                 validateobjref(g, obj, obj2gco(lco->offsettomember[i]));
-    if (lco->staticmembers)
-        for (uint32_t i = 0; i < lco->numberofallmembers - lco->numberofinstancemembers; i++)
-            validateref(g, obj, &lco->staticmembers[i]);
-    if (lco->memberdefaults)
-        for (uint32_t i = 0; i < lco->numberofinstancemembers; i++)
-            validateref(g, obj, &lco->memberdefaults[i]);
-    if (lco->metatable)
-        validateobjref(g, obj, obj2gco(lco->metatable));
-    if (lco->instancemetatable)
-        validateobjref(g, obj, obj2gco(lco->instancemetatable));
+    if (lco->slots)
+        for (uint32_t i = 0; i < lco->membercount - lco->fieldcount; i++)
+            validateref(g, obj, &lco->slots[i]);
+    if (lco->fielddefaults)
+        for (uint32_t i = 0; i < lco->fieldcount; i++)
+            validateref(g, obj, &lco->fielddefaults[i]);
+    if (lco->classmetatable)
+        validateobjref(g, obj, obj2gco(lco->classmetatable));
+    if (lco->objectmetatable)
+        validateobjref(g, obj, obj2gco(lco->objectmetatable));
     if (lco->origin.declaration)
         validateobjref(g, obj, obj2gco(lco->origin.declaration));
     if (lco->outerclass)
         validateobjref(g, obj, obj2gco(lco->outerclass));
-    if (lco->membername)
-        validateobjref(g, obj, obj2gco(lco->membername));
+    if (lco->nameinouter)
+        validateobjref(g, obj, obj2gco(lco->nameinouter));
 }
 
-static void validateobject(global_State* g, LuauObject* inst)
+static void validateobject(global_State* g, Object* inst)
 {
     GCObject* obj = obj2gco(inst);
     validateobjref(g, obj, obj2gco(inst->lclass));
@@ -694,7 +694,7 @@ static void dumpoptref(FILE* f, GCObject* o)
 }
 
 // See validateclass: any buffer or table may be NULL.
-static void dumpclass(FILE* f, LuauClass* lco)
+static void dumpclass(FILE* f, Class* lco)
 {
     fprintf(f, R"({"type":"class","cat":%d,"size":%d)", lco->memcat, int(luaR_classsize(lco)));
     fprintf(f, R"(,"name":")");
@@ -702,7 +702,7 @@ static void dumpclass(FILE* f, LuauClass* lco)
     fprintf(f, R"(","membernames":[)");
     if (lco->offsettomember)
     {
-        for (uint32_t i = 0; i < lco->numberofallmembers; i++)
+        for (uint32_t i = 0; i < lco->membercount; i++)
         {
             if (i != 0)
                 fputc(',', f);
@@ -710,25 +710,25 @@ static void dumpclass(FILE* f, LuauClass* lco)
         }
     }
     fprintf(f, R"(],"staticmembers":[)");
-    if (lco->staticmembers)
-        dumprefs(f, lco->staticmembers, lco->numberofallmembers - lco->numberofinstancemembers);
+    if (lco->slots)
+        dumprefs(f, lco->slots, lco->membercount - lco->fieldcount);
     fprintf(f, R"(],"memberdefaults":[)");
-    if (lco->memberdefaults)
-        dumprefs(f, lco->memberdefaults, lco->numberofinstancemembers);
+    if (lco->fielddefaults)
+        dumprefs(f, lco->fielddefaults, lco->fieldcount);
     fprintf(f, R"(],"metatable":)");
-    dumpoptref(f, (GCObject*)lco->metatable);
+    dumpoptref(f, (GCObject*)lco->classmetatable);
     fprintf(f, R"(,"instancemetatable":)");
-    dumpoptref(f, (GCObject*)lco->instancemetatable);
+    dumpoptref(f, (GCObject*)lco->objectmetatable);
     fprintf(f, R"(,"memberstooffset":)");
-    dumpoptref(f, (GCObject*)lco->memberstooffset);
+    dumpoptref(f, (GCObject*)lco->offsetsbyname);
     fprintf(f, R"(,"staticshadows":)");
     dumpoptref(f, (GCObject*)lco->staticshadows);
     fprintf(f, R"(,"scopedtooffset":)");
-    dumpoptref(f, (GCObject*)lco->scopedtooffset);
+    dumpoptref(f, (GCObject*)lco->scopedoffsetsbyname);
     fprintf(f, "}");
 }
 
-static void dumpobject(FILE* f, LuauObject* inst)
+static void dumpobject(FILE* f, Object* inst)
 {
     fprintf(f, R"({"type":"object","cat":%d,"size":%d)", inst->memcat, int(luaR_objectmemory(inst)));
     fprintf(f, R"(,"class":)");
@@ -1071,9 +1071,9 @@ static void enumproto(EnumContext* ctx, Proto* p)
 
     if (p->execdata && ctx->L->global->ecb.getmemorysize)
     {
-        size_t nativesize = ctx->L->global->ecb.getmemorysize(ctx->L, p);
+        size_t nativedatasize = ctx->L->global->ecb.getmemorysize(ctx->L, p);
 
-        ctx->node(ctx->context, p->execdata, uint8_t(LUA_TSYMNONE), p->memcat, nativesize, NULL);
+        ctx->node(ctx->context, p->execdata, uint8_t(LUA_TSYMNONE), p->memcat, nativedatasize, NULL);
         ctx->edge(ctx->context, enumtopointer(obj2gco(p)), p->execdata, "[native]");
     }
 
@@ -1111,56 +1111,56 @@ static void enumupval(EnumContext* ctx, UpVal* uv)
 }
 
 // See validateclass: any buffer or table may be NULL.
-static void enumclass(EnumContext* ctx, LuauClass* lco)
+static void enumclass(EnumContext* ctx, Class* lco)
 {
     char buf[LUA_IDSIZE];
     GCObject* obj = obj2gco(lco);
     snprintf(buf, sizeof(buf), "class object %s", getstr(lco->name));
     enumnode(ctx, obj, luaR_classsize(lco), buf);
     enumedge(ctx, obj, obj2gco(lco->name), "classname");
-    if (lco->memberstooffset)
-        enumedge(ctx, obj, obj2gco(lco->memberstooffset), "classoffsets");
+    if (lco->offsetsbyname)
+        enumedge(ctx, obj, obj2gco(lco->offsetsbyname), "classoffsets");
     if (lco->staticshadows)
         enumedge(ctx, obj, obj2gco(lco->staticshadows), "classstaticshadows");
-    if (lco->scopedtooffset)
-        enumedge(ctx, obj, obj2gco(lco->scopedtooffset), "classscopedtooffset");
-    uint32_t numberofstaticmembers = lco->numberofallmembers - lco->numberofinstancemembers;
-    for (uint32_t i = 0; lco->staticmembers && i < numberofstaticmembers; i++)
+    if (lco->scopedoffsetsbyname)
+        enumedge(ctx, obj, obj2gco(lco->scopedoffsetsbyname), "classscopedtooffset");
+    uint32_t numberofstaticmembers = lco->membercount - lco->fieldcount;
+    for (uint32_t i = 0; lco->slots && i < numberofstaticmembers; i++)
     {
         // It's a bit strange that if we have a non-collectable static member,
         // we'll just not note it as an edge.
-        if (!iscollectable(&lco->staticmembers[i]))
+        if (!iscollectable(&lco->slots[i]))
             continue;
 
         char membername[32];
-        TString* name = lco->offsettomember ? lco->offsettomember[i + lco->numberofinstancemembers] : NULL;
+        TString* name = lco->offsettomember ? lco->offsettomember[i + lco->fieldcount] : NULL;
         snprintf(membername, sizeof(membername), "%s", name ? getstr(name) : "__init");
-        enumedge(ctx, obj, gcvalue(&lco->staticmembers[i]), membername);
+        enumedge(ctx, obj, gcvalue(&lco->slots[i]), membername);
     }
-    for (uint32_t i = 0; lco->offsettomember && i < lco->numberofallmembers; i++)
+    for (uint32_t i = 0; lco->offsettomember && i < lco->membercount; i++)
         if (lco->offsettomember[i])
             enumedge(ctx, obj, obj2gco(lco->offsettomember[i]), "membername");
-    if (lco->memberdefaults)
-        enumedges(ctx, obj, lco->memberdefaults, lco->numberofinstancemembers, "memberdefaults");
-    if (lco->metatable)
-        enumedge(ctx, obj, obj2gco(lco->metatable), "metatable");
-    if (lco->instancemetatable)
-        enumedge(ctx, obj, obj2gco(lco->instancemetatable), "instancemetatable");
+    if (lco->fielddefaults)
+        enumedges(ctx, obj, lco->fielddefaults, lco->fieldcount, "memberdefaults");
+    if (lco->classmetatable)
+        enumedge(ctx, obj, obj2gco(lco->classmetatable), "metatable");
+    if (lco->objectmetatable)
+        enumedge(ctx, obj, obj2gco(lco->objectmetatable), "instancemetatable");
     if (lco->origin.declaration)
         enumedge(ctx, obj, obj2gco(lco->origin.declaration), "declaration");
     if (lco->outerclass)
         enumedge(ctx, obj, obj2gco(lco->outerclass), "outerclass");
-    if (lco->membername)
-        enumedge(ctx, obj, obj2gco(lco->membername), "membername");
+    if (lco->nameinouter)
+        enumedge(ctx, obj, obj2gco(lco->nameinouter), "membername");
 }
 
-static void enumobject(EnumContext* ctx, LuauObject* inst)
+static void enumobject(EnumContext* ctx, Object* inst)
 {
     char buf[LUA_IDSIZE];
     GCObject* obj = obj2gco(inst);
     snprintf(buf, sizeof(buf), "object %s", getstr(inst->lclass->name));
     enumnode(ctx, obj, luaR_objectmemory(inst), buf);
-    for (uint32_t i = 0; i < inst->lclass->numberofinstancemembers; i++)
+    for (uint32_t i = 0; i < inst->lclass->fieldcount; i++)
     {
         // It's a bit strange that if we have a non-collectable static member,
         // we'll just not note it as an edge.

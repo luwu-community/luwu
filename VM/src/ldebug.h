@@ -35,11 +35,11 @@ LUAI_FUNC l_noret luaG_methoderror(lua_State* L, const TValue* p1, const TString
 LUAI_FUNC l_noret luaG_missingmembererror(lua_State* L, const TValue* p1, const TValue* p2);
 // Luwu Classes (rfcs/classes): luaG_missingmembererror for a missing `key` of `classdef`, read on one of its objects
 // when `onobject` is set and on the class otherwise
-LUAI_FUNC l_noret luaG_classmembererror(lua_State* L, const LuauClass* classdef, bool onobject, const TString* key);
+LUAI_FUNC l_noret luaG_classmembererror(lua_State* L, const Class* classdef, bool onobject, const TString* key);
 LUAI_FUNC l_noret luaG_instancefieldonclasserror(lua_State* L, const TValue* p1, const TValue* p2);
 // Luwu structured runtime errors: `target` is the readonly table, when the raise site has it
 LUAI_FUNC l_noret luaG_readonlyerror(lua_State* L, const TValue* target = NULL);
-LUAI_FUNC l_noret luaG_privateaccesserror(lua_State* L, const TValue* p2, const LuauClass* classdef, const LuauClass* accessor);
+LUAI_FUNC l_noret luaG_privateaccesserror(lua_State* L, const TValue* p2, const Class* classdef, const Class* accessor);
 // Luwu Tags (rfcs/tags.md): luaG_privateaccesserror for a member of the tag `tag`
 // `accessor` is the function that tried to read `p2`
 LUAI_FUNC l_noret luaG_privatetagaccesserror(
@@ -49,7 +49,7 @@ LUAI_FUNC l_noret luaG_privatetagaccesserror(
     const Closure* accessor
 );
 LUAI_FUNC l_noret luaG_constassignerror(lua_State* L, const TValue* object, const TValue* key);
-LUAI_FUNC l_noret luaG_blockedinitaccesserror(lua_State* L, const LuauClass* classdef);
+LUAI_FUNC l_noret luaG_blockedinitaccesserror(lua_State* L, const Class* classdef);
 // Luwu Classes (rfcs/classes): what `class.isinstance` raises for a second argument that isn't a class
 LUAI_FUNC l_noret luaG_isinstanceerror(lua_State* L, const TValue* classvalue);
 LUAI_FUNC l_noret luaG_constassignnotselferror(lua_State* L, const TValue* object, const TValue* key);
@@ -69,11 +69,11 @@ LUAI_FUNC l_noret luaG_privateconstructorerror(
     lua_State* L,
     const TValue* owner,
     const TString* name,
-    const LuauClass* accessor
+    const Class* accessor
 );
 // Luwu Traits (rfcs/classes/traits.md): a class method (`function f(Self)`) called with something other than its class as `Self`
-LUAI_FUNC l_noret luaG_classmethoderror(lua_State* L, const TValue* self, const LuauClass* expected, const TString* methodName);
-LUAI_FUNC l_noret luaG_selfclasserror(lua_State* L, const TValue* self, const LuauClass* expected, const TString* methodName, bool selfCall);
+LUAI_FUNC l_noret luaG_classmethoderror(lua_State* L, const TValue* self, const Class* expected, const TString* methodName);
+LUAI_FUNC l_noret luaG_selfclasserror(lua_State* L, const TValue* self, const Class* expected, const TString* methodName, bool selfCall);
 
 // Luwu structured runtime errors: raises an `Error.Runtime` from a C function, positioned like luaL_error
 // (luaL_where(L, 1)). `fmt` takes lua_pushvfstring's specifiers.
@@ -129,13 +129,13 @@ LUAI_FUNC l_noret luaG_raiseaboutclass(
     lua_State* L,
     LuwuErrorAt at,
     LuwuBuiltinClass variant,
-    const LuauClass* classdef,
+    const Class* classdef,
     TString* message
 );
 // Raises a ContractBroken at the running code: the class or trait `classdef` doesn't meet its requirements
 LUAI_FUNC l_noret luaG_contracterror(
     lua_State* L,
-    const LuauClass* classdef,
+    const Class* classdef,
     TString* message
 );
 // Raises an InvalidValue or an InvalidType: `subject` had to be `expected` and is `value`. NULL is no value.
@@ -178,7 +178,7 @@ LUAI_FUNC l_noret luaG_raiseclassmember(
     lua_State* L,
     LuwuErrorAt at,
     LuwuBuiltinClass variant,
-    const LuauClass* classdef,
+    const Class* classdef,
     TString* name,
     TString* message
 );
@@ -296,7 +296,7 @@ LUAI_FUNC int luaG_savepassedtries(
 );
 // Adds a note at the front of the `numnotes` notes when `pcall` or another function caught the error of `err` and the frame
 // at `level` raises it again. Gives the new number of notes.
-LUAI_FUNC int luaG_addraisednote(lua_State* L, const LuauObject* err, int level, TValue* notes, int numnotes);
+LUAI_FUNC int luaG_addraisednote(lua_State* L, const Object* err, int level, TValue* notes, int numnotes);
 // Adds `added` to the `numnotes` notes of a trace, except the ones it already has. The frame at the level `start` on the stack is at
 // `base` in the trace. The notes of the frames above it go to the frame before `base`. Gives the new number of notes, up to
 // LUWU_MAXTRYNOTES.
@@ -311,24 +311,24 @@ LUAI_FUNC int luaG_mergenotes(
 // The level of a note
 LUAI_FUNC int luaG_notelevel(const TValue* note);
 // The `Err` with the first raise of the error that the frame `ci` raises again, or NULL when `ci` does no such thing
-LUAI_FUNC const LuauObject* luaG_errraisedagain(lua_State* L, CallInfo* ci);
+LUAI_FUNC const Object* luaG_errraisedagain(lua_State* L, CallInfo* ci);
 // Saves the notes for the frames on the stack when the frame `ci` at `level` raises the error of `err` again, and gives how
 // many there are
-LUAI_FUNC int luaG_savelivenotes(lua_State* L, CallInfo* ci, int level, const LuauObject* err, TValue* notes);
+LUAI_FUNC int luaG_savelivenotes(lua_State* L, CallInfo* ci, int level, const Object* err, TValue* notes);
 // The level of the first frame that a trace shows after the saved frames of `err`, whose error the frame at `level` raises
 // again. It's past the end of the stack when the saved frames have the whole stack.
-LUAI_FUNC int luaG_firstaddedlevel(lua_State* L, int level, const LuauObject* err);
+LUAI_FUNC int luaG_firstaddedlevel(lua_State* L, int level, const Object* err);
 // Whether the `levels` saved frames end with the `callers` frames from the level `start` down
 LUAI_FUNC bool luaG_endswithframes(lua_State* L, const TValue* saved, int levels, int start, int callers);
 // Whether the saved frames of `err` have the frame at `level`
-LUAI_FUNC bool luaG_hassavedframe(lua_State* L, const LuauObject* err, int level);
+LUAI_FUNC bool luaG_hassavedframe(lua_State* L, const Object* err, int level);
 // The functions below write to `buf` after the `offset` characters in it, and give the new number of characters.
 // The notes of the frame at `level`
 LUAI_FUNC size_t luaG_appendnotes(char* buf, size_t bufsize, size_t offset, const TValue* notes, int numnotes, int level);
 // The frames of the first raise of `err`, an `Err` from luaG_errraisedagain. `live` has the notes for the frames on the
 // stack. The ones above the level `start` go to the last saved frame.
 LUAI_FUNC size_t luaG_firstraisetrace(
-    const LuauObject* err,
+    const Object* err,
     const TValue* live,
     int numlive,
     int start,

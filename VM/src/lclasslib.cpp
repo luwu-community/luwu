@@ -28,7 +28,7 @@ static int class_isinstance(lua_State* L)
     }
 
     luaL_checktype(L, 2, LUA_TCLASS);
-    const LuauClass* lclass = classvalue(obj);
+    const Class* lclass = classvalue(obj);
     lua_pushboolean(L, ttisobject(inst) && objectvalue(inst)->lclass == lclass);
     return 1;
 }
@@ -41,7 +41,7 @@ static int class_implements(lua_State* L)
     luaL_checkany(L, 1);
     luaL_checktype(L, 2, LUA_TCLASS);
     const TValue* value = luaA_toobject(L, 1);
-    LuauClass* trait = classvalue(luaA_toobject(L, 2));
+    Class* trait = classvalue(luaA_toobject(L, 2));
 
     if (!trait->istrait)
         luaG_raiseexpected(
@@ -70,7 +70,7 @@ static int class_of(lua_State* L)
         return 1;
     }
     const TValue* inst = luaA_toobject(L, 1);
-    const LuauObject* ci = objectvalue(inst);
+    const Object* ci = objectvalue(inst);
     luaA_pushclass(L, ci->lclass);
     return 1;
 }
@@ -79,8 +79,8 @@ static int class_fields(lua_State* L)
 {
     luaL_checkany(L, 1);
 
-    const LuauClass* lclass;
-    LuauObject* object = NULL;
+    const Class* lclass;
+    Object* object = NULL;
     if (lua_isclass(L, 1))
     {
         lclass = classvalue(luaA_toobject(L, 1));
@@ -102,13 +102,13 @@ static int class_fields(lua_State* L)
             luaG_errortext(L, "can't list the fields of class '%s': it's opaque", getstr(lclass->name))
         );
 
-    lua_createtable(L, 0, lclass->numberofinstancemembers);
+    lua_createtable(L, 0, lclass->fieldcount);
 
     if (object)
         luaR_writeerrorigin(L, object);
 
     bool complete = true;
-    for (uint32_t offset = 0; offset < lclass->numberofinstancemembers; offset++)
+    for (uint32_t offset = 0; offset < lclass->fieldcount; offset++)
     {
         // Luwu Traits (rfcs/classes/traits.md): a trait's per-object scoped field has no name, and is no field of the class
         if (!lclass->offsettomember[offset])
@@ -152,8 +152,8 @@ static int class_parent(lua_State* L)
 {
     luaL_checkany(L, 1);
     const TValue* declared = luaA_toobject(L, 1);
-    LuauClass* outerclass;
-    LuauClass* option = L->global->builtinclasses[LUWU_BUILTIN_OPTION];
+    Class* outerclass;
+    Class* option = L->global->builtinclasses[LUWU_BUILTIN_OPTION];
 
     // Luwu Tags (rfcs/tags.md): a constructor and a tag that holds nothing are declarations, unlike a tag with a value
     if (luaY_istype(declared))
@@ -184,7 +184,7 @@ static int class_parent(lua_State* L)
 static int class_children(lua_State* L)
 {
     luaL_checktype(L, 1, LUA_TCLASS);
-    const LuauClass* lclass = classvalue(luaA_toobject(L, 1));
+    const Class* lclass = classvalue(luaA_toobject(L, 1));
     bool includeprivate = luaL_optboolean(L, 2, false);
 
     if (includeprivate)
@@ -201,7 +201,7 @@ static int class_children(lua_State* L)
     lua_createtable(L, 0, 0);
 
     int count = 0;
-    for (uint32_t offset = lclass->numberofinstancemembers; offset < lclass->numberofallmembers; offset++)
+    for (uint32_t offset = lclass->fieldcount; offset < lclass->membercount; offset++)
     {
         uint32_t flags = lclass->memberflags[offset];
         if (!(flags & LBC_CLASSMEMBER_NESTED))
@@ -210,7 +210,7 @@ static int class_children(lua_State* L)
         if ((flags & LBC_CLASSMEMBER_PRIVATE) && !includeprivate)
             continue;
 
-        const TValue* nested = &lclass->staticmembers[offset - lclass->numberofinstancemembers];
+        const TValue* nested = &lclass->slots[offset - lclass->fieldcount];
         // nil until the outer class statement gives the member its value
         if (!ttisclass(nested) && !ttistag(nested))
             continue;
@@ -244,7 +244,7 @@ static const luaR_NativeMember kOpaqueMembers[] = {
 
 static void pushopaquetrait(lua_State* L)
 {
-    LuauClass* trait = luaR_newnativetrait(L, "Opaque", kOpaqueMembers, int(sizeof(kOpaqueMembers) / sizeof(kOpaqueMembers[0])));
+    Class* trait = luaR_newbuiltintrait(L, "Opaque", kOpaqueMembers, int(sizeof(kOpaqueMembers) / sizeof(kOpaqueMembers[0])));
 
     TValue mark;
     setbvalue(&mark, true);

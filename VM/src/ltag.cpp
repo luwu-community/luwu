@@ -162,13 +162,13 @@ void luaY_settraits(lua_State* L, int id, LuaTable* traits)
     luaC_tagbarrier(L->global, id, obj2gco(traits));
 }
 
-bool luaY_implements(global_State* g, const TValue* sym, const LuauClass* trait)
+bool luaY_implements(global_State* g, const TValue* sym, const Class* trait)
 {
     const LuaTable* traits = luaY_traitsof(g, sym);
     return traits && luaR_tagtraitentry(traits, trait);
 }
 
-void luaY_setouterclass(lua_State* L, int id, LuauClass* outerclass)
+void luaY_setouterclass(lua_State* L, int id, Class* outerclass)
 {
     luaY_info(L->global, id)->outerclass = outerclass;
     luaC_tagbarrier(L->global, id, obj2gco(outerclass));
