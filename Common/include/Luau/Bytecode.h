@@ -1301,6 +1301,9 @@ enum LuauProtoFlag
     LPF_NATIVE_FUNCTION = 1 << 2,
     // function can be inlined
     LPF_INLINABLE = 1 << 3,
+    // Luwu Classes (rfcs/classes): code of a class whose statement makes a new class each run. Upvalue 0 is the class of the
+    // run that the closure was created in (luaR_ownerof). Set by the VM when the class registers it; never serialized.
+    LPF_CLASS_UPVALUE = 1 << 4,
     // Luwu Classes (rfcs/classes): a function only the VM calls, such as a class's `__defaults` or `__implements`. The
     // debug library never hands it out (lua_getinfo), since its code trusts what construction passes it. Set by the
     // VM when the class registers it; never serialized.

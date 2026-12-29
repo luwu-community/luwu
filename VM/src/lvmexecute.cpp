@@ -4060,9 +4060,8 @@ reentry:
                 {
                     VM_NEXT();
                 }
-                // Luwu Classes (rfcs/classes): the owner of a trait's class method is the constant that each run's trait is
-                // copied from
-                else if (classmethod && ttisclass(self) && classvalue(self)->declaration == classdef)
+                // Luwu Classes (rfcs/classes): the runs of a trait statement share the protos of the trait's functions
+                else if (classmethod && ttisclass(self) && LUAU_INSN_B(insn) == LBC_SELFCLASS_OWNER && luaR_ownerof(cl) == classvalue(self))
                 {
                     VM_NEXT();
                 }
@@ -4079,7 +4078,7 @@ reentry:
                 else if (classmethod)
                 {
                     VM_PROTECT_PC();
-                    luaG_classmethoderror(L, self, classdef, tsvalue(VM_KV(aux)));
+                    luaG_classmethoderror(L, self, LUAU_INSN_B(insn) == LBC_SELFCLASS_OWNER ? luaR_ownerof(cl) : classdef, tsvalue(VM_KV(aux)));
                 }
                 else
                 {

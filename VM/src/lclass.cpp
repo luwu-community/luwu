@@ -360,14 +360,27 @@ LuauClass* luaR_newclassfor(lua_State* L, LuauClass* declaration)
     return classdef;
 }
 
-bool luaR_isownedby(const Proto* p, const LuauClass* classdef)
+// allow(similar-code): aux_upvalue finds an upvalue and its name for the debug API, by an index it has to check
+const LuauClass* luaR_ownerof(const Closure* cl)
 {
-    const LuauClass* owner = p->ownerclass;
-    if (!owner || owner == classdef)
-        return owner != NULL;
+    if (cl->isC)
+        return NULL;
 
-    // the runs of one class statement share the protos of its functions
-    return classdef->declaration && (owner == classdef->declaration || owner->declaration == classdef->declaration);
+    const Proto* p = cl->l.p;
+    if (!(p->flags & LPF_CLASS_UPVALUE))
+        return p->ownerclass;
+
+    // The runs of a class statement share this proto and differ in upvalue 0
+    LUAU_ASSERT(cl->nupvalues > 0);
+    const TValue* up = &cl->l.uprefs[0];
+    const TValue* value = ttisupval(up) ? upvalue(up)->v : up;
+    LUAU_ASSERT(ttisclass(value));
+    return classvalue(value);
+}
+
+bool luaR_isfromanotherrun(const LuauClass* a, const LuauClass* b)
+{
+    return a != b && a->declaration && a->declaration == b->declaration;
 }
 
 size_t luaR_classsize(const LuauClass* classdef)
@@ -428,7 +441,7 @@ bool luaR_closureownsprivateaccess(const LuauClass* classdef, const Closure* cl)
 
     // Covers all closures lexically scoped inside a private access owning closure
     // as well (luaR_stampownerclass stamps every proto nested in a method).
-    return !cl->isC && luaR_isownedby(cl->l.p, classdef);
+    return luaR_ownerof(cl) == classdef;
 }
 
 // Finds the Luwu code on whose behalf a VM-internal C function is acting: the nearest Lua frame,
@@ -539,7 +552,7 @@ void luaR_checkprivatemember(lua_State* L, const TValue* key, const LuauClass* c
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): a private nested class can be used by all code in the body
     // it's declared in, so by the classes nested there too
-    if ((classdef->memberflags[offset] & LBC_CLASSMEMBER_NESTED) && luaR_isdeclaredin(cl->l.p->ownerclass, classdef))
+    if ((classdef->memberflags[offset] & LBC_CLASSMEMBER_NESTED) && luaR_isdeclaredin(luaR_ownerof(cl), classdef))
         return;
 
     // Luwu opaque values: an opaque class doesn't confirm that a private member exists. A private field can only be
@@ -547,7 +560,7 @@ void luaR_checkprivatemember(lua_State* L, const TValue* key, const LuauClass* c
     if (classdef->isopaque && ttisstring(key))
         luaG_classmembererror(L, classdef, offset < classdef->numberofinstancemembers, tsvalue(key));
 
-    luaG_privateaccesserror(L, key, classdef->name);
+    luaG_privateaccesserror(L, key, classdef, luaR_ownerof(cl));
 }
 
 bool luaR_isopaque(lua_State* L, const TValue* value)
@@ -665,11 +678,11 @@ void luaR_checkprivateconstructor(lua_State* L, const LuauClass* classdef, const
     // Luwu Traits (rfcs/classes/traits.md): a trait's own code -- its `__create` and its statics -- may construct the classes that implement it,
     // which is what lets a factory trait be the only way to make them. A trait's methods only ever run as each class's
     // copy, which belongs to that class instead.
-    const LuauClass* owner = cl->l.p->ownerclass;
+    const LuauClass* owner = luaR_ownerof(cl);
     if (owner && owner->istrait && luaR_implements(classdef, owner))
         return;
 
-    luaG_privateconstructorerror(L, classdef->name);
+    luaG_privateconstructorerror(L, classdef, owner);
 }
 
 void luaR_checkconstassign(lua_State* L, const TValue* key, const LuauObject* object, const Closure* cl, uint32_t offset)
@@ -707,22 +720,26 @@ void luaR_checkconstassign(lua_State* L, const TValue* key, const LuauObject* ob
 }
 
 // Stamps `ownerclass` recursively on function proto `p` and every function proto lexically nested
-// within it.
-static void luaR_stampproto(lua_State* L, Proto* p, LuauClass* classdef)
+// within it. `shared` is for protos that every run of a class statement shares (LPF_CLASS_UPVALUE). Their owner is the class
+// constant. No object has that class: the comparison in native code fails and the VM checks the access with luaR_ownerof.
+static void luaR_stampproto(lua_State* L, Proto* p, LuauClass* classdef, bool shared)
 {
-    p->ownerclass = classdef;
-    luaC_objbarrier(L, p, classdef);
+    LUAU_ASSERT(!shared || classdef->declaration);
+    if (shared)
+        p->flags |= LPF_CLASS_UPVALUE;
+
+    p->ownerclass = shared ? classdef->declaration : classdef;
+    luaC_objbarrier(L, p, p->ownerclass);
 
     for (int i = 0; i < p->sizep; i++)
-        luaR_stampproto(L, p->p[i], classdef);
+        luaR_stampproto(L, p->p[i], classdef, shared);
 }
 
-// luaR_stampproto for a function of `classdef`. Every run of the class's statement shares the protos of the functions in its
-// body, whose owner is the class constant. A copy of a trait's function has a proto for each class.
+// luaR_stampproto for a function of `classdef`. A copy of a trait's function made at runtime belongs to one run's class.
 static void luaR_stampownerclass(lua_State* L, Proto* p, LuauClass* classdef)
 {
-    bool shared = classdef->declaration && !p->traitorigin;
-    luaR_stampproto(L, p, shared ? classdef->declaration : classdef);
+    bool runtimecopy = p->traitorigin && !(p->flags & LPF_CLASS_UPVALUE);
+    luaR_stampproto(L, p, classdef, classdef->declaration && !runtimecopy);
 }
 
 static l_noret luaR_podargumentcounterror(lua_State* L, const LuauClass* classdef);
@@ -814,7 +831,7 @@ static void luaR_checkscopedaccess(lua_State* L, const LuauClass* trait, const L
         return;
 
     const Closure* caller = luaR_callinglua(L);
-    bool owner = caller && !caller->isC && (luaR_isownedby(caller->l.p, trait) || luaR_isownedby(caller->l.p, cls));
+    bool owner = caller && !caller->isC && (luaR_closureownsprivateaccess(trait, caller) || luaR_closureownsprivateaccess(cls, caller));
     if (!owner)
         luaG_runerror(L, "'%s.%s' is private to '%s' and the classes implementing it", getstr(trait->name), getstr(name), getstr(trait->name));
 }
@@ -933,7 +950,7 @@ static int luaR_traitmethod(lua_State* L)
     // method as private, and calling through the trait doesn't launder that. The trait's own code is the exception, as
     // for private constructors (luaR_checkprivateconstructor): the method is the trait's, whoever defines it.
     const Closure* caller = luaR_callinglua(L);
-    bool traitsowncode = caller && !caller->isC && luaR_isownedby(caller->l.p, trait);
+    bool traitsowncode = caller && !caller->isC && luaR_closureownsprivateaccess(trait, caller);
     if (!traitsowncode)
     {
         TValue key;
@@ -971,7 +988,7 @@ static bool luaR_istraitdispatcher(const TValue* fn)
 static void luaR_stamptraitcopy(lua_State* L, Closure* copy, LuauClass* classdef)
 {
     if (!copy->isC)
-        luaR_stampproto(L, copy->l.p, classdef);
+        luaR_stampownerclass(L, copy->l.p, classdef);
 }
 
 // The metamethod `name` of `classdef`'s objects
@@ -1152,11 +1169,6 @@ void luaR_addclassfield(lua_State* L, LuauClass* classdef, TString* name, const 
         LUAU_ASSERT(!nested->outerclass || nested->outerclass == classdef);
         nested->outerclass = classdef;
         luaC_objbarrier(L, nested, classdef);
-        if (nested->declaration && classdef->declaration)
-        {
-            nested->declaration->outerclass = classdef->declaration;
-            luaC_objbarrier(L, nested->declaration, classdef->declaration);
-        }
         nested->membername = name;
         luaC_objbarrier(L, nested, name);
     }
@@ -1165,10 +1177,9 @@ void luaR_addclassfield(lua_State* L, LuauClass* classdef, TString* name, const 
 // Luwu Nested Declarations (rfcs/nested-declarations.md): whether `classdef` is `outer` or declared somewhere in its body
 static bool luaR_isdeclaredin(const LuauClass* classdef, const LuauClass* outer)
 {
-    // the constant that a class of one run is copied from owns the protos of its functions
-    while (classdef && classdef != outer && classdef != outer->declaration)
+    while (classdef && classdef != outer)
         classdef = classdef->outerclass;
-    return classdef != NULL;
+    return classdef == outer;
 }
 
 // Luwu Nested Declarations (rfcs/nested-declarations.md): whether `inner` is declared in the body of `trait` and gives
@@ -1811,7 +1822,7 @@ static Proto* luaR_copyproto(lua_State* L, Proto* p)
     c->numparams = p->numparams;
     c->is_vararg = p->is_vararg;
     c->maxstacksize = p->maxstacksize;
-    c->flags = p->flags;
+    c->flags = uint8_t(p->flags & ~LPF_CLASS_UPVALUE); // upvalue 0 is the trait, and the copy belongs to a class
     c->source = p->source;
     c->debugname = p->debugname;
     c->userdata = p->userdata;
@@ -2476,7 +2487,7 @@ void luaR_resolvetraitcopies(lua_State* L, LuauClass* trait)
             {
                 Closure* copy = luaR_copytraitfunction(L, clvalue(own));
                 setclvalue(L, L->top - 1, copy);
-                luaR_stampproto(L, copy->l.p, trait);
+                luaR_stamptraitcopy(L, copy, trait);
             }
 
             setobj2t(L, luaH_setstr(L, trait->fromtraits, name), L->top - 1);
@@ -2519,7 +2530,7 @@ const TValue* luaR_traitcopy(lua_State* L, LuauClass* trait, const TValue* key, 
     bool isprivate = (provider->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_PRIVATE) != 0;
     bool owns = cl && (cl->isC || luaR_closureownsprivateaccess(trait, cl) || luaR_closureownsprivateaccess(provider, cl));
     if (isprivate && !owns)
-        luaG_privateaccesserror(L, &keycopy, trait->name);
+        luaG_privateaccesserror(L, &keycopy, trait, luaR_ownerof(cl));
 
     return copy;
 }
@@ -3189,7 +3200,8 @@ void luaR_addqualified(lua_State* L, LuauClass* classdef, const TValue* trait, T
     else
     {
         // a qualified implementation is the class's code, or the trait's until a class copies it
-        luaR_stamptraitcopy(L, clvalue(value), classdef);
+        if (!clvalue(value)->isC)
+            luaR_stampownerclass(L, clvalue(value)->l.p, classdef);
     }
 
     // A trait's version is checked here, since nothing checks it later against the trait's own declaration
@@ -3252,6 +3264,10 @@ void luaR_addcompiledtraitcopy(lua_State* L, LuauClass* classdef, const LuauClas
 
     Proto* original = clvalue(fn)->l.p;
     clvalue(copy)->l.p->traitorigin = original->traitorigin ? original->traitorigin : original;
+
+    // Every run of the class statement shares a copy the compiler made
+    if (classdef->declaration)
+        clvalue(copy)->l.p->flags |= LPF_CLASS_UPVALUE;
 
     if (!classdef->compiledtraitcopies)
     {
@@ -4256,8 +4272,7 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
         luaD_checkstack(L, 1);
         setclvalue(L, L->top, copy);
         L->top++;
-        if (!copy->isC)
-            luaR_stampproto(L, copy->l.p, classdef);
+        luaR_stamptraitcopy(L, copy, classdef);
         numinits++;
     }
 

@@ -794,6 +794,14 @@ struct Compiler
 
         currentFunction = func;
 
+        // Luwu Classes (rfcs/classes): the VM reads the class from upvalue 0 for private access (LPF_CLASS_UPVALUE)
+        AstStatClass* codeOf = FFlag::LuwuClasses ? lexicalClassOf(func) : nullptr;
+        if (codeOf && codeOf->isNewEachRun())
+        {
+            uint8_t uid = getUpval(codeOf->name);
+            LUAU_ASSERT(uid == 0);
+        }
+
         // Runtime checking of `self` for methods (see rfcs/classes): verify `self` is actually
         // an instance of this method's own class before running anything else in the body,
         // including field defaults below -- an invalid `self` shouldn't get that far. A single
@@ -6155,6 +6163,8 @@ struct Compiler
         for (AstExprFunction* original : originals)
         {
             AstExprFunction* copy = allocator.alloc<AstExprFunction>(*original);
+            // The copy is as deep as the methods of the class. Functions are compiled deepest first.
+            copy->functionDepth = original->functionDepth - function->functionDepth + cls->name->functionDepth + 1;
 
             copies[original] = copy;
             functionCopiesOf[copy] = &copies;
@@ -6840,11 +6850,8 @@ struct Compiler
 
             for (const TraitFunctionCopy& copy : *copies)
             {
-                int traitReg = getLocalReg(copy.trait->name);
-                LUAU_ASSERT(traitReg >= 0);
-
                 compileExprFunction(copy.function, copyRegs);
-                bytecode.emitABC(LOP_MOVE, uint8_t(copyRegs + 1), uint8_t(traitReg), 0);
+                compileClassLocal(copy.trait->name, uint8_t(copyRegs + 1));
 
                 int nameCid = bytecode.addConstantString(sref(copy.name));
                 checkConstant(nameCid, copy.function->location);

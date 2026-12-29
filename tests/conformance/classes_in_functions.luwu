@@ -138,4 +138,84 @@ do
     assert(class.implements(Shape.Polygon.Triangle(), Shape))
 end
 
+-- code of a class made in one run can't use private members of a class made in another run
+const function declare_account(owner: string)
+    class Account
+        private const secret: string = owner
+        private static const code: string = owner
+        public function peek(self, other: any): string
+            return other.secret
+        end
+        public function peek_later(self, other: any): string
+            const read = function() return other.secret end
+            return read()
+        end
+        public static function code_of(cls: any): string
+            return cls.code
+        end
+        public function owner(self): string
+            return owner
+        end
+        public function owner_of(self, other: any): string
+            return other:owner()
+        end
+    end
+    return Account
+end
+const First, Second = declare_account("first") :: any, declare_account("second") :: any
+const first, second = First(), Second()
+assert(first:peek(First()) == "first" and second:peek(Second()) == "second")
+assert(first:peek_later(First()) == "first" and second:peek_later(Second()) == "second")
+assert(First.code_of(First) == "first" and Second.code_of(Second) == "second")
+-- tries both orders to check that the last class made isn't treated as the owner of the shared code
+for _, pair in { { first, second }, { second, first } } do
+    fails(function() return pair[1]:peek(pair[2]) end, "private to another class 'Account'")
+    fails(function() return pair[1]:peek_later(pair[2]) end, "private to another class 'Account'")
+    fails(function() return class.of(pair[1]).code_of(class.of(pair[2])) end, "private to another class 'Account'")
+    fails(function() return class.of(pair[1]).owner(pair[2]) end, "'self' of another class 'Account'")
+end
+-- a public method called on an object reads the locals of the run that made the object
+assert(first:owner_of(second) == "second" and second:owner_of(first) == "first")
+
+-- a trait's functions work with the private members of the class they're copied to, never another run's
+trait Peeks
+    function peek_at(self, other: any): string
+        return other.hidden
+    end
+end
+const function declare_peeker(value: string)
+    class Peeker implements Peeks
+        private const hidden: string = value
+    end
+    return Peeker
+end
+const One, Two = declare_peeker("one") :: any, declare_peeker("two") :: any
+assert(One():peek_at(One()) == "one" and Two():peek_at(Two()) == "two")
+fails(function() return One():peek_at(Two()) end, "private to another class 'Peeker'")
+fails(function() return Two():peek_at(One()) end, "private to another class 'Peeker'")
+
+-- the same for a trait made each run, and for a private constructor
+const function declare_factory(value: string)
+    trait Makes
+        public function text(self): string
+            return value
+        end
+        public static function name(Self): string
+            return value
+        end
+    end
+    class Made private (public const from: string) implements Makes
+        public static function make(cls: any): any
+            return cls(value)
+        end
+    end
+    return Made
+end
+const MadeA = declare_factory("a") :: any
+const MadeB = declare_factory("b") :: any
+assert(MadeA.make(MadeA).from == "a" and MadeB.make(MadeB).from == "b")
+assert(MadeA.make(MadeA):text() == "a" and MadeB.make(MadeB):text() == "b")
+fails(function() return MadeA.make(MadeB) end, "constructor of another class 'Made' is private")
+fails(function() return MadeB.make(MadeA) end, "constructor of another class 'Made' is private")
+
 return "OK"

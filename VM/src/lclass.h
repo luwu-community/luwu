@@ -173,17 +173,19 @@ LUAI_FUNC bool luaR_closureistraitinit(const LuauClass* classdef, const Closure*
 // their code trusts that construction called them on a new object of their class.
 LUAI_FUNC bool luaR_isvminternalfunction(lua_State* L, const Closure* cl);
 
-/**
- * Returns whether `p` is a function written in the body of `classdef`.
- */
-LUAI_FUNC bool luaR_isownedby(const Proto* p, const LuauClass* classdef);
+// The class whose code `cl` is, or NULL. When a class statement runs again it makes another class, and the code of one run
+// doesn't own the classes of the others.
+LUAI_FUNC const LuauClass* luaR_ownerof(const Closure* cl);
+
+// Whether two different classes come from two runs of one class statement
+LUAI_FUNC bool luaR_isfromanotherrun(const LuauClass* a, const LuauClass* b);
 
 /**
  * Returns true if `cl` is one of `classdef`'s own method closures (including `__init`), or a
  * closure lexically nested anywhere inside one -- ie code that is lexically part of the class's
  * own definition block. Used to authorize private-member access and private constructors.
  *
- * The check reads `cl`'s Proto::ownerclass rather than anything about the call. A class's method
+ * The check reads `cl`'s class (luaR_ownerof) rather than anything about the call. A class's method
  * protos, and every proto nested inside them, are stamped with the owning class exactly once, when
  * the class statement runs (see luaR_addclassmember and luaR_stampownerclass). Calling a method with
  * `.` syntax and a mismatched `self` (`SomeClass.method(notAnInstance)`) can't spoof it: the field

@@ -1267,9 +1267,18 @@ l_noret luaG_readonlyerror(lua_State* L, const TValue* target)
     luaG_raiseluauerror(L, LUWU_BUILTIN_ERR_READONLY, 0, LUWU_ERRORAT_RUNNING, NULL, fields, 1);
 }
 
-l_noret luaG_privateaccesserror(lua_State* L, const TValue* p2, const TString* className)
+// Luwu Classes (rfcs/classes): why two classes with one name differ
+#define LUWU_ANOTHER_RUN "each run of its '%s' statement makes a new one"
+
+l_noret luaG_privateaccesserror(lua_State* L, const TValue* p2, const LuauClass* classdef, const LuauClass* accessor)
 {
-    const char* t1 = getstr(className);
+    const char* t1 = getstr(classdef->name);
+    if (accessor && luaR_isfromanotherrun(classdef, accessor))
+    {
+        const char* kind = luaR_kindname(classdef);
+        runtimeerror(L, LUWU_RUNTIME_MEMBER, "'%s' is private to another %s '%s': " LUWU_ANOTHER_RUN, getstr(tsvalue(p2)), kind, t1, kind);
+    }
+
     runtimeerror(L, LUWU_RUNTIME_MEMBER, "'%s' is a private member of '%s', it cannot be accessed outside %s's class scope", getstr(tsvalue(p2)), t1, t1);
 }
 
@@ -1375,11 +1384,14 @@ l_noret luaG_indexerroratlua(lua_State* L, const TValue* p1, const TValue* p2)
 }
 // Luwu Classes (rfcs/classes): raised by construction, which may be running in the class's C
 // constructor (`pcall(C)`), so the location is the Lua code constructing rather than the running frame.
-l_noret luaG_privateconstructorerror(lua_State* L, const TString* className)
+l_noret luaG_privateconstructorerror(lua_State* L, const LuauClass* classdef, const LuauClass* accessor)
 {
-    const char* t1 = getstr(className);
+    const char* t1 = getstr(classdef->name);
     char result[LUA_BUFFERSIZE];
-    snprintf(result, sizeof(result), "the constructor of '%s' is private; '%s' can only be constructed inside %s's class scope", t1, t1, t1);
+    if (accessor && luaR_isfromanotherrun(classdef, accessor))
+        snprintf(result, sizeof(result), "the constructor of another class '%s' is private: " LUWU_ANOTHER_RUN, t1, luaR_kindname(classdef));
+    else
+        snprintf(result, sizeof(result), "the constructor of '%s' is private; '%s' can only be constructed inside %s's class scope", t1, t1, t1);
     luaG_runerroratlua(L, LUWU_RUNTIME_MEMBER, result);
 }
 
@@ -1396,9 +1408,16 @@ l_noret luaG_classmethoderror(lua_State* L, const TValue* self, const LuauClass*
     const char* method = getstr(methodName);
 
     if (ttisclass(self))
-        luaG_runerrorL(
-            L, "attempt to call class method '%s.%s' with 'Self' of class '%s'", expectedName, method, getstr(classvalue(self)->name)
-        );
+    {
+        const char* kind = luaR_kindname(expected);
+        char actual[LUA_BUFFERSIZE];
+        if (luaR_isfromanotherrun(classvalue(self), expected))
+            snprintf(actual, sizeof(actual), "another %s '%s': " LUWU_ANOTHER_RUN, kind, expectedName, kind);
+        else
+            snprintf(actual, sizeof(actual), "class '%s'", getstr(classvalue(self)->name));
+
+        runtimeerror(L, LUWU_RUNTIME_MEMBER, "attempt to call class method '%s.%s' with 'Self' of %s", expectedName, method, actual);
+    }
 
     luaG_runerrorL(
         L,
@@ -1428,6 +1447,18 @@ l_noret luaG_selfclasserror(lua_State* L, const TValue* self, const LuauClass* e
             specificIndexingSyntax,
             method,
             luaT_objtypename(L, self)
+        );
+    }
+    else if (luaR_isfromanotherrun(objectvalue(self)->lclass, expected))
+    {
+        snprintf(
+            result,
+            sizeof(result),
+            "attempt to call method '%s.%s' with 'self' of another class '%s': " LUWU_ANOTHER_RUN,
+            expectedName,
+            method,
+            expectedName,
+            luaR_kindname(expected)
         );
     }
     else if (selfCall)
