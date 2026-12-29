@@ -451,9 +451,7 @@ void luaR_checkprivateaccess(lua_State* L, const TValue* key, const Class* class
     // (.__init reinits open huge cans of soundness holes around const and private ownership laundering)
     // The fields of an `Err` have the bit too, and anything may read them (luaR_checkobjectread).
     bool unreadable = (classdef->members[offset].flags & LBC_CLASSMEMBER_UNREADABLE) != 0;
-    // Only the slot of `__init` is static and has no name. A class without an `__init` has the slot too.
-    bool isinit = offset >= classdef->fieldcount && !classdef->members[offset].name;
-    if (LUAU_UNLIKELY(unreadable && (classdef->istrait || isinit)))
+    if (LUAU_UNLIKELY(unreadable))
     {
         // Luwu Traits (rfcs/classes/traits.md): the members of a trait that can't be read through it (see luaR_sealclassshape)
         if (classdef->istrait)
@@ -504,7 +502,10 @@ void luaR_checkprivateaccess(lua_State* L, const TValue* key, const Class* class
             );
         }
 
-        luaG_blockedinitaccesserror(L, classdef);
+        // Only the slot of `__init` is static and has no name. A class without an `__init` has the slot too.
+        bool isinit = offset >= classdef->fieldcount && !classdef->members[offset].name;
+        if (isinit)
+            luaG_blockedinitaccesserror(L, classdef);
     }
 
     luaR_checkprivatemember(L, key, classdef, cl, offset);
