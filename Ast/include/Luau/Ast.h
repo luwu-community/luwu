@@ -81,6 +81,11 @@ struct AstLocal
     bool isConst;
     // exported is only a property set after construction
     bool isExported = false;
+    // Luwu Final Bindings (rfcs/final-bindings.md): declared with `final`. `isConst` is set too.
+    bool isFinal = false;
+    // Luwu Final Bindings (rfcs/final-bindings.md): set when a function above the declaration reads the binding, to the
+    // position where the declaration has given the binding its value
+    std::optional<Position> hoistedUntil;
 
     AstType* annotation;
 
@@ -101,6 +106,18 @@ struct AstLocal
         , isConst(isConst)
         , annotation(annotation)
     {
+    }
+
+    // The keyword that declares it
+    const char* keyword() const
+    {
+        return isFinal ? "final" : isConst ? "const" : "local";
+    }
+
+    // Whether code at `use` can run before the binding has its value
+    bool mayBeNilAt(const Location& use) const
+    {
+        return hoistedUntil && use.begin < *hoistedUntil;
     }
 };
 

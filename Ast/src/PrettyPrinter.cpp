@@ -1001,13 +1001,10 @@ struct Printer
 
                 writer.keyword(a->isConst ? "const" : "local");
             }
-            else if (a->isConst)
-            {
-                writer.keyword("const");
-            }
             else
             {
-                writer.keyword("local");
+                bool isFinal = a->vars.size > 0 && a->vars.data[0]->isFinal;
+                writer.keyword(isFinal ? "final" : a->isConst ? "const" : "local");
             }
 
             CommaSeparatorInserter varComma(writer, cstNode ? cstNode->varsCommaPositions.begin() : nullptr);
@@ -1236,13 +1233,9 @@ struct Printer
             {
                 writer.keyword("export");
             }
-            else if (a->name->isConst)
-            {
-                writer.keyword("const");
-            }
             else
             {
-                writer.keyword("local");
+                writer.keyword(a->name->keyword());
             }
 
             if (cstNode)

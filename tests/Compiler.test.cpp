@@ -33,6 +33,7 @@ LUAU_FASTFLAG(LuauCompileStringInterpTargetTop)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuwuExportedClassIsNilWorkaround)
 LUAU_FASTFLAG(DebugLuauNoInline)
+LUAU_FASTFLAG(DebugLuwuFinalBindings)
 LUAU_FASTFLAG(DebugLuwuEncourageInline)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(LuwuClasses)
@@ -13005,6 +13006,8 @@ RETURN R1 1
 TEST_CASE("ClassDeclHoistingForwardReference")
 {
     ScopedFastFlag _{FFlag::LuwuClasses, true};
+    // reading a class above its declaration is a syntax error with this flag
+    ScopedFastFlag finalBindings{FFlag::DebugLuwuFinalBindings, false};
 
     std::string source = R"(
         local ref = Point

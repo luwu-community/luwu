@@ -1,0 +1,381 @@
+// This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+
+// Luwu Final Bindings (rfcs/final-bindings.md): parsing. tests/conformance/final_bindings.luwu runs them.
+#include "Luau/Ast.h"
+#include "Luau/Parser.h"
+#include "Luau/PrettyPrinter.h"
+
+#include "ScopedFlags.h"
+
+#include "doctest.h"
+
+#include <string>
+#include <vector>
+
+using namespace Luau;
+
+LUAU_FASTFLAG(DebugLuwuFinalBindings)
+LUAU_FASTFLAG(LuauExportValueSyntax)
+LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(LuwuDefaultArguments)
+
+namespace
+{
+
+struct FinalBindingsFixture
+{
+    ScopedFastFlag finalBindings{FFlag::DebugLuwuFinalBindings, true};
+    ScopedFastFlag classes{FFlag::LuwuClasses, true};
+    ScopedFastFlag defaultArguments{FFlag::LuwuDefaultArguments, true};
+    ScopedFastFlag exportValues{FFlag::LuauExportValueSyntax, true};
+    Allocator allocator;
+    AstNameTable names{allocator};
+
+    ParseResult parse(const std::string& source, Language language = Language::Luwu)
+    {
+        ParseOptions options;
+        options.language = language;
+        return Parser::parse(source.data(), source.size(), names, allocator, options);
+    }
+
+    // Each error as "line: message", with lines counted from 1
+    std::vector<std::string> errors(const std::string& source, Language language = Language::Luwu)
+    {
+        std::vector<std::string> found;
+        for (const ParseError& error : parse(source, language).errors)
+            found.push_back(std::to_string(error.getLocation().begin.line + 1) + ": " + error.getMessage());
+        return found;
+    }
+
+    void checkParses(const std::string& source)
+    {
+        INFO(source);
+        for (const std::string& error : errors(source))
+            FAIL_CHECK(error);
+    }
+
+    // The source has one error, on `line`, that contains `text`
+    void checkError(const std::string& source, unsigned line, const std::string& text)
+    {
+        INFO(source);
+        std::vector<std::string> found = errors(source);
+        for (const std::string& error : found)
+            INFO(error);
+
+        REQUIRE(found.size() == 1);
+        CHECK(found[0].rfind(std::to_string(line) + ": ", 0) == 0);
+        CHECK(found[0].find(text) != std::string::npos);
+    }
+};
+
+// Collects the reads of `name` in source order
+struct ReadFinder : AstVisitor
+{
+    std::string name;
+    std::vector<AstExprLocal*> locals;
+    std::vector<AstExprGlobal*> globals;
+
+    explicit ReadFinder(std::string name)
+        : name(std::move(name))
+    {
+    }
+
+    bool visit(AstExprLocal* node) override
+    {
+        if (node->local->name == name.c_str())
+            locals.push_back(node);
+        return true;
+    }
+
+    bool visit(AstExprGlobal* node) override
+    {
+        if (node->name == name.c_str())
+            globals.push_back(node);
+        return true;
+    }
+};
+
+} // namespace
+
+TEST_SUITE_BEGIN("FinalBindings");
+
+TEST_CASE_FIXTURE(FinalBindingsFixture, "every_form_of_the_declaration_parses")
+{
+    ParseResult result = parse(R"(
+final x = 3
+final a, b = f()
+final c: number, d: string = 1, "two"
+final function g(n: number): number return n end
+@native final function h() end
+)");
+
+    REQUIRE(result.errors.empty());
+    REQUIRE(result.root->body.size == 5);
+
+    for (size_t i = 0; i < 3; ++i)
+    {
+        AstStatLocal* stat = result.root->body.data[i]->as<AstStatLocal>();
+        REQUIRE(stat);
+        CHECK(stat->isConst);
+        for (AstLocal* var : stat->vars)
+        {
+            CHECK(var->isFinal);
+            CHECK(var->isConst);
+            CHECK(!var->hoistedUntil);
+        }
+    }
+
+    for (size_t i = 3; i < 5; ++i)
+    {
+        AstStatLocalFunction* stat = result.root->body.data[i]->as<AstStatLocalFunction>();
+        REQUIRE(stat);
+        CHECK(stat->name->isFinal);
+        CHECK(stat->name->isConst);
+    }
+}
+
+TEST_CASE_FIXTURE(FinalBindingsFixture, "final_is_still_a_name")
+{
+    checkParses("local final = 1");
+    checkParses("const final = 1");
+    checkParses("final = 1");
+    checkParses("final += 1");
+    checkParses("final, x = 1, 2");
+    checkParses("x, final = 1, 2");
+    checkParses("final.x = 1");
+    checkParses("final['x'] = 1");
+    checkParses("final.x()");
+    checkParses("final:x()");
+    checkParses("final()");
+    checkParses("final(x)");
+    checkParses("final { 1, 2 }");
+    checkParses("final 'x'");
+    checkParses("final [[x]]");
+    checkParses("function final() end");
+    checkParses("local function final(final) return final end");
+    checkParses("const function final() end");
+    checkParses("function t.final() end");
+    checkParses("function final.t() end");
+    checkParses("local t = { final = final, [final] = final }");
+    checkParses("for final = 1, 2 do print(final) end");
+    checkParses("for final, x in final do print(final) end");
+    checkParses("type final = number");
+    checkParses("return final");
+    checkParses("local x = final\nlocal y = final");
+    checkParses("if final then return final end");
+    checkParses("final final = 1\nprint(final)");
+    checkParses("final function final() end");
+    checkParses("while true do continue end\nconst y = 1\ntype T = number\nfinal continue, const, type = 1, 2, 3");
+}
+
+TEST_CASE_FIXTURE(FinalBindingsFixture, "final_declarations_need_the_flag_and_a_luwu_module")
+{
+    CHECK(errors("final x = 1", Language::Luau).size() == 1);
+    // the module still parses the declaration
+    CHECK(parse("final x = 1", Language::Luau).root->body.data[0]->is<AstStatLocal>());
+
+    ScopedFastFlag off{FFlag::DebugLuwuFinalBindings, false};
+    checkError("final x = 1", 1, "Incomplete statement");
+    checkParses("print(Cat)\nlocal Cat = 1\nclass Cat end");
+}
+
+TEST_CASE_FIXTURE(FinalBindingsFixture, "a_final_binding_needs_a_value")
+{
+    checkError("final x", 1, "Missing initializer in final declaration");
+    checkError("final x, y = 1", 1, "Missing initializer in final declaration");
+    checkParses("final x, y = f()");
+    checkParses("final x, y = ...");
+}
+
+TEST_CASE_FIXTURE(FinalBindingsFixture, "assigning_to_a_final_binding")
+{
+    for (const char* assignment : {"x = 2", "x += 1", "y, x = 1, 2", "function x() end"})
+    {
+        INFO(assignment);
+        const std::string text = assignment;
+        const std::string message = "'x' is final and can't be reassigned (declared on line ";
+
+        checkError("final x = 1\n" + text, 2, message + "1)");
+        checkError(text + "\nfinal x = 1", 1, message + "2)");
+        checkError("local function f()\n" + text + "\nend\nfinal x = 1", 2, message + "4)");
+        checkError("local x = 0\ndo\n" + text + "\nfinal x = 1\nend", 3, message + "4)");
+        checkParses("local x = 0\n" + text + "\ndo\nfinal x = 1\nend");
+    }
+
+    checkParses("x.y = 1\nfinal function f() x.y = 1 end");
+    checkParses("local function f() x.y = 1 end\nfinal x = {}");
+}
+
+TEST_CASE_FIXTURE(FinalBindingsFixture, "one_block_cannot_declare_a_final_name_twice")
+{
+    const std::vector<std::string> finals = {"final x = 1", "final x, y = 1, 2", "final y, x = 1, 2", "final function x() end"};
+    const std::vector<std::string> others = {
+        "local x = 1", "local x", "local z, x = 1, 2", "const x = 1", "local function x() end", "const function x() end", "export const x = 1", "export function x() end"
+    };
+
+    auto checkPair = [&](const std::string& first, const std::string& second, bool topLevelOnly)
+    {
+        checkError(first + "\n" + second, 2, "('x' is also declared on line 1)");
+        if (topLevelOnly)
+            return;
+
+        checkError("do\n" + first + "\n" + second + "\nend", 3, "('x' is also declared on line 2)");
+        checkError("local function f()\n" + first + "\n" + second + "\nend", 3, "('x' is also declared on line 2)");
+        checkError("repeat\n" + first + "\n" + second + "\nuntil true", 3, "('x' is also declared on line 2)");
+
+        checkParses(first + "\ndo\n" + second + "\nend");
+        checkParses("do\n" + first + "\nend\n" + second);
+        checkParses("do\n" + first + "\nend\ndo\n" + second + "\nend");
+    };
+
+    for (const std::string& declaration : finals)
+    {
+        for (const std::string& other : others)
+        {
+            checkPair(declaration, other, other.rfind("export", 0) == 0);
+            checkPair(other, declaration, other.rfind("export", 0) == 0);
+        }
+    }
+
+    for (const char* declaration : {"final x = 1", "final function x() end"})
+    {
+        for (const char* other : {"final x = 1", "final function x() end"})
+            checkPair(declaration, other, false);
+
+        checkPair("class x end", declaration, true);
+        checkPair(declaration, "class x end", true);
+    }
+
+    for (const std::string& other : others)
+    {
+        checkPair("class x end", other, true);
+        checkPair(other, "class x end", true);
+    }
+
+    checkError("class x end\nclass x end", 2, "A class named 'x' has already been declared in this module");
+    checkError("final x, x = 1, 2", 1, "('x' is also declared on line 1)");
+
+    // `local` and `const` still redeclare each other
+    checkParses("local x = 1\nconst x = 2\nlocal function x() end\nlocal x = 3");
+}
+
+TEST_CASE_FIXTURE(FinalBindingsFixture, "inner_blocks_and_parameters_can_shadow_a_final_binding")
+{
+    checkParses("final x = 1\ndo local x = 2 end\nfor x = 1, 2 do end\nfor x in f do end\nlocal function g(x) end");
+    checkParses("class Cat end\ndo local Cat = 1 end\nlocal function g(Cat) end");
+    // a parameter is in a block around the function's body, as it is for `local`
+    checkParses("local function g(x)\nfinal x = 1\nreturn x\nend");
+    checkError("local function g(x)\nprint(x)\nfinal x = 1\nend", 2, "'x' is always nil here");
+    checkParses("for x = 1, 2 do\nfinal x = 1\nprint(x)\nend");
+}
+
+TEST_CASE_FIXTURE(FinalBindingsFixture, "reading_a_final_binding_above_its_declaration")
+{
+    const std::string message = "'x' is always nil here. Move this code below the declaration on line ";
+    checkError("print(x)\nfinal x = 1", 1, message + "2 or read 'x' inside a function");
+    checkError("do print(x) end\nfinal x = 1", 1, message + "2");
+    checkError("while x do end\nfinal x = 1", 1, message + "2");
+    checkError("local y = x\nfinal function x() end", 1, message + "2");
+    checkError("final x = x", 1, "'x' is always nil in its declaration");
+    checkError("final y, x = 1, y", 1, "'y' is always nil in its declaration");
+    checkError("local x = 0\ndo\nprint(x)\nfinal x = 1\nend", 3, message + "4");
+    checkError("local function f()\nprint(x)\nfinal x = 1\nend", 2, message + "3");
+    checkError("x.y = 1\nfinal x = {}", 1, message + "2");
+    checkError("print(Cat)\nclass Cat end", 1, "'Cat' is always nil here. Move this code below the declaration on line 2");
+    checkError("Cat = 1\nclass Cat end", 1, "'Cat' refers to a class and cannot be used as a variable name (defined on line 2)");
+
+    checkParses("local function f() return x end\nfinal x = 1");
+    checkParses("final x = function() return x end");
+    checkParses("local function f(y = x) end\nfinal x = 1");
+    checkParses("class Cat\nfriend = Dog()\nend\nclass Dog end");
+    checkParses("local function f() return Cat() end\nclass Cat end");
+    checkParses("type X = typeof(x)\nfinal x = 1");
+    checkParses("do print(x) end\ndo final x = 1 end\nprint(x)");
+    checkParses("print(x)\nlocal function f() final x = 1 end");
+}
+
+TEST_CASE_FIXTURE(FinalBindingsFixture, "until_conditions_after_a_skipped_declaration")
+{
+    checkError(
+        "repeat\nif f() then continue end\nfinal x = 1\nuntil x == 1",
+        4,
+        "'x' can be nil here because the 'continue' on line 2 skips the declaration on line 3"
+    );
+    checkError("repeat\nif f() then continue end\nfinal x = 1\nuntil f(function() return x end)", 4, "'x' can be nil here");
+
+    checkParses("repeat\nfinal x = 1\nif f() then continue end\nuntil x == 1");
+    checkParses("repeat\nfinal x = 1\nuntil x == 1");
+    checkParses("repeat\nfor i = 1, 2 do continue end\nfinal x = 1\nuntil x == 1");
+    checkParses("repeat\nlocal function f() while true do continue end end\nfinal x = 1\nuntil x == 1");
+    checkParses("while true do\nif f() then continue end\nrepeat\nfinal x = 1\nuntil x == 1\nend");
+}
+
+TEST_CASE_FIXTURE(FinalBindingsFixture, "reads_above_the_declaration_name_the_final_binding")
+{
+    ParseResult result = parse(R"(
+local x = 0
+do
+    local function outer()
+        do local x = 1; print(x) end
+        return function() return x end
+    end
+    final x = 2
+    print(x)
+end
+print(x)
+)");
+    REQUIRE(result.errors.empty());
+
+    ReadFinder reads{"x"};
+    result.root->visit(&reads);
+    REQUIRE(reads.globals.empty());
+    REQUIRE(reads.locals.size() == 4);
+
+    AstLocal* binding = reads.locals[2]->local;
+    CHECK(binding->isFinal);
+    REQUIRE(binding->hoistedUntil);
+    CHECK(binding->hoistedUntil->line == 7);
+    CHECK(binding->mayBeNilAt(reads.locals[1]->location));
+    CHECK(!binding->mayBeNilAt(reads.locals[2]->location));
+
+    CHECK(reads.locals[1]->local == binding);
+    CHECK(reads.locals[1]->upvalue);
+    CHECK(!reads.locals[2]->upvalue);
+
+    // the inner local shadows the final binding, not the outer one
+    CHECK(!reads.locals[0]->local->isFinal);
+    CHECK(reads.locals[0]->local->shadow == binding);
+    CHECK(reads.locals[3]->local == binding->shadow);
+}
+
+TEST_CASE_FIXTURE(FinalBindingsFixture, "a_function_reading_itself_is_not_hoisted")
+{
+    ParseResult result = parse("final function f() return f() end\nfinal g = function() return g() end");
+    REQUIRE(result.errors.empty());
+    CHECK(!result.root->body.data[0]->as<AstStatLocalFunction>()->name->hoistedUntil);
+    CHECK(result.root->body.data[1]->as<AstStatLocal>()->vars.data[0]->hoistedUntil);
+}
+
+TEST_CASE_FIXTURE(FinalBindingsFixture, "type_functions_cannot_read_a_final_binding")
+{
+    checkError("type function f() return x end\nfinal x = 1", 1, "Type function cannot reference outer local 'x'");
+    checkError("final x = 1\ntype function f() return x end", 2, "Type function cannot reference outer local 'x'");
+}
+
+TEST_CASE_FIXTURE(FinalBindingsFixture, "exports_cannot_be_final")
+{
+    checkError("export final x = 1", 1, "Exports can't be 'final'");
+    checkError("export final function f() end", 1, "Exports can't be 'final'");
+}
+
+TEST_CASE_FIXTURE(FinalBindingsFixture, "final_declarations_print_back")
+{
+    const std::string source = "final x, y: number = 1, 2\nfinal function f() return x end\nlocal z = 1\nconst w = 1";
+    ParseOptions options;
+    options.storeCstData = true;
+    ParseResult result = Parser::parse(source.data(), source.size(), names, allocator, options);
+    REQUIRE(result.errors.empty());
+    CHECK(prettyPrintWithTypes(*result.root, result.cstNodeMap) == source);
+}
+
+TEST_SUITE_END();

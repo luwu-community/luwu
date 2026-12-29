@@ -22,6 +22,7 @@ LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(DebugLuauNoInline)
 LUAU_FASTFLAG(DebugLuwuEncourageInline)
 LUAU_FASTFLAG(LuauIntegerType2)
+LUAU_FASTFLAG(DebugLuwuFinalBindings)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 LUAU_FASTFLAG(LuwuDefaultArguments)
@@ -5328,6 +5329,8 @@ TEST_CASE_FIXTURE(Fixture, "classes_cannot_be_shadowed_by_classes")
 TEST_CASE_FIXTURE(Fixture, "classes_cannot_be_shadowed_by_classes_with_local_between")
 {
     ScopedFastFlag _{FFlag::LuwuClasses, true};
+    // a local with a class's name is a syntax error with this flag
+    ScopedFastFlag finalBindings{FFlag::DebugLuwuFinalBindings, false};
 
     matchParseError(
         R"(
@@ -5346,6 +5349,8 @@ TEST_CASE_FIXTURE(Fixture, "classes_cannot_be_shadowed_by_classes_with_local_bet
 TEST_CASE_FIXTURE(Fixture, "classes_can_be_shadowed_by_locals")
 {
     ScopedFastFlag _{FFlag::LuwuClasses, true};
+    // a local with a class's name is a syntax error with this flag
+    ScopedFastFlag finalBindings{FFlag::DebugLuwuFinalBindings, false};
 
     ParseResult result = tryParse(R"(
         class Foobar
