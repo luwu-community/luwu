@@ -715,4 +715,43 @@ do
     end, "the constructor of 'Open' is private")
 end
 
+--- An enum without members: nothing in it asks for an object or a tag value.
+enum Chore
+    variant tag Idle
+    variant tag Running(name: string)
+    associated tag Note
+    associated tag Memo(text: string)
+    associated class Helper end
+    associated trait Extra end
+    associated enum Kind
+        tag Small
+    end
+end
+
+-- a variant that has to be called is only a `Chore` once it's called, and nothing `associated` is ever one
+do
+    const values = {
+        idle = Chore.Idle,
+        running = Chore.Running("sweep"),
+        running_singleton = Chore.Running,
+        note = Chore.Note,
+        memo = Chore.Memo("x"),
+        memo_singleton = Chore.Memo,
+        helper = Chore.Helper(),
+        helper_class = Chore.Helper,
+        associated_trait = Chore.Extra,
+        associated_enum = Chore.Kind,
+        associated_enums_variant = Chore.Kind.Small,
+        enum_itself = Chore,
+    }
+    const implementing = {
+        idle = true,
+        running = true,
+    }
+    for name, value in values do
+        const implements_enum = class.implements(value, Chore)
+        assert(implements_enum == (implementing[name] == true), name)
+    end
+end
+
 return "OK"
