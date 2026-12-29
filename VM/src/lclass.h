@@ -93,6 +93,8 @@ inline Luau::Placement luaR_placement(uint32_t flags)
  * @param name The name of this class. This does not have to be unique within a program.
  * @param numberofinstancemembers The number of instance members (fields) this class has.
  * @param numberofstaticmembers The number of static members (methods, including `__init`) this class has.
+ * @param declaration The class constant this class is a run of (luaR_newclassfor). Both use one `memberstooffset`. NULL for
+ * any other class.
  */
 /**
  * Creates the class of one run of a class statement: a copy of the class constant `declaration`, whose members the statement
@@ -105,7 +107,8 @@ LUAI_FUNC LuauClass* luaR_newclass(
     TString* name,
     uint32_t numberofinstancemembers,
     uint32_t numberofstaticmembers,
-    bool hasmemberdefaults
+    bool hasmemberdefaults,
+    const LuauClass* declaration
 );
 
 /**
@@ -319,7 +322,7 @@ LUAI_FUNC void luaR_runimplementedhooks(lua_State* L, const TValue* target);
 /**
  * Luwu Traits (rfcs/classes/traits.md): luaR_implementtraits for the class or tag `target` (LBC_NEWCLASSMEMBER_IMPLEMENTS).
  * Luwu Tags (rfcs/tags.md): the traits of a tag go in LuwuTagInfo::traits. Nothing is allocated when that table already has
- * the same traits and field values. `tagflags` holds LBC_IMPLEMENTS_TAGVARIANT and LBC_IMPLEMENTS_TAGBODY.
+ * the same traits and field values. `tagflags` holds LBC_IMPLEMENTS_TAG* flags.
  */
 LUAI_FUNC void luaR_implementlisted(
     lua_State* L,

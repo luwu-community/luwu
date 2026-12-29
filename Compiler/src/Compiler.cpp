@@ -429,6 +429,12 @@ struct Compiler
         return cid;
     }
 
+    // Luwu Tags (rfcs/tags.md): whether each run of the tag statement `decl` makes a new tag, a copy of its constant
+    static bool declaresNewTag(const AstStatClass* decl)
+    {
+        return decl->tagStatement.isLocal || decl->isNewEachRun();
+    }
+
     // Luwu Tags (rfcs/tags.md): the rest of a tag statement, once `reg` holds the tag, or everything with `declaresNew`. A
     // default that some call can't compile in place is stored with the tag, as a function. The function is a closure over the
     // locals in scope here.
@@ -6692,11 +6698,12 @@ struct Compiler
             return;
 
         // each entry takes two registers (the trait and its argument count), and the parser doesn't limit the list
-        if (count * 2 > kMaxRegisterCount)
+        bool hasDeclaration = decl->hasTagBody() && declaresNewTag(decl);
+        if (count * 2 + hasDeclaration > kMaxRegisterCount)
             CompileError::raise(decl->location, "Class '%s' implements more than %d traits", decl->name->name.value, int(kMaxRegisterCount / 2));
 
         RegScope rs(this);
-        uint8_t traitRegs = allocReg(decl, unsigned(count * 2));
+        uint8_t traitRegs = allocReg(decl, unsigned(count * 2 + hasDeclaration));
 
         for (size_t i = 0; i < count; ++i)
         {
@@ -6711,11 +6718,14 @@ struct Compiler
 
         for (size_t i = 0; i < count; ++i)
             bytecode.emitAD(LOP_LOADN, uint8_t(traitRegs + count + i), int16_t(decl->implements.data[i].args.size));
+        if (hasDeclaration)
+            emitLoadK(uint8_t(traitRegs + count * 2), addTagConstant(decl));
 
         bytecode.emitABC(LOP_NEWCLASSMEMBER, target, LBC_NEWCLASSMEMBER_IMPLEMENTS, traitRegs);
         uint32_t variant = decl->isTag() && decl->variantOf ? LBC_IMPLEMENTS_TAGVARIANT : 0;
         uint32_t body = decl->hasTagBody() ? LBC_IMPLEMENTS_TAGBODY : 0;
-        bytecode.emitAux(uint32_t(count) | variant | body);
+        uint32_t declaration = hasDeclaration ? LBC_IMPLEMENTS_TAGDECLARATION : 0;
+        bytecode.emitAux(uint32_t(count) | variant | body | declaration);
     }
 
     // Luwu Traits (rfcs/classes/traits.md): runs the `__implemented` hooks of the traits emitImplements gave `target`
@@ -6761,7 +6771,7 @@ struct Compiler
         if (decl->isTag())
         {
             // The traits go on the new tag, not on the constant it's copied from: the `with` body is another trait each run.
-            bool declaresNew = decl->tagStatement.isLocal || decl->isNewEachRun();
+            bool declaresNew = declaresNewTag(decl);
             if (!declaresNew)
                 emitLoadK(dest, addTagConstant(decl));
             emitDeclareTag(decl, dest, declaresNew);
@@ -6804,6 +6814,7 @@ struct Compiler
         shape.isEnum = decl->isEnum;
         shape.isVariant = decl->variantOf != nullptr;
         shape.isInLoop = decl->name->loopDepth > 0;
+        shape.isTagBody = decl->tagStatement.isBody;
         shape.line = int(decl->name->location.begin.line) + 1;
 
         // non-null when this class's field defaults are all compile-time constants (see below)

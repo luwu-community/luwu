@@ -63,12 +63,23 @@ static bool luaR_istraitinternal(TString* name)
 // leaving the freshly-constructed object as the constructor's single result. See luaR_createobject.
 static int luaR_createobjectcont(lua_State* L, int status);
 
+// Whether the class value of `classdef` has a metamethod its members define (LBC_CLASSMEMBER_VALUEMETAMETHOD)
+static bool luaR_hasvaluemetamethods(const LuauClass* classdef)
+{
+    for (uint32_t off = classdef->numberofinstancemembers; off < classdef->numberofallmembers; off++)
+        if (classdef->memberflags[off] & LBC_CLASSMEMBER_VALUEMETAMETHOD)
+            return true;
+
+    return false;
+}
+
 LuauClass* luaR_newclass(
     lua_State* L,
     TString* name,
     uint32_t numberofinstancemembers,
     uint32_t numberofstaticmembers,
-    bool hasmemberdefaults
+    bool hasmemberdefaults,
+    const LuauClass* declaration
 )
 {
     LUAU_ASSERT(L->global->GCthreshold == SIZE_MAX && "GC must be paused");
@@ -159,7 +170,15 @@ LuauClass* luaR_newclass(
             setnilvalue(&classdef->memberdefaults[i]);
     }
 
-    classdef->memberstooffset = luaH_new(L, 0, classdef->numberofallmembers);
+    // readonly once the shape is sealed: implementing a trait gives the class a new one
+    classdef->memberstooffset = declaration ? declaration->memberstooffset : luaH_new(L, 0, classdef->numberofallmembers);
+
+    // Luwu Tags (rfcs/tags.md): no code can name a `with` body to call it. The runs share the metatable that says so.
+    if (declaration && declaration->origin.istagbody && !luaR_hasvaluemetamethods(declaration))
+    {
+        classdef->metatable = declaration->metatable;
+        return classdef;
+    }
 
     // Initialize the metatable of the _class value_, which for now only
     // contains an __call entry for the class constructor.
@@ -339,7 +358,7 @@ LuauClass* luaR_newclassfor(lua_State* L, LuauClass* declaration)
     LUAU_ASSERT(!declaration->origin.declaration && !declaration->traits && !declaration->constructor);
     uint32_t objectfields = declaration->numberofinstancemembers;
     uint32_t members = declaration->numberofallmembers;
-    LuauClass* classdef = luaR_newclass(L, declaration->name, objectfields, members - objectfields, declaration->memberdefaults != NULL);
+    LuauClass* classdef = luaR_newclass(L, declaration->name, objectfields, members - objectfields, declaration->memberdefaults != NULL, declaration);
     classdef->origin = declaration->origin;
     classdef->origin.declaration = declaration;
 
@@ -353,8 +372,7 @@ LuauClass* luaR_newclassfor(lua_State* L, LuauClass* declaration)
         memcpy(classdef->expecttargets, declaration->expecttargets, members * sizeof(uint8_t));
     }
 
-    // these are readonly once the shape is sealed: implementing a trait gives the class new ones
-    classdef->memberstooffset = declaration->memberstooffset;
+    // readonly like `memberstooffset`
     classdef->staticshadows = declaration->staticshadows;
     classdef->scopedtooffset = declaration->scopedtooffset;
 
@@ -1255,8 +1273,9 @@ void luaR_addclassmember(lua_State* L, LuauClass* classdef, TString* name, TValu
 
     // Luwu Traits (rfcs/classes/traits.md): a trait's method is read through the trait (a scoped one as `Trait:Self.name`) as a
     // dispatcher to the receiver's class, which keeps the trait's own closure for luaR_implementtraits to copy. A static is
-    // read as itself.
-    if (classdef->istrait && (classdef->memberflags[offsetint] & (LBC_CLASSMEMBER_TAKESSELF | LBC_CLASSMEMBER_TAKESCLASS)))
+    // read as itself. No code can read a method through a tag's `with` body.
+    bool takesreceiver = (classdef->memberflags[offsetint] & (LBC_CLASSMEMBER_TAKESSELF | LBC_CLASSMEMBER_TAKESCLASS)) != 0;
+    if (classdef->istrait && !classdef->origin.istagbody && takesreceiver)
     {
         Closure* dispatcher = luaF_newCclosure(L, 4, L->gt);
         setclassvalue(L, &dispatcher->c.upvals[0], classdef);
@@ -1273,6 +1292,9 @@ void luaR_addclassmember(lua_State* L, LuauClass* classdef, TString* name, TValu
         luaC_objbarrier(L, classdef, dispatcher);
         return;
     }
+
+    if (!luaR_hasreservedprefix(name))
+        return;
 
     if (name == luaS_newlstr(L, "__init", 6))
     {
@@ -1294,7 +1316,6 @@ void luaR_addclassmember(lua_State* L, LuauClass* classdef, TString* name, TValu
         classdef->haspodimplementsfn = true;
         classdef->podimplementsoffset = offsetint;
     }
-
 }
 
 void luaR_addvaluemetamethod(lua_State* L, LuauClass* classdef, TString* name, const TValue* fn, bool isprivate)
@@ -1305,6 +1326,11 @@ void luaR_addvaluemetamethod(lua_State* L, LuauClass* classdef, TString* name, c
 
     if (!clvalue(fn)->isC)
         luaR_stampownerclass(L, clvalue(fn)->l.p, classdef);
+
+    // the runs of a `with` body share a metatable (luaR_newclass), and no code can reach the body's value to use it
+    const LuauClass* declaration = classdef->origin.declaration;
+    if (declaration && classdef->metatable == declaration->metatable)
+        return;
 
     // operators are public, so only `__tostring` can be private
     if (isprivate)
@@ -1373,7 +1399,7 @@ static bool luaR_overridesclassfield(const LuauClass* inner, const LuauClass* tr
     return !ttisnil(offset) && !(inner->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_EXPECTED);
 }
 
-static const TValue* luaR_getbyclass(const LuaTable* t, const LuauClass* key);
+static LuaTable* luaR_tagvalues(const LuaTable* traits, const LuauClass* trait);
 
 // Luwu Tags (rfcs/tags.md): luaR_giveclassfield for a tag. `traits` is its LuwuTagInfo::traits and may be NULL.
 static void luaR_givetagfield(lua_State* L, const LuaTable* traits, LuauClass* trait, TString* name, const TValue* value)
@@ -1381,17 +1407,17 @@ static void luaR_givetagfield(lua_State* L, const LuaTable* traits, LuauClass* t
     if (!traits)
         return;
 
-    const TValue* values = luaR_getbyclass(traits, trait);
+    LuaTable* values = luaR_tagvalues(traits, trait);
     const TValue* offset = luaR_classvalueoffset(trait, name);
-    if (!ttistable(values) || ttisnil(offset))
+    if (!values || ttisnil(offset))
         return;
 
     int slot = int(nvalue(offset)) + 1;
-    if (!ttisnil(luaH_getnum(hvalue(values), slot)))
+    if (!ttisnil(luaH_getnum(values, slot)))
         return;
 
-    setobj2t(L, luaH_setnum(L, hvalue(values), slot), value);
-    luaC_barriert(L, hvalue(values), value);
+    setobj2t(L, luaH_setnum(L, values, slot), value);
+    luaC_barriert(L, values, value);
 }
 
 // Luwu Nested Declarations (rfcs/nested-declarations.md): a class starts with the value a trait's field has when the class
@@ -5064,7 +5090,7 @@ static const TValue* luaR_getbyclass(const LuaTable* t, const LuauClass* key)
 
 bool luaR_tagtraitentry(const LuaTable* traits, const LuauClass* trait)
 {
-    return !ttisnil(luaR_getbyclass(traits, trait));
+    return !ttisnil(luaR_getbyclass(traits, trait)) || (trait && trait == luaR_tagbody(traits));
 }
 
 // Luwu Tags (rfcs/tags.md): the trait at `index` (from 1) in `traits` (LuwuTagInfo::traits), or NULL past the last
@@ -5083,6 +5109,34 @@ LuauClass* luaR_tagbody(const LuaTable* traits)
     setbvalue(&key, 1);
     const TValue* body = luaH_get(const_cast<LuaTable*>(traits), &key);
     return ttisclass(body) ? classvalue(body) : NULL;
+}
+
+// The key in LuwuTagInfo::traits of the values that the fields of `trait` have on the tag
+static TValue luaR_tagvalueskey(const LuauClass* trait, bool isbody)
+{
+    TValue key;
+    if (isbody)
+    {
+        setbvalue(&key, 0);
+    }
+    else
+    {
+        key.value.gc = cast_to(GCObject*, const_cast<LuauClass*>(trait));
+        key.tt = LUA_TCLASS;
+    }
+    return key;
+}
+
+// The values that the fields of `trait` have on a tag with `traits`, by member offset plus 1. NULL without fields.
+static LuaTable* luaR_tagvalues(const LuaTable* traits, const LuauClass* trait)
+{
+    const TValue* values = luaR_getbyclass(traits, trait);
+    if (ttisnil(values) && trait == luaR_tagbody(traits))
+    {
+        TValue key = luaR_tagvalueskey(trait, /* isbody= */ true);
+        values = luaH_get(const_cast<LuaTable*>(traits), &key);
+    }
+    return ttistable(values) ? hvalue(values) : NULL;
 }
 
 // What a trait gives a tag for a name
@@ -5197,9 +5251,9 @@ bool luaR_readtagmember(lua_State* L, const TValue* sym, TString* name, const Cl
     }
     else if (flags & LBC_CLASSMEMBER_FIELD)
     {
-        const TValue* values = luaR_getbyclass(info->traits, provider);
-        LUAU_ASSERT(ttistable(values));
-        setobj2s(L, val, luaH_getnum(hvalue(values), int(off) + 1));
+        LuaTable* values = luaR_tagvalues(info->traits, provider);
+        LUAU_ASSERT(values);
+        setobj2s(L, val, luaH_getnum(values, int(off) + 1));
     }
     else
     {
@@ -5245,7 +5299,8 @@ static bool luaR_istagfield(const LuauClass* trait, uint32_t off)
 }
 
 // Whether `traits` (LuwuTagInfo::traits, or NULL) is what a tag that lists the `n` traits at `listed` would get: the
-// same traits whose fields still have the recorded values
+// same traits whose fields still have the recorded values. A `with` body made each run counts as the same trait as the
+// declaration it was copied from.
 static bool luaR_hastagtraits(const LuaTable* traits, const TValue* listed, uint32_t n)
 {
     if (!traits || nvalue(luaH_getnum(const_cast<LuaTable*>(traits), 0)) != double(n))
@@ -5253,13 +5308,20 @@ static bool luaR_hastagtraits(const LuaTable* traits, const TValue* listed, uint
 
     for (uint32_t i = 0; i < n; i++)
     {
-        if (!ttisclass(listed + i) || classvalue(listed + i) != luaR_tagtraitat(traits, int(i) + 1))
+        const LuauClass* known = luaR_tagtraitat(traits, int(i) + 1);
+        if (!ttisclass(listed + i) || !known)
+            return false;
+
+        const LuauClass* trait = classvalue(listed + i);
+        bool samebody = trait->origin.istagbody && trait->origin.declaration == known;
+        if (trait != known && !samebody)
             return false;
     }
 
     LuauClass* trait;
     for (int i = 1; (trait = luaR_tagtraitat(traits, i)) != NULL; i++)
     {
+        // a `with` body has no entry
         const TValue* values = luaR_getbyclass(traits, trait);
         if (!ttistable(values))
             continue;
@@ -5275,14 +5337,10 @@ static bool luaR_hastagtraits(const LuaTable* traits, const TValue* listed, uint
     return true;
 }
 
-// Records in `traits` (LuwuTagInfo::traits) that a tag implements `trait`. Also records the current values of the trait's
-// fields.
-static void luaR_addtagtrait(lua_State* L, LuaTable* traits, LuauClass* trait, int index)
+// Records the current values of the fields of `trait` in `traits` (LuwuTagInfo::traits)
+static void luaR_settagvalues(lua_State* L, LuaTable* traits, LuauClass* trait, bool isbody)
 {
-    TValue key;
-    setclassvalue(L, &key, trait);
-    setobj2t(L, luaH_setnum(L, traits, index), &key);
-
+    TValue key = luaR_tagvalueskey(trait, isbody);
     LuaTable* values = NULL;
     for (uint32_t off = trait->numberofinstancemembers; off < trait->numberofallmembers; off++)
     {
@@ -5301,8 +5359,80 @@ static void luaR_addtagtrait(lua_State* L, LuaTable* traits, LuauClass* trait, i
         setbvalue(luaH_set(L, traits, &key), 1);
 }
 
+// Records in `traits` (LuwuTagInfo::traits) that `body` is the `with` body of the tag
+static void luaR_settagbody(lua_State* L, LuaTable* traits, LuauClass* body)
+{
+    TValue key;
+    setbvalue(&key, 1);
+    setclassvalue(L, luaH_set(L, traits, &key), body);
+}
+
+// A copy of `traits` (LuwuTagInfo::traits) with `body` as the `with` body. Leaves out the values of the body's fields.
+static LuaTable* luaR_withtagbody(lua_State* L, const LuaTable* traits, LuauClass* body)
+{
+    const LuauClass* previous = luaR_tagbody(traits);
+    LuaTable* copy = luaH_clone(L, const_cast<LuaTable*>(traits));
+
+    // the listed traits, then the hooks
+    for (int step = 1; step >= -1; step -= 2)
+    {
+        const TValue* trait;
+        for (int i = step; !ttisnil(trait = luaH_getnum(copy, i)); i += step)
+            if (classvalue(trait) == previous)
+                setclassvalue(L, luaH_setnum(L, copy, i), body);
+    }
+
+    luaR_settagbody(L, copy, body);
+    return copy;
+}
+
+// Keeps the checked `traits` of a run on the constant `declaration` that the tag was copied from. The next runs only make a
+// new `body`, and nothing the checks read changes with it. Does nothing when a run can differ in more than the body: when
+// the body copies functions, or a trait is made each run too. Keeping one of those would also keep what it captured.
+static void luaR_keeptagtraits(lua_State* L, int declaration, const LuaTable* traits, const LuauClass* body)
+{
+    LuauClass* constant = body->origin.declaration;
+    if (!constant || body->fromtraits || luaY_info(L->global, declaration)->traits)
+        return;
+
+    const LuauClass* trait;
+    for (int i = 1; (trait = luaR_tagtraitat(traits, i)) != NULL; i++)
+        if (trait != body && trait->origin.declaration)
+            return;
+
+    constant->needed = body->needed;
+    if (constant->needed)
+        luaC_objbarrier(L, constant, constant->needed);
+    constant->needsobject = body->needsobject;
+    constant->notontraits = body->notontraits;
+    constant->traitcopies = body->traitcopies;
+
+    luaY_settraits(L, declaration, luaR_withtagbody(L, traits, constant));
+}
+
+// Gives the tag `id` the traits an earlier run was checked with (luaR_keeptagtraits), and the `body` of this run
+static void luaR_reusetagtraits(lua_State* L, int id, const LuaTable* known, LuauClass* body)
+{
+    const LuauClass* constant = body->origin.declaration;
+    LUAU_ASSERT(constant && constant->traitcopies == LUAR_TRAITCOPIES_RESOLVED);
+    if (body->traitcopies == LUAR_TRAITCOPIES_PENDING)
+    {
+        body->needed = constant->needed;
+        if (body->needed)
+            luaC_objbarrier(L, body, body->needed);
+        body->needsobject = constant->needsobject;
+        body->notontraits = constant->notontraits;
+        body->traitcopies = LUAR_TRAITCOPIES_RESOLVED;
+    }
+
+    LuaTable* traits = luaR_withtagbody(L, known, body);
+    luaR_settagvalues(L, traits, body, /* isbody= */ true);
+    luaY_settraits(L, id, traits);
+    luaC_checkGC(L);
+}
+
 // Luwu Tags (rfcs/tags.md): gives the tag `tag` the `n` traits at `listed` (the layout is luaR_implementtraits's).
-// `flags` holds LBC_IMPLEMENTS_TAGVARIANT and LBC_IMPLEMENTS_TAGBODY. Raises for whatever a class's `implements` list
+// `flags` holds the LBC_IMPLEMENTS_TAG* flags. Raises for whatever a class's `implements` list
 // would.
 static void luaR_implementtagtraits(
     lua_State* L,
@@ -5313,8 +5443,13 @@ static void luaR_implementtagtraits(
 )
 {
     int id = tagid(tag);
-    if (luaR_hastagtraits(luaY_info(L->global, id)->traits, listed, n))
+    const LuaTable* known = luaY_info(L->global, id)->traits;
+    if (luaR_hastagtraits(known, listed, n))
+    {
+        if (flags & LBC_IMPLEMENTS_TAGDECLARATION)
+            luaR_reusetagtraits(L, id, known, classvalue(listed + (n - 1)));
         return;
+    }
 
     ptrdiff_t listedslot = savestack(L, listed);
     ptrdiff_t oldtop = savestack(L, L->top);
@@ -5338,8 +5473,13 @@ static void luaR_implementtagtraits(
     L->top++;
 
     setnvalue(luaH_setnum(L, traits, 0), double(n));
+    LuauClass* body = (flags & LBC_IMPLEMENTS_TAGBODY) ? classvalue(restorestack(L, listedslot) + (n - 1)) : NULL;
     for (int i = 0; i < resolved.count; i++)
-        luaR_addtagtrait(L, traits, classvalue(L->base + resolved.first + i), i + 1);
+    {
+        LuauClass* trait = classvalue(L->base + resolved.first + i);
+        setclassvalue(L, luaH_setnum(L, traits, i + 1), trait);
+        luaR_settagvalues(L, traits, trait, trait == body);
+    }
 
     int numhooks = 0;
     for (int i = 0; i < resolved.count; i++)
@@ -5349,12 +5489,10 @@ static void luaR_implementtagtraits(
             setobj2t(L, luaH_setnum(L, traits, -++numhooks), trait);
     }
 
-    if (flags & LBC_IMPLEMENTS_TAGBODY)
-    {
-        TValue key;
-        setbvalue(&key, 1);
-        setobj2t(L, luaH_set(L, traits, &key), restorestack(L, listedslot) + (n - 1));
-    }
+    if (body)
+        luaR_settagbody(L, traits, body);
+    if (flags & LBC_IMPLEMENTS_TAGDECLARATION)
+        luaR_keeptagtraits(L, tagid(restorestack(L, listedslot) + n * 2), traits, body);
 
     luaY_settraits(L, id, traits);
     L->top = restorestack(L, oldtop);
@@ -5759,7 +5897,7 @@ static LuauClass* luaR_newnative(
     // every class has an `__init` member, `init` or the one that's only there to be refused by name
     uint32_t numslots = uint32_t(count) - numvalue;
     uint32_t numstatic = numslots - numfields + 1;
-    LuauClass* classdef = luaR_newclass(L, luaS_new(L, name), numfields, numstatic, /* hasmemberdefaults= */ false);
+    LuauClass* classdef = luaR_newclass(L, luaS_new(L, name), numfields, numstatic, /* hasmemberdefaults= */ false, /* declaration= */ NULL);
     setclassvalue(L, L->top, classdef);
     incr_top(L);
 

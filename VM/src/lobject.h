@@ -737,6 +737,7 @@ typedef struct ClassOrigin
     TString* source; // NULL for a class made in C
     int line;
     bool isinloop; // LBC_CLASSSHAPE_INLOOP
+    bool istagbody; // LBC_CLASSSHAPE_TAGBODY
 } ClassOrigin;
 
 typedef struct LuauClass

@@ -179,4 +179,85 @@ for index, tagged in kept do
     assert(tagged:get() == "kept" .. index * 50)
 end
 
+-- later runs reuse the checks of the first one. The values, functions, and hook of the body still belong to each run.
+trait Named
+    public static name: string = "first"
+    public function describe(self): string return "named" end
+end
+const hooks: { any } = {}
+const function make_step(n: number): any
+    tag Step implements Named with
+        public static count: number = n
+        public final function __implemented(target: any)
+            table.insert(hooks, n)
+        end
+        public function add(self, more: number): number return Step.count + more end
+        public function is_same(self, other: any): boolean return self == other end
+    end
+    return Step
+end
+const steps = { make_step(10), make_step(20), make_step(30), make_step(40) }
+assert(steps[1]:add(1) == 11 and steps[2]:add(2) == 22 and steps[4]:add(4) == 44)
+assert(steps[1].count == 10 and steps[2].count == 20 and steps[3].count == 30 and steps[4].count == 40)
+assert(table.concat(hooks, " ") == "10 20 30 40")
+for i, step in steps do
+    assert(step:describe() == "named" and class.implements(step, Named) and step:is_same(step))
+    assert(i == 1 or (step ~= steps[1] and step.add ~= steps[1].add))
+    if i > 1 then
+        fails(function() return step.is_same(steps[1], step) end, "self")
+    end
+end
+
+-- a trait's field that changes between runs reaches the next tag
+assert(steps[4].name == "first")
+Named.name = "second"
+assert(make_step(50).name == "second" and steps[4].name == "first")
+
+-- a statement that lists another trait each run
+trait Loud
+    public function volume(self): number return 11 end
+end
+trait Quiet
+    public function volume(self): number return 1 end
+end
+const function make_radio(Volume: any): any
+    tag Radio implements Volume with
+        public function play(self): number return self:volume() * 2 end
+    end
+    return Radio
+end
+assert(make_radio(Loud):play() == 22 and make_radio(Quiet):play() == 2 and make_radio(Loud):play() == 22)
+fails(function() return make_radio(5) end, "")
+assert(make_radio(Quiet):play() == 2)
+
+-- two tags of one statement share the body of their run
+const function make_pair(word: string): (any, any)
+    tag Left, Right with
+        public function say(self): string return word end
+    end
+    return Left, Right
+end
+for _, word in { "a", "b", "c" } do
+    const left, right = make_pair(word)
+    assert(left:say() == word and right:say() == word and left ~= right and left.say == right.say)
+end
+
+-- nothing keeps what a run captured, the first run included
+const captured: { [number]: any } = setmetatable({}, { __mode = "v" }) :: any
+const function make_holder(i: number): any
+    const held = { i }
+    captured[i] = held
+    tag Holder with
+        public static function get(): any return held end
+        public own function __len(Self): number return #held end
+    end
+    return Holder.get()[1]
+end
+for i = 1, 3 do
+    assert(make_holder(i) == i)
+end
+collectgarbage()
+collectgarbage()
+assert(next(captured) == nil)
+
 return "OK"

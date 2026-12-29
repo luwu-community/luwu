@@ -920,10 +920,14 @@ enum LuauClassExpectTarget
 #define LBC_NEWCLASSMEMBER_IMPLEMENTS 1
 // The AUX of that instruction has the number of listed traits. LBC_IMPLEMENTS_TAGVARIANT is set for a tag that is a variant
 // of the first one. A class has LBC_CLASSSHAPE_VARIANT for the same fact. LBC_IMPLEMENTS_TAGBODY says that the last trait
-// listed is the `with` body of the tag.
+// listed is the `with` body of the tag. LBC_IMPLEMENTS_TAGDECLARATION says that the register after the arguments' counts has
+// the constant the tag was copied from. The VM keeps the checked traits of the first run there for the next runs.
 #define LBC_IMPLEMENTS_COUNT(aux) ((aux) & 0xff)
 #define LBC_IMPLEMENTS_TAGVARIANT (1u << 8)
 #define LBC_IMPLEMENTS_TAGBODY (1u << 9)
+#define LBC_IMPLEMENTS_TAGDECLARATION (1u << 10)
+// How many registers the instruction reads
+#define LBC_IMPLEMENTS_REGISTERS(aux) (LBC_IMPLEMENTS_COUNT(aux) * 2 + (((aux) & LBC_IMPLEMENTS_TAGDECLARATION) != 0))
 // Luwu Traits (rfcs/classes/traits.md): operand B of LOP_NEWCLASSMEMBER for a class's compiled copy of a trait's function
 #define LBC_NEWCLASSMEMBER_TRAITCOPY 2
 // Luwu Traits (rfcs/classes/traits.md): operand B of LOP_NEWCLASSMEMBER for a class's qualified implementation of a trait's
@@ -1019,6 +1023,8 @@ enum LuauClassExpectTarget
 #define LBC_CLASSSHAPE_VARIANT (1 << 5)
 // Luwu Classes (rfcs/classes): the class statement is in a loop of the function it's in. Error messages say so.
 #define LBC_CLASSSHAPE_INLOOP (1 << 11)
+// Luwu Tags (rfcs/tags.md): the trait is the `with` body of a tag. No code can name the trait.
+#define LBC_CLASSSHAPE_TAGBODY (1 << 12)
 
 // Luwu Tags (rfcs/tags.md): flags of LBC_CONSTANT_TAG. Only the tag's `with` body may read its field, or make its values.
 #define LBC_TAG_PRIVATEFIELD (1 << 0)

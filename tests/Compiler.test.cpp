@@ -11596,6 +11596,23 @@ return one, two
     CHECK(first < second);
 }
 
+// The last register has the tag's constant. The VM keeps the checked traits of the first run in it.
+TEST_CASE("TagBodyInFunctionPassesItsConstant")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}, {FFlag::DebugLuwuClassesInFunctions, true}
+    };
+
+    const char* body = R"(
+    tag Stop with
+        function hi(self) return 1 end
+    end
+)";
+    std::string inFunction = "function make()" + std::string(body) + "    return Stop\nend\n";
+    CHECK(compileFunction(inFunction.c_str(), 1).find("IMPLEMENTS R2 1 BODY DECLARATION\n") != std::string::npos);
+    CHECK(compileFunction(body, 1).find("1 BODY\n") != std::string::npos);
+}
+
 TEST_CASE("ClassConstructionInPlaceInlinesMethods")
 {
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};

@@ -785,7 +785,7 @@ static int loadsafe(
                 uint32_t numStaticWithInit = hasCustomInit ? numMethods : numMethods + 1;
 
                 // The class owns its shape buffers from here on, so nothing leaks if a later allocation fails.
-                LuauClass* lco = luaR_newclass(L, tsvalue(classname), numProperties, numStaticWithInit, hasConstDefaults);
+                LuauClass* lco = luaR_newclass(L, tsvalue(classname), numProperties, numStaticWithInit, hasConstDefaults, /* declaration= */ NULL);
                 // Luwu Traits (rfcs/classes/traits.md): read by luaR_sealclassshape below
                 lco->istrait = (shapeFlags & LBC_CLASSSHAPE_TRAIT) != 0;
                 lco->traitspending = (shapeFlags & LBC_CLASSSHAPE_IMPLEMENTS) != 0;
@@ -795,6 +795,7 @@ static int loadsafe(
                 lco->origin.source = source;
                 lco->origin.line = int(linedefined);
                 lco->origin.isinloop = (shapeFlags & LBC_CLASSSHAPE_INLOOP) != 0;
+                lco->origin.istagbody = (shapeFlags & LBC_CLASSSHAPE_TAGBODY) != 0;
 
                 // A reserved `__init` goes before the members only the class value can read (Placement::isValueOnly),
                 // which the compiler writes last, so those stay at the end.
