@@ -672,8 +672,9 @@ typedef struct Member
     // member, and reads through the class value continue to this one (luaR_classvalueoffset).
     uint16_t nextnamesake;
     // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the member's position,
-    // from 1, or 0 for none. The member's placement says which values read it: objects read the positions of their fields
-    // and of members with LBC_CLASSMEMBER_OBJECTS, and a class or trait value the positions of the members it reads.
+    // from 1, or 0 for none. The member's placement says which values read it.
+    // Objects read the positions of their fields and of members with LBC_CLASSMEMBER_OBJECTS. A class or trait value reads
+    // the positions of the members it can read.
     // luaR_buildpositions makes `objectpositions` and `valuepositions` from it.
     uint8_t position;
     // Luwu Traits (rfcs/classes/traits.md): who may provide a trait's expected member, a LuauClassExpectTarget, or 0 when
