@@ -1,6 +1,7 @@
 #include "lapi.h"
 #include "lbytecode.h"
 #include "lclass.h"
+#include "ldebug.h"
 #include "lobject.h"
 #include "lstring.h"
 #include "lua.h"
@@ -43,11 +44,12 @@ static int class_implements(lua_State* L)
     LuauClass* trait = classvalue(luaA_toobject(L, 2));
 
     if (!trait->istrait)
-        luaL_error(L, "class.implements expects a trait, but '%s' is a class; use class.isinstance", getstr(trait->name));
+        luaG_raiseexpected(
+            L, LUWU_SITE_LIBRARY, LUWU_BUILTIN_ERR_INVALIDTYPE, "trait", "trait", L->base + 1,
+            luaG_errortext(L, "class.implements expects a trait, but '%s' is a class; use class.isinstance", getstr(trait->name))
+        );
 
-    bool implements = ttisobject(value) ? luaR_implements(objectvalue(value)->lclass, trait)
-                                         : ttisclass(value) && luaR_valueimplements(L, classvalue(value), trait);
-    lua_pushboolean(L, implements || luaR_isnoneof(L, value, trait));
+    lua_pushboolean(L, luaR_anyimplements(L, value, trait));
     return 1;
 }
 
@@ -70,12 +72,18 @@ static int class_of(lua_State* L)
 static void checkreflectable(lua_State* L, const LuauClass* cls, const char* what)
 {
     if (cls->isopaque)
-        luaL_error(L, "can't %s of class '%s': it's opaque", what, getstr(cls->name));
+        luaG_raiseaboutclass(
+            L, LUWU_SITE_LIBRARY, LUWU_BUILTIN_ERR_PERMISSIONDENIED, cls,
+            luaG_errortext(L, "can't %s of class '%s': it's opaque", what, getstr(cls->name))
+        );
 
     // Luwu Traits (rfcs/classes/traits.md): implementing the traits moves the members, so a class.Member made before
     // then would read another member's slot
     if (cls->traitspending)
-        luaL_error(L, "can't %s of class '%s' before it implements its traits", what, getstr(cls->name));
+        luaG_raiseaboutclass(
+            L, LUWU_SITE_LIBRARY, LUWU_BUILTIN_ERR_INVALIDSTATE, cls,
+            luaG_errortext(L, "can't %s of class '%s' before it implements its traits", what, getstr(cls->name))
+        );
 }
 
 static int class_fields(lua_State* L)
@@ -152,7 +160,10 @@ enum ClassMemberField
 
 static int classmember_init(lua_State* L)
 {
-    luaL_error(L, "class.Member can't be constructed; get one from class.member, class.members or class.fields");
+    luaG_raiseabout(
+        L, LUWU_SITE_LIBRARY, LUWU_BUILTIN_ERR_UNSUPPORTED, NULL,
+        luaG_errortext(L, "class.Member can't be constructed; get one from class.member, class.members or class.fields")
+    );
 }
 
 static LuauClass* classmemberclass(lua_State* L)
@@ -758,14 +769,20 @@ static int class_member(lua_State* L)
     const TValue* offset = luaH_getstr(cls->memberstooffset, luaS_new(L, name));
     bool member = !ttisnil(offset) && strcmp(name, "__init") != 0;
     if (!member)
-        luaL_error(L, "class '%s' has no member '%s'", getstr(cls->name), name);
+        luaG_raiseclassmember(
+            L, LUWU_SITE_LIBRARY, LUWU_BUILTIN_ERR_MISSINGMEMBER, cls, luaS_new(L, name),
+            luaG_errortext(L, "class '%s' has no member '%s'", getstr(cls->name), name)
+        );
 
     uint32_t off = uint32_t(nvalue(offset));
     // Luwu Traits (rfcs/classes/traits.md): a trait's code may read the members the trait declares private
     const Closure* caller = luaR_callinglua(L);
     bool mayread = callerreadsprivate(L, cls) || (caller && luaR_traitownsprivateaccess(cls, caller, off));
     if ((cls->memberflags[off] & LBC_CLASSMEMBER_PRIVATE) && !mayread)
-        luaL_error(L, "'%s' is private to class '%s'", name, getstr(cls->name));
+        luaG_raiseaboutclass(
+            L, LUWU_SITE_LIBRARY, LUWU_BUILTIN_ERR_PERMISSIONDENIED, cls,
+            luaG_errortext(L, "'%s' is private to class '%s'", name, getstr(cls->name))
+        );
 
     pushclassmember(L, cls, off, object);
     return 1;
@@ -827,7 +844,10 @@ static bool checkincludeprivate(lua_State* L, const LuauClass* cls, int arg, con
 {
     bool includeprivate = luaL_optboolean(L, arg, false);
     if (includeprivate && !callerreadsprivate(L, cls))
-        luaL_error(L, "only code inside '%s' can list its private %s", getstr(cls->name), what);
+        luaG_raiseaboutclass(
+            L, LUWU_SITE_LIBRARY, LUWU_BUILTIN_ERR_PERMISSIONDENIED, cls,
+            luaG_errortext(L, "only code inside '%s' can list its private %s", getstr(cls->name), what)
+        );
 
     return includeprivate;
 }
@@ -958,10 +978,10 @@ static void pushtraitlist(lua_State* L, LuauClass* cls)
     luaR_resolvetraitcopies(L, cls);
     // code inside a `needs` list can call class.traits on the trait being declared
     if (cls->traitcopies != LUAR_TRAITCOPIES_RESOLVED)
-    {
-        // TODO: replace with Error.InvalidState in try-expressions, once its message can be the text alone
-        luaL_error(L, "can't list the traits of trait '%s' before its 'needs' list is read", getstr(cls->name));
-    }
+        luaG_raiseaboutclass(
+            L, LUWU_SITE_LIBRARY, LUWU_BUILTIN_ERR_INVALIDSTATE, cls,
+            luaG_errortext(L, "can't list the traits of trait '%s' before its 'needs' list is read", getstr(cls->name))
+        );
 
     lua_createtable(L, 0, 0);
     if (cls->needed)
@@ -1023,7 +1043,10 @@ enum ClassPathField
 
 static int classpath_init(lua_State* L)
 {
-    luaL_error(L, "class.Path can't be constructed; get one from class.path");
+    luaG_raiseabout(
+        L, LUWU_SITE_LIBRARY, LUWU_BUILTIN_ERR_UNSUPPORTED, NULL,
+        luaG_errortext(L, "class.Path can't be constructed; get one from class.path")
+    );
 }
 
 static LuauClass* classpathclass(lua_State* L)
@@ -1139,7 +1162,10 @@ static int class_children(lua_State* L)
         const Closure* caller = luaR_callinglua(L);
         bool readsprivate = !caller || luaR_closureownsprivateaccess(lclass, caller);
         if (!readsprivate)
-            luaL_error(L, "only code inside '%s' can list its private classes and traits", getstr(lclass->name));
+            luaG_raiseabout(
+                L, LUWU_SITE_LIBRARY, LUWU_BUILTIN_ERR_PERMISSIONDENIED, L->base,
+                luaG_errortext(L, "only code inside '%s' can list its private classes and traits", getstr(lclass->name))
+            );
     }
 
     lua_createtable(L, 0, 0);

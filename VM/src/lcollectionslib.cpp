@@ -744,7 +744,10 @@ int luaR_fieldsinit(lua_State* L)
 // gives them room for their key.
 static int bundleinit(lua_State* L)
 {
-    luaL_error(L, "a bundle's class can't be called; build a bundle with .(...) or bundle.pack");
+    luaG_raiseabout(
+        L, LUWU_SITE_NEARESTLUA, LUWU_BUILTIN_ERR_UNSUPPORTED, NULL,
+        luaG_errortext(L, "a bundle's class can't be called; build a bundle with .(...) or bundle.pack")
+    );
 }
 
 template<int Class>
@@ -3635,7 +3638,7 @@ static int containerunpack(lua_State* L, LuauObject* container)
     if (n <= 0)
         return 0;
     if (!lua_checkstack(L, n))
-        luaL_error(L, "too many results to unpack");
+        luaG_raisetoolarge(L, LUWU_SITE_LIBRARY, n, luaG_errortext(L, "too many results to unpack"));
 
     LuauStorage* storage = luaR_storage(container);
     for (int position = first; position <= last; position++)
@@ -3759,7 +3762,10 @@ static LuauObject* checkgroups(lua_State* L, const char* method)
 // Calling the class (which `class.of(v:groups(2))` gives) raises: only `groups()` makes a Groups
 static int groupsinit(lua_State* L)
 {
-    luaL_error(L, "Use 'v:groups(n)' to loop over a Vec or VecDeque n entries at a time; this class can't be constructed");
+    luaG_raiseabout(
+        L, LUWU_SITE_NEARESTLUA, LUWU_BUILTIN_ERR_UNSUPPORTED, NULL,
+        luaG_errortext(L, "Use 'v:groups(n)' to loop over a Vec or VecDeque n entries at a time; this class can't be constructed")
+    );
 }
 
 // `v:groups(n, fill)`: `n` is a whole number from 1 on. With `fill`, a last group the container can't fill gets nil for
