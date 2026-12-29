@@ -802,10 +802,10 @@ static int loadsafe(
                 uint32_t numStaticWithInit = hasCustomInit ? numMethods : numMethods + 1;
 
                 // The class owns its shape buffers from here on, so nothing leaks if a later allocation fails.
-                LuauClass* lco = luaR_newclass(L, tsvalue(classname), numProperties, numStaticWithInit, hasConstDefaults);
-                // Luwu Traits (rfcs/classes/traits.md): read by luaR_sealclassshape below
-                lco->istrait = (shapeFlags & LBC_CLASSSHAPE_TRAIT) != 0;
-                lco->traitspending = (shapeFlags & LBC_CLASSSHAPE_IMPLEMENTS) != 0;
+                bool isTrait = (shapeFlags & LBC_CLASSSHAPE_TRAIT) != 0;
+                Class* lco = luaR_newclass(L, tsvalue(classname), numProperties, numStaticWithInit, hasConstDefaults, isTrait);
+                if (shapeFlags & LBC_CLASSSHAPE_IMPLEMENTS)
+                    lco->stage = ClassStage::AwaitingTraits;
 
                 // A reserved `__init` goes before the members only the class value can read (Placement::isValueOnly),
                 // which the compiler writes last, so those stay at the end.
@@ -817,9 +817,9 @@ static int loadsafe(
 
                 auto placeReservedInit = [&]()
                 {
-                    lco->offsettomember[memberOffset] = initName;
-                    lco->memberflags[memberOffset] = 0;
-                    TValue* val = luaH_setstr(L, lco->memberstooffset, initName);
+                    lco->members[memberOffset].name = initName;
+                    lco->members[memberOffset].flags = 0;
+                    TValue* val = luaH_setstr(L, lco->offsetsbyname, initName);
                     setnvalue(val, memberOffset);
                     memberOffset++;
                     initPlaced = true;
@@ -844,16 +844,16 @@ static int loadsafe(
                     // field has no name, so no read by name reaches it (LBC_NEWCLASSMEMBER_QUALIFIEDFIELD)
                     bool unnamed = idx < numProperties && (flags & LBC_CLASSMEMBER_SCOPED);
 
-                    lco->offsettomember[memberOffset] = unnamed ? NULL : tsvalue(memberName);
-                    lco->memberflags[memberOffset] = flags;
+                    lco->members[memberOffset].name = unnamed ? NULL : tsvalue(memberName);
+                    lco->members[memberOffset].flags = flags;
 
                     if (idx < numProperties && (flags & LBC_CLASSMEMBER_CONSTDEFAULT))
                     {
                         uint32_t did = readVarInt(data, size, offset);
-                        LUAU_ASSERT(lco->memberdefaults && idx < numProperties);
+                        LUAU_ASSERT(lco->fielddefaults && idx < numProperties);
                         // a constant field default; its own constant is written before the shape, so it's
                         // already loaded
-                        setobj(L, &lco->memberdefaults[memberOffset], &p->k[did]);
+                        setobj(L, &lco->fielddefaults[memberOffset], &p->k[did]);
                     }
 
                     // Luwu Traits (rfcs/classes/traits.md): a static member may share an object field's name, and a scoped
@@ -861,12 +861,11 @@ static int loadsafe(
                     if (!unnamed)
                         luaR_mapmembername(
                             L,
-                            lco->memberstooffset,
-                            &lco->staticshadows,
-                            &lco->scopedtooffset,
+                            lco->offsetsbyname,
+                            isTrait ? &luaR_astrait(lco)->scopedoffsetsbyname : NULL,
                             tsvalue(memberName),
                             memberOffset,
-                            lco->memberflags,
+                            lco->members,
                             numProperties
                         );
                     memberOffset++;
@@ -878,17 +877,14 @@ static int loadsafe(
                 // Luwu Traits (rfcs/classes/traits.md): who may provide the trait's expected members
                 if (shapeFlags & LBC_CLASSSHAPE_EXPECTTARGETS)
                 {
-                    lco->expecttargets = luaM_newarray(L, lco->numberofallmembers, uint8_t, lco->memcat);
-                    memset(lco->expecttargets, 0, lco->numberofallmembers * sizeof(uint8_t));
-
                     uint32_t numTargets = readVarInt(data, size, offset);
                     for (uint32_t t = 0; t < numTargets; t++)
                     {
                         uint32_t idx = readVarInt(data, size, offset);
                         uint8_t target = read<uint8_t>(data, size, offset);
                         uint32_t memberOff = idx >= reservedInitIdx ? idx + 1 : idx;
-                        LUAU_ASSERT(memberOff < lco->numberofallmembers);
-                        lco->expecttargets[memberOff] = target;
+                        LUAU_ASSERT(memberOff < lco->membercount);
+                        lco->members[memberOff].expectedfrom = target;
                     }
                 }
 
