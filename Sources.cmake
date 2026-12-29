@@ -15,7 +15,6 @@ target_sources(Luwu.Common PRIVATE
     Common/include/Luau/Variant.h
     Common/include/Luau/VecDeque.h
 
-    Common/src/BytecodeWire.cpp
     Common/src/FlagPresets.cpp
     Common/src/LuwuFlags.cpp
     Common/src/StringUtils.cpp
