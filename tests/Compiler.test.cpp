@@ -11420,6 +11420,91 @@ end
     CHECK(code.find("CHECKSELFCLASS") == std::string::npos);
 }
 
+// `Cat():meow()` inlines like a call on a local that holds `Cat()`
+TEST_CASE("ClassConstructionInPlaceInlinesMethods")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag luwuTraits{FFlag::LuwuTraits, true};
+
+    BytecodeBuilder bcb;
+    bcb.setDumpFlags(BytecodeBuilder::Dump_Code);
+
+    CompileOptions options;
+    options.optimizationLevel = 2;
+
+    compileOrThrow(
+        bcb,
+        R"(
+trait Greets
+    function hello(self): string
+        return "hello"
+    end
+end
+
+class Cat(public name: string) implements Greets
+    public function meow(self, volume: number?): string?
+        return if volume then self.name else nil
+    end
+    private function secret(self): string
+        return self.name
+    end
+end
+
+function statement(name)
+    const heard = Cat(name):meow(1)
+    return heard
+end
+
+function argument(name, show)
+    show((Cat(name)):meow(1))
+end
+
+function missingArgument(name)
+    const heard = Cat(name):meow()
+    return heard
+end
+
+function private(name)
+    return Cat(name):secret()
+end
+
+function traitOnLocal(name)
+    const cat = Cat(name)
+    return cat:hello()
+end
+
+function traitInPlace(name)
+    return Cat(name):hello()
+end
+)",
+        options
+    );
+
+    std::string all = bcb.dumpEverything();
+    auto dumpOf = [&](const char* name)
+    {
+        size_t start = all.find(std::string("(") + name + ")");
+        REQUIRE_MESSAGE(start != std::string::npos, all);
+        return all.substr(start, all.find("\nFunction", start) - start);
+    };
+
+    for (const char* name : {"statement", "argument", "missingArgument"})
+    {
+        std::string code = dumpOf(name);
+        INFO(code);
+        CHECK(code.find("NAMECALL") == std::string::npos);
+        CHECK(code.find("CHECKSELFCLASS") == std::string::npos);
+    }
+
+    // the runtime refuses the call, as it does on a local
+    CHECK(dumpOf("private").find("NAMECALL") != std::string::npos);
+
+    // a trait's method is treated the same on both
+    bool inlinesOnLocal = dumpOf("traitOnLocal").find("NAMECALL") == std::string::npos;
+    bool inlinesInPlace = dumpOf("traitInPlace").find("NAMECALL") == std::string::npos;
+    CHECK(inlinesOnLocal == inlinesInPlace);
+}
+
 TEST_CASE("ClassReceiverTrustTiersDecideSelfCheck")
 {
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
