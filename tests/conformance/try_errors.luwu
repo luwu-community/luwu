@@ -393,8 +393,9 @@ do
     assert(e.left == plain)
 end
 
--- a class and a trait for the errors that print them by name
+--- A trait for errors to print by name.
 trait Seaworthy end
+--- A class for errors to print by name.
 class Sloop end
 
 -- the variants user code raises

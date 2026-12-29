@@ -65,8 +65,10 @@ const function caught_strings(f: () -> ()): { [string]: unknown }
     return caught
 end
 
---- Checks that `rawpcall` and `debug.rescue` give a `variant` that prints as `text` and has the values in `fields`.
---- It names the line of `f`, or of `raiser` when `f` calls the function that raises.
+--[=[
+    Checks that `rawpcall` and `debug.rescue` give a `variant` that prints as `text` and has the values in `fields`.
+    It names the line of `f`, or of `raiser` when `f` calls the function that raises.
+]=]
 const function gives_variant(variant, text: string, f: () -> (), fields: { [string]: unknown }, raiser)
     const ok, raw = rawpcall(f)
     const rescued = debug.rescue(f)
@@ -143,7 +145,7 @@ do
             max = 0,
         }
     )
-    -- no offset has room for 8 bytes, so the error is about the size
+    -- the error is about the size because no offset has room for 8 bytes
     raises(
         Error.OutOfRange,
         bounds,
@@ -428,7 +430,7 @@ do
     raises(Error.InvalidState, "table modified during sorting", function() table.sort(growing, grow) end)
 end
 
--- coroutines, metatables, environments and dates
+-- coroutines, metatables, environments, and dates
 do
     -- the main thread has no `coroutine.running` here
     coroutine.wrap(function()
@@ -450,7 +452,7 @@ do
     raises(Error.InvalidType, "missing argument #1", function() type() end, { subject = 1 })
 end
 
--- classes, options and results
+-- classes, options, and results
 do
     raises_object(
         Error.InvalidType,
@@ -669,8 +671,8 @@ const sources = setmetatable({}, {
 })
 trait Asking needs sources.Vessel end
 class Unfinished implements sources.Vessel
-    public deck = 1
-    public function sail(self) end
+    deck = 1
+    function sail(self) end
 end
 
 class Sealed implements class.Opaque
@@ -679,7 +681,15 @@ end
 
 do
     const locked = Locked.make()
-    raises_object(Error.MissingMember, "class 'Locked' has no member 'nope'", function() class.member(locked, "nope") end, { object = Locked, name = "nope" })
+    raises_object(
+        Error.MissingMember,
+        "class 'Locked' has no member 'nope'",
+        function() class.member(locked, "nope") end,
+        {
+            object = Locked,
+            name = "nope",
+        }
+    )
     raises_object(Error.PermissionDenied, "'pin' is private to class 'Locked'", function() class.member(locked, "pin") end, { subject = Locked })
     raises_object(
         Error.PermissionDenied,
