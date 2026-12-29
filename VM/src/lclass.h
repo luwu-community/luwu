@@ -537,6 +537,11 @@ LUAI_FUNC bool luaR_implements(const LuauClass* classdef, const LuauClass* trait
 // the traits first (luaR_resolvetraitcopies), which can run their `__needs`.
 LUAI_FUNC bool luaR_valueimplements(lua_State* L, LuauClass* classdef, LuauClass* trait);
 
+// Luwu Traits (rfcs/classes/traits.md): `class.implements(value, trait)`: whether `value` is an object whose class implements
+// `trait`. For a class or trait value, see luaR_valueimplements. Can move the stack: don't use a stack address passed as
+// `value` after this call.
+LUAI_FUNC bool luaR_anyimplements(lua_State* L, const TValue* value, LuauClass* trait);
+
 // A member's offset is cached in its instruction's 8-bit C operand (the slot the fast paths check). A
 // larger offset doesn't fit: it is never cached, and that member is looked up by name every time.
 #define LUAR_MAX_CACHED_MEMBER_SLOT 0xff

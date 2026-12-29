@@ -4167,6 +4167,13 @@ bool luaR_valueimplements(lua_State* L, LuauClass* classdef, LuauClass* trait)
     return trait->traitcopies == LUAR_TRAITCOPIES_RESOLVED && !trait->notontraits;
 }
 
+bool luaR_anyimplements(lua_State* L, const TValue* value, LuauClass* trait)
+{
+    if (ttisclass(value))
+        return luaR_valueimplements(L, classvalue(value), trait);
+    return ttisobject(value) && luaR_implements(objectvalue(value)->lclass, trait);
+}
+
 bool luaR_implements(const LuauClass* classdef, const LuauClass* trait)
 {
     for (uint32_t i = 0; i < classdef->numtraits; i++)
