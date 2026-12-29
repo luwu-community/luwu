@@ -2732,10 +2732,10 @@ static AstType* parameterAnnotation(
     return fn->args.data[argIndex]->annotation;
 }
 
-// Luwu: `debug.profilebegin or fallback` and `(x :: any) or fallback` give a union with an `*error-type*` member
-// and a `~(false?)` one, because `any` (and an error) refined by truthiness splits that way. Normalizing that union
-// loses the error, so upstream reports "Cannot call a value of type ~(false?) in union" on every call of it: a second
-// error for a mistake already reported where the error came from, or for an `any` the user chose.
+// Luwu: whether `ty` is a union with an error type or `any` in it. Refining an `any` gives such a union, like the type of
+// `(x :: any) or f` or of `x` after `type(x) == "string"`. Upstream reports every call of that union as a call of something
+// that isn't a function. Those reports are noise: the user chose the `any`, and the checker has already reported the mistake
+// behind a real error type.
 static bool hasErrorSuppressingMember(TypeId ty)
 {
     const UnionType* ut = get<UnionType>(follow(ty));
