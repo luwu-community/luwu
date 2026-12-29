@@ -96,7 +96,7 @@ static int str_rep(lua_State* L)
     }
 
     if (l > MAXSSIZE / (size_t)n) // may overflow?
-        luaG_raisetoolarge(L, LUWU_SITE_LUAULIBRARY, double(l) * n, luaG_errortext(L, "resulting string too large"));
+        luaG_raisetoolarge(L, LUWU_ERRORAT_CALLER, double(l) * n, luaG_errortext(L, "resulting string too large"));
 
     luaL_Strbuf b;
     char* ptr = luaL_buffinitsize(L, &b, l * n);
@@ -143,7 +143,7 @@ static int str_byte(lua_State* L)
         return 0; // empty interval; return no values
     n = (int)(pose - posi + 1);
     if (posi + n <= pose) // overflow?
-        luaG_raisetoolarge(L, LUWU_SITE_LUAULIBRARY, n, luaG_errortext(L, "string slice too long"));
+        luaG_raisetoolarge(L, LUWU_ERRORAT_CALLER, n, luaG_errortext(L, "string slice too long"));
     luaL_checkstack(L, n, "string slice too long");
     for (i = 0; i < n; i++)
         lua_pushinteger(L, uchar(s[posi + i - 1]));
@@ -211,7 +211,7 @@ static int check_capture(MatchState* ms, int l)
     l -= '1';
     if (l < 0 || l >= ms->level || ms->capture[l].len == CAP_UNFINISHED)
         luaG_raiseabout(
-            ms->L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_CANNOTBEPARSED, patternof(ms->L),
+            ms->L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_CANNOTBEPARSED, patternof(ms->L),
             luaG_errortext(ms->L, "invalid capture index %%%d", l + 1)
         );
     return l;
@@ -223,7 +223,7 @@ static int capture_to_close(MatchState* ms)
     for (level--; level >= 0; level--)
         if (ms->capture[level].len == CAP_UNFINISHED)
             return level;
-    luaG_raiseabout(ms->L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_CANNOTBEPARSED, patternof(ms->L), luaG_errortext(ms->L, "invalid pattern capture"));
+    luaG_raiseabout(ms->L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_CANNOTBEPARSED, patternof(ms->L), luaG_errortext(ms->L, "invalid pattern capture"));
 }
 
 static const char* classend(MatchState* ms, const char* p)
@@ -234,7 +234,7 @@ static const char* classend(MatchState* ms, const char* p)
     {
         if (p == ms->p_end)
             luaG_raiseabout(
-                ms->L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_CANNOTBEPARSED, patternof(ms->L),
+                ms->L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_CANNOTBEPARSED, patternof(ms->L),
                 luaG_errortext(ms->L, "malformed pattern (ends with '%%')")
             );
         return p + 1;
@@ -247,7 +247,7 @@ static const char* classend(MatchState* ms, const char* p)
         { // look for a `]'
             if (p == ms->p_end)
                 luaG_raiseabout(
-                    ms->L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_CANNOTBEPARSED, patternof(ms->L),
+                    ms->L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_CANNOTBEPARSED, patternof(ms->L),
                     luaG_errortext(ms->L, "malformed pattern (missing ']')")
                 );
             if (*(p++) == L_ESC && p < ms->p_end)
@@ -359,7 +359,7 @@ static const char* matchbalance(MatchState* ms, const char* s, const char* p)
 {
     if (p >= ms->p_end - 1)
         luaG_raiseabout(
-            ms->L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_CANNOTBEPARSED, patternof(ms->L),
+            ms->L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_CANNOTBEPARSED, patternof(ms->L),
             luaG_errortext(ms->L, "malformed pattern (missing arguments to '%%b')")
         );
     if (*s != *p)
@@ -418,7 +418,7 @@ static const char* start_capture(MatchState* ms, const char* s, const char* p, i
     const char* res;
     int level = ms->level;
     if (level >= LUA_MAXCAPTURES)
-        luaG_raisetoolarge(ms->L, LUWU_SITE_LUAULIBRARY, level + 1, luaG_errortext(ms->L, "too many captures"));
+        luaG_raisetoolarge(ms->L, LUWU_ERRORAT_CALLER, level + 1, luaG_errortext(ms->L, "too many captures"));
     ms->capture[level].init = s;
     ms->capture[level].len = what;
     ms->level = level + 1;
@@ -451,7 +451,7 @@ static const char* match_capture(MatchState* ms, const char* s, int l)
 static const char* match(MatchState* ms, const char* s, const char* p)
 {
     if (ms->matchdepth-- == 0)
-        luaG_raiseabout(ms->L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_OVERFLOW, patternof(ms->L), luaG_errortext(ms->L, "pattern too complex"));
+        luaG_raiseabout(ms->L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_OVERFLOW, patternof(ms->L), luaG_errortext(ms->L, "pattern too complex"));
 
     lua_State* L = ms->L;
     if (LUAU_UNLIKELY(!!L->global->cb.interrupt))
@@ -508,7 +508,7 @@ init: // using goto's to optimize tail recursion
                 p += 2;
                 if (*p != '[')
                     luaG_raiseabout(
-                        ms->L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_CANNOTBEPARSED, patternof(ms->L),
+                        ms->L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_CANNOTBEPARSED, patternof(ms->L),
                         luaG_errortext(ms->L, "missing '[' after '%%f' in pattern")
                     );
                 ep = classend(ms, p); // points to what is next
@@ -632,14 +632,14 @@ static void push_onecapture(MatchState* ms, int i, const char* s, const char* e)
         if (i == 0)                           // ms->level == 0, too
             lua_pushlstring(ms->L, s, e - s); // add whole match
         else
-            luaG_raiseoutofrange(ms->L, LUWU_SITE_LUAULIBRARY, i + 1, 0, ms->level, luaG_errortext(ms->L, "invalid capture index"));
+            luaG_raiseoutofrange(ms->L, LUWU_ERRORAT_CALLER, i + 1, 0, ms->level, luaG_errortext(ms->L, "invalid capture index"));
     }
     else
     {
         ptrdiff_t l = ms->capture[i].len;
         if (l == CAP_UNFINISHED)
             luaG_raiseabout(
-                ms->L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_CANNOTBEPARSED, patternof(ms->L),
+                ms->L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_CANNOTBEPARSED, patternof(ms->L),
                 luaG_errortext(ms->L, "unfinished capture")
             );
         if (l == CAP_POSITION)
@@ -807,7 +807,7 @@ static void add_s(MatchState* ms, luaL_Strbuf* b, const char* s, const char* e)
             {
                 if (news[i] != L_ESC)
                     luaG_raiseabout(
-                        ms->L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_CANNOTBEPARSED, ms->L->base + 2,
+                        ms->L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_CANNOTBEPARSED, ms->L->base + 2,
                         luaG_errortext(ms->L, "invalid use of '%c' in replacement string", L_ESC)
                     );
                 luaL_addchar(b, news[i]);
@@ -855,7 +855,7 @@ static void add_value(MatchState* ms, luaL_Strbuf* b, const char* s, const char*
     }
     else if (!lua_isstring(L, -1))
         luaG_raiseexpected(
-            L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_INVALIDTYPE, "the replacement", "string", L->top - 1,
+            L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_INVALIDTYPE, "the replacement", "string", L->top - 1,
             luaG_errortext(L, "invalid replacement value (a %s)", luaL_typename(L, -1))
         );
     luaL_addvalue(b); // add result to accumulator
@@ -961,7 +961,7 @@ static const char* scanformat(lua_State* L, const char* strfrmt, char* form, siz
     while (*p != '\0' && strchr(FLAGS, *p) != NULL)
         p++; // skip flags
     if ((size_t)(p - strfrmt) >= sizeof(FLAGS))
-        luaG_raiseabout(L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_CANNOTBEPARSED, L->base, luaG_errortext(L, "invalid format (repeated flags)"));
+        luaG_raiseabout(L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_CANNOTBEPARSED, L->base, luaG_errortext(L, "invalid format (repeated flags)"));
     if (isdigit(uchar(*p)))
         p++; // skip width
     if (isdigit(uchar(*p)))
@@ -976,7 +976,7 @@ static const char* scanformat(lua_State* L, const char* strfrmt, char* form, siz
     }
     if (isdigit(uchar(*p)))
         luaG_raiseabout(
-            L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_CANNOTBEPARSED, L->base,
+            L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_CANNOTBEPARSED, L->base,
             luaG_errortext(L, "invalid format (width or precision too long)")
         );
     *(form++) = '%';
@@ -1098,12 +1098,12 @@ static int str_format(lua_State* L)
             case '*':
             {
                 // %* is parsed above, so if we got here we must have %...*
-                luaG_raiseabout(L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_CANNOTBEPARSED, L->base, luaG_errortext(L, "'%%*' does not take a form"));
+                luaG_raiseabout(L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_CANNOTBEPARSED, L->base, luaG_errortext(L, "'%%*' does not take a form"));
             }
             default:
             { // also treat cases `pnLlh'
                 luaG_raiseabout(
-                    L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_CANNOTBEPARSED, L->base,
+                    L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_CANNOTBEPARSED, L->base,
                     luaG_errortext(L, "invalid option '%%%c' to 'format'", *(strfrmt - 1))
                 );
             }
@@ -1255,7 +1255,7 @@ static int getnum(Header* h, const char** fmt, int df)
         } while (digit(**fmt) && a <= (INT_MAX - 9) / 10);
         if (a > MAXSSIZE || digit(**fmt))
             luaG_raiseabout(
-                h->L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_CANNOTBEPARSED, h->L->base,
+                h->L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_CANNOTBEPARSED, h->L->base,
                 luaG_errortext(h->L, "size specifier is too large")
             );
         return a;
@@ -1271,7 +1271,7 @@ static int getnumlimit(Header* h, const char** fmt, int df)
     int sz = getnum(h, fmt, df);
     if (sz > MAXINTSIZE || sz <= 0)
         luaG_raiseoutofrange(
-            h->L, LUWU_SITE_LUAULIBRARY, sz, 1, MAXINTSIZE,
+            h->L, LUWU_ERRORAT_CALLER, sz, 1, MAXINTSIZE,
             luaG_errortext(h->L, "integral size (%d) out of limits [1,%d]", sz, MAXINTSIZE)
         );
     return sz;
@@ -1345,7 +1345,7 @@ static KOption getoption(Header* h, const char** fmt, int* size)
         *size = getnum(h, fmt, -1);
         if (*size == -1)
             luaG_raiseabout(
-                h->L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_CANNOTBEPARSED, h->L->base,
+                h->L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_CANNOTBEPARSED, h->L->base,
                 luaG_errortext(h->L, "missing size for format option 'c'")
             );
         return Kchar;
@@ -1372,7 +1372,7 @@ static KOption getoption(Header* h, const char** fmt, int* size)
         break;
     default:
         luaG_raiseabout(
-            h->L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_CANNOTBEPARSED, h->L->base,
+            h->L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_CANNOTBEPARSED, h->L->base,
             luaG_errortext(h->L, "invalid format option '%c'", opt)
         );
     }
@@ -1603,7 +1603,7 @@ static long long unpackint(lua_State* L, const char* str, int islittle, int size
         for (i = limit; i < size; i++)
         {
             if ((unsigned char)str[islittle ? i : size - 1 - i] != mask)
-                luaG_raisetoolarge(L, LUWU_SITE_LUAULIBRARY, size, luaG_errortext(L, "%d-byte integer does not fit into Lua Integer", size));
+                luaG_raisetoolarge(L, LUWU_ERRORAT_CALLER, size, luaG_errortext(L, "%d-byte integer does not fit into Lua Integer", size));
         }
     }
     return (long long)res;

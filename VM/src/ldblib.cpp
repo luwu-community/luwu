@@ -158,7 +158,7 @@ static int db_rescue(lua_State* L)
     {
         // without the library the error is this message as a string
         luaG_raiseabout(
-            L, LUWU_SITE_LIBRARY, LUWU_BUILTIN_ERR_INVALIDSTATE, NULL,
+            L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_INVALIDSTATE, NULL,
             luaG_errortext(L, "open the result library (luaopen_result) before calling debug.rescue")
         );
     }

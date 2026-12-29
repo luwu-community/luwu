@@ -104,9 +104,9 @@ static int int64_div(lua_State* L)
     int64_t b = luaL_checkinteger64(L, 2);
 
     if (b == 0)
-        luaG_raiseabout(L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_DIVISIONBYZERO, NULL, luaG_errortext(L, "division by zero"));
+        luaG_raiseabout(L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_DIVISIONBYZERO, NULL, luaG_errortext(L, "division by zero"));
     if ((a == LLONG_MIN) && (b == -1))
-        luaG_raiseabout(L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_OVERFLOW, L->base, luaG_errortext(L, "integer overflow"));
+        luaG_raiseabout(L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_OVERFLOW, L->base, luaG_errortext(L, "integer overflow"));
 
     lua_pushinteger64(L, a / b);
 
@@ -119,9 +119,9 @@ static int int64_idiv(lua_State* L)
     int64_t b = luaL_checkinteger64(L, 2);
 
     if (b == 0)
-        luaG_raiseabout(L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_DIVISIONBYZERO, NULL, luaG_errortext(L, "division by zero"));
+        luaG_raiseabout(L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_DIVISIONBYZERO, NULL, luaG_errortext(L, "division by zero"));
     if ((a == LLONG_MIN) && (b == -1))
-        luaG_raiseabout(L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_OVERFLOW, L->base, luaG_errortext(L, "integer overflow"));
+        luaG_raiseabout(L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_OVERFLOW, L->base, luaG_errortext(L, "integer overflow"));
 
     int64_t result = a / b;
     if ((result < 0) && (a % b))
@@ -138,7 +138,7 @@ static int int64_rem(lua_State* L)
     int64_t b = luaL_checkinteger64(L, 2);
 
     if (b == 0)
-        luaG_raiseabout(L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_DIVISIONBYZERO, NULL, luaG_errortext(L, "division by zero"));
+        luaG_raiseabout(L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_DIVISIONBYZERO, NULL, luaG_errortext(L, "division by zero"));
 
     if ((a == LLONG_MIN) && (b == -1))
     {
@@ -157,7 +157,7 @@ static int int64_mod(lua_State* L)
     int64_t b = luaL_checkinteger64(L, 2);
 
     if (b == 0)
-        luaG_raiseabout(L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_DIVISIONBYZERO, NULL, luaG_errortext(L, "division by zero"));
+        luaG_raiseabout(L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_DIVISIONBYZERO, NULL, luaG_errortext(L, "division by zero"));
 
     int64_t remainder = 0;
     if ((a != LLONG_MIN) || (b != -1))
@@ -178,7 +178,7 @@ static int int64_udiv(lua_State* L)
     uint64_t b = luaL_checkinteger64(L, 2);
 
     if (b == 0)
-        luaG_raiseabout(L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_DIVISIONBYZERO, NULL, luaG_errortext(L, "division by zero"));
+        luaG_raiseabout(L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_DIVISIONBYZERO, NULL, luaG_errortext(L, "division by zero"));
 
     lua_pushinteger64(L, a / b);
 
@@ -191,7 +191,7 @@ static int int64_urem(lua_State* L)
     uint64_t b = luaL_checkinteger64(L, 2);
 
     if (b == 0)
-        luaG_raiseabout(L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_DIVISIONBYZERO, NULL, luaG_errortext(L, "division by zero"));
+        luaG_raiseabout(L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_DIVISIONBYZERO, NULL, luaG_errortext(L, "division by zero"));
 
     lua_pushinteger64(L, a % b);
 
