@@ -1243,7 +1243,6 @@ trait Reshaped needs Shape end
     CHECK_EQ(result.errors[2].location.begin.line, 15);
 }
 
-// Luwu Tags (rfcs/tags.md): a tag as a default gives its enum too, and a comma list's tags all get its traits
 TEST_CASE_FIXTURE(NestedDeclarationsFixture, "a_variants_tag_singleton_and_associated_tags_are_not_the_enum")
 {
     ScopedFastFlag tags{FFlag::DebugLuwuTags, true};
@@ -1273,6 +1272,32 @@ show(Job.Memo)
     CHECK(toString(result.errors[0]).find("Call 'Running(...)'") != std::string::npos);
 }
 
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "trait_of_an_enum_refuses_its_tags")
+{
+    ScopedFastFlag tags{FFlag::DebugLuwuTags, true};
+
+    CheckResult result = check(R"(
+enum Job
+    variant tag Idle
+    variant tag Running(name: string)
+end
+
+local function pick(which: trait<Job>): trait<Job> return which end
+
+local itself: trait<Job> = Job
+local idle: Job = pick(Job).Idle
+
+pick(Job.Idle)
+pick(Job.Running("x"))
+pick(Job.Running)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    for (size_t i = 0; i < 3; ++i)
+        CHECK_EQ(result.errors[i].location.begin.line, 11 + i);
+}
+
+// Luwu Tags (rfcs/tags.md): a tag as a default gives its enum too, and a comma list's tags all get its traits
 TEST_CASE_FIXTURE(NestedDeclarationsFixture, "a_default_that_is_a_tag_gives_its_enum")
 {
     ScopedFastFlag tags{FFlag::DebugLuwuTags, true};
