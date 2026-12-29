@@ -1,0 +1,821 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+print("testing the variants of errors that the VM and the libraries raise")
+
+const CHUNK = debug.info(1, "s")
+
+class Plain end
+
+trait Vessel
+    expect public function sail(self)
+    public final kind = "vessel"
+    public scoped flag = "white"
+    public scoped shared const id = 1
+    public scoped shared total = 0
+    public scoped static registry = "harbor"
+    private scoped code = "secret"
+end
+
+class Sum
+    public function __add(self, _other)
+        return self
+    end
+end
+
+class Locked
+    private pin: number = 1
+    private function __init(self) end
+    public function make()
+        return Locked()
+    end
+    public function make_two(Self)
+        return Self()
+    end
+    public function crew(self)
+        return self.pin
+    end
+end
+
+-- allow(redundant-public): a constructor parameter needs `public` to be a field
+class Sloop(public captain: string) implements Vessel
+    public shared fleet = 1
+    public shared const limit = 1
+    public function sail(self) end
+end
+
+--- The errors that every way to catch a string gives for `f`.
+const function caught_strings(f: () -> ()): { [string]: unknown }
+    const caught = {}
+    const _, called = pcall(f)
+    caught.pcall = called
+
+    const _, handled = xpcall(f, function(err)
+        return err
+    end)
+    caught.xpcall = handled
+
+    const _, resumed = coroutine.resume(coroutine.create(f))
+    caught.resume = resumed
+
+    -- a `try` that lets the error through doesn't change it
+    const _, tried = pcall(function()
+        const result = try f()
+        return result
+    end)
+    caught.try = tried
+    return caught
+end
+
+--- Checks that `rawpcall` and `debug.rescue` give a `variant` that prints as `text` and has the values in `fields`.
+--- It names the line of `f`, or of `raiser` when `f` calls the function that raises.
+const function gives_variant(variant, text: string, f: () -> (), fields: { [string]: unknown }, raiser)
+    const ok, raw = rawpcall(f)
+    const rescued = debug.rescue(f)
+    assert(not ok and class.isinstance(rescued, Err), text)
+    for _, err in { raw, rescued.error } do
+        assert(class.isinstance(err, variant), `{text}: got {typeof(err)}`)
+        assert(tostring(err) == text, `expected {text}, got {err}`)
+        assert(err.blame ~= Error.NotFound().blame, text)
+        assert(err:Error.line == debug.info(raiser or f, "l"), text)
+        for name, value in fields do
+            assert(err[name] == value, `{text}: {name} is {err[name]}`)
+        end
+    end
+end
+
+--- Checks an error that Luau raises too: `pcall` gives `text` after the line of `f`.
+const function raises(variant, text: string, f: () -> (), fields: { [string]: unknown }?)
+    const message = `{CHUNK}:{debug.info(f, "l")}: {text}`
+    for name, err in caught_strings(f) do
+        assert(err == message, `{name} gave {err}, not {message}`)
+    end
+    gives_variant(variant, text, f, fields or {})
+end
+
+--- Checks an error that only Luwu raises: `pcall` gives the variant.
+const function raises_object(variant, text: string, f: () -> (), fields: { [string]: unknown }?, raiser)
+    for name, err in caught_strings(f) do
+        assert(class.isinstance(err, variant), `{name} gave {err}`)
+        assert(tostring(err) == text, `{name} gave {err}, not {text}`)
+    end
+    gives_variant(variant, text, f, fields or {}, raiser)
+end
+
+-- buffers
+do
+    const small = buffer.create(4)
+    const bounds = "buffer access out of bounds"
+    raises(
+        Error.OutOfRange,
+        bounds,
+        function() buffer.readu8(small, 4) end,
+        {
+            value = 4,
+            min = 0,
+            max = 3,
+            reason = bounds,
+        }
+    )
+    raises(
+        Error.OutOfRange,
+        bounds,
+        function() buffer.readi32(small, -1) end,
+        {
+            value = -1,
+            min = 0,
+            max = 0,
+        }
+    )
+    raises(
+        Error.OutOfRange,
+        bounds,
+        function() buffer.writei16(small, 3, 1) end,
+        {
+            value = 3,
+            max = 2,
+        }
+    )
+    raises(
+        Error.OutOfRange,
+        bounds,
+        function() buffer.readf32(small, 1) end,
+        {
+            value = 1,
+            max = 0,
+        }
+    )
+    -- no offset has room for 8 bytes, so the error is about the size
+    raises(
+        Error.OutOfRange,
+        bounds,
+        function() buffer.writef64(small, 0, 1) end,
+        {
+            value = 8,
+            max = 4,
+        }
+    )
+    raises(
+        Error.OutOfRange,
+        bounds,
+        function() buffer.readinteger(small, 5) end,
+        {
+            value = 5,
+            max = 4,
+        }
+    )
+    raises(
+        Error.OutOfRange,
+        bounds,
+        function() buffer.readstring(small, 2, 3) end,
+        {
+            value = 2,
+            max = 1,
+        }
+    )
+    raises(
+        Error.OutOfRange,
+        bounds,
+        function() buffer.writestring(small, 2, "abc") end,
+        {
+            value = 2,
+            max = 1,
+        }
+    )
+    raises(
+        Error.OutOfRange,
+        bounds,
+        function() buffer.copy(small, 0, small, 5) end,
+        {
+            value = 5,
+            max = 4,
+        }
+    )
+    raises(
+        Error.OutOfRange,
+        bounds,
+        function() buffer.copy(small, 0, small, 0, -2) end,
+        {
+            value = -2,
+            max = 4,
+        }
+    )
+    raises(
+        Error.OutOfRange,
+        bounds,
+        function() buffer.copy(small, 0, small, 3, 2) end,
+        {
+            value = 3,
+            max = 2,
+        }
+    )
+    raises(
+        Error.OutOfRange,
+        bounds,
+        function() buffer.copy(small, 3, small, 0, 2) end,
+        {
+            value = 3,
+            max = 2,
+        }
+    )
+    raises(
+        Error.OutOfRange,
+        bounds,
+        function() buffer.fill(small, 0, 1, -1) end,
+        {
+            value = -1,
+            max = 4,
+        }
+    )
+    raises(
+        Error.OutOfRange,
+        bounds,
+        function() buffer.fill(small, 2, 1, 3) end,
+        {
+            value = 2,
+            max = 1,
+        }
+    )
+    raises(
+        Error.OutOfRange,
+        bounds,
+        function() buffer.readbits(small, -1, 3) end,
+        {
+            value = -1,
+            max = 29,
+        }
+    )
+    raises(
+        Error.OutOfRange,
+        bounds,
+        function() buffer.readbits(small, 30, 3) end,
+        {
+            value = 30,
+            max = 29,
+        }
+    )
+    raises(Error.OutOfRange, bounds, function() buffer.writebits(small, -1, 3, 1) end, { value = -1 })
+    raises(Error.OutOfRange, bounds, function() buffer.writebits(small, 30, 3, 1) end, { value = 30 })
+
+    const bits = "bit count is out of range of [0; 32]"
+    raises(
+        Error.OutOfRange,
+        bits,
+        function() buffer.readbits(small, 0, 33) end,
+        {
+            value = 33,
+            min = 0,
+            max = 32,
+        }
+    )
+    raises(Error.OutOfRange, bits, function() buffer.writebits(small, 0, -1, 1) end, { value = -1 })
+    raises(
+        Error.OutOfRange,
+        "string length overflow",
+        function() buffer.writestring(small, 0, "ab", 3) end,
+        {
+            value = 3,
+            max = 2,
+        }
+    )
+
+    -- without a Luwu function that calls it, the error has no position
+    const _, direct = pcall(buffer.readu8, small, 9)
+    assert(direct == bounds)
+    const _, wrapped = pcall(coroutine.wrap(function() buffer.readu8(small, 9) end))
+    assert(string.sub(wrapped, 1, #CHUNK) == CHUNK and string.find(wrapped, "%d+: " .. bounds .. "$"))
+end
+
+-- strings
+do
+    const big = string.rep("x", 1024)
+    raises(Error.Overflow, "resulting string too large", function() string.rep(big, 2 ^ 30) end, { value = 2 ^ 40 })
+
+    const function bad_pattern(pattern: string, text: string)
+        const name = pattern
+        raises(
+            Error.CannotBeParsed,
+            text,
+            function() string.find("aaaa", name) end,
+            {
+                text = pattern,
+                reason = text,
+            }
+        )
+        raises(Error.CannotBeParsed, text, function() string.gsub("aaaa", name, "") end, { text = pattern })
+        raises(Error.CannotBeParsed, text, function() string.gmatch("aaaa", name)() end, { text = pattern })
+    end
+    bad_pattern("%", "malformed pattern (ends with '%')")
+    bad_pattern("[a", "malformed pattern (missing ']')")
+    raises(Error.CannotBeParsed, "malformed pattern (missing ']')", function() string.find("aaaa", "^[a") end, { text = "^[a" })
+    bad_pattern("%b", "malformed pattern (missing arguments to '%b')")
+    bad_pattern("%f", "missing '[' after '%f' in pattern")
+    bad_pattern("%1", "invalid capture index %1")
+    bad_pattern("(a))", "invalid pattern capture")
+    raises(Error.CannotBeParsed, "unfinished capture", function() string.find("aaaa", "(a") end, { text = "(a" })
+
+    raises(Error.Overflow, "too many captures", function() string.find("a", string.rep("()", 33)) end, { value = 33 })
+    const deep = string.rep("a?", 1000)
+    raises(Error.Overflow, "pattern too complex", function() string.find(string.rep("a", 1000), deep) end, { value = deep })
+    raises(
+        Error.OutOfRange,
+        "invalid capture index",
+        function() string.gsub("a", "(a)", "%3") end,
+        {
+            value = 3,
+            max = 1,
+        }
+    )
+    raises(Error.CannotBeParsed, "invalid use of '%' in replacement string", function() string.gsub("a", "a", "%x") end, { text = "%x" })
+    const replacement = "invalid replacement value (a table)"
+    raises(Error.InvalidType, replacement, function() string.gsub("a", "a", { a = {} }) end, { expected = "string" })
+
+    raises(Error.CannotBeParsed, "invalid format (repeated flags)", function() string.format("%------d", 1) end, { text = "%------d" })
+    raises(Error.CannotBeParsed, "invalid format (width or precision too long)", function() string.format("%123d", 1) end)
+    raises(Error.CannotBeParsed, "'%*' does not take a form", function() string.format("%5*", 1) end)
+    raises(Error.CannotBeParsed, "invalid option '%y' to 'format'", function() string.format("%y", 1) end)
+    raises(
+        Error.InvalidType,
+        "missing argument #2",
+        function() string.format("%d") end,
+        {
+            subject = 2,
+            got = none,
+        }
+    )
+    raises(Error.InvalidType, "missing argument #3", function() string.format("%*%*", 1) end, { subject = 3 })
+
+    raises(Error.CannotBeParsed, "size specifier is too large", function() string.pack("c99999999999", "") end)
+    raises(Error.CannotBeParsed, "missing size for format option 'c'", function() string.pack("c", "") end)
+    raises(Error.CannotBeParsed, "invalid format option 'y'", function() string.pack("y", 1) end, { text = "y" })
+    raises(
+        Error.OutOfRange,
+        "integral size (17) out of limits [1,16]",
+        function() string.pack("i17", 1) end,
+        {
+            value = 17,
+            min = 1,
+            max = 16,
+        }
+    )
+    raises(Error.Overflow, "16-byte integer does not fit into Lua Integer", function() string.unpack("i16", string.rep("\1", 16)) end)
+
+    raises(Error.CannotBeParsed, "invalid UTF-8 code", function() utf8.codepoint("\xff") end, { text = "\xff" })
+    raises(Error.CannotBeParsed, "invalid UTF-8 code", function() for _ in utf8.codes("\xff") do end end, { text = "\xff" })
+    raises(
+        Error.InvalidValue,
+        "initial position is a continuation byte",
+        function() utf8.offset("\x80", 1) end,
+        {
+            subject = "i",
+            got = 1,
+        }
+    )
+    raises(Error.InvalidType, "'__tostring' must return a string", function() tostring(setmetatable({}, { __tostring = function() return {} end })) end)
+end
+
+-- numbers
+do
+    raises(
+        Error.OutOfRange,
+        "trying to access non-existent bits",
+        function() bit32.extract(1, 30, 4) end,
+        {
+            value = 34,
+            max = 32,
+        }
+    )
+    raises(Error.InvalidValue, "wrong number of arguments", function() math.random(1, 2, 3) end, { got = 3 })
+
+    const one, zero = integer.create(1), integer.create(0)
+    const lowest, minus = integer.lshift(one, integer.create(63)), integer.create(-1)
+    for _, name in { "div", "idiv", "rem", "mod", "udiv", "urem" } do
+        const divide = integer[name]
+        raises(Error.DivisionByZero, "division by zero", function() divide(one, zero) end)
+    end
+    raises(Error.Overflow, "integer overflow", function() integer.div(lowest, minus) end, { value = lowest })
+    raises(Error.Overflow, "integer overflow", function() integer.idiv(lowest, minus) end, { value = lowest })
+    raises(
+        Error.OutOfRange,
+        "trying to access non-existent bits",
+        function() integer.extract(one, integer.create(60), integer.create(5)) end,
+        {
+            value = 65,
+            max = 64,
+        }
+    )
+    raises(Error.OutOfRange, "trying to access non-existent bits", function() integer.replace(one, one, integer.create(60), integer.create(5)) end)
+    raises(Error.NotIndexable, "attempt to index vector with 'foo'", function() const v = vector.create(1, 2, 3); const key = "foo"; return v[key] end)
+end
+
+-- tables
+do
+    raises(Error.InvalidValue, "wrong number of arguments to 'insert'", function() table.insert({}, 1, 2, 3) end, { got = 4 })
+    const holes = { 1, true, 3 }
+    raises(Error.InvalidType, "invalid value (boolean) at index 2 in table for 'concat'", function() table.concat(holes) end, { got = true })
+    raises(Error.Overflow, "too many results to unpack", function() table.unpack({}, 1, 1e8) end, { value = 1e8 })
+
+    const numbers = table.create(50, 1)
+    const function always()
+        return true
+    end
+    raises(Error.ContractBroken, "invalid order function for sorting", function() table.sort(numbers, always) end, { subject = always })
+    const growing = { 3, 2, 1 }
+    const function grow(a, b)
+        for i = 1, 100 do
+            table.insert(growing, i)
+        end
+        return a < b
+    end
+    raises(Error.InvalidState, "table modified during sorting", function() table.sort(growing, grow) end)
+end
+
+-- coroutines, metatables, environments and dates
+do
+    -- the main thread has no `coroutine.running` here
+    coroutine.wrap(function()
+        raises(Error.InvalidState, "cannot close running coroutine", function() coroutine.close(coroutine.running()) end)
+    end)()
+    const locked = setmetatable({}, { __metatable = "locked" })
+    raises(Error.PermissionDenied, "cannot change a protected metatable", function() setmetatable(locked, {}) end, { subject = locked })
+    raises(Error.Unsupported, "'setfenv' cannot change environment of given object", function() setfenv(print, {}) end)
+    raises(
+        Error.InvalidType,
+        "field 'day' missing in date table",
+        function() os.time({ year = 2026 }) end,
+        {
+            subject = "day",
+            expected = "number",
+            got = nil,
+        }
+    )
+    raises(Error.InvalidType, "missing argument #1", function() type() end, { subject = 1 })
+end
+
+-- classes, options and results
+do
+    raises_object(
+        Error.InvalidType,
+        "class.implements expects a trait, but 'Plain' is a class; use class.isinstance",
+        function() class.implements(Plain(), Plain) end,
+        { got = Plain }
+    )
+    raises_object(Error.AssertionFailed, "no cat", function() None:expect("no cat") end, { err = "no cat" })
+    raises_object(Error.InvalidState, "expected a value, but got None", function() None:expect() end)
+    raises_object(
+        Error.AssertionFailed,
+        "no cat: lost",
+        function() Err("lost"):expect("no cat") end,
+        {
+            err = "no cat",
+            reason = "lost",
+        }
+    )
+    raises_object(
+        Error.Unsupported,
+        "a bundle's class can't be called; build a bundle with .(...) or bundle.pack",
+        function() class.of(bundle.pack(1, 2))(1, 2) end
+    )
+end
+
+-- declarations that don't meet their requirements
+do
+    --- Checks that running `source` raises a ContractBroken about a class or trait, printed as `text`.
+    const function breaks_contract(text: string, source: string)
+        const function declare()
+            assert(loadstring(source))()
+        end
+        const _, caught = pcall(declare)
+        const _, raw = rawpcall(declare)
+        const rescued = debug.rescue(declare)
+        for _, err in { caught, raw, rescued.error } do
+            assert(class.isinstance(err, Error.ContractBroken), `{text}: got {typeof(err)}: {err}`)
+            assert(tostring(err) == text and err.reason == text, `expected {text}, got {err}`)
+            -- allow(or-chain): this branch has no `is`
+            assert(type(err.subject) == "class" or type(err.subject) == "trait", text)
+            assert(err.blame == Error.ContractBroken().blame, text)
+        end
+    end
+
+    breaks_contract("missing field 'x' required for 'C' to implement 'T'", "trait T expect x: number end class C implements T end")
+    breaks_contract("'x' must be private for 'C' to implement 'T'", "trait T expect private x: number end class C implements T public x = 1 end")
+    breaks_contract("'x' must be const for 'C' to implement 'T'", "trait T expect const x: number end class C implements T x = 1 end")
+    breaks_contract("'x' must be a field for 'C' to implement 'T'", "trait T expect x: number end class C implements T function x(self) end end")
+    breaks_contract(
+        "traits 'A' and 'B' both provide 'y' and neither needs the other; define 'y' in class 'C' to choose",
+        "trait A y = 1 end trait B y = 2 end class C implements A, B end"
+    )
+    breaks_contract("class 'C' can't declare 'y': trait 'A' already provides it", "trait A y = 1 end class C implements A function y(self) end end")
+    breaks_contract(
+        "'f' is final in trait 'A' and can't be overridden",
+        "trait A final function f(self) end end class C implements A function f(self) end end"
+    )
+    breaks_contract("class 'C' implements local 't', which is a table, not a trait", "local t = {} class C implements t end")
+    breaks_contract("class 'C' lists trait 'A' more than once", "trait A end class C implements A, A end")
+    breaks_contract("trait 'A' can't need class 'D': traits can only need other traits", "class D end trait A needs D end class C implements A end")
+    breaks_contract("trait 'A' needs nil, which is not a trait", "trait A needs Nope end class C implements A end")
+    breaks_contract("trait 'A' needs itself", "trait A needs A end class C implements A end")
+    breaks_contract(
+        "traits 'A' and 'B' are codependent. This is an unhealthy relationship; consider merging these traits or factoring out common members into a new trait",
+        "trait A needs B end trait B needs A end class C implements A end"
+    )
+    breaks_contract(
+        "'f' must be public in trait 'S' to override it from trait 'B'",
+        "trait B public function f(self) end end trait S needs B private function f(self) end end class C implements S end"
+    )
+    breaks_contract(
+        "trait 'S' can't redefine 'y' as a function: it is a field in trait 'B'",
+        "trait B y = 1 end trait S needs B function y(self) end end class C implements S end"
+    )
+    breaks_contract(
+        "class 'C' overrides 'y' of trait 'A', so it has to give 'y' a value",
+        "trait A y = 1 end class C implements A y: number end"
+    )
+    breaks_contract("trait 'T' has no scoped field 'y' for class 'C' to set", "trait T scoped x = 1 end class C implements T T.y = 2 end")
+    breaks_contract(
+        "'x' is a scoped field of trait 'T': write 'T.x = value'",
+        "trait T scoped x = 1 end class C implements T function T.x(self) end end"
+    )
+    breaks_contract(
+        "'T.x' must be shared for 'C' to implement 'T': write 'shared T.x = value'",
+        "trait T scoped shared x = 1 end class C implements T T.x = 2 end"
+    )
+    breaks_contract("trait 'T' has no function 'nope' for class 'C' to implement", "trait T end class C implements T function T.nope(self) end end")
+    breaks_contract(
+        "class 'C' implements functions of 'T', so it has to implement 'T'",
+        "trait O end trait T function f(self) end end class C implements O function T.f(self) end end"
+    )
+    breaks_contract("'f' in class 'C' is qualified with a number instead of a trait", "local n = 1 trait O end class C implements O function n.f(self) end end")
+end
+
+-- members of classes and traits
+do
+    const sloop = Sloop("Ada")
+    raises_object(
+        Error.InvalidValue,
+        "the default constructor for constructing a 'Plain' expected zero or one arguments (table mapping field names to values or nothing if class has 0 fields), got an incorrect number of arguments",
+        function() Plain({}, {}) end,
+        {
+            subject = "the number of arguments",
+            got = 2,
+        }
+    )
+    raises_object(Error.NotCallable, "trait 'Vessel' can't be called: it has no '__create'", function() Vessel() end, { called = Vessel })
+    raises_object(
+        Error.ReadOnly,
+        "'kind' is a final field of 'Sloop' and can't be assigned",
+        function() sloop.kind = "x" end,
+        {
+            target = sloop,
+            name = "kind",
+        }
+    )
+    raises_object(
+        Error.ReadOnly,
+        "Sloop.fleet is shared between all objects of its class and cannot be mutated through this object; mutate it through class 'Sloop' instead",
+        function() sloop.fleet = 2 end,
+        {
+            target = sloop,
+            name = "fleet",
+        }
+    )
+    raises_object(
+        Error.ReadOnly,
+        "'limit' is a const field of class 'Sloop' and can't be assigned",
+        function() Sloop.limit = 2 end,
+        {
+            target = Sloop,
+            name = "limit",
+        }
+    )
+    raises_object(
+        Error.MissingMember,
+        "cannot read 'sail' of trait 'Vessel': it is expected, not defined",
+        function() return Vessel.sail end,
+        {
+            object = Vessel,
+            name = "sail",
+        }
+    )
+
+    raises_object(Error.PermissionDenied, "'Vessel.code' is private to 'Vessel' and the classes implementing it", function() return sloop:Vessel.code end, { subject = Vessel })
+    raises_object(Error.InvalidType, "'Plain' doesn't implement 'Vessel'", function() return Plain():Vessel.flag end, { expected = "Vessel" })
+    raises_object(
+        Error.InvalidType,
+        "attempt to read 'flag' through a number; the name before it must be a trait",
+        function() const n = 1; return sloop:n.flag end,
+        {
+            got = 1,
+            expected = "trait",
+        }
+    )
+    raises_object(Error.InvalidType, "attempt to read 'Vessel.flag' of a number; it needs an object or a class", function() const n = 1; return n:Vessel.flag end, { got = 1 })
+    raises_object(
+        Error.MissingMember,
+        "trait 'Vessel' has no function or scoped field 'nope'",
+        function() return sloop:Vessel.nope end,
+        {
+            object = Vessel,
+            name = "nope",
+        }
+    )
+    raises_object(Error.MissingMember, "trait 'Vessel' has no scoped field 'nope' to write", function() sloop:Vessel.nope = 1 end, { name = "nope" })
+    raises_object(
+        Error.MissingMember,
+        "Sloop:Vessel.flag is a field of each object; read it through an object of class 'Sloop'",
+        function() return Sloop:Vessel.flag end,
+        {
+            object = Sloop,
+            name = "flag",
+        }
+    )
+    raises_object(Error.MissingMember, "Sloop:Vessel.registry is static; read it through class 'Sloop'", function() return sloop:Vessel.registry end, { object = sloop })
+    raises_object(
+        Error.ReadOnly,
+        "'Vessel.id' is a const field of class 'Sloop' and can't be assigned",
+        function() Sloop:Vessel.id = 2 end,
+        {
+            target = Sloop,
+            name = "id",
+        }
+    )
+    raises_object(
+        Error.ReadOnly,
+        "Sloop:Vessel.total is shared between all objects of its class and cannot be mutated through this object; mutate it through class 'Sloop' instead",
+        function() sloop:Vessel.total = 2 end,
+        {
+            target = sloop,
+            name = "total",
+        }
+    )
+    raises_object(Error.MissingMember, "trait 'Vessel' has no scoped function or field 'nope'", function() return Vessel:Self.nope end, { object = Vessel })
+end
+
+-- bundles
+do
+    const point = bundle.pack(10, 20)
+    raises_object(
+        Error.OutOfRange,
+        "position 3 is out of range 1 to 2",
+        function() return point[3] end,
+        {
+            value = 3,
+            min = 1,
+            max = 2,
+        }
+    )
+    raises_object(Error.OutOfRange, "position 1.5 is out of range 1 to 2", function() return point[1.5] end, { value = 1.5 })
+    raises_object(
+        Error.InvalidType,
+        "a bundle is indexed by position, but got boolean",
+        function() return point[true] end,
+        {
+            expected = "number",
+            got = true,
+        }
+    )
+    raises_object(
+        Error.ReadOnly,
+        "a bundle can't be changed; b:with(1, value) makes a copy with that position replaced",
+        function() point[1] = 5 end,
+        { target = point }
+    )
+    raises_object(Error.ReadOnly, "a bundle can't be changed", function() point[true] = 5 end, { target = point })
+end
+
+-- the operators, loops, and calls that Luau has too
+do
+    const loop = setmetatable({}, {})
+    getmetatable(loop).__index = loop
+    getmetatable(loop).__newindex = loop
+    const bad_len = setmetatable({}, { __len = function() return "x" end })
+    const text, empty = "a", {}
+
+    raises(Error.InvalidOperation, "attempt to iterate over a number value", function() for _ in 5 do end end, { left = 5 })
+    raises(Error.InvalidType, "invalid 'for' initial value (number expected, got string)", function() for _ = text, 2 do end end, { got = "a" })
+    raises(Error.InvalidType, "invalid 'for' limit (number expected, got string)", function() for _ = 1, text do end end, { subject = "limit" })
+    raises(Error.InvalidType, "invalid 'for' step (number expected, got string)", function() for _ = 1, 2, text do end end, { expected = "number" })
+    raises(
+        Error.MissingMember,
+        "attempt to call missing method 'nope' of table",
+        function() empty:nope() end,
+        {
+            object = empty,
+            name = "nope",
+        }
+    )
+    raises(
+        Error.MissingMember,
+        "attempt to call missing method 'nope' of string",
+        function() text:nope() end,
+        {
+            object = "a",
+            name = "nope",
+        }
+    )
+    raises(Error.Overflow, "'__index' chain too long; possible loop", function() return loop.x end)
+    raises(Error.Overflow, "'__newindex' chain too long; possible loop", function() loop.x = 1 end)
+    raises(
+        Error.InvalidType,
+        "'__len' must return a number",
+        function() return #bad_len end,
+        {
+            expected = "number",
+            got = "x",
+        }
+    )
+    raises(Error.InvalidType, "invalid argument #2 to 'isinstance' (class expected, got number)", function() const n = 5; return class.isinstance(empty, n) end, { got = 5 })
+
+    -- `next` is a C function that raises for itself. Its error has no position.
+    const _, unknown_key = rawpcall(next, empty, "x")
+    assert(class.isinstance(unknown_key, Error.InvalidKey) and unknown_key.indexed == empty and unknown_key.key == "x")
+    assert(tostring(unknown_key) == "invalid key to 'next'")
+    const _, unknown_text = pcall(next, empty, "x")
+    assert(unknown_text == "invalid key to 'next'")
+    const rescued = debug.rescue(next, empty, "x")
+    assert(class.isinstance(rescued.error, Error.InvalidKey))
+end
+
+-- `__ok`
+do
+    const wrong_ok = setmetatable({}, { __ok = 1 })
+    const wrong_result = setmetatable({}, {
+        __ok = function()
+            return "yes"
+        end,
+    })
+    raises_object(Error.InvalidType, "'__ok' must be a boolean or a function, got number", function() return wrong_ok ? 1 end, { got = 1 })
+    raises_object(Error.InvalidType, "'__ok' must return a boolean, got string", function() return wrong_result ? 1 end, { got = "yes" })
+end
+
+-- operators and calls on objects
+do
+    const sloop, plain, locked, sum = Sloop("Ada"), Plain(), Locked.make(), Sum()
+    raises_object(
+        Error.InvalidOperation,
+        "'Sum' needs a '__radd' method to be on the right of '+'",
+        function() return 1 + sum end,
+        {
+            left = 1,
+            right = sum,
+        }
+    )
+    raises_object(
+        Error.InvalidKey,
+        "cannot index object with a number",
+        function() return sloop[1] end,
+        {
+            indexed = sloop,
+            key = 1,
+        }
+    )
+    raises_object(
+        Error.MissingMember,
+        "'captain' is a field of objects of class 'Sloop', not a member of the class itself; did you mean to access it on an object of 'Sloop' instead?",
+        function() return Sloop.captain end,
+        {
+            object = Sloop,
+            name = "captain",
+        }
+    )
+    raises_object(Error.MissingMember, "cannot read field 'kind' of trait 'Vessel': fields exist only on objects", function() return Vessel.kind end, { object = Vessel })
+    raises_object(
+        Error.PermissionDenied,
+        "'pin' is a private member of 'Locked', it cannot be accessed outside Locked's class scope",
+        function() return locked.pin end,
+        { subject = Locked }
+    )
+    raises_object(
+        Error.PermissionDenied,
+        "'__init' of 'Locked' cannot be accessed or called explicitly; construct a new object with Locked(...) instead",
+        function() return Locked.__init end
+    )
+    raises_object(
+        Error.PermissionDenied,
+        "the constructor of 'Locked' is private; 'Locked' can only be constructed inside Locked's class scope",
+        function() Locked() end,
+        { subject = Locked }
+    )
+    raises_object(
+        Error.InvalidType,
+        "attempt to call class method 'Locked.make_two' with 'Self' of class 'Plain'",
+        function() Locked.make_two(Plain) end,
+        {
+            subject = "Self",
+            expected = "Locked",
+            got = Plain,
+        },
+        Locked.make_two
+    )
+    raises_object(
+        Error.InvalidType,
+        "attempt to call method 'Locked.crew' with 'self' of class 'Plain'",
+        function() Locked.crew(plain) end,
+        {
+            subject = "self",
+            expected = "Locked",
+            got = plain,
+        },
+        Locked.crew
+    )
+end
+
+return "OK"

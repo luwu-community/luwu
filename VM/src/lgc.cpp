@@ -975,6 +975,8 @@ static void markerrorrecord(global_State* g)
         markobject(g, record.source);
     if (record.prefix)
         markobject(g, record.prefix);
+    if (record.message)
+        markobject(g, record.message);
     if (g->opaqueplaceholder)
         markobject(g, g->opaqueplaceholder);
 }

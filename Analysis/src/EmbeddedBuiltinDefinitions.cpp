@@ -694,11 +694,11 @@ declare trait Error
         }?)
     end
 
-    public variant class Runtime(public const kind: "other" | "type" | "member" | "library", public const message: string)
+    public variant class Runtime(public const kind: "library", public const message: string)
         public const context: Error.Context<unknown>?
         public blame: Error.Blame
         public function __tostring(self): string
-        public static function with<U>(context: Error.Context<U>, kind: "other" | "type" | "member" | "library", message: string): Error.Runtime
+        public static function with<U>(context: Error.Context<U>, kind: "library", message: string): Error.Runtime
     end
 
     public variant class NotIndexable(public const name: string?, public const kind: ("local" | "global" | "field" | "upvalue" | "method" | "result")?, public const indexed: unknown, public const index: unknown)
@@ -934,6 +934,16 @@ declare trait Error
         @nodiscard public function message(self, text: string): Error.TimedOut
         public function __tostring(self): string
         public static function with<U>(context: Error.Context<U>, reason: string?): Error.TimedOut
+    end
+
+    -- Raised when something doesn't meet requirements that take more to check than its type or its value: a class without a function
+    -- that a trait needs, or a function that has to give the same answer each time and doesn't.
+    public variant class ContractBroken<T = unknown>(public const subject = T, public const reason = string?)
+        public const context: Error.Context<T>?
+        public blame: Error.Blame
+        @nodiscard public function message(self, text: string): Error.ContractBroken<T>
+        public function __tostring(self): string
+        public static function with<U>(context: Error.Context<U>, reason: string?): Error.ContractBroken<U>
     end
 
     -- Raised to stop a program from outside, like when you press Ctrl+C in the REPL. `catch Error.Interrupt` and `pcall` catch

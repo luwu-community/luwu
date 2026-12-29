@@ -2,6 +2,7 @@
 #include "lualib.h"
 
 #include "lcommon.h"
+#include "ldebug.h"
 #include "lnumutils.h"
 #include "lobject.h"
 
@@ -103,9 +104,9 @@ static int int64_div(lua_State* L)
     int64_t b = luaL_checkinteger64(L, 2);
 
     if (b == 0)
-        luaL_error(L, "division by zero");
+        luaG_raiseabout(L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_DIVISIONBYZERO, NULL, luaG_errortext(L, "division by zero"));
     if ((a == LLONG_MIN) && (b == -1))
-        luaL_error(L, "integer overflow");
+        luaG_raiseabout(L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_OVERFLOW, L->base, luaG_errortext(L, "integer overflow"));
 
     lua_pushinteger64(L, a / b);
 
@@ -118,9 +119,9 @@ static int int64_idiv(lua_State* L)
     int64_t b = luaL_checkinteger64(L, 2);
 
     if (b == 0)
-        luaL_error(L, "division by zero");
+        luaG_raiseabout(L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_DIVISIONBYZERO, NULL, luaG_errortext(L, "division by zero"));
     if ((a == LLONG_MIN) && (b == -1))
-        luaL_error(L, "integer overflow");
+        luaG_raiseabout(L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_OVERFLOW, L->base, luaG_errortext(L, "integer overflow"));
 
     int64_t result = a / b;
     if ((result < 0) && (a % b))
@@ -137,7 +138,7 @@ static int int64_rem(lua_State* L)
     int64_t b = luaL_checkinteger64(L, 2);
 
     if (b == 0)
-        luaL_error(L, "division by zero");
+        luaG_raiseabout(L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_DIVISIONBYZERO, NULL, luaG_errortext(L, "division by zero"));
 
     if ((a == LLONG_MIN) && (b == -1))
     {
@@ -156,7 +157,7 @@ static int int64_mod(lua_State* L)
     int64_t b = luaL_checkinteger64(L, 2);
 
     if (b == 0)
-        luaL_error(L, "division by zero");
+        luaG_raiseabout(L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_DIVISIONBYZERO, NULL, luaG_errortext(L, "division by zero"));
 
     int64_t remainder = 0;
     if ((a != LLONG_MIN) || (b != -1))
@@ -177,7 +178,7 @@ static int int64_udiv(lua_State* L)
     uint64_t b = luaL_checkinteger64(L, 2);
 
     if (b == 0)
-        luaL_error(L, "division by zero");
+        luaG_raiseabout(L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_DIVISIONBYZERO, NULL, luaG_errortext(L, "division by zero"));
 
     lua_pushinteger64(L, a / b);
 
@@ -190,7 +191,7 @@ static int int64_urem(lua_State* L)
     uint64_t b = luaL_checkinteger64(L, 2);
 
     if (b == 0)
-        luaL_error(L, "division by zero");
+        luaG_raiseabout(L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_DIVISIONBYZERO, NULL, luaG_errortext(L, "division by zero"));
 
     lua_pushinteger64(L, a % b);
 
@@ -436,7 +437,7 @@ static int int64_extract(lua_State* L)
     luaL_argcheck(L, 0 <= f && f <= 63, 2, "field cannot be negative");
     luaL_argcheck(L, 0 < w, 3, "width must be positive");
     if (f + w > 64)
-        luaL_error(L, "trying to access non-existent bits");
+        luaG_bitfielderror(L, double(f), double(w), 64);
 
     lua_pushinteger64(L, ((uint64_t)n >> f) & mask64(w));
 
@@ -453,7 +454,7 @@ static int int64_replace(lua_State* L)
     luaL_argcheck(L, 0 <= f && f <= 63, 3, "field cannot be negative");
     luaL_argcheck(L, 0 < w, 4, "width must be positive");
     if (f + w > 64)
-        luaL_error(L, "trying to access non-existent bits");
+        luaG_bitfielderror(L, double(f), double(w), 64);
 
     uint64_t baseMask = ((0xFFFFFFFFFFFFFFFFULL) >> (64 - w));
     uint64_t replacement = (((uint64_t)r) & baseMask) << f;

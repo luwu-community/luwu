@@ -218,12 +218,12 @@ do
     local ok, message = pcall(function()
         return BadField() ? 1
     end)
-    assert(not ok and string.find(message, "'__ok' must be a boolean or a function, got number", 1, true))
+    assert(not ok and string.find(tostring(message), "'__ok' must be a boolean or a function, got number", 1, true))
 
     ok, message = pcall(function()
         return BadMethod() ? 1
     end)
-    assert(not ok and string.find(message, "'__ok' must return a boolean, got number", 1, true))
+    assert(not ok and string.find(tostring(message), "'__ok' must return a boolean, got number", 1, true))
 end
 
 -- a userdata or a table decides with its metatable's `__ok`
@@ -472,7 +472,7 @@ do
     local ok, message = pcall(function()
         return setmetatable({}, { __ok = 1 }) ? 1
     end)
-    assert(not ok and string.find(message, "'__ok' must be a boolean or a function, got number", 1, true))
+    assert(not ok and string.find(tostring(message), "'__ok' must be a boolean or a function, got number", 1, true))
 
     -- many tables through one native test
     local kept = 0

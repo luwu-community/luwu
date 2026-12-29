@@ -1051,9 +1051,9 @@ do
             if internal[name] and f ~= nil then
                 leaked[name] = true
             end
-            -- and environments can't be read or replaced through them either (pcall's frame is one more level)
+            -- and environments can't be read or replaced through them either (xpcall's frame is one more level)
             if internal[name] then
-                assert(not pcall(getfenv, level + 1) and not pcall(setfenv, level + 1, {}))
+                assert(not xpcall(getfenv, tostring, level + 1) and not xpcall(setfenv, tostring, level + 1, {}))
             end
             level += 1
         end
