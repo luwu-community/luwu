@@ -6633,7 +6633,7 @@ TEST_CASE_FIXTURE(Fixture, "trait_syntax_errors")
     matchParseError("trait T final const x = 1 end", "'final' fields are already const");
     matchParseError("trait T(x: number) final x = 1 end", "Final field 'x' can't be a trait parameter");
     matchParseError("class C final x = 1 end", "Only trait members can be 'final'");
-    matchParseError("trait A end trait T needs A(1) end", "Traits in a 'needs' list can't take arguments; the implementing class passes them");
+    matchParseError("trait A end trait T needs A(1) end", "Remove these arguments: only a class's 'implements' list can pass arguments to a trait");
     matchParseError("class A end trait A end", "A class or trait named 'A' has already been declared in this module");
     matchParseError("class C function __create() end end", "Only traits can define '__create'; did you mean '__init'?");
     // A class implements its traits as its statement runs, so they come first, and so do the traits they need. The error
@@ -11619,12 +11619,12 @@ TEST_CASE_FIXTURE(Fixture, "class_and_trait_keywords_in_an_extern_type")
         CHECK_EQ(errors[0], message);
     };
 
-    const std::string accessSpecifier = "Extern types have no access specifiers; every member is public. For a class's type, use 'class type'";
-    onlyError("declare extern type Cat\n    public function meow(self)\nend", accessSpecifier);
-    onlyError("declare extern type Cat\n    private name: string\nend", accessSpecifier);
-    onlyError("declare extern type Cat\n    const name: string\nend", "Extern types have no 'const'; write 'read' for a read-only property");
+    const std::string accessSpecifier = "': every member of an extern type is public. For a class's type, use 'class type'";
+    onlyError("declare extern type Cat\n    public function meow(self)\nend", "Remove 'public" + accessSpecifier);
+    onlyError("declare extern type Cat\n    private name: string\nend", "Remove 'private" + accessSpecifier);
+    onlyError("declare extern type Cat\n    const name: string\nend", "Write 'read' to make a property read-only: extern types have no 'const'");
     onlyError("declare extern type Cat\n    expect function meow(self)\nend", "'expect' belongs in a trait, not an extern type");
-    onlyError("declare extern type Cat\n    age = number\nend", "Extern type properties have no defaults; write 'name: T'");
+    onlyError("declare extern type Cat\n    age = number\nend", "Write 'name: T' here: extern type properties have no defaults");
 
     // Names that happen to be those keywords are still properties
     CHECK(sourceParseErrors("declare extern type Cat\n    public: number\n    const: string\nend").empty());
@@ -11634,7 +11634,7 @@ TEST_CASE_FIXTURE(Fixture, "declarations_have_no_value")
 {
     ScopedFastFlag luwuDeclareStatements{FFlag::LuwuDeclareStatements, true};
 
-    const std::string message = "declare may only be used to initialize globals; assign to 'cat' on a new line to assign to the global variable";
+    const std::string message = "Assign to 'cat' on a new line: 'declare' can't give a global its value";
     for (const char* source : {"declare cat = 2\nprint(cat)", "declare cat: number = 2\nprint(cat)"})
     {
         INFO(std::string(source));

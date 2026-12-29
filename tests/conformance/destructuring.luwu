@@ -291,7 +291,7 @@ end
 do
     local function fails(f, message)
         local ok, err = pcall(f)
-        assert(not ok and string.find(err, message, 1, true), err)
+        assert(not ok and string.find(tostring(err), message, 1, true), err)
     end
 
     fails(function()

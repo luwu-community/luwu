@@ -3,6 +3,7 @@
 #include "lualib.h"
 
 #include "lcommon.h"
+#include "ldebug.h"
 #include "lnumutils.h"
 
 #define ALLONES ~0u
@@ -156,7 +157,7 @@ static int fieldargs(lua_State* L, int farg, int* width)
     luaL_argcheck(L, 0 <= f, farg, "field cannot be negative");
     luaL_argcheck(L, 0 < w, farg + 1, "width must be positive");
     if (w > NBITS - f)
-        luaL_error(L, "trying to access non-existent bits");
+        luaG_bitfielderror(L, f, w, NBITS);
     *width = w;
     return f;
 }

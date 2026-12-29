@@ -239,7 +239,7 @@ static_assert(offsetof(lua_Page, data) % 16 == 0, "data must be 16 byte aligned 
 l_noret luaM_toobig(lua_State* L, const char* msg, size_t max)
 {
     double sizeGib = static_cast<double>(max) / static_cast<double>(kGibSize);
-    luaG_runerror(L, "memory allocation error: %s (exceeds maximum of %.02f GiB)", msg, sizeGib);
+    luaG_raiseabout(L, LUWU_SITE_LUAUVM, LUWU_BUILTIN_ERR_OVERFLOW, NULL, luaG_errortext(L, "memory allocation error: %s (exceeds maximum of %.02f GiB)", msg, sizeGib));
 }
 
 template<bool nothrow>
