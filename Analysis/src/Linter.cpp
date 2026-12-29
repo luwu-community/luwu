@@ -157,6 +157,12 @@ static LintWarning* emitWarning(LintContext& context, LintWarning::Code code, co
     return &context.result.back();
 }
 
+// Luwu try expressions: a help bullet with the address of a section on the website's Error Handling page
+static std::string errorHandlingLink(const char* section)
+{
+    return std::string("Read more: https://luwu.org/guide/error-handling.html#") + section;
+}
+
 // Luwu: offers `replacement` for the code at `range`, which reads `written`, as a quick fix for `warning`
 static void suggestReplacing(LintWarning* warning, const Location& range, const std::string& written, const std::string& replacement)
 {
@@ -7664,15 +7670,9 @@ private:
         if (!hints)
             return true;
 
-        std::string callee = describe(node->func, "This call");
-        emitWarning(
-            *context,
-            LintWarning::Code_UncaughtErrors,
-            node->location,
-            "%s can raise %s; write 'try' before the call to handle it",
-            callee.c_str(),
-            hints->c_str()
-        );
+        std::string message = describe(node->func, "This call") + " can raise " + *hints + "; write 'try' before the call to handle it";
+        Helpifier{}.appendTo(message, "uncaught errors", {errorHandlingLink("catching-failures")});
+        emitWarning(*context, LintWarning::Code_UncaughtErrors, node->location, "%s", message.c_str());
         return true;
     }
 
@@ -8817,6 +8817,7 @@ private:
             message += message.empty() ? "" : " ";
             message += std::string("'") + (negated ? "not " : "") + "try " + shown(tried->expr) + "' is always " + (negated ? "false." : "truthy.");
         }
+        Helpifier{}.appendTo(message, "try in a condition", {errorHandlingLink("keeping-the-outcome-as-a-value")});
         emitWarning(*context, LintWarning::Code_TryTruthiness, condition->location, "%s", message.c_str());
     }
 

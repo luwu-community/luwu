@@ -681,7 +681,10 @@ static int class_member(lua_State* L)
         luaL_error(L, "class '%s' has no member '%s'", getstr(cls->name), name);
 
     uint32_t off = uint32_t(nvalue(offset));
-    if ((cls->memberflags[off] & LBC_CLASSMEMBER_PRIVATE) && !callerreadsprivate(L, cls))
+    // Luwu Traits (rfcs/classes/traits.md): a trait's code may read the members the trait declares private
+    const Closure* caller = luaR_callinglua(L);
+    bool mayread = callerreadsprivate(L, cls) || (caller && luaR_traitownsprivateaccess(cls, caller, off));
+    if ((cls->memberflags[off] & LBC_CLASSMEMBER_PRIVATE) && !mayread)
         luaL_error(L, "'%s' is private to class '%s'", name, getstr(cls->name));
 
     pushclassmember(L, cls, off, object);

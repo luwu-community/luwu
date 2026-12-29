@@ -614,4 +614,33 @@ expectfail("another class's code", "only code inside 'Listed' can list its priva
     return Listed():ask()
 end)
 
+--- A trait's code reads the trait's private members through class.member too, on any value implementing it
+trait Coded
+    private function code(self): number
+        return 4
+    end
+    public function code_of(self, other): number
+        const member = class.member(other, "code")
+        const read = member:get(other)
+        return read(other)
+    end
+    public function secret_of(self, other): unknown
+        return class.member(other, "secret")
+    end
+end
+class Crate implements Coded
+end
+class Pouch implements Coded
+    private secret = 1
+end
+
+const crate = Crate()
+assert(crate:code_of(Pouch()) == 4)
+expectfail("a class's private member", "'secret' is private to class 'Pouch'", function()
+    return crate:secret_of(Pouch())
+end)
+expectfail("a trait's private member outside its code", "'code' is private to class 'Pouch'", function()
+    return class.member(Pouch(), "code")
+end)
+
 return "OK"

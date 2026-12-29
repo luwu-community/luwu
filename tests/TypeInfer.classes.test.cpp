@@ -12920,4 +12920,97 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "an_option_argument_or_property_is_required")
     CHECK_EQ(result.errors[1].location.begin.line, 9);
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a trait's functions use its private members on any value implementing it
+TEST_CASE_FIXTURE(ClassesFixture, "trait_code_reads_the_traits_private_members_on_other_classes")
+{
+    ScopedFastFlag sff{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+        trait Ranked
+            private function rank(self): number
+                return 1
+            end
+            public function outranks_custom(self, other: Custom): boolean
+                return self:rank() > other:rank()
+            end
+            public function secret_of(self, other: Custom): number
+                return other.secret
+            end
+        end
+        class Custom(public level: number, private secret: number) implements Ranked
+        end
+        class Deadline(public level: number) implements Ranked
+            public function steal(self, other: Custom): number
+                return other:rank()
+            end
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+
+    const PrivatePropertyAccess* field = get<PrivatePropertyAccess>(result.errors[0]);
+    REQUIRE(field);
+    CHECK(field->key == "secret");
+    CHECK(result.errors[0].location.begin.line == 9);
+
+    const PrivatePropertyAccess* function = get<PrivatePropertyAccess>(result.errors[1]);
+    REQUIRE(function);
+    CHECK(function->key == "rank");
+    CHECK(result.errors[1].location.begin.line == 16);
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a trait's methods may be the only code that constructs a class
+TEST_CASE_FIXTURE(ClassesFixture, "trait_method_calls_a_private_constructor")
+{
+    ScopedFastFlag sff{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+        trait Connection
+            public function connect(self, host: string): Connection
+                return Open(host)
+            end
+        end
+        class Closed implements Connection
+            public function sneak(self): Connection
+                return Open("sneaky")
+            end
+        end
+        class Open private (public host: string) implements Connection
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(get<PrivateConstructorAccess>(result.errors[0]));
+    CHECK(result.errors[0].location.begin.line == 8);
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): an enum's methods may be the only code that constructs a variant
+TEST_CASE_FIXTURE(ClassesFixture, "enum_method_calls_a_variants_private_constructor")
+{
+    ScopedFastFlag sffs[]{
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    CheckResult result = check(R"(
+        enum Connection
+            variant class Closed()
+            end
+            variant class Open private (public const host: string)
+            end
+            variant class Lost private (public const host: string)
+            end
+            function connect(self, host: string): Connection
+                return Connection.Open(host)
+            end
+        end
+        local opened = Connection.Open("outside")
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK(get<UninstantiableClass>(result.errors[0]));
+    CHECK(result.errors[0].location.begin.line == 6);
+    CHECK(get<PrivateConstructorAccess>(result.errors[1]));
+}
+
 TEST_SUITE_END();
