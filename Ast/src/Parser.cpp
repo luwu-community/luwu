@@ -3219,11 +3219,11 @@ AstStat* Parser::parseExportValue(
         return stat;
     };
 
-    // Luwu Final Bindings (rfcs/final-bindings.md): the declaration parses as the `export const` or `export function` it
-    // should have been
+    // Luwu Final Bindings (rfcs/final-bindings.md): the declaration parses as an exported const binding or
+    // function
     if (FFlag::DebugLuwuFinalBindings && atFinalDeclaration())
     {
-        report(lexer.current().location, "Use 'export const' for a value or 'export function' for a function instead of 'export final'");
+        report(lexer.current().location, "Remove 'final' here. 'export' can't be combined with 'final'");
 
         Location finalKeywordLocation = lexer.current().location;
         nextLexeme();
