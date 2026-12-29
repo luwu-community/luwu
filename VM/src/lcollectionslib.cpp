@@ -1674,8 +1674,8 @@ static const uint32_t kMaxEntries = 1u << 26;
 // A new or cleared block has this many slots
 static const uint32_t kInitialSlots = 4;
 
-// luaR_readycontainer for the argument at stack `idx`, which may be any value. Building entries can grow the stack, so callers
-// take pointers to their arguments after this.
+// luaR_readycontainer for the argument at stack `idx` when it's an object. Callers take pointers to arguments after this
+// because building entries can grow the stack.
 static void readyargument(lua_State* L, int idx)
 {
     const TValue* value = L->base + idx - 1;

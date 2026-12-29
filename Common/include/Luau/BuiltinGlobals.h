@@ -24,6 +24,7 @@ inline bool isLuauGlobal(std::string_view name)
 
 // Luwu: whether `name` is a global library, class, or value only Luwu has, such as `collections`. The LuwuOnlyApi lint
 // reports it in Luau and Lua modules, and autocomplete doesn't offer it there.
+// allow(similar-code): the compiler's isResultLibraryType is about type names in annotations and knows only the result library
 inline bool isLuwuOnlyGlobal(std::string_view name)
 {
     // Luwu try expressions: options and results

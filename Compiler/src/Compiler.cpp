@@ -5149,10 +5149,11 @@ struct Compiler
         return argsFit ? bits->bfid : -1;
     }
 
-    // `x:name(...)` as the fastcall of the builtin `bfid`, with the method call as its fallback. The builtin runs only for
-    // the receivers it was made for, so anything else reaches the NAMECALL and runs its own `name`. The fastcall reads its
-    // operands from the registers it names, since the receiver isn't in the call's first argument register until NAMECALL
-    // has run. A `tailCall` falls back to a TAILCALL. The debug remark names the builtin `builtinKind` followed by `name`.
+    // Compiles `x:name(...)` as the fastcall of the builtin `bfid` and the method call as the fallback. The builtin only runs
+    // for the kind of receiver it was made for. The NAMECALL finds `name` on any other receiver. The
+    // fastcall names the registers of the operands because the receiver isn't in the call's first argument register until
+    // NAMECALL has run. A `tailCall` falls back to a TAILCALL. The debug remark names the builtin `builtinKind` followed by
+    // `name`.
     void compileMethodFastcall(
         AstExprCall* expr,
         uint8_t target,
