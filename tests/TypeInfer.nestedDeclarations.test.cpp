@@ -1170,6 +1170,42 @@ draw(Shape)
         CHECK_EQ(result.errors[i].location.begin.line, 23 + i);
 }
 
+// `Shape` in a type is one of the variants. The enum itself is a `trait<Shape>`.
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "trait_of_an_enum_is_the_enum_itself")
+{
+    CheckResult result = check(R"(
+enum Shape
+    variant class Circle end
+    variant enum Polygon
+        class Triangle end
+    end
+    associated class Helper end
+    associated enum Kind
+        class Small end
+    end
+end
+
+local function pick(which: trait<Shape>): trait<Shape> return which end
+
+local itself: trait<Shape> = Shape
+local polygon: trait<Shape.Polygon> = Shape.Polygon
+local kind: trait<Shape.Kind> = Shape.Kind
+local made: Shape = pick(Shape).Circle()
+
+pick(Shape.Circle())
+pick(Shape.Circle)
+pick(Shape.Polygon)
+pick(Shape.Helper)
+pick(Shape.Kind)
+local shape: Shape = Shape
+local class_of: class<Shape> = Shape
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(7, result);
+    for (size_t i = 0; i < 7; ++i)
+        CHECK_EQ(result.errors[i].location.begin.line, 19 + i);
+}
+
 TEST_CASE_FIXTURE(NestedDeclarationsFixture, "only_variants_implement_an_enum")
 {
     CheckResult result = check(R"(

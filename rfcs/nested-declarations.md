@@ -352,6 +352,10 @@ it. You can use that to group marker traits in an enum. You can check membership
 Passing the class `Shape.Circle` where a `Shape` is expected is a type error, even when the enum has no members.
 Declarations marked `associated` never implement the enum.
 
+**`trait<Shape>` is the type of the enum itself.** Write it for a parameter or variable that holds `Shape` rather than one
+of its variants. It accepts neither the variants nor a variant enum like `Shape.Polygon`, whose own type is
+`trait<Shape.Polygon>`.
+
 **A failed check leaves the other variants.** The type checker treats an enum as the union of its variants. After
 `if class.isinstance(shape, Shape.Circle) then return end`, `shape` has the type `Shape.Square | Shape.Polygon`. A nested
 enum splits into variants the same way. A variant trait stays whole, because any class can implement it. An
