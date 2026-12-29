@@ -436,6 +436,7 @@ void luaG_clearerrorrecord(global_State* g)
     record.variant = 0;
     record.subkind = 0;
     record.stringified = false;
+    record.blame = LUWU_BLAME_FAILURE;
     record.count = 0;
     for (int i = 0; i < LUWU_ERROR_MAXFIELDS; i++)
     {
@@ -445,6 +446,7 @@ void luaG_clearerrorrecord(global_State* g)
     record.source = NULL;
     record.line = 0;
     record.prefix = NULL;
+    record.message = NULL;
 }
 
 bool luaG_iserrorrecord(lua_State* L, const TValue* value)
@@ -461,6 +463,7 @@ static LuwuErrorRecord& beginerrorrecord(lua_State* L, LuwuBuiltinClass variant,
 
     LuwuErrorRecord& record = g->errorrecord;
     record.variant = uint8_t(variant);
+    record.blame = uint8_t(luaR_variantblame(variant));
     if (ci && isLua(ci))
     {
         record.source = getluaproto(ci)->source;
@@ -667,6 +670,202 @@ l_noret luaG_raiseluauerror(
 )
 {
     raiseerror(L, variant, subkind, at, context, own, count, /* stringified= */ true);
+}
+
+// The LuwuErrorAt of an error raised from `site`
+static LuwuErrorAt siteposition(LuwuRaiseSite site)
+{
+    switch (site)
+    {
+    case LUWU_SITE_LUAUVM:
+    case LUWU_SITE_VM:
+        return LUWU_ERRORAT_RUNNING;
+    case LUWU_SITE_LUAULIBRARY:
+    case LUWU_SITE_LIBRARY:
+        return LUWU_ERRORAT_CALLER;
+    case LUWU_SITE_NEARESTLUA:
+        return LUWU_ERRORAT_NEARESTLUA;
+    }
+
+    LUAU_ASSERT(!"unknown raise site");
+    return LUWU_ERRORAT_RUNNING;
+}
+
+TString* luaG_errortext(lua_State* L, const char* fmt, ...)
+{
+    char text[LUA_BUFFERSIZE];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(text, sizeof(text), fmt, args);
+    va_end(args);
+    return luaS_new(L, text);
+}
+
+// Raises `variant` with `message` as its message
+static l_noret raisetext(
+    lua_State* L,
+    LuwuRaiseSite site,
+    LuwuBuiltinClass variant,
+    uint8_t subkind,
+    const TValue* context,
+    const TValue* own,
+    int count,
+    TString* message
+)
+{
+    LuwuErrorRecord& record = beginerrorrecord(L, variant, errorframe(L, siteposition(site)));
+    record.subkind = subkind;
+    record.stringified = site == LUWU_SITE_LUAUVM || site == LUWU_SITE_LUAULIBRARY;
+    record.message = message;
+    // a variant that starts as a failure is a bug here: `try` doesn't catch the errors of the VM and the base libraries
+    if (record.blame == LUWU_BLAME_FAILURE)
+        record.blame = LUWU_BLAME_DEFECT;
+    adderrorcontext(L, record, context);
+    for (int i = 0; i < count; i++)
+        adderrorfield(L, record, &own[i]);
+    throwerrorrecord(L);
+}
+
+// Sets `context` to a context that has only `value`. NULL is no value.
+static void setvaluecontext(lua_State* L, TValue* context, const TValue* value)
+{
+    for (int i = 0; i < LUWU_CONTEXT__COUNT; i++)
+        setnilvalue(&context[i]);
+    luaR_setnovalue(&context[LUWU_CONTEXT_VALUE]);
+    if (value)
+    {
+        setobj(L, &context[LUWU_CONTEXT_VALUE], value);
+    }
+}
+
+l_noret luaG_raiseabout(
+    lua_State* L,
+    LuwuRaiseSite site,
+    LuwuBuiltinClass variant,
+    const TValue* value,
+    TString* message
+)
+{
+    TValue context[LUWU_CONTEXT__COUNT];
+    setvaluecontext(L, context, value);
+    raisetext(L, site, variant, 0, context, NULL, 0, message);
+}
+
+l_noret luaG_raiseaboutclass(
+    lua_State* L,
+    LuwuRaiseSite site,
+    LuwuBuiltinClass variant,
+    const LuauClass* classdef,
+    TString* message
+)
+{
+    TValue value;
+    setclassvalue(L, &value, const_cast<LuauClass*>(classdef));
+    luaG_raiseabout(L, site, variant, &value, message);
+}
+
+l_noret luaG_contracterror(
+    lua_State* L,
+    const LuauClass* classdef,
+    TString* message
+)
+{
+    luaG_raiseaboutclass(L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_CONTRACTBROKEN, classdef, message);
+}
+
+l_noret luaG_raiseexpected(
+    lua_State* L,
+    LuwuRaiseSite site,
+    LuwuBuiltinClass variant,
+    const char* subject,
+    const char* expected,
+    const TValue* value,
+    TString* message
+)
+{
+    LUAU_ASSERT(variant == LUWU_BUILTIN_ERR_INVALIDVALUE || variant == LUWU_BUILTIN_ERR_INVALIDTYPE);
+    TValue context[LUWU_CONTEXT__COUNT];
+    setvaluecontext(L, context, value);
+    setsvalue(L, &context[LUWU_CONTEXT_SUBJECT], luaS_new(L, subject));
+    TValue own[1];
+    setsvalue(L, &own[0], luaS_new(L, expected));
+    raisetext(L, site, variant, 0, context, own, 1, message);
+}
+
+l_noret luaG_raiseoutofrange(
+    lua_State* L,
+    LuwuRaiseSite site,
+    double value,
+    double min,
+    double max,
+    TString* message
+)
+{
+    TValue given;
+    setnvalue(&given, value);
+    TValue context[LUWU_CONTEXT__COUNT];
+    setvaluecontext(L, context, &given);
+    TValue own[2];
+    setnvalue(&own[0], min);
+    setnvalue(&own[1], max);
+    raisetext(L, site, LUWU_BUILTIN_ERR_OUTOFRANGE, 0, context, own, 2, message);
+}
+
+l_noret luaG_raisetoolarge(
+    lua_State* L,
+    LuwuRaiseSite site,
+    double size,
+    TString* message
+)
+{
+    TValue given;
+    setnvalue(&given, size);
+    TValue context[LUWU_CONTEXT__COUNT];
+    setvaluecontext(L, context, &given);
+    raisetext(L, site, LUWU_BUILTIN_ERR_OVERFLOW, 0, context, NULL, 0, message);
+}
+
+l_noret luaG_raisemember(
+    lua_State* L,
+    LuwuRaiseSite site,
+    LuwuBuiltinClass variant,
+    const TValue* target,
+    TString* name,
+    TString* message
+)
+{
+    LUAU_ASSERT(variant == LUWU_BUILTIN_ERR_MISSINGMEMBER || variant == LUWU_BUILTIN_ERR_READONLY);
+    TValue own[2];
+    setobj(L, &own[0], target);
+    setoptionalstring(L, &own[1], name);
+    luaG_raisewithvalues(L, site, variant, 0, own, 2, message);
+}
+
+l_noret luaG_raiseclassmember(
+    lua_State* L,
+    LuwuRaiseSite site,
+    LuwuBuiltinClass variant,
+    const LuauClass* classdef,
+    TString* name,
+    TString* message
+)
+{
+    TValue target;
+    setclassvalue(L, &target, const_cast<LuauClass*>(classdef));
+    luaG_raisemember(L, site, variant, &target, name, message);
+}
+
+l_noret luaG_raisewithvalues(
+    lua_State* L,
+    LuwuRaiseSite site,
+    LuwuBuiltinClass variant,
+    uint8_t subkind,
+    const TValue* own,
+    int count,
+    TString* message
+)
+{
+    raisetext(L, site, variant, subkind, NULL, own, count, message);
 }
 
 // The Luwu function at call level `level`, or NULL for a C function and past the end of the stack
@@ -1051,7 +1250,7 @@ static void pusherrorrecord(lua_State* L, void* ud)
     LuwuErrorRecord record = g->errorrecord;
 
     // the record's values, then the room the C API calls formatting makes have
-    lua_rawcheckstack(L, 2 * LUWU_ERROR_MAXFIELDS + 2 + LUA_MINSTACK);
+    lua_rawcheckstack(L, 2 * LUWU_ERROR_MAXFIELDS + 3 + LUA_MINSTACK);
     for (int i = 0; i < LUWU_ERROR_MAXFIELDS; i++)
     {
         setobj2s(L, L->top, &record.fields[i]);
@@ -1060,6 +1259,7 @@ static void pusherrorrecord(lua_State* L, void* ud)
     }
     pushoptionalstring(L, record.prefix);
     pushoptionalstring(L, record.source);
+    pushoptionalstring(L, record.message);
     luaG_clearerrorrecord(g);
 
     luaL_Strbuf b;
@@ -1086,7 +1286,7 @@ int luaG_replaceerrorrecord(lua_State* L, StkId slot)
     ptrdiff_t oldci = saveci(L, L->ci);
     unsigned short oldnCcalls = L->nCcalls;
     unsigned short oldbaseCcalls = L->baseCcalls;
-    L->recordblame = luaR_recordblame(L->global->errorrecord);
+    L->recordblame = L->global->errorrecord.blame;
     int status = luaD_rawrunprotectedrecorded(L, pusherrorrecord, NULL);
     luaG_clearerrorrecord(L->global);
 
@@ -1336,6 +1536,29 @@ l_noret luaG_invalidtypeerror(lua_State* L, int narg, const char* fname, const c
     TValue expected;
     setsvalue(L, &expected, luaS_new(L, tname));
     luaG_raiseluauerror(L, LUWU_BUILTIN_ERR_INVALIDTYPE, 0, LUWU_ERRORAT_CALLER, context, &expected, 1);
+}
+
+l_noret luaG_missingargumenterror(lua_State* L, int narg, const char* fname)
+{
+    TValue context[LUWU_CONTEXT__COUNT];
+    setargumentcontext(L, context, narg, fname);
+    TValue expected;
+    setsvalue(L, &expected, luaS_newliteral(L, "any value"));
+    raisetext(L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_INVALIDTYPE, 0, context, &expected, 1, luaG_errortext(L, "missing argument #%d", narg));
+}
+
+l_noret luaG_wrongargumentcounterror(lua_State* L, const char* message)
+{
+    TValue given;
+    setnvalue(&given, lua_gettop(L));
+    luaG_raiseexpected(
+        L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_INVALIDVALUE, "the number of arguments", "one that the function takes", &given, luaS_new(L, message)
+    );
+}
+
+l_noret luaG_bitfielderror(lua_State* L, double field, double width, int bits)
+{
+    luaG_raiseoutofrange(L, LUWU_SITE_LUAULIBRARY, field + width, 1, bits, luaS_newliteral(L, "trying to access non-existent bits"));
 }
 
 l_noret luaG_assertionerror(lua_State* L, const TValue* message)

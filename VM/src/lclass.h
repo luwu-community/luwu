@@ -624,8 +624,8 @@ enum LuwuTryNote : uint8_t;
 LUAI_FUNC LuwuTryNote luaR_passednote(lua_State* L, const TValue* error, LuwuErrorBlame stringblame);
 LUAI_FUNC LuwuTryNote luaR_raisednote(lua_State* L, const TValue* error);
 
-// Luwu try expressions: the LuwuErrorBlame that the error of `record` gets
-LUAI_FUNC uint8_t luaR_recordblame(const LuwuErrorRecord& record);
+// Luwu structured runtime errors: the blame that an error of `variant` starts with
+LUAI_FUNC LuwuErrorBlame luaR_variantblame(LuwuBuiltinClass variant);
 
 // Luwu try expressions: whether `error` is an `Error`. Only those remember the `Err` they were caught in.
 LUAI_FUNC bool luaR_rememberserr(lua_State* L, const TValue* error);

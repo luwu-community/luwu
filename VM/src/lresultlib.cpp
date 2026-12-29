@@ -506,7 +506,7 @@ static bool isfailure(lua_State* L, const TValue* error)
 bool luaR_raisedfailure(lua_State* L, const TValue* error)
 {
     if (luaG_iserrorrecord(L, error))
-        return luaR_recordblame(L->global->errorrecord) == LUWU_BLAME_FAILURE;
+        return L->global->errorrecord.blame == LUWU_BLAME_FAILURE;
 
     return isfailure(L, error);
 }
@@ -2081,6 +2081,11 @@ struct ErrorVariant
     {
         return positions + 1;
     }
+    // The offset of the message that `message` sets, or -1 for a Runtime. Its message is a position.
+    int replacementoffset() const
+    {
+        return kind == LUWU_BUILTIN_ERR_RUNTIME ? -1 : positions + 2;
+    }
 };
 
 // The `publicvariant` of a variant that C code can't build
@@ -2274,7 +2279,7 @@ static int variantmessage(lua_State* L)
 {
     LuauObject* object = luaR_checknativeself(L, builtinclass(L, Kind), "message");
     luaL_checkany(L, 2);
-    setvariantmember(L, object, variantinfo(Kind).blameoffset() + 1, L->base + 1);
+    setvariantmember(L, object, variantinfo(Kind).replacementoffset(), L->base + 1);
     lua_settop(L, 1);
     return 1;
 }
@@ -2313,9 +2318,8 @@ static int varianttostring(lua_State* L)
 {
     LuauObject* object = luaR_checknativeself(L, builtinclass(L, Kind), "__tostring");
     const ErrorVariant& variant = variantinfo(Kind);
-    // a Runtime has no replacement: its blame is followed by the scoped fields of `Error`
-    int replacement = variant.blameoffset() + 1;
-    if (variant.kind != LUWU_BUILTIN_ERR_RUNTIME && !ttisnil(&luaR_members(object)[replacement]))
+    int replacement = variant.replacementoffset();
+    if (replacement >= 0 && !ttisnil(&luaR_members(object)[replacement]))
     {
         luaA_pushvalue(L, &luaR_members(object)[replacement]);
         luaL_tolstring(L, -1, NULL);
@@ -2364,14 +2368,20 @@ void luaR_fillerrorsubkind(lua_State* L, LuwuErrorRecord& record)
 
 void luaR_adderrorrecord(luaL_Strbuf* b, const LuwuErrorRecord& record)
 {
+    if (record.message)
+    {
+        luaL_addlstring(b, getstr(record.message), record.message->len);
+        return;
+    }
+
     LuwuBuiltinClass kind = LuwuBuiltinClass(record.variant);
-    VariantFields fields = {record.fields, record.count, record.subkind, record.opaquetypes, variantinfo(kind).blame};
+    VariantFields fields = {record.fields, record.count, record.subkind, record.opaquetypes, LuwuErrorBlame(record.blame)};
     addvariantmessage(b, kind, fields);
 }
 
-uint8_t luaR_recordblame(const LuwuErrorRecord& record)
+LuwuErrorBlame luaR_variantblame(LuwuBuiltinClass variant)
 {
-    return uint8_t(variantinfo(LuwuBuiltinClass(record.variant)).blame);
+    return variantinfo(variant).blame;
 }
 
 void luaR_recordagain(lua_State* L)
@@ -2394,8 +2404,13 @@ void luaR_recordagain(lua_State* L)
     record.variant = uint8_t(variant->kind);
     record.subkind = uint8_t(flags);
     record.stringified = true;
+    record.blame = uint8_t(blameof(L, *variant, objectvalue(&members[kPayload])));
     record.count = LUWU_ERROR_MAXFIELDS;
     flattenvariant(L, *variant, objectvalue(&members[kPayload]), record.fields);
+    int replacement = variant->replacementoffset();
+    const TValue* message = replacement >= 0 ? &luaR_members(objectvalue(&members[kPayload]))[replacement] : luaO_nilobject;
+    if (ttisstring(message))
+        record.message = tsvalue(message);
     if (ttisstring(&members[kErrSource]))
     {
         record.source = tsvalue(&members[kErrSource]);
@@ -2414,6 +2429,19 @@ void luaR_recordagain(lua_State* L)
 
     record.active = true;
     setpvalue(L->top - 1, &record, 0);
+}
+
+// Writes a message from the raise to `members`, the members of a new object of `variant`. The message is the reason too when
+// the error has no other.
+static void setmessage(lua_State* L, const ErrorVariant& variant, TValue* members, TString* message)
+{
+    LUAU_ASSERT(variant.replacementoffset() >= 0);
+    setsvalue(L, &members[variant.replacementoffset()], message);
+
+    int last = variant.positions - 1;
+    bool hasreason = last >= 0 && strcmp(variant.members[last].name, "reason") == 0;
+    if (hasreason && ttisnil(&members[last]))
+        setsvalue(L, &members[last], message);
 }
 
 LuauObject* luaR_newerrorvariant(lua_State* L)
@@ -2464,9 +2492,11 @@ LuauObject* luaR_newerrorvariant(lua_State* L)
         }
     }
     setobj(L, &members[variant.contextoffset()], L->top - 1);
-    setobj(L, &members[variant.blameoffset()], &L->global->errorblames[variant.blame]);
+    setobj(L, &members[variant.blameoffset()], &L->global->errorblames[record.blame]);
     for (int i = variant.blameoffset() + 1; i < int(object->numberofmembers); i++)
         setnilvalue(&members[i]);
+    if (record.message)
+        setmessage(L, variant, members, record.message);
     L->top--;
 
     TValue error;

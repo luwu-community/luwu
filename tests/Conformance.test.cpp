@@ -5656,6 +5656,29 @@ TEST_CASE("ErrorCApi")
     );
 }
 
+TEST_CASE("ErrorVariants")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuauIntegerLibrary, true},
+    };
+
+    const int previouslevel = optimizationLevel;
+    for (int level = 0; level <= 2; ++level)
+    {
+        CAPTURE(level);
+        optimizationLevel = level;
+        runConformance("error_variants.luwu");
+    }
+    optimizationLevel = previouslevel;
+}
+
 TEST_CASE("ProtectedCallErrorObjects")
 {
     ScopedFastFlag sffs[] = {

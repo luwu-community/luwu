@@ -1,0 +1,99 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+print("testing the variants of errors that the VM and the libraries raise")
+
+const CHUNK = debug.info(1, "s")
+
+--- The errors that every way to catch a string gives for `f`.
+const function caught_strings(f: () -> ()): { [string]: unknown }
+    const caught = {}
+    const _, called = pcall(f)
+    caught.pcall = called
+
+    const _, handled = xpcall(f, function(err)
+        return err
+    end)
+    caught.xpcall = handled
+
+    const _, resumed = coroutine.resume(coroutine.create(f))
+    caught.resume = resumed
+
+    -- a `try` that lets the error through doesn't change it
+    const _, tried = pcall(function()
+        const result = try f()
+        return result
+    end)
+    caught.try = tried
+    return caught
+end
+
+--- Checks that `rawpcall` and `debug.rescue` give a `variant` that prints as `text` and has the values in `fields`.
+const function gives_variant(variant, text: string, f: () -> (), fields: { [string]: unknown }?)
+    const ok, raw = rawpcall(f)
+    const rescued = debug.rescue(f)
+    assert(not ok and class.isinstance(rescued, Err), text)
+    for _, err in { raw, rescued.error } do
+        assert(class.isinstance(err, variant), `{text}: got {typeof(err)}`)
+        assert(tostring(err) == text, `expected {text}, got {err}`)
+        assert(err.blame ~= Error.NotFound().blame, text)
+        assert(err:Error.line == debug.info(f, "l"), text)
+        for name, value in fields or {} do
+            assert(err[name] == value, `{text}: {name} is {err[name]}`)
+        end
+    end
+end
+
+--- Checks an error that Luau raises too: `pcall` gives `text` after the line of `f`.
+const function raises(variant, text: string, f: () -> (), fields: { [string]: unknown }?)
+    const message = `{CHUNK}:{debug.info(f, "l")}: {text}`
+    for name, err in caught_strings(f) do
+        assert(err == message, `{name} gave {err}, not {message}`)
+    end
+    gives_variant(variant, text, f, fields)
+end
+
+--- Checks an error that only Luwu raises: `pcall` gives the variant.
+const function raises_object(variant, text: string, f: () -> (), fields: { [string]: unknown }?)
+    for name, err in caught_strings(f) do
+        assert(class.isinstance(err, variant), `{name} gave {err}`)
+        assert(tostring(err) == text, `{name} gave {err}, not {text}`)
+    end
+    gives_variant(variant, text, f, fields)
+end
+
+-- buffers
+do
+    const small = buffer.create(4)
+    const bounds = "buffer access out of bounds"
+    raises(Error.OutOfRange, bounds, function() buffer.readu8(small, 4) end, { value = 4, min = 0, max = 3, reason = bounds })
+    raises(Error.OutOfRange, bounds, function() buffer.readi32(small, -1) end, { value = -1, min = 0, max = 0 })
+    raises(Error.OutOfRange, bounds, function() buffer.writei16(small, 3, 1) end, { value = 3, max = 2 })
+    raises(Error.OutOfRange, bounds, function() buffer.readf32(small, 1) end, { value = 1, max = 0 })
+    -- no offset has room for 8 bytes, so the error is about the size
+    raises(Error.OutOfRange, bounds, function() buffer.writef64(small, 0, 1) end, { value = 8, max = 4 })
+    raises(Error.OutOfRange, bounds, function() buffer.readinteger(small, 5) end, { value = 5, max = 4 })
+    raises(Error.OutOfRange, bounds, function() buffer.readstring(small, 2, 3) end, { value = 2, max = 1 })
+    raises(Error.OutOfRange, bounds, function() buffer.writestring(small, 2, "abc") end, { value = 2, max = 1 })
+    raises(Error.OutOfRange, bounds, function() buffer.copy(small, 0, small, 5) end, { value = 5, max = 4 })
+    raises(Error.OutOfRange, bounds, function() buffer.copy(small, 0, small, 0, -2) end, { value = -2, max = 4 })
+    raises(Error.OutOfRange, bounds, function() buffer.copy(small, 0, small, 3, 2) end, { value = 3, max = 2 })
+    raises(Error.OutOfRange, bounds, function() buffer.copy(small, 3, small, 0, 2) end, { value = 3, max = 2 })
+    raises(Error.OutOfRange, bounds, function() buffer.fill(small, 0, 1, -1) end, { value = -1, max = 4 })
+    raises(Error.OutOfRange, bounds, function() buffer.fill(small, 2, 1, 3) end, { value = 2, max = 1 })
+    raises(Error.OutOfRange, bounds, function() buffer.readbits(small, -1, 3) end, { value = -1, max = 29 })
+    raises(Error.OutOfRange, bounds, function() buffer.readbits(small, 30, 3) end, { value = 30, max = 29 })
+    raises(Error.OutOfRange, bounds, function() buffer.writebits(small, -1, 3, 1) end, { value = -1 })
+    raises(Error.OutOfRange, bounds, function() buffer.writebits(small, 30, 3, 1) end, { value = 30 })
+
+    const bits = "bit count is out of range of [0; 32]"
+    raises(Error.OutOfRange, bits, function() buffer.readbits(small, 0, 33) end, { value = 33, min = 0, max = 32 })
+    raises(Error.OutOfRange, bits, function() buffer.writebits(small, 0, -1, 1) end, { value = -1 })
+    raises(Error.OutOfRange, "string length overflow", function() buffer.writestring(small, 0, "ab", 3) end, { value = 3, max = 2 })
+
+    -- without a Luwu function that calls it, the error has no position
+    const _, direct = pcall(buffer.readu8, small, 9)
+    assert(direct == bounds)
+    const _, wrapped = pcall(coroutine.wrap(function() buffer.readu8(small, 9) end))
+    assert(string.sub(wrapped, 1, #CHUNK) == CHUNK and string.find(wrapped, "%d+: " .. bounds .. "$"))
+end
+
+return "OK"

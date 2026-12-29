@@ -394,6 +394,8 @@ struct LuwuErrorRecord
     // whether `pcall` and the other protected calls get the message instead of the variant: Luau code expects a string from
     // the errors that Luau raises itself
     bool stringified;
+    // whose fault the error is, a LuwuErrorBlame
+    uint8_t blame;
     // the number of values in `fields`
     uint8_t count;
     // The fields of the error's context, then the values the variant holds besides them: a NotFound's `subject` is the
@@ -408,6 +410,8 @@ struct LuwuErrorRecord
     int line;
     // what `coroutine.wrap` adds in front of the message, NULL for nothing
     TString* prefix;
+    // the message, when it was written at the raise. NULL is the variant's usual message.
+    TString* message;
 };
 
 typedef struct global_State
