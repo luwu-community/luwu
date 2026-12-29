@@ -84,7 +84,8 @@ struct AstLocal
     // Luwu Final Bindings (rfcs/final-bindings.md): declared with `final`. `isConst` is set too.
     bool isFinal = false;
     // Luwu Final Bindings (rfcs/final-bindings.md): set when a function above the declaration reads the binding, to the
-    // position where the declaration has given the binding its value
+    // position where the declaration has given the binding its value. For `final function` this is the start of the function
+    // because the body only runs after that.
     std::optional<Position> hoistedUntil;
 
     AstType* annotation;

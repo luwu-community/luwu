@@ -3435,7 +3435,7 @@ std::pair<AstExprFunction*, AstLocal*> Parser::parseFunctionBody(
 
         // The body never reads nil because it only runs once the binding holds the function
         if (isFinal)
-            hoistFinalLocal(funLocal, localName->location.end);
+            hoistFinalLocal(funLocal, start.begin);
     }
 
     unsigned int localsBegin = saveLocals();

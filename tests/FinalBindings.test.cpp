@@ -454,6 +454,16 @@ RETURN R0 0
 )");
 }
 
+TEST_CASE_FIXTURE(FinalBindingsFixture, "a_hoisted_function_captures_itself_by_value")
+{
+    std::string code = compile(R"(
+const function main() return count(3) end
+final function count(n) return if n == 0 then 0 else count(n - 1) end
+)", 1);
+
+    CHECK(code.find("NEWCLOSURE R1 P0\nCAPTURE REF R0\nDUPCLOSURE R0 K0 ['count']\nCAPTURE VAL R0\n") != std::string::npos);
+}
+
 TEST_CASE_FIXTURE(FinalBindingsFixture, "final_declarations_print_back")
 {
     const std::string source = "final x, y: number = 1, 2\nfinal function f() return x end\nlocal z = 1\nconst w = 1";
