@@ -1554,7 +1554,7 @@ struct Compiler
         }
 
         // if the last argument only returns a single value, all following arguments are nil
-        if (providedArgs != 0 && !isExprMultRet(argAt(providedArgs - 1)))
+        if (providedArgs != 0 && (expr->args.size == 0 || !isExprMultRet(argAt(providedArgs - 1))))
         {
             for (size_t i = providedArgs; i < func->args.size && i < 8; ++i)
             {
@@ -1818,6 +1818,22 @@ struct Compiler
         }
     };
 
+    // Whether argument `i` of an inlined call gives every parameter from `i` on a value, like the last `g()` in `f(g())`. The
+    // receiver of a method call is argument 0 and always one value, also when it's a call (`Cat():meow()`).
+    bool fillsRemainingParameters(
+        AstExprCall* call,
+        AstExprFunction* func,
+        AstExpr* selfExpr,
+        size_t i
+    )
+    {
+        size_t selfCount = selfExpr ? 1 : 0;
+        size_t providedArgs = call->args.size + selfCount;
+        bool isLastArgument = i >= selfCount && i + 1 == providedArgs;
+
+        return isLastArgument && func->args.size > providedArgs && isExprMultRet(call->args.data[i - selfCount]);
+    }
+
     uint64_t costModelInlinedCall(AstExprCall* expr, AstExprFunction* func, AstExpr* selfExpr = nullptr)
     {
         size_t selfCount = selfExpr ? 1 : 0;
@@ -1836,7 +1852,7 @@ struct Compiler
             AstExpr* arg = argAt(i);
 
             // last expression is a multret, there are no constant for it and it will fill all values
-            if (i + 1 == providedArgs && func->args.size > providedArgs && isExprMultRet(arg))
+            if (fillsRemainingParameters(expr, func, selfExpr, i))
                 break;
 
             // variable gets mutated at some point, so we do not have a constant for it
@@ -2859,7 +2875,7 @@ struct Compiler
             bool canUseParameterTarget =
                 !hasArgDefaults && !noTargetMoveElision && fi->returnKind == ReturnKind::Parameter && fi->returnLocal == var;
 
-            if (i + 1 == providedArgs && func->args.size > providedArgs && isExprMultRet(arg))
+            if (fillsRemainingParameters(expr, func, selfExpr, i))
             {
                 // if the last argument can return multiple values, we need to compute all of them into the remaining arguments
                 unsigned int tail = unsigned(func->args.size - providedArgs) + 1;
@@ -3236,10 +3252,14 @@ struct Compiler
     {
         Variable* v = variables.find(local);
 
-        if (!v || v->written || !v->init)
-            return nullptr;
+        return v && !v->written && v->init ? constructedClass(v->init) : nullptr;
+    }
 
-        AstExprCall* call = v->init->as<AstExprCall>();
+    // Luwu Classes (rfcs/classes): the class that `value` constructs, or null when `value` isn't `Cat(...)`. It proves the
+    // class of a local that starts as `value` and of a receiver written in place (`Cat():meow()`).
+    AstStatClass* constructedClass(AstExpr* value)
+    {
+        AstExprCall* call = value->as<AstExprCall>();
 
         if (!call || call->self)
             return nullptr;
@@ -3319,12 +3339,12 @@ struct Compiler
     // Luwu Classes (rfcs/classes): a receiver's class, and *how* the compiler knows it. The two tiers
     // decide one thing -- whether the inline site may skip CHECKSELFCLASS (see selfIsAlreadyChecked):
     //
-    //   proven  -- the runtime guarantees it on this path: a method's own checked `self`, an inlined
-    //              `self` its site proved, a `class.isinstance` branch, or a local initialized by
-    //              constructing the class. The check would be dead code, so it is not emitted.
+    //   proven  -- the runtime guarantees it on this path: a method's checked `self`, an inlined `self`
+    //              its site proved, a `class.isinstance` branch, a constructor call, or a local
+    //              initialized with one. No check is emitted because it could never fail.
     //   trusted -- an annotation says so: a local's declared type, or a declared class field's type.
-    //              Type info is unsound, so the check stays, and it is what makes a lying annotation
-    //              raise rather than run the wrong body at constant field offsets.
+    //              The check stays because an annotation can be wrong. Without it, the wrong body would
+    //              run at constant field offsets.
     //
     // Never promote a trusted receiver to proven. If a new resolution path is added, it is trusted
     // unless a runtime check on that path establishes the exact class.
@@ -3375,6 +3395,10 @@ struct Compiler
                 return {annotated, /* proven= */ false};
 
             return {};
+        }
+        else if (AstStatClass* constructed = constructedClass(recv))
+        {
+            return {constructed, /* proven= */ true};
         }
         else if (AstExprIndexName* idx = recv->as<AstExprIndexName>(); idx && !idx->qualifiedTrait)
         {
