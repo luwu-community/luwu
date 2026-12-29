@@ -62,13 +62,23 @@ inline size_t luaR_objectallocsize(const Object* object)
     return luaR_objectsize(object->numberofmembers);
 }
 
-// Luwu Traits (rfcs/classes/traits.md): Class::resolvestate
+// Luwu Traits (rfcs/classes/traits.md): Trait::resolvestate
 #define LUAR_TRAITCOPIES_PENDING 0
 #define LUAR_TRAITCOPIES_RESOLVING 1
 #define LUAR_TRAITCOPIES_RESOLVED 2
 
-// Class::memberflags entries use the LBC_CLASSMEMBER_* bits (see Luau/Bytecode.h), the same bits the compiler
-// serializes into LBC_CONSTANT_CLASS_SHAPE.
+// Luwu Traits (rfcs/classes/traits.md): the Trait of a class value that is one (Class::istrait)
+inline Trait* luaR_astrait(Class* classdef)
+{
+    LUAU_ASSERT(classdef->istrait);
+    return static_cast<Trait*>(classdef);
+}
+
+inline const Trait* luaR_astrait(const Class* classdef)
+{
+    LUAU_ASSERT(classdef->istrait);
+    return static_cast<const Trait*>(classdef);
+}
 
 // Luwu Traits (rfcs/classes/traits.md): who reads a member with these flags. Members only the class value reads
 // (Placement::isValueOnly) take the last static slots.
@@ -81,8 +91,7 @@ inline Luau::Placement luaR_placement(uint32_t flags)
 /**
  * Allocate and return a new class value with room for its members, for the loader to fill in. The
  * buffers start out as:
- *  - `offsettomember`: every entry NULL. `__init`'s entry stays NULL after luaR_sealclassshape too.
- *  - `memberflags`: every entry 0.
+ *  - `members`: every member without a name or flags.
  *  - `offsetsbyname`: empty.
  *  - `fielddefaults`: every entry nil when `hasmemberdefaults`, otherwise NULL.
  *  - `slots`: every entry nil.
@@ -93,18 +102,20 @@ inline Luau::Placement luaR_placement(uint32_t flags)
  * @param name The name of this class. This does not have to be unique within a program.
  * @param fieldcount The number of instance members (fields) this class has.
  * @param numberofstaticmembers The number of static members (methods, including `__init`) this class has.
+ * @param istrait Whether to create a Trait.
  */
 LUAI_FUNC Class* luaR_newclass(
     lua_State* L,
     TString* name,
     uint32_t fieldcount,
     uint32_t numberofstaticmembers,
-    bool hasmemberdefaults
+    bool hasmemberdefaults,
+    bool istrait
 );
 
 /**
  * Finishes a class the loader has filled in (see luaR_newclass): derives the summary bits from
- * `memberflags`, blocks reading `__init` by name, and makes `offsetsbyname` read-only.
+ * the members' flags, blocks reading `__init` by name, and makes `offsetsbyname` read-only.
  */
 LUAI_FUNC void luaR_sealclassshape(lua_State* L, Class* classdef);
 
@@ -141,13 +152,12 @@ LUAI_FUNC void luaR_applyobjectfieldsslow(lua_State* L, Class* classdef, Object*
 LUAI_FUNC void luaR_applyobjectargument(lua_State* L, Class* classdef, Object* object, const TValue* arg);
 
 /**
- * The POD constructor for the C API (lua_newobject), where nothing it calls may yield: runs `classdef`'s
+ * The POD constructor for lua_newobject and luaR_createobject. Nothing it calls may yield. It runs `classdef`'s
  * `__implements` (its trait fields) and `__defaults` if it has them, then applies the fields of
  * `args[0]` (see luaR_applyobjectfields). `nargs` is the number of constructor arguments at `args`; 0,
  * or 1 that is nil, applies nothing, and more than 1 raises. Private fields of an object argument are
  * read with the access rights of `accessor`, the Lua closure constructing (NULL for native code).
  * `object` must be anchored where the collector can see it; it gets every write barrier it needs.
- * luaR_createobject does the same work in steps that may yield.
  */
 LUAI_FUNC void luaR_initpodobject(lua_State* L, Class* classdef, Object* object, StkId args, int nargs, const Closure* accessor);
 
@@ -195,7 +205,10 @@ LUAI_FUNC bool luaR_isopaque(lua_State* L, const TValue* value);
 // Luwu Enums (rfcs/nested-declarations.md): what messages call a class value: "class", "trait" or "enum"
 inline const char* luaR_kindname(const Class* cls)
 {
-    return cls->isenum ? "enum" : cls->istrait ? "trait" : "class";
+    if (!cls->istrait)
+        return "class";
+
+    return luaR_astrait(cls)->isenum ? "enum" : "trait";
 }
 
 // Luwu Classes (rfcs/classes): the closure of the Luwu code a VM-internal C function acts for, or NULL
@@ -214,10 +227,16 @@ LUAI_FUNC void luaR_checkprivateaccess(lua_State* L, const TValue* key, const Cl
 // it ignores LBC_CLASSMEMBER_UNREADABLE: an object reading a trait's forwarded field (luaR_objectmiss) isn't reading the trait.
 LUAI_FUNC void luaR_checkprivatemember(lua_State* L, const TValue* key, const Class* classdef, const Closure* cl, uint32_t offset);
 
+// Whether `classdef` declares an `__init`, itself or through a primary constructor
+LUAU_FORCEINLINE bool luaR_hasinit(const Class* classdef)
+{
+    return classdef->initoffset != LUAR_NOMEMBER;
+}
+
 // True when constructing `classdef` has to pass luaR_checkprivateconstructor.
 LUAU_FORCEINLINE bool luaR_hasprivateconstructor(const Class* classdef)
 {
-    return classdef->hascustominit && (classdef->memberflags[classdef->initoffset] & LBC_CLASSMEMBER_PRIVATE) != 0;
+    return luaR_hasinit(classdef) && (classdef->members[classdef->initoffset].flags & LBC_CLASSMEMBER_PRIVATE) != 0;
 }
 
 /**
@@ -260,7 +279,7 @@ LUAU_FORCEINLINE void luaR_checkprivateaccessfast(
     const Instruction* pc = NULL
 )
 {
-    if (LUAU_UNLIKELY((classdef->memberflags[offset] & (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_UNREADABLE)) != 0))
+    if (LUAU_UNLIKELY((classdef->members[offset].flags & (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_UNREADABLE)) != 0))
     {
         if (pc)
             L->ci->savedpc = pc;
@@ -270,10 +289,10 @@ LUAU_FORCEINLINE void luaR_checkprivateaccessfast(
 
 /**
  * Luwu Traits (rfcs/classes/traits.md): gives `trait` its copies of the `inherit(traits)` members of every trait it needs,
- * directly or through others: a function copied for `trait`, and any other value as it is (Class::copiesfromneeded). Runs
+ * directly or through others: a function copied for `trait`, and any other value as it is (Trait::copiesfromneeded). Runs
  * the traits' `__needs`, so it may run any code. Does nothing once the trait is resolved, or while it is resolving.
  */
-LUAI_FUNC void luaR_resolvetraitcopies(lua_State* L, Class* trait);
+LUAI_FUNC void luaR_resolvetraitcopies(lua_State* L, Trait* trait);
 
 /*
  * Luwu Traits (rfcs/classes/traits.md): runs the `__implemented` hooks luaR_implementtraits left pending, given the
@@ -286,7 +305,7 @@ LUAI_FUNC void luaR_runimplementedhooks(lua_State* L, Class* classdef);
  * needed trait's `inherit(traits)` member, resolving the copies first. Checks access against `cl`, and raises the
  * missing member error for any other name. May run any code (luaR_resolvetraitcopies).
  */
-LUAI_FUNC const TValue* luaR_traitcopy(lua_State* L, Class* trait, const TValue* key, const Closure* cl);
+LUAI_FUNC const TValue* luaR_traitcopy(lua_State* L, Trait* trait, const TValue* key, const Closure* cl);
 
 /**
  * Luwu Traits (rfcs/classes/traits.md): an object's read of a name its class's layout doesn't have. A field of one of the
@@ -312,7 +331,7 @@ LUAU_FORCEINLINE void luaR_checkclassvalueaccessfast(
     const Instruction* pc = NULL
 )
 {
-    uint32_t flags = classdef->memberflags[offset];
+    uint32_t flags = classdef->members[offset].flags;
     bool restricted = (flags & (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_UNREADABLE)) != 0 || !luaR_placement(flags).isOnValue();
     if (LUAU_UNLIKELY(restricted))
     {
@@ -331,7 +350,7 @@ LUAU_FORCEINLINE void luaR_checkconstassignfast(
     const Instruction* pc = NULL
 )
 {
-    if (LUAU_UNLIKELY((object->lclass->memberflags[offset] & LBC_CLASSMEMBER_CONST) != 0))
+    if (LUAU_UNLIKELY((object->lclass->members[offset].flags & LBC_CLASSMEMBER_CONST) != 0))
     {
         if (pc)
             L->ci->savedpc = pc;
@@ -353,11 +372,11 @@ inline const TValue* luaR_membermapget(LuaTable* map, TString* key)
 /**
  * Luwu Traits (rfcs/classes/traits.md): whether only objects read `classdef`'s member at `offset`: an object field, or a
  * static member without `own` or `classes` (`inherit(objects) function f(self)`). A member only the class value reads
- * may share its name (Class::staticshadows).
+ * may share its name (Member::nextnamesake).
  */
 inline bool luaR_isobjectsonlyat(const Class* classdef, uint32_t offset)
 {
-    return offset < classdef->fieldcount || !luaR_placement(classdef->memberflags[offset]).isOnValue();
+    return offset < classdef->fieldcount || !luaR_placement(classdef->members[offset].flags).isOnValue();
 }
 
 /**
@@ -367,43 +386,47 @@ inline bool luaR_isobjectsonlyat(const Class* classdef, uint32_t offset)
  */
 inline bool luaR_readsshadowedslot(const Class* classdef, uint32_t slot)
 {
-    return LUAU_UNLIKELY(classdef->hasprivatemembers) && classdef->staticshadows != NULL && luaR_isobjectsonlyat(classdef, slot);
+    return LUAU_UNLIKELY(classdef->hasprivatemembers) && classdef->members[slot].nextnamesake != 0 && luaR_isobjectsonlyat(classdef, slot);
+}
+
+// The offset of `classdef`'s member `key` as its objects read it, or LUAR_NOMEMBER. Members that only the class value reads
+// are found too, unless objects read another member of the same name.
+template<typename Key>
+LUAU_FORCEINLINE uint32_t luaR_memberoffset(const Class* classdef, Key key)
+{
+    const TValue* offset = luaR_membermapget(classdef->offsetsbyname, key);
+    return ttisnil(offset) ? LUAR_NOMEMBER : uint32_t(nvalue(offset));
 }
 
 /**
- * Luwu Traits (rfcs/classes/traits.md): the offset of `classdef`'s member `key` as a read through the class value finds
- * it, or nil. A static member may share its name with a member only objects read: `offsetsbyname` then has the
- * objects' member and `staticshadows` the static. The second lookup only happens where the first found a member the
- * class value can't read.
+ * Luwu Traits (rfcs/classes/traits.md): the offset of the member `key` that a read through the class value of `classdef`
+ * finds, or LUAR_NOMEMBER. A member only objects read is skipped for the static member of the same name.
  */
 template<typename Key>
-LUAU_FORCEINLINE const TValue* luaR_classvalueoffset(const Class* classdef, Key key)
+LUAU_FORCEINLINE uint32_t luaR_classvalueoffset(const Class* classdef, Key key)
 {
-    const TValue* offset = luaR_membermapget(classdef->offsetsbyname, key);
+    uint32_t offset = luaR_memberoffset(classdef, key);
+    if (offset == LUAR_NOMEMBER)
+        return offset;
 
-    if (LUAU_UNLIKELY(classdef->staticshadows != NULL) && !ttisnil(offset) && luaR_isobjectsonlyat(classdef, uint32_t(nvalue(offset))))
-    {
-        const TValue* shadow = luaR_membermapget(classdef->staticshadows, key);
-        if (!ttisnil(shadow))
-            return shadow;
-    }
-
-    return offset;
+    uint16_t namesake = classdef->members[offset].nextnamesake;
+    return LUAU_UNLIKELY(namesake != 0) && luaR_isobjectsonlyat(classdef, offset) ? namesake - 1u : offset;
 }
 
 /**
  * Luwu Traits (rfcs/classes/traits.md): the offset of trait `trait`'s member `name` as a qualified read
- * (`obj:Trait.name`) finds it, or nil: its scoped member of that name (Class::scopedoffsetsbyname), and otherwise what the
- * trait value reads.
+ * (`obj:Trait.name`) finds it, or LUAR_NOMEMBER: its scoped member of that name (Trait::scopedoffsetsbyname), and
+ * otherwise what the trait value reads.
  */
 template<typename Key>
-LUAU_FORCEINLINE const TValue* luaR_qualifiedoffset(const Class* trait, Key key)
+LUAU_FORCEINLINE uint32_t luaR_qualifiedoffset(const Class* trait, Key key)
 {
-    if (LUAU_UNLIKELY(trait->scopedoffsetsbyname != NULL))
+    LuaTable* scopedoffsets = luaR_astrait(trait)->scopedoffsetsbyname;
+    if (LUAU_UNLIKELY(scopedoffsets != NULL))
     {
-        const TValue* shadow = luaR_membermapget(trait->scopedoffsetsbyname, key);
-        if (!ttisnil(shadow))
-            return shadow;
+        const TValue* scoped = luaR_membermapget(scopedoffsets, key);
+        if (!ttisnil(scoped))
+            return uint32_t(nvalue(scoped));
     }
 
     return luaR_classvalueoffset(trait, key);
@@ -411,18 +434,18 @@ LUAU_FORCEINLINE const TValue* luaR_qualifiedoffset(const Class* trait, Key key)
 
 /**
  * Luwu Traits (rfcs/classes/traits.md): maps the member `name` to `offset` in `map`, a members-to-offset table being
- * filled, with `flags` the members' flags. When a member objects read and one they don't share a name, the one they don't goes in
- * `*staticshadows` instead (Class::staticshadows), and a trait's scoped member goes in `*scopedoffsetsbyname`
- * (Class::scopedoffsetsbyname). Each is created when it's first needed.
+ * filled for `members`. When a member objects read and one they don't share a name, the map has the first and
+ * its `nextnamesake` leads to the second. A trait's scoped member goes in `*scopedoffsetsbyname` instead
+ * (Trait::scopedoffsetsbyname). The first scoped member creates that table. A class has
+ * no scoped members and passes NULL.
  */
 LUAI_FUNC void luaR_mapmembername(
     lua_State* L,
     LuaTable* map,
-    LuaTable** staticshadows,
     LuaTable** scopedoffsetsbyname,
     TString* name,
     uint32_t offset,
-    const uint32_t* flags,
+    Member* members,
     uint32_t fieldcount
 );
 
@@ -460,9 +483,9 @@ LUAI_FUNC void luaR_addclassfield(lua_State* L, Class* classdef, TString* name, 
 
 // Luwu Traits (rfcs/classes/traits.md): adds the metamethod `name` of the class or trait value itself to its metatable, as
 // the class statement runs (LBC_NEWCLASSMEMBER_VALUEMETAMETHOD): `tostring(Cat)` calls a class's `function __tostring(Self)`
-// with the class. A Lua function is the class's code, for its `Self` check and private access. `isprivate` says it was
-// declared `private` (LBC_NEWCLASSMEMBER_PRIVATEVALUEMETAMETHOD).
-LUAI_FUNC void luaR_addvaluemetamethod(lua_State* L, Class* classdef, TString* name, const TValue* fn, bool isprivate);
+// with the class. A Lua function is the class's code, for its `Self` check and private access. `flags` are the LBC_CLASSMEMBER_*
+// flags for its record in `valuemetamethods`.
+LUAI_FUNC void luaR_addvaluemetamethod(lua_State* L, Class* classdef, TString* name, const TValue* fn, uint32_t flags);
 
 // Luwu Classes (rfcs/classes): whether `tostring` leaves out `value`'s `__tostring` because it's private and the Luwu code
 // asking is outside its class. That code then gets the default text.
@@ -739,16 +762,15 @@ LUAU_FORCEINLINE double luaR_objectlength(const Object* object)
  *  - A class value
  *  - The constructor arguments (for the POD constructor, an optional indexable value)
  *
- * This function checks a private constructor, allocates a new object and then either calls a custom
- * `__init` with the arguments or runs the POD constructor's steps (`__implements`, `__defaults`, the
- * argument's fields). Every step may yield; the object stays on this function's stack until it's
- * complete, and is the single result.
+ * This function checks a private constructor, allocates a new object, and then either calls a custom `__init` with the
+ * arguments or stores the argument's fields (luaR_initpodobject). A trait's `__create` and a custom `__init` may yield.
+ * The object is the single result.
  */
 LUAI_FUNC int luaR_createobject(lua_State* L);
 
 LUAI_FUNC void luaR_freeobject(lua_State* L, Object* object, lua_Page* page);
 
-// Luwu Traits (rfcs/classes/traits.md): raises when `classdef` hasn't finished implementing its traits (traitspending).
+// Luwu Traits (rfcs/classes/traits.md): raises when `classdef` hasn't finished implementing its traits (ClassStage::AwaitingTraits).
 // Every construction path checks it.
 LUAI_FUNC void luaR_checktraitsimplemented(lua_State* L, const Class* classdef);
 
@@ -837,7 +859,7 @@ LUAI_FUNC bool luaR_valueimplements(lua_State* L, Class* classdef, Class* trait)
 
 // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pops the `n` traits on top of the stack and records them as the
 // traits that the native trait `trait` needs. A native trait has no `__needs` function to run. The caller checks that they're traits.
-LUAI_FUNC void luaR_setneeds(lua_State* L, Class* trait, int n);
+LUAI_FUNC void luaR_setneeds(lua_State* L, Trait* trait, int n);
 
 // Luwu Traits (rfcs/classes/traits.md): `class.implements(value, trait)`: whether `value` is an object whose class implements
 // `trait`. For a class or trait value, see luaR_valueimplements. Can move the stack: don't use a stack address passed as

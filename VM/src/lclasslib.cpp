@@ -85,16 +85,16 @@ static int class_fields(lua_State* L)
     for (uint32_t offset = 0; offset < lclass->fieldcount; offset++)
     {
         // Luwu Traits (rfcs/classes/traits.md): a trait's per-object scoped field has no name, and is no field of the class
-        if (!lclass->offsettomember[offset])
+        if (!lclass->members[offset].name)
             continue;
 
-        if (lclass->memberflags[offset] & LBC_CLASSMEMBER_PRIVATE)
+        if (lclass->members[offset].flags & LBC_CLASSMEMBER_PRIVATE)
         {
             complete = false;
             continue;
         }
 
-        lua_pushstring(L, getstr(lclass->offsettomember[offset]));
+        lua_pushstring(L, getstr(lclass->members[offset].name));
 
         const TValue* value = object ? &luaR_members(object)[offset] : NULL;
         if (value && !ttisnil(value))
@@ -154,7 +154,7 @@ static int class_children(lua_State* L)
     int count = 0;
     for (uint32_t offset = lclass->fieldcount; offset < lclass->membercount; offset++)
     {
-        uint32_t flags = lclass->memberflags[offset];
+        uint32_t flags = lclass->members[offset].flags;
         if (!(flags & LBC_CLASSMEMBER_NESTED))
             continue;
 

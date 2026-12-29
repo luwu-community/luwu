@@ -776,12 +776,13 @@ static int loadsafe(
                 uint32_t numStaticWithInit = hasCustomInit ? numMethods : numMethods + 1;
 
                 // The class owns its shape buffers from here on, so nothing leaks if a later allocation fails.
-                Class* lco = luaR_newclass(L, tsvalue(classname), numProperties, numStaticWithInit, hasConstDefaults);
-                // Luwu Traits (rfcs/classes/traits.md): read by luaR_sealclassshape below
-                lco->istrait = (shapeFlags & LBC_CLASSSHAPE_TRAIT) != 0;
-                lco->traitspending = (shapeFlags & LBC_CLASSSHAPE_IMPLEMENTS) != 0;
+                bool isTrait = (shapeFlags & LBC_CLASSSHAPE_TRAIT) != 0;
+                Class* lco = luaR_newclass(L, tsvalue(classname), numProperties, numStaticWithInit, hasConstDefaults, isTrait);
+                if (shapeFlags & LBC_CLASSSHAPE_IMPLEMENTS)
+                    lco->stage = ClassStage::AwaitingTraits;
                 // Luwu Enums (rfcs/nested-declarations.md): read by luaR_collecttraits
-                lco->isenum = (shapeFlags & LBC_CLASSSHAPE_ENUM) != 0;
+                if (isTrait)
+                    luaR_astrait(lco)->isenum = (shapeFlags & LBC_CLASSSHAPE_ENUM) != 0;
                 lco->isvariant = (shapeFlags & LBC_CLASSSHAPE_VARIANT) != 0;
 
                 // A reserved `__init` goes before the members only the class value can read (Placement::isValueOnly),
@@ -794,8 +795,8 @@ static int loadsafe(
 
                 auto placeReservedInit = [&]()
                 {
-                    lco->offsettomember[memberOffset] = initName;
-                    lco->memberflags[memberOffset] = 0;
+                    lco->members[memberOffset].name = initName;
+                    lco->members[memberOffset].flags = 0;
                     TValue* val = luaH_setstr(L, lco->offsetsbyname, initName);
                     setnvalue(val, memberOffset);
                     memberOffset++;
@@ -821,8 +822,8 @@ static int loadsafe(
                     // field has no name, so no read by name reaches it (LBC_NEWCLASSMEMBER_QUALIFIEDFIELD)
                     bool unnamed = idx < numProperties && (flags & LBC_CLASSMEMBER_SCOPED);
 
-                    lco->offsettomember[memberOffset] = unnamed ? NULL : tsvalue(memberName);
-                    lco->memberflags[memberOffset] = flags;
+                    lco->members[memberOffset].name = unnamed ? NULL : tsvalue(memberName);
+                    lco->members[memberOffset].flags = flags;
 
                     if (idx < numProperties && (flags & LBC_CLASSMEMBER_CONSTDEFAULT))
                     {
@@ -839,11 +840,10 @@ static int loadsafe(
                         luaR_mapmembername(
                             L,
                             lco->offsetsbyname,
-                            &lco->staticshadows,
-                            &lco->scopedoffsetsbyname,
+                            isTrait ? &luaR_astrait(lco)->scopedoffsetsbyname : NULL,
                             tsvalue(memberName),
                             memberOffset,
-                            lco->memberflags,
+                            lco->members,
                             numProperties
                         );
                     memberOffset++;
@@ -855,9 +855,6 @@ static int loadsafe(
                 // Luwu Traits (rfcs/classes/traits.md): who may provide the trait's expected members
                 if (shapeFlags & LBC_CLASSSHAPE_EXPECTTARGETS)
                 {
-                    lco->expecttargets = luaM_newarray(L, lco->membercount, uint8_t, lco->memcat);
-                    memset(lco->expecttargets, 0, lco->membercount * sizeof(uint8_t));
-
                     uint32_t numTargets = readVarInt(data, size, offset);
                     for (uint32_t t = 0; t < numTargets; t++)
                     {
@@ -865,7 +862,7 @@ static int loadsafe(
                         uint8_t target = read<uint8_t>(data, size, offset);
                         uint32_t memberOff = idx >= reservedInitIdx ? idx + 1 : idx;
                         LUAU_ASSERT(memberOff < lco->membercount);
-                        lco->expecttargets[memberOff] = target;
+                        lco->members[memberOff].expectedfrom = target;
                     }
                 }
 

@@ -468,30 +468,26 @@ static void traverseclass(global_State* g, Class* classdef)
 {
     markobject(g, classdef->name);
     markobject(g, classdef->offsetsbyname);
-    if (classdef->staticshadows)
-        markobject(g, classdef->staticshadows);
-    if (classdef->scopedoffsetsbyname)
-        markobject(g, classdef->scopedoffsetsbyname);
     for (uint32_t i = 0; i < classdef->membercount; i++)
-        if (classdef->offsettomember[i])
-            markobject(g, classdef->offsettomember[i]);
+        if (classdef->members[i].name)
+            markobject(g, classdef->members[i].name);
     for (uint32_t i = 0; i < classdef->membercount - classdef->fieldcount; i++)
         markvalue(g, &classdef->slots[i]);
     if (classdef->fielddefaults)
         for (uint32_t i = 0; i < classdef->fieldcount; i++)
             markvalue(g, &classdef->fielddefaults[i]);
     markobject(g, classdef->classmetatable);
+    for (uint32_t i = 0; i < classdef->valuemetamethodcount; i++)
+        markobject(g, classdef->valuemetamethods[i].name);
     if (classdef->objectmetatable)
         markobject(g, classdef->objectmetatable);
     if (classdef->constructor)
         markobject(g, classdef->constructor);
     for (uint32_t i = 0; i < classdef->traitcount; i++)
-        markobject(g, classdef->traits[i]);
-    for (uint32_t i = 0; i < classdef->numpendinghooks; i++)
-        markobject(g, classdef->pendinghooks[i]);
-
-    for (uint32_t i = 0; i < classdef->numtraitinits; i++)
-        markvalue(g, &classdef->traitinits[i]);
+    {
+        markobject(g, classdef->traits[i].trait);
+        markvalue(g, &classdef->traits[i].initializer);
+    }
     if (classdef->overriddendefaults)
         markobject(g, classdef->overriddendefaults);
     if (classdef->compiledcopies)
@@ -502,18 +498,25 @@ static void traverseclass(global_State* g, Class* classdef)
         markobject(g, classdef->typeofname);
     if (classdef->hostnamespace)
         markobject(g, classdef->hostnamespace);
-    if (classdef->copiesfromneeded)
-        markobject(g, classdef->copiesfromneeded);
-    if (classdef->copyowners)
-        markobject(g, classdef->copyowners);
-    if (classdef->neededtraits)
-        markobject(g, classdef->neededtraits);
-    if (classdef->nativeneeds)
-        markobject(g, classdef->nativeneeds);
     if (classdef->outerclass)
         markobject(g, classdef->outerclass);
     if (classdef->nameinouter)
-        stringmark(classdef->nameinouter);
+        markobject(g, classdef->nameinouter);
+
+    if (!classdef->istrait)
+        return;
+
+    Trait* trait = luaR_astrait(classdef);
+    if (trait->scopedoffsetsbyname)
+        markobject(g, trait->scopedoffsetsbyname);
+    if (trait->neededtraits)
+        markobject(g, trait->neededtraits);
+    if (trait->copiesfromneeded)
+        markobject(g, trait->copiesfromneeded);
+    if (trait->copyowners)
+        markobject(g, trait->copyowners);
+    if (trait->nativeneeds)
+        markobject(g, trait->nativeneeds);
 }
 
 static void traverseobject(global_State* g, Object* object)
