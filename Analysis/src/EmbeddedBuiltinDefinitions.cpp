@@ -471,7 +471,8 @@ class type Member<T>(
     public function is(
         self,
         ...: "public" | "private" | "own" | "static" | "shared" | "field" | "function" | "const" | "final"
-            | "nested" | "variant" | "associated"
+            | "nested" | "variant" | "associated" | "scoped"
+            | "expect" | "class to implement" | "trait to implement"
             | "inherit(own)" | "inherit(classes)" | "inherit(objects)" | "inherit(traits)"
             | "inherit(own & classes)" | "inherit(own & objects)" | "inherit(own & traits)"
             | "inherit(classes & objects)" | "inherit(classes & traits)" | "inherit(objects & traits)"
@@ -479,6 +480,7 @@ class type Member<T>(
             | "inherit(own & objects & traits)" | "inherit(classes & objects & traits)"
             | "inherit(own & classes & objects & traits)"
     ): boolean
+    public function on(self, ...: "objects" | "classes" | "traits"): boolean
     public function __tostring(self): string
 end
 )CLASS_SRC";
@@ -491,7 +493,7 @@ declare class: {
     implements: @checked (o: unknown, t: trait) -> boolean,
     of: @checked (o: unknown) -> class?,
     name: @checked (o: class | object | trait) -> string,
-    member: @checked (o: class | object, name: string) -> Member<unknown>,
+    member: @checked (o: class | object | trait, name: string) -> Member<unknown>,
     fields: @checked (o: class | object, include_private: boolean?) -> { Member<unknown> },
     members: @checked (o: class | object | trait, include_private: boolean?) -> { Member<unknown> },
     traits: @checked (o: class | object | trait) -> { trait },
