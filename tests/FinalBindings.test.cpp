@@ -1,16 +1,22 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 
-// Luwu Final Bindings (rfcs/final-bindings.md): parsing and bytecode. See tests/conformance/final_bindings.luwu for behavior.
+// Luwu Final Bindings (rfcs/final-bindings.md): parsing, bytecode, and types. See tests/conformance/final_bindings.luwu for behavior.
 #include "Luau/Ast.h"
 #include "Luau/BytecodeBuilder.h"
 #include "Luau/Compiler.h"
 #include "Luau/Parser.h"
 #include "Luau/PrettyPrinter.h"
 
+#include "ClassesFixture.h"
+#include "Fixture.h"
 #include "ScopedFlags.h"
+#include "Typewriter.h"
+
+#include "Luau/Autocomplete.h"
 
 #include "doctest.h"
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -456,6 +462,231 @@ TEST_CASE_FIXTURE(FinalBindingsFixture, "final_declarations_print_back")
     ParseResult result = Parser::parse(source.data(), source.size(), names, allocator, options);
     REQUIRE(result.errors.empty());
     CHECK(prettyPrintWithTypes(*result.root, result.cstNodeMap) == source);
+}
+
+namespace
+{
+
+struct FinalBindingTypesFixture : BuiltinsFixture
+{
+    ScopedFastFlag finalBindings{FFlag::DebugLuwuFinalBindings, true};
+};
+
+} // namespace
+
+TEST_CASE_FIXTURE(FinalBindingTypesFixture, "functions_above_read_the_type_without_nil")
+{
+    LUAU_REQUIRE_NO_ERRORS(check(R"(
+--!strict
+const function main()
+    const n = limit + 1
+    const s: string = name
+    const twice = double(n)
+    return n, s, twice, config.size, first, second
+end
+final limit = 10
+final name: string = "Nanuk"
+final function double(n: number)
+    return n * 2
+end
+final config = { size = 3 }
+final first, second = (function(): (boolean, string) return true, "b" end)()
+const n, s, twice, size, a, b = main()
+)"));
+
+    CHECK_EQ("number", toString(requireType("n")));
+    CHECK_EQ("string", toString(requireType("s")));
+    CHECK_EQ("number", toString(requireType("twice")));
+    CHECK_EQ("number", toString(requireType("size")));
+    CHECK_EQ("boolean", toString(requireType("a")));
+    CHECK_EQ("string", toString(requireType("b")));
+}
+
+TEST_CASE_FIXTURE(FinalBindingTypesFixture, "functions_above_report_wrong_uses")
+{
+    CheckResult result = check(R"(
+--!strict
+const function main()
+    const text: string = limit
+    return double("a"), text
+end
+final limit = 10
+final function double(n: number)
+    return n * 2
+end
+)");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK(get<TypeMismatch>(result.errors[0]));
+    CHECK_EQ(result.errors[0].location.begin.line, 3);
+    CHECK(get<TypeMismatch>(result.errors[1]));
+    CHECK_EQ(result.errors[1].location.begin.line, 4);
+}
+
+TEST_CASE_FIXTURE(FinalBindingTypesFixture, "functions_that_call_each_other_have_types")
+{
+    LUAU_REQUIRE_NO_ERRORS(check(R"(
+--!strict
+final function is_even(n: number): boolean
+    return n == 0 or is_odd(n - 1)
+end
+final function is_odd(n: number): boolean
+    return n ~= 0 and is_even(n - 1)
+end
+const even, odd = is_even(2), is_odd(2)
+
+const function make()
+    final function ping(n: number)
+        return if n == 0 then "ping" else pong(n - 1)
+    end
+    final function pong(n: number)
+        return if n == 0 then "pong" else ping(n - 1)
+    end
+    return ping(3)
+end
+const last = make()
+)"));
+
+    CHECK_EQ("boolean", toString(requireType("even")));
+    CHECK_EQ("boolean", toString(requireType("odd")));
+    CHECK_EQ("string", toString(requireType("last")));
+}
+
+TEST_CASE_FIXTURE(FinalBindingTypesFixture, "types_match_const_when_nothing_above_reads")
+{
+    const std::string source = R"(
+%s point = { x = 1, y = "a" }
+point.x = 2
+%s maybe = if point.x > 1 then "text" else nil
+%s function id(value) return value end
+%s recursive = function(n: number): number return n end
+)";
+
+    std::vector<std::string> types[2];
+    const std::string keywords[2] = {"const", "final"};
+    for (int i = 0; i < 2; ++i)
+    {
+        std::string text = source;
+        for (size_t at = text.find("%s"); at != std::string::npos; at = text.find("%s"))
+            text.replace(at, 2, keywords[i]);
+
+        LUAU_REQUIRE_NO_ERRORS(check(text));
+        for (const char* name : {"point", "maybe", "id", "recursive"})
+            types[i].push_back(toString(requireType(name)));
+    }
+
+    CHECK(types[0] == types[1]);
+}
+
+TEST_CASE_FIXTURE(FinalBindingTypesFixture, "typeof_in_an_annotation_can_name_a_binding_below")
+{
+    LUAU_REQUIRE_NO_ERRORS(check(R"(
+--!strict
+type Config = typeof(defaults)
+type Size = typeof(defaults.size)
+const function size(config: Config): Size
+    return config.size
+end
+final defaults = { size = 3 }
+const n = size(defaults)
+)"));
+
+    CHECK_EQ("number", toString(requireType("n")));
+}
+
+TEST_CASE_FIXTURE(FinalBindingTypesFixture, "loops_and_nested_blocks_have_types")
+{
+    LUAU_REQUIRE_NO_ERRORS(check(R"(
+--!strict
+const readers: { () -> number } = {}
+for i = 1, 3 do
+    table.insert(readers, function() return value end)
+    do
+        const function nested() return value + 1 end
+    end
+    final value = i * 2
+end
+repeat
+    const function read() return done end
+    final done = #readers > 2
+until done
+)"));
+}
+
+TEST_CASE_FIXTURE(FinalBindingTypesFixture, "assigning_reports_the_syntax_error")
+{
+    for (const char* assignment : {"limit = 5", "limit += 1", "function limit() end", "limit, other = 1, 2"})
+    {
+        for (const char* source : {"const function set() %s end\nfinal limit = 10", "final limit = 10\n%s", "%s\nfinal limit = 10"})
+        {
+            std::string text = std::string("--!nonstrict\nlocal other = 1\n") + source + "\nconst n: number = other";
+            text.replace(text.find("%s"), 2, assignment);
+            INFO(text);
+
+            CheckResult result = check(text);
+            REQUIRE(!result.errors.empty());
+            CHECK(get<SyntaxError>(result.errors[0]));
+        }
+    }
+}
+
+TEST_CASE_FIXTURE(FinalBindingTypesFixture, "autocomplete_offers_final_bindings")
+{
+    // The entries at the `@` in the source
+    auto entries = [&](std::string source)
+    {
+        size_t at = source.find('@');
+        source.erase(at, 1);
+        unsigned line = unsigned(std::count(source.begin(), source.begin() + at, '\n'));
+        unsigned column = unsigned(at - (source.rfind('\n', at - 1) + 1));
+
+        fileResolver.source["MainModule"] = source;
+        FrontendOptions options;
+        options.forAutocomplete = true;
+        options.retainFullTypeGraphs = true;
+        getFrontend().markDirty("MainModule");
+        getFrontend().check("MainModule", options);
+        return autocomplete(
+                   getFrontend(),
+                   "MainModule",
+                   Position{line, column},
+                   [](std::string, std::optional<const ExternType*>, std::optional<std::string>)
+                   {
+                       return std::nullopt;
+                   }
+        )
+            .entryMap;
+    };
+
+    AutocompleteEntryMap inFunction = entries("const function main()\n    @\nend\nfinal limit = 10\nlocal other = 1\n");
+    CHECK(inFunction.count("final"));
+    CHECK(inFunction.count("limit"));
+    CHECK(!inFunction.count("other"));
+
+    AutocompleteEntryMap inArgument = entries("const function main()\n    print(@)\nend\nfinal limit = 10\n");
+    CHECK(inArgument.count("limit"));
+
+    AutocompleteEntryMap atTopLevel = entries("local a = 1\n@\nfinal limit = 10\n");
+    CHECK(!atTopLevel.count("limit"));
+}
+
+TEST_CASE_FIXTURE(FinalBindingTypesFixture, "typing_final_bindings")
+{
+    const char* before = "local a = 1\n";
+    const char* after = "\nlocal unrelated = 1\nprint(unrelated + 1)\n";
+    for (const char* text : {
+             "final limit = 10",
+             "final limit: number = a",
+             "final first, second = 1, 2",
+             "final double = function(n: number) return n * 2 end",
+             "final function double(n: number): number\n    return n * 2\nend",
+             "const function main()\n    return a\nend",
+         })
+    {
+        INFO(text);
+        checkTypewriting(*this, before, text, after);
+    }
+
 }
 
 TEST_SUITE_END();

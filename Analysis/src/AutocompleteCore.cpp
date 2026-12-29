@@ -26,6 +26,7 @@
 
 LUAU_FASTINT(LuauTypeInferIterationLimit)
 LUAU_FASTINT(LuauTypeInferRecursionLimit)
+LUAU_FASTFLAG(DebugLuwuFinalBindings)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAGVARIABLE(DebugLuauMagicVariableNames)
 LUAU_FASTFLAGVARIABLE(LuauAutocompleteExport)
@@ -1306,10 +1307,30 @@ T* extractStat(const std::vector<AstNode*>& ancestry)
     return nullptr;
 }
 
-static bool isBindingLegalAtCurrentPosition(const Symbol& symbol, const Binding& binding, Position pos)
+// Whether the cursor is in a function nested in `scope`
+static bool isInNestedFunction(const Scope& scope, const std::vector<AstNode*>& ancestry)
 {
+    for (AstNode* node : ancestry)
+    {
+        bool isNested = node->is<AstExprFunction>() && scope.location.encloses(node->location) && scope.location != node->location;
+        if (isNested)
+            return true;
+    }
+
+    return false;
+}
+
+static bool isBindingLegalAtCurrentPosition(
+    const Symbol& symbol,
+    const Binding& binding,
+    const Scope& scope,
+    const std::vector<AstNode*>& ancestry,
+    Position pos
+)
+{
+    // Luwu Final Bindings (rfcs/final-bindings.md): functions above a final binding can read it
     if (symbol.local)
-        return binding.location.end < pos;
+        return binding.location.end < pos || (symbol.local->isFinal && isInNestedFunction(scope, ancestry));
 
     // Builtin globals have an empty location; for defined globals, we want pos to be outside of the definition range to suggest it
     return binding.location == Location() || !binding.location.containsClosed(pos);
@@ -1358,7 +1379,7 @@ static AutocompleteEntryMap autocompleteStatement(
     {
         for (const auto& [name, binding] : scope->bindings)
         {
-            if (!isBindingLegalAtCurrentPosition(name, binding, position))
+            if (!isBindingLegalAtCurrentPosition(name, binding, *scope, ancestry, position))
                 continue;
 
             std::string n = toString(name);
@@ -1400,6 +1421,9 @@ static AutocompleteEntryMap autocompleteStatement(
                 result.emplace(kw, AutocompleteEntry{AutocompleteEntryKind::Keyword});
         }
     }
+
+    if (FFlag::DebugLuwuFinalBindings && module.language == Language::Luwu)
+        result.emplace("final", AutocompleteEntry{AutocompleteEntryKind::Keyword});
 
     for (auto it = ancestry.rbegin(); it != ancestry.rend(); ++it)
     {
@@ -1548,7 +1572,7 @@ static AutocompleteContext autocompleteExpression(
         {
             for (const auto& [name, binding] : scope->bindings)
             {
-                if (!isBindingLegalAtCurrentPosition(name, binding, position))
+                if (!isBindingLegalAtCurrentPosition(name, binding, *scope, ancestry, position))
                     continue;
 
                 if (isBeingDefined(ancestry, name))

@@ -1717,6 +1717,18 @@ ControlFlow ConstraintGenerator::visitBlockWithoutChildScope(const ScopePtr& sco
         return ControlFlow::None;
     }
 
+    // Luwu Final Bindings (rfcs/final-bindings.md): functions above the declaration read the same type as code below it
+    if (!FFlag::DebugLuauCFG)
+    {
+        forEachFinalLocal(
+            block,
+            [&](AstLocal* local)
+            {
+                scope->lvalueTypes[dfg->getDef(local)] = arena->addType(BlockedType{});
+            }
+        );
+    }
+
     prototypeTypeDefinitions(scope, block);
 
     std::optional<ControlFlow> firstControlFlow;
@@ -1802,6 +1814,18 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStat* stat)
     }
 }
 
+// The type a declaration gives a value to. A final binding has it from the start of its block.
+TypeId ConstraintGenerator::getDeclaredLocalType(const ScopePtr& scope, AstLocal* local)
+{
+    if (local->isFinal)
+    {
+        if (std::optional<TypeId> hoisted = scope->lookup(dfg->getDef(local)))
+            return *hoisted;
+    }
+
+    return arena->addType(BlockedType{});
+}
+
 ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatLocal* statLocal)
 {
     std::vector<TypeId> annotatedTypes;
@@ -1829,7 +1853,7 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatLocal* stat
         }
         else
         {
-            assignee = arena->addType(BlockedType{});
+            assignee = getDeclaredLocalType(scope, local);
         }
 
         localTypes.try_insert(assignee, {});
@@ -2140,7 +2164,7 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatLocalFuncti
     auto ty = scope->lookup(function->name);
     LUAU_ASSERT(!ty.has_value()); // The parser ensures that every local function has a distinct Symbol for its name.
 
-    functionType = arena->addType(BlockedType{});
+    functionType = getDeclaredLocalType(scope, function->name);
     scope->bindings[function->name] = Binding{functionType, function->name->location};
 
     FunctionSignature sig = checkFunctionSignature(scope, nullptr, function->func, /* expectedType */ std::nullopt, function->name->location);
@@ -4533,8 +4557,9 @@ void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExprLocal* local
         return;
     }
 
+    // An assignment to a final binding is a syntax error, and it can be above the declaration that binds the type
     std::optional<TypeId> annotatedTy = scope->lookup(local->local);
-    LUAU_ASSERT(annotatedTy);
+    LUAU_ASSERT(annotatedTy || local->local->isFinal);
 
     const DefId defId = dfg->getDef(local);
     std::optional<TypeId> ty = scope->lookupUnrefinedType(defId);

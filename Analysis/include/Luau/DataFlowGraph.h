@@ -16,6 +16,27 @@
 namespace Luau
 {
 
+// Luwu Final Bindings (rfcs/final-bindings.md): calls `callback` with every final binding that `block` declares
+template<typename F>
+void forEachFinalLocal(AstStatBlock* block, F callback)
+{
+    for (AstStat* stat : block->body)
+    {
+        if (AstStatLocal* declaration = stat->as<AstStatLocal>())
+        {
+            for (AstLocal* local : declaration->vars)
+            {
+                if (local->isFinal)
+                    callback(local);
+            }
+        }
+        else if (AstStatLocalFunction* function = stat->as<AstStatLocalFunction>(); function && function->name->isFinal)
+        {
+            callback(function->name);
+        }
+    }
+}
+
 struct RefinementKey
 {
     const RefinementKey* parent = nullptr;
@@ -174,6 +195,7 @@ private:
     ControlFlow visit(AstStatContinue* c);
     ControlFlow visit(AstStatReturn* r);
     ControlFlow visit(AstStatExpr* e);
+    std::optional<DefId> getHoistedDef(AstLocal* local);
     ControlFlow visit(AstStatLocal* l);
     ControlFlow visit(AstStatFor* f);
     ControlFlow visit(AstStatForIn* f);

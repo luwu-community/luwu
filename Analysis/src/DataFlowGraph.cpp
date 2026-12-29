@@ -394,6 +394,15 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatBlock* b)
 
 ControlFlow DataFlowGraphBuilder::visitBlockWithoutChildScope(AstStatBlock* b)
 {
+    // Luwu Final Bindings (rfcs/final-bindings.md): `typeof` can name a final binding above its declaration
+    forEachFinalLocal(
+        b,
+        [&](AstLocal* local)
+        {
+            currentScope()->bindings[local] = defArena->freshCell(local, local->location);
+        }
+    );
+
     std::optional<ControlFlow> firstControlFlow;
     for (AstStat* stat : b->body)
     {
@@ -580,6 +589,16 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatExpr* e)
         return ControlFlow::None;
 }
 
+// Luwu Final Bindings (rfcs/final-bindings.md): the def that code above a final binding's declaration reads
+std::optional<DefId> DataFlowGraphBuilder::getHoistedDef(AstLocal* local)
+{
+    const Def* const* hoisted = local->isFinal ? currentScope()->bindings.find(local) : nullptr;
+    if (!hoisted || !graph.defToSymbol.contains(*hoisted))
+        return std::nullopt;
+
+    return NotNull{*hoisted};
+}
+
 ControlFlow DataFlowGraphBuilder::visit(AstStatLocal* l)
 {
     // We're gonna need a `visitExprList` and `visitVariadicExpr` (function calls and `...`)
@@ -606,6 +625,7 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatLocal* l)
                 def = defs[i];
             }
         }
+        def = getHoistedDef(local).value_or(def);
         graph.localDefs[local] = def;
         currentScope()->bindings[local] = def;
         captures[local].allVersions.push_back(def);
@@ -791,7 +811,7 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatFunction* f)
 
 ControlFlow DataFlowGraphBuilder::visit(AstStatLocalFunction* l)
 {
-    DefId def = defArena->freshCell(l->name, l->location);
+    DefId def = getHoistedDef(l->name).value_or(defArena->freshCell(l->name, l->location));
     graph.localDefs[l->name] = def;
     currentScope()->bindings[l->name] = def;
     captures[l->name].allVersions.push_back(def);

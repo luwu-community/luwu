@@ -338,6 +338,7 @@ private:
 
     ControlFlow visit(const ScopePtr& scope, AstStat* stat);
     ControlFlow visit(const ScopePtr& scope, AstStatBlock* block);
+    TypeId getDeclaredLocalType(const ScopePtr& scope, AstLocal* local);
     ControlFlow visit(const ScopePtr& scope, AstStatLocal* local);
     ControlFlow visit(const ScopePtr& scope, AstStatFor* for_);
     ControlFlow visit(const ScopePtr& scope, AstStatForIn* forIn);
