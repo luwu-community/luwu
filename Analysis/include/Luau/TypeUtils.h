@@ -564,8 +564,8 @@ TypeId anyMadeByClassType(NotNull<BuiltinTypes> builtinTypes, NotNull<TypeArena>
 bool isLuwuNominalValue(TypeId ty);
 
 /**
- * Luwu Classes (rfcs/classes): the kind of value that calling a class or tag of type `declaration` makes. An error about
- * `Wins` from `tag class Wins(...)` calls its values tags. nullopt for a type that declares nothing.
+ * Luwu Classes (rfcs/classes): the kind of value that calling a class or tag of type `declaration` makes: `Tag` for
+ * `tag Wins(...)`. nullopt for a type that declares nothing.
  */
 std::optional<LuwuNominalKind> luwuNominalKindOfMade(TypeId declaration);
 

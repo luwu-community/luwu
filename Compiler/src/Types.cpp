@@ -601,18 +601,14 @@ struct TypeMapper
             if (!decl || !decl->name)
                 continue;
 
-            // Luwu Tags (rfcs/tags.md): the local of a tag without a body holds a tag, not a class
-            nominalTypes[decl->name->name] = decl->tagKind == AstTagKind::None ? LBC_TYPE_OBJECT : LBC_TYPE_ANY;
-            if (decl->isBodylessTag())
+            // Luwu Tags (rfcs/tags.md): the local of a tag holds a tag, not a class
+            nominalTypes[decl->name->name] = decl->isTag() ? LBC_TYPE_ANY : LBC_TYPE_OBJECT;
+            if (decl->isTag())
                 continue;
 
             // The class value itself (the module-scoped `ClassName` local) is a `class`; typing it lets
             // static-member access (`ClassName.method`) take the class fast path in native codegen.
             localTypes[decl->name] = LBC_TYPE_CLASS;
-
-            // Luwu Tags (rfcs/tags.md): a tag class's values are tags, not objects
-            if (decl->tagKind != AstTagKind::None)
-                continue;
 
             classNames.insert(decl->name->name);
             classDecls[decl->name->name] = decl;
@@ -671,9 +667,7 @@ struct TypeMapper
         {
             const AstClassMethod* method = Luau::get_if<AstClassMethod>(&member);
 
-            // Luwu Tags (rfcs/tags.md): a tag class's `self` is a tag
-            bool objectSelf = method && node->tagKind == AstTagKind::None;
-            if (objectSelf && method->function->args.size > 0 && method->function->args.data[0]->name == "self")
+            if (method && method->function->args.size > 0 && method->function->args.data[0]->name == "self")
                 classMethods.insert(method->function);
         }
 

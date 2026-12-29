@@ -1500,10 +1500,7 @@ struct Printer
             else
             {
                 writer.advance(c->keywordLocation.begin);
-                writer.keyword(c->tagKind != AstTagKind::None ? "tag" : c->kindName());
-                // Luwu Tags (rfcs/tags.md): `tag class Name`
-                if (c->tagKind == AstTagKind::Class)
-                    writer.keyword("class");
+                writer.keyword(c->kindName());
                 // Luwu Declare Statements (rfcs/declare-statements.md): `class type Name` declares no value
                 if (declaringClass && declaredClassName != c->name->location)
                     writer.keyword("type");
@@ -1715,8 +1712,8 @@ struct Printer
             for (; nested != body->nestedDeclarations.end(); ++nested)
                 visualizeNested(*nested);
 
-            // Luwu Tags (rfcs/tags.md): a tag without a body has no `end`
-            bool hasBody = body != c || !c->isBodylessTag();
+            // Luwu Tags (rfcs/tags.md): a tag without a `with` body has no `end`
+            bool hasBody = body != c || !c->isTag();
 
             // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class's `end` is indented with the class
             if (hasBody && c->outerClass && body->hasEnd)

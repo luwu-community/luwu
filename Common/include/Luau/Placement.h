@@ -96,7 +96,7 @@ public:
         return (bits & LBC_CLASSMEMBER_ONVALUE) != 0;
     }
 
-    // Whether what a class makes reads the member: objects, or the tags of a tag class
+    // Whether what a class makes or a tag declaration makes reads the member: objects or tags
     constexpr bool isOnInstances() const
     {
         return (bits & (LBC_CLASSMEMBER_OBJECTS | LBC_CLASSMEMBER_TAGS)) != 0;
@@ -155,7 +155,7 @@ public:
         return Placement(bits | LBC_CLASSMEMBER_ONVALUE | values, FromBits());
     }
 
-    // What a class reads of the placement when it makes `instances`: `Tags` for a tag class, and `Objects` for any other
+    // What a class or tag reads of the placement when it makes `instances`: `Objects` for a class and `Tags` for a tag
     constexpr Placement forClassOf(PlacementWord instances) const
     {
         return without(instances == PlacementWord::Tags ? PlacementWord::Objects : PlacementWord::Tags);

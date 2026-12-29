@@ -1358,11 +1358,11 @@ const char* AstStatClass::memberName() const
 
 AstExprFunction* AstStatClass::tagWrap() const
 {
-    const AstStatClass* definesFunctions = tagKind == AstTagKind::Class ? this : tagKind == AstTagKind::OneValue ? tagStatement.body : nullptr;
-    if (!definesFunctions)
+    const AstStatClass* body = tagKind == AstTagKind::OneValue ? tagStatement.body : nullptr;
+    if (!body)
         return nullptr;
 
-    for (const AstClassMember& member : definesFunctions->members)
+    for (const AstClassMember& member : body->members)
     {
         if (const AstClassMethod* method = member.get_if<AstClassMethod>(); method && method->functionName == "__wrap")
             return method->function;
@@ -1383,21 +1383,9 @@ bool AstStatClass::hasPrivateTagConstructor() const
     return tagKind == AstTagKind::OneValue && primaryConstructor && primaryConstructor->visibility == AstClassMemberVisibility::Private;
 }
 
-const AstClassProperty* AstStatClass::tagField() const
-{
-    for (const AstClassMember& member : members)
-    {
-        const AstClassProperty* prop = member.get_if<AstClassProperty>();
-        if (prop && !prop->placementLocation)
-            return prop;
-    }
-
-    return nullptr;
-}
-
 PlacementWord AstStatClass::instanceWord() const
 {
-    return tagKind != AstTagKind::None ? PlacementWord::Tags : PlacementWord::Objects;
+    return isTag() ? PlacementWord::Tags : PlacementWord::Objects;
 }
 
 const char* AstStatClass::kindName() const
@@ -1405,8 +1393,8 @@ const char* AstStatClass::kindName() const
     if (isEnum)
         return "enum";
     // Luwu Tags (rfcs/tags.md)
-    if (tagKind != AstTagKind::None)
-        return tagKind == AstTagKind::Class ? "tag class" : "tag";
+    if (isTag())
+        return "tag";
     return isTrait ? "trait" : "class";
 }
 
@@ -1586,8 +1574,6 @@ AstClassMemberIndex::AstClassMemberIndex(const AstStatClass& cls)
         }
         else if (method && method->functionName == "__create" && !expected)
             definesCreate = true;
-        else if (method && method->functionName == "__wrap")
-            definesWrap = true;
 
         if (member.modifiers().qualifiedTrait)
             continue;

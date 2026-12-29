@@ -1299,13 +1299,11 @@ TEST_CASE_FIXTURE(ACFixture, "autocomplete_offers_nested_tags")
     AutocompleteEntryMap member = autocomplete('1').entryMap;
     CHECK(member.count("associated"));
     CHECK(member.count("associated tag"));
-    CHECK(member.count("associated tag class"));
     CHECK(member.count("variant tag"));
 
     AutocompleteEntryMap word = autocomplete('2').entryMap;
-    CHECK_EQ(word.size(), 5);
+    CHECK_EQ(word.size(), 4);
     CHECK(word.count("tag"));
-    CHECK(word.count("tag class"));
 
     // the member below an unfinished trait list is a tag
     check("trait Status\n    enum Markers\n        trait Blocked end\n    end\n    variant enum Waiting needs Status.Markers.@1\n"

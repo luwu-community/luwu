@@ -746,7 +746,7 @@ std::map<Name, TypeId> TraitResolver::implementTraits(
     if (!classType)
         return expectedFieldTypes;
 
-    // Luwu Tags (rfcs/tags.md): a tag class's values are tags, whose type has the `tag` root as its parent. They read a
+    // Luwu Tags (rfcs/tags.md): a tag's type has the `tag` root as its parent. Tags read a
     // trait's members for `tags` in place of the ones for `objects`.
     const PlacementWord valueReaders = cls->instanceWord();
 

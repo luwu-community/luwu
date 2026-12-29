@@ -6445,9 +6445,9 @@ end
 )");
 
     REQUIRE(2 == result.warnings.size());
-    CHECK_EQ(result.warnings[1].text, "Did you mean to make 'Wins' a tag class?");
+    CHECK_EQ(result.warnings[1].text, "Did you mean to give tag 'Wins' a 'with' body?");
     CHECK_EQ(result.warnings[0].code, LintWarning::Code_MisleadingIndentation);
-    CHECK_EQ(result.warnings[0].text, "Did you mean to make 'Name' a tag class?");
+    CHECK_EQ(result.warnings[0].text, "Did you mean to give tag 'Name' a 'with' body?");
     CHECK_EQ(result.warnings[0].location.begin.line, 2);
 }
 

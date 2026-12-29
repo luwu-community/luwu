@@ -633,7 +633,7 @@ private:
     void visitClass(const ScopePtr& scope, AstStatClass* statClass, bool declared);
     // Luwu Tags (rfcs/tags.md): `self` and `Self` in the `with` body of one tag are that tag
     void bindTagBodySelf(const ScopePtr& bodyScope, const AstStatClass* statClass, ClassDeclRecord* record);
-    // Luwu Tags (rfcs/tags.md): types a call on a tag class or on a tag with a `with` body. It runs `__wrap` with the same
+    // Luwu Tags (rfcs/tags.md): types a call on a tag whose `with` body has a `__wrap`. It runs `__wrap` with the same
     // arguments and returns a tag. TypeChecker2 checks that what `__wrap` returns fits the tag's field.
     void bindTagWrapConstructor(const AstStatClass* statClass, const ClassDeclRecord* record, const AstClassMethod& method, TypeId signature);
     ControlFlow visit(const ScopePtr& scope, AstStatDeclareExternType* declaredExternType);

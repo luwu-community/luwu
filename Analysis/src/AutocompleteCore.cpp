@@ -762,7 +762,7 @@ static void autocompleteProps(
 
     // Luwu Traits (rfcs/classes/traits.md): `__create` and `__implemented` run on the trait itself (`Trait(...)`, and
     // when a class implements it). A value typed by the trait is an object, which has neither. Luwu Tags (rfcs/tags.md): a
-    // tag class's `__wrap` runs on the class too, before its tag exists.
+    // tag's `__wrap` runs before the tag exists.
     bool onObject = isMadeByClass(rootTy);
 
     auto fillProps = [&](const ExternType::Props& props, const ExternType* owner)
@@ -1062,7 +1062,7 @@ static bool holdsTrait(const ScopePtr& scope, const std::string& path)
 static std::vector<std::string> nestedDeclarationKeywords()
 {
     if (FFlag::DebugLuwuTags)
-        return {"class", "trait", "enum", "tag", "tag class"};
+        return {"class", "trait", "enum", "tag"};
     return {"class", "trait", "enum"};
 }
 

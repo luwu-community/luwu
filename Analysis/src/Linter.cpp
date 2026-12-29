@@ -8119,8 +8119,8 @@ private:
     }
 };
 
-// Luwu Tags (rfcs/tags.md): a class member indented under a bodyless tag declared in the class body, which reads
-// as the tag's own when only a tag class (`tag class Name ... end`) has a body
+// Luwu Tags (rfcs/tags.md): a class member indented under a tag declared in the class body. The layout says
+// it's a member of the tag, but only a `with` body gives a tag members.
 class LintMisleadingIndentation : AstVisitor
 {
 public:
@@ -8155,7 +8155,7 @@ private:
         for (const AstClassNestedDeclaration& nested : node->nestedDeclarations)
         {
             const AstStatClass* tag = nested.classDecl;
-            bool hasNoBody = tag && tag->isBodylessTag();
+            bool hasNoBody = tag && tag->isTag();
             if (!hasNoBody)
                 continue;
 
@@ -8167,7 +8167,7 @@ private:
                     *context,
                     LintWarning::Code_MisleadingIndentation,
                     tag->name->location,
-                    "Did you mean to make '%s' a tag class?",
+                    "Did you mean to give tag '%s' a 'with' body?",
                     tag->declaredName()
                 );
         }

@@ -2546,7 +2546,7 @@ void TypeChecker2::checkTraitFieldExpectations(AstStatClass* stat, const AstClas
             const ExternType::Member* field = info.find(name, PlacementWord::Objects);
             bool expected = field && field->hasModifiers(ExternType::Member::Expected);
 
-            // Luwu Tags (rfcs/tags.md): each value would store this field, but a tag without a class has no room for it
+            // Luwu Tags (rfcs/tags.md): each value would store this field, but a tag has no room for it
             const Property* traitField = stat->tagKind == AstTagKind::Bodyless ? findNominalMember(traitType, name) : nullptr;
             if (field && traitField && !traitField->isSharedField && !expected)
                 addMissingTraitMember(missing, stat, traitType, *field);
@@ -3707,8 +3707,8 @@ void TypeChecker2::visit(AstStatClass* stat)
 
                 // Luwu Tags (rfcs/tags.md): what `__wrap` returns becomes the tag's field, so it has to fit the field's type
                 const AstStatClass* tag = stat->tagStatement.bodyOf;
-                const AstClassProperty* field = stat->tagKind == AstTagKind::Class ? stat->tagField() : nullptr;
-                AstType* fieldType = tag && tag->primaryConstructor ? tag->primaryConstructor->args.data[0]->annotation : field ? field->ty : nullptr;
+                bool hasField = tag && tag->primaryConstructor && tag->primaryConstructor->args.size > 0;
+                AstType* fieldType = hasField ? tag->primaryConstructor->args.data[0]->annotation : nullptr;
                 if (ret && fieldType && method->functionName == "__wrap")
                 {
                     const AstExprFunction* fn = method->function;

@@ -2119,8 +2119,8 @@ void ConstraintGenerator::prototypeClass(
     const bool isGenericClass = FFlag::LuwuGenericNominals && (classDecl->generics.size != 0 || classDecl->genericPacks.size != 0 ||
                                                                !outerTypeParams.empty() || !outerTypePackParams.empty());
     // The values made by the class or the implementing classes read a member placed on one of these.
-    // Luwu Tags (rfcs/tags.md): a tag class implementing a trait makes tags. Its tags read the members it declares for either one.
-    const bool mayMakeTags = classDecl->isTrait || classDecl->tagKind != AstTagKind::None;
+    // Luwu Tags (rfcs/tags.md): a tag implementing a trait makes tags.
+    const bool mayMakeTags = classDecl->isTrait || classDecl->isTag();
     const Placement valueReaders = mayMakeTags ? PlacementWord::Objects | PlacementWord::Tags : Placement(PlacementWord::Objects);
     // Luwu Tags (rfcs/tags.md): a trait may have a member for objects and one for tags with the same name. The trait's
     // object type has the one for objects (TraitInfo::isOnObjectType).
@@ -2382,8 +2382,8 @@ void ConstraintGenerator::prototypeClass(
     auto classFieldUserData = std::make_shared<ClassFieldUserData>();
     classFieldUserData->fieldNames = std::move(instanceFieldNames);
 
-    // Luwu Tags (rfcs/tags.md): a tag class's values, and a bodyless tag, are tags
-    bool isTag = classDecl->tagKind != AstTagKind::None;
+    // Luwu Tags (rfcs/tags.md): a tag and the values it makes are tags
+    bool isTag = classDecl->isTag();
     TypeId classInstanceTy = arena->addType(
         ExternType{
             typeName,
@@ -2467,8 +2467,7 @@ void ConstraintGenerator::prototypeClass(
 
     // A primary constructor counts here too: its `__init` is synthesized from the parameter
     // list, so neither it nor the constructor is the POD table constructor below.
-    // Luwu Tags (rfcs/tags.md): a tag class's `__wrap` is its constructor too, known once its signature is (visitClass)
-    bool hasCustomInit = memberIndex.hasConstructor || (classDecl->tagKind == AstTagKind::Class && memberIndex.definesWrap);
+    bool hasCustomInit = memberIndex.hasConstructor;
 
     // Blocked alongside ctorTy, and filled in with it once the parameters resolve.
     TypeId primaryInitTy = nullptr;
@@ -5069,10 +5068,10 @@ void ConstraintGenerator::bindTagWrapConstructor(
     TypeId signature
 )
 {
-    const AstStatClass* tag = statClass->tagStatement.bodyOf ? statClass->tagStatement.bodyOf : statClass;
-    const FunctionType* wrap = method.functionName == "__wrap" ? get<FunctionType>(follow(signature)) : nullptr;
-    const std::unique_ptr<ClassDeclRecord>* tagRecord = classDeclRecords.find(tag->name);
-    if (!wrap || !tagRecord || tag->tagKind == AstTagKind::None)
+    const AstStatClass* tag = statClass->tagStatement.bodyOf;
+    const FunctionType* wrap = tag && method.functionName == "__wrap" ? get<FunctionType>(follow(signature)) : nullptr;
+    const std::unique_ptr<ClassDeclRecord>* tagRecord = wrap ? classDeclRecords.find(tag->name) : nullptr;
+    if (!tagRecord)
         return;
 
     TypeId ctorTy = (*tagRecord)->ctorTy;
@@ -5082,13 +5081,10 @@ void ConstraintGenerator::bindTagWrapConstructor(
     std::vector<TypeId> generics = wrap->generics;
     std::vector<TypePackId> genericPacks = wrap->genericPacks;
     // `Box(5)` infers the parameters of `tag Box<T>`. The body repeats the same parameters.
-    if (tag != statClass)
-    {
-        for (const GenericTypeDefinition& param : record->typeParams)
-            generics.push_back(param.ty);
-        for (const GenericTypePackDefinition& param : record->typePackParams)
-            genericPacks.push_back(param.tp);
-    }
+    for (const GenericTypeDefinition& param : record->typeParams)
+        generics.push_back(param.ty);
+    for (const GenericTypePackDefinition& param : record->typePackParams)
+        genericPacks.push_back(param.tp);
 
     TypeId ctor = constructorFromSignature(
         *arena,

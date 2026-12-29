@@ -791,7 +791,7 @@ do
     assert(tostring(Shadowed) == "Shadowed" and ShadowedPoints(1).n == 1)
 end
 
--- errors about what a tag class makes call it a tag, never an object
+-- errors about what a tag makes call it a tag, never an object
 tag Tallied(count: number) with
     static total = 0
 end
