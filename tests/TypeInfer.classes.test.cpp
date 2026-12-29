@@ -12670,6 +12670,83 @@ TEST_CASE_FIXTURE(ClassesFixture, "tag_body_functions_for_tags")
 }
 
 // Luwu Tags (rfcs/tags.md): `expect inherit(tags)` is only met by tags, and `expect inherit(objects)` by the other classes
+TEST_CASE_FIXTURE(BuiltinsFixture, "tag_names_use_class_value_metamethods")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuTags, true},
+    };
+
+    LUAU_REQUIRE_NO_ERRORS(check(R"(
+        --!strict
+        trait Counted
+            public static function size(Self): number return 3 end
+            public static function __len(Self): number return Self:size() end
+            public static function __iter(Self): () -> number? return function(): number? return nil end end
+            public static function __unm(Self): string return "neg" end
+            public static function __add(Self, other: number): string return "add" end
+            public static function __radd(Self, other: number): string return "radd" end
+            public static function __concat(Self, other: string): string return "cat" end
+            public static function __lt(Self, other: unknown): boolean return true end
+            public inherit(own & tags) function unit(Self): string return "m" end
+        end
+        tag Tally(value: number) implements Counted with
+            public function __unm(self): number return self.value end
+        end
+        tag Stop implements Counted
+
+        const lengths: { number } = { #Tally, #Stop, Tally:size(), Stop:size() }
+        const negated: number = -Tally(1)
+        const texts: { string } = { -Tally, -Stop, Tally + 1, Stop + 1, 1 + Tally, 1 + Stop, Tally .. "", Stop .. "" }
+        const orders: { boolean } = { Tally < Tally, Stop < Stop }
+        const units: { string } = { Tally:unit(), Stop:unit(), Tally.unit(Tally) }
+        for value in Tally do
+            const _: number = value
+        end
+        for value in Stop do
+            const _: number = value
+        end
+    )"));
+
+    // `Self` in the body of one tag is the tag
+    LUAU_REQUIRE_NO_ERRORS(check(R"(
+        --!strict
+        trait Sized
+            public static function size(Self): number return 1 end
+        end
+        tag Tally(count: number) implements Sized with
+            public static function size(Self): number return Self(2).count end
+            public static function __add(Self, other: number) return Self(other) end
+        end
+        tag Stop with
+            public function name(self): string return "stop" end
+            public static function describe(Self): string return Self:name() end
+        end
+        const count: number = (Tally + 5).count + Tally:size()
+        const text: string = Stop:describe()
+    )"));
+
+    // a value of the tag doesn't use the ones that take `Self`
+    CheckResult result = check(R"(
+        --!strict
+        tag Tally(value: number) with
+            public static function __len(Self): number return 1 end
+            public inherit(own & tags) function unit(Self): string return "m" end
+        end
+        tag Plain
+        const a = #Tally(1)
+        const b = Tally(1):unit()
+        const c = #Plain
+    )");
+
+    std::set<unsigned> lines;
+    for (const TypeError& error : result.errors)
+        lines.insert(error.location.begin.line);
+    CHECK(lines == std::set<unsigned>{7, 8, 9});
+}
+
 TEST_CASE_FIXTURE(ClassesFixture, "trait_expectations_of_tags_or_objects")
 {
     ScopedFastFlag sffs[] = {{FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};

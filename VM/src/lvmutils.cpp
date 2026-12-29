@@ -474,7 +474,8 @@ static int call_binTM(lua_State* L, const TValue* p1, const TValue* p2, StkId re
     // It still comes next for an object without a reflected operator.
     TMS reflectedEvent = reflectedTM(event);
     // Luwu Traits (rfcs/classes/traits.md): a class or trait value's own reflected operator too (`static function __rmul(Self, n)`)
-    bool rightMayReflect = ttisnil(tm) && (ttisobject(p2) || ttisclass(p2)) && reflectedEvent != TM_N;
+    // Luwu Tags (rfcs/tags.md): and a tag's, from its traits
+    bool rightMayReflect = ttisnil(tm) && (ttisobject(p2) || ttisclass(p2) || ttistag(p2)) && reflectedEvent != TM_N;
     if (rightMayReflect)
     {
         const TValue* reflected = luaT_gettmbyobj(L, p2, reflectedEvent);

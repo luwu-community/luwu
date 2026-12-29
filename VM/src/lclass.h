@@ -317,11 +317,12 @@ LUAI_FUNC void luaR_implementlisted(
 );
 
 /**
- * Luwu Tags (rfcs/tags.md): the member `name` that a tag with `traits` (LuwuTagInfo::traits) gets from one of them, as an
- * offset in `*provider`, or -1. `classvalue` is set for a read through a constructor. It reads what a class value would.
+ * Luwu Tags (rfcs/tags.md): the member `name` that the tag `sym` gets from one of its `traits` (LuwuTagInfo::traits), as an
+ * offset in `*provider`, or -1. A constructor reads what a class value would first. A tag that holds nothing reads
+ * those members last.
  * When several traits provide the member, it's the one of the trait that needs the others.
  */
-LUAI_FUNC int luaR_tagmember(const LuaTable* traits, TString* name, bool classvalue, LuauClass** provider);
+LUAI_FUNC int luaR_tagmember(const TValue* sym, const LuaTable* traits, TString* name, LuauClass** provider);
 
 /**
  * Luwu Tags (rfcs/tags.md): sets `val` to the member `name` that the tag or constructor `sym` gets from its traits. Returns

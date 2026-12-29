@@ -1091,6 +1091,11 @@ bool ExternType::Member::isObjectField() const
     return isField() && placement.isObjectsOnly() && !hasModifiers(Scoped);
 }
 
+bool ExternType::Member::isReadOnTagConstructors() const
+{
+    return isReadOnClassValues() || (takesClass && isPlacedOn(PlacementWord::Tags));
+}
+
 bool ExternType::Member::isReadOnClassValues() const
 {
     bool onlyOperator = kind == Kind::Metamethod && takesSelf;

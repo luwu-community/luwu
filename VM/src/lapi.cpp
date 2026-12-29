@@ -1832,7 +1832,7 @@ static int findclassmember(lua_State* L, int idx, const char* membername, LuauCl
     // Luwu Tags (rfcs/tags.md): the member is the one of the trait the tag gets it from
     const LuaTable* tagtraits = ttistag(o) ? luaY_traitsof(L->global, o) : NULL;
     if (tagtraits)
-        return luaR_tagmember(tagtraits, name, ttistagconstructor(o), classdef);
+        return luaR_tagmember(o, tagtraits, name, classdef);
 
     *classdef = checkclassofvalue(L, o);
 

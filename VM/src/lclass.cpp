@@ -681,11 +681,13 @@ bool luaR_ownstag(const LuaTable* traits, const Closure* cl)
     return owner && traits && owner == luaR_tagbody(traits);
 }
 
-// Luwu Tags (rfcs/tags.md): whether a tag's member `name` is private to its traits and the running code isn't theirs
-static bool luaR_hidestagmember(lua_State* L, const LuaTable* traits, TString* name)
+static int luaR_tagmetamethodoffset(const TValue* sym, const LuaTable* traits, TString* name, LuauClass** provider);
+
+// Luwu Tags (rfcs/tags.md): whether the metamethod `name` of `sym` is private to its traits and the running code isn't theirs
+static bool luaR_hidestagmetamethod(lua_State* L, const TValue* sym, const LuaTable* traits, TString* name)
 {
     LuauClass* provider;
-    int offset = luaR_tagmember(traits, name, /* classvalue= */ false, &provider);
+    int offset = luaR_tagmetamethodoffset(sym, traits, name, &provider);
     bool isprivate = offset >= 0 && (provider->memberflags[offset] & LBC_CLASSMEMBER_PRIVATE);
     return isprivate && !luaR_ownstagtraits(traits, luaR_callinglua(L));
 }
@@ -699,8 +701,8 @@ bool luaR_hidesprivatetostring(lua_State* L, const TValue* value)
     TString* name = luaS_newliteral(L, "__tostring");
     if (ttistag(value))
     {
-        const LuaTable* tagtraits = ttistagconstructor(value) ? NULL : luaY_traitsof(L->global, value);
-        return tagtraits && luaR_hidestagmember(L, tagtraits, name);
+        const LuaTable* tagtraits = luaY_traitsof(L->global, value);
+        return tagtraits && luaR_hidestagmetamethod(L, value, tagtraits, name);
     }
 
     if (ttisclass(value))
@@ -967,7 +969,7 @@ static int luaR_traitmethod(lua_State* L)
 
     // Luwu Tags (rfcs/tags.md): a tag runs the function the trait wrote. A constructor stands for the class value.
     const LuaTable* tagtraits = receiver && ttistag(receiver) ? luaY_traitsof(L->global, receiver) : NULL;
-    if (tagtraits && ttistagconstructor(receiver) == classmethod && luaR_tagtraitentry(tagtraits, trait))
+    if (tagtraits && luaY_canreceive(receiver, classmethod) && luaR_tagtraitentry(tagtraits, trait))
     {
         bool isprivate = (trait->memberflags[traitoffset] & LBC_CLASSMEMBER_PRIVATE) != 0;
         if (isprivate && !luaR_ownstagtraits(tagtraits, luaR_callinglua(L)))
@@ -5042,12 +5044,16 @@ static int luaR_tagmemberon(const LuaTable* traits, TString* name, bool isstatic
     return found.offset;
 }
 
-int luaR_tagmember(const LuaTable* traits, TString* name, bool classvalue, LuauClass** provider)
+int luaR_tagmember(const TValue* sym, const LuaTable* traits, TString* name, LuauClass** provider)
 {
     *provider = NULL;
 
-    int offset = classvalue ? luaR_tagmemberon(traits, name, /* isstatic= */ true, provider) : -1;
-    return offset < 0 ? luaR_tagmemberon(traits, name, /* isstatic= */ false, provider) : offset;
+    bool constructor = ttistagconstructor(sym);
+    int offset = luaR_tagmemberon(traits, name, /* isstatic= */ constructor, provider);
+    if (offset >= 0 || !luaY_istype(sym))
+        return offset;
+
+    return luaR_tagmemberon(traits, name, /* isstatic= */ !constructor, provider);
 }
 
 const TValue* luaR_tagwrap(lua_State* L, const LuaTable* traits)
@@ -5065,7 +5071,7 @@ bool luaR_readtagmember(lua_State* L, const TValue* sym, TString* name, const Cl
     const LuwuTagInfo* info = luaY_info(L->global, tagid(sym));
 
     LuauClass* provider;
-    int offset = luaR_tagmember(info->traits, name, ttistagconstructor(sym), &provider);
+    int offset = luaR_tagmember(sym, info->traits, name, &provider);
     if (offset < 0)
         return false;
 
@@ -5096,17 +5102,29 @@ bool luaR_readtagmember(lua_State* L, const TValue* sym, TString* name, const Cl
     return true;
 }
 
+// The offset in `*provider` of the metamethod `name` that `sym` gets from its `traits`, or -1. A constructor uses a class
+// value's metamethods (`static function __len(Self)`). A tag that holds nothing uses one of those when no trait gives it one
+// that takes `self`.
+static int luaR_tagmetamethodoffset(const TValue* sym, const LuaTable* traits, TString* name, LuauClass** provider)
+{
+    *provider = NULL;
+
+    int offset = ttistagconstructor(sym) ? -1 : luaR_tagmemberon(traits, name, /* isstatic= */ false, provider);
+    if (offset >= 0 || !luaY_istype(sym))
+        return offset;
+
+    offset = luaR_tagmemberon(traits, name, /* isstatic= */ true, provider);
+    return offset >= 0 && luaR_isvaluemetamethodat(*provider, uint32_t(offset)) ? offset : -1;
+}
+
 const TValue* luaR_tagmetamethod(lua_State* L, const TValue* sym, TString* name)
 {
-    if (ttistagconstructor(sym))
-        return luaO_nilobject;
-
     const LuaTable* traits = luaY_traitsof(L->global, sym);
     if (!traits)
         return luaO_nilobject;
 
     LuauClass* provider;
-    int offset = luaR_tagmember(traits, name, /* classvalue= */ false, &provider);
+    int offset = luaR_tagmetamethodoffset(sym, traits, name, &provider);
     bool isfunction = offset >= 0 && !(provider->memberflags[offset] & (LBC_CLASSMEMBER_FIELD | LBC_CLASSMEMBER_EXPECTED));
     return isfunction ? luaR_traitownfunction(provider, uint32_t(offset)) : luaO_nilobject;
 }

@@ -321,6 +321,7 @@ static ExternType::Member traitFunction(const AstClassMethod& method, Property p
     if (method.isOptional)
         member.modifiers |= ExternType::Member::Optional;
     member.takesSelf = hasSelfParameter(*method.function);
+    member.takesClass = hasClassParameter(*method.function);
     return member;
 }
 
@@ -5059,6 +5060,14 @@ void ConstraintGenerator::bindTagBodySelf(const ScopePtr& bodyScope, const AstSt
 
     record->bodyOfTag = resolveType(bodyScope, statClass->tagStatement.selfType, /* inTypeArguments */ false);
     bodyScope->privateTypeBindings["Self"] = TypeFun{record->bodyOfTag};
+
+    const AstStatClass* tag = statClass->tagStatement.bodyOf;
+    const std::unique_ptr<ClassDeclRecord>* tagRecord = tag ? classDeclRecords.find(tag->name) : nullptr;
+    if (!tagRecord)
+        return;
+
+    TypeId tagType = (*tagRecord)->ty;
+    record->bodyOfTagValue = tag->tagKind == AstTagKind::OneValue ? declaringValueOf(tagType).value_or(nullptr) : tagType;
 }
 
 void ConstraintGenerator::bindTagWrapConstructor(
@@ -7547,6 +7556,8 @@ ConstraintGenerator::FunctionSignature ConstraintGenerator::checkFunctionSignatu
             classMethodSelf = objectType->traitInfo->implementorTrait;
         else if (traitValueFunctions.own.contains(fn))
             classMethodSelf = declaringValueOf(enclosingClass->ty);
+        else if (enclosingClass->bodyOfTagValue)
+            classMethodSelf = enclosingClass->bodyOfTagValue;
         else
             classMethodSelf = classValueOfObjectType(builtinTypes, enclosingClass->ty);
     }

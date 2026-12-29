@@ -196,6 +196,9 @@ LUAI_FUNC void luaY_index(lua_State* L, const TValue* sym, const TValue* key, St
 
 // Whether `type` names a kind of tag: a constructor (`Wins`) or a tag that holds nothing (`Continue`)
 LUAI_FUNC bool luaY_istype(const TValue* type);
+// Whether a trait's function can have the tag `sym` as its receiver. With `classmethod`, the receiver is `Self`: a
+// constructor or a tag that holds nothing. Otherwise it's `self`: any tag except a constructor.
+LUAI_FUNC bool luaY_canreceive(const TValue* sym, bool classmethod);
 // `class.isinstance(value, type)` for a tag `type` (luaY_istype). `Continue` matches itself, and a constructor only the
 // tags it makes.
 LUAI_FUNC bool luaY_isinstance(const TValue* value, const TValue* type);

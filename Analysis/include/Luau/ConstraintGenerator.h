@@ -132,6 +132,8 @@ struct ClassDeclRecord
 
     // Luwu Tags (rfcs/tags.md): for the `with` body of one tag, that tag's type. Null for every other declaration.
     TypeId bodyOfTag = nullptr;
+    // the type of `Self` in that body's class methods (`function make(Self)`): the constructor, or the tag when it holds nothing
+    TypeId bodyOfTagValue = nullptr;
 
     // the type of `self` in the declaration's functions
     TypeId selfType() const

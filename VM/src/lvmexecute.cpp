@@ -2818,7 +2818,8 @@ reentry:
 
                         // Luwu Traits (rfcs/classes/traits.md): a class or trait value's `__iter` is its own (`static
                         // function __iter(Self)`), in the value's metatable
-                        if (LUAU_UNLIKELY(fn == NULL && (ttisobject(ra) || ttisclass(ra))))
+                        // Luwu Tags (rfcs/tags.md): a tag's comes from its traits
+                        if (LUAU_UNLIKELY(fn == NULL && (ttisobject(ra) || ttisclass(ra) || ttistag(ra))))
                         {
                             // a `v:groups(n)` loop raises when its container doesn't split into whole groups
                             VM_PROTECT_PC();
@@ -4052,7 +4053,7 @@ reentry:
                     VM_NEXT();
                 }
                 // Luwu Tags (rfcs/tags.md): a tag runs the functions written in the trait. A constructor stands for the class value.
-                else if (ttistag(self) && classdef->istrait && ttistagconstructor(self) == classmethod && luaY_implements(L->global, self, classdef))
+                else if (ttistag(self) && classdef->istrait && luaY_canreceive(self, classmethod) && luaY_implements(L->global, self, classdef))
                 {
                     VM_NEXT();
                 }

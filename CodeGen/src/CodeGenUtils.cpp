@@ -982,7 +982,8 @@ const Instruction* executeFORGPREP(lua_State* L, const Instruction* pc, StkId ba
         // Luwu collections: a builtin container's loop needs no `__iter` (luaR_collectionprep)
         bool collection = false;
         // Luwu Traits (rfcs/classes/traits.md): a class or trait value's `__iter` is in the value's metatable
-        if (FFlag::LuwuClasses && LUAU_UNLIKELY(fn == NULL && (ttisobject(ra) || ttisclass(ra))))
+        // Luwu Tags (rfcs/tags.md): a tag's comes from its traits
+        if (FFlag::LuwuClasses && LUAU_UNLIKELY(fn == NULL && (ttisobject(ra) || ttisclass(ra) || ttistag(ra))))
         {
             // a `v:groups(n)` loop raises when its container doesn't split into whole groups
             VM_PROTECT_PC();

@@ -87,4 +87,80 @@ end
 assert(Shape.Square(3):area() == 9 and Shape.Empty:area() == -1 and Shape.Nothing:area() == -1 and Shape.Plain:area() == 0)
 assert(class.implements(Shape.Square(3), Shape) and class.implements(Shape.Empty, Shape))
 
+-- A tag's name uses the metamethods that the `with` body and the traits place on class values
+trait Counted
+    public static function size(Self): number return 3 end
+    public static function __len(Self): number return Self:size() end
+    public static function __iter(Self): () -> number?
+        local i = 0
+        return function(): number?
+            i += 1
+            return if i > 2 then nil else i
+        end
+    end
+    public static function __unm(Self): string return "-" .. class.name(Self) end
+    public static function __add(Self, other: number): number return 100 + other end
+    public static function __radd(Self, other: number): number return 200 + other end
+    public static function __concat(Self, other: string): string return class.name(Self) .. other end
+    public static function __lt(Self, other: unknown): boolean return true end
+    public static function __le(Self, other: unknown): boolean return false end
+    public static function __tostring(Self): string return "<" .. class.name(Self) .. ">" end
+end
+tag Tally(value: number) implements Counted with
+    public static function size(Self): number return 4 end
+    public function __len(self): number return self.value end
+    public function __rmul(self, n: number): number return n * self.value end
+    public function __iter(self): () -> number?
+        local i = 0
+        return function(): number?
+            i += 1
+            return if i > self.value then nil else i
+        end
+    end
+end
+tag Stop implements Counted
+class Score implements Counted end
+
+const function total(values: any): number
+    local sum = 0
+    for value in values do
+        sum += value
+    end
+    return sum
+end
+
+assert(#Tally == 4 and #Stop == 3 and #Score == 3 and #Tally(9) == 9)
+assert(total(Tally) == 3 and total(Stop) == 3 and total(Score) == 3 and total(Tally(4)) == 10)
+assert(-Tally == "-Tally" and -Stop == "-Stop" and Tally .. "!" == "Tally!" and Stop .. "!" == "Stop!")
+assert(Tally + 1 == 101 and Stop + 1 == 101 and 1 + Tally == 201 and 1 + Stop == 201 and 3 * Tally(5) == 15)
+assert(Tally < Tally and Stop < Stop and not (Tally <= Tally) and not (Stop <= Stop))
+assert(tostring(Tally) == "<Tally>" and tostring(Stop) == "<Stop>" and tostring(Tally(1)) == "Tally(1)")
+for _, use in {
+    function(): any return Tally(1) < Tally(2) end,
+    function(): any return -Tally(1) end,
+    function(): any return total(Meters) end,
+    function(): any return #(Meters :: any) end,
+} do
+    assert(not pcall(use))
+end
+
+-- A tag that holds nothing prefers the metamethod that takes `self`, and only the body's code sees a private `__tostring`
+tag Red, Blue with
+    public static function __len(Self): number return 1 end
+    public function __len(self): number return 2 end
+    private static function __tostring(Self): string return "secret" end
+    public static function show(Self): string return tostring(Self) end
+end
+assert(#Red == 2 and #Blue == 2)
+assert(tostring(Red) == "Red" and Red:show() == "secret" and Blue:show() == "secret")
+
+-- A class method placed on tags takes the tag itself
+trait Measured
+    public inherit(own & tags) function unit(Self): string return class.name(Self) end
+end
+tag Feet(value: number) implements Measured
+tag Zero implements Measured
+assert(Feet:unit() == "Feet" and Zero:unit() == "Zero" and Measured.unit(Zero) == "Zero")
+assert(not pcall(function() return (Feet(1) :: any):unit() end))
+
 return "OK"

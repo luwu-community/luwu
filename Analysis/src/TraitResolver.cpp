@@ -731,6 +731,37 @@ void TraitResolver::checkScopedExpectations(const ScopePtr& scope, AstStatClass*
     }
 }
 
+// Whether the class's value, or the constructor of a tag that holds a value, reads the trait's member by its name
+static bool isReadOnValueOf(const AstStatClass& cls, const ExternType::Member& member)
+{
+    return cls.tagKind == AstTagKind::OneValue ? member.isReadOnTagConstructors() : member.isReadOnClassValues();
+}
+
+// Luwu Tags (rfcs/tags.md): `Stop` of `tag Stop` stands for the tag and for its class value. It has what the traits give class
+// values (`classValueType`) under every name they don't give tags. `own` are the names that don't come from a trait.
+static void addClassValueMembers(ExternType& tagType, const ExternType& classValueType, const std::set<Name>& own)
+{
+    for (const auto& [name, prop] : classValueType.props())
+    {
+        if (!own.count(name))
+            tagType.props().try_emplace(name, prop);
+    }
+
+    TableType* metatable = tagType.metatable ? getMutable<TableType>(follow(*tagType.metatable)) : nullptr;
+    const TableType* valueMetatable = classValueType.metatable ? get<TableType>(follow(*classValueType.metatable)) : nullptr;
+    if (metatable && valueMetatable)
+    {
+        for (const auto& [name, prop] : valueMetatable->props)
+        {
+            if (name != "__call")
+                metatable->props.try_emplace(name, prop);
+        }
+    }
+
+    const std::vector<TypeId>& traits = classValueType.implementedTraits;
+    tagType.implementedTraits.insert(tagType.implementedTraits.end(), traits.begin(), traits.end());
+}
+
 // The checks mirror luaR_implementtraits's, which raise at runtime; each error underlines the `implements` entry of the
 // trait it is about (for a trait implied through `needs`, the entry that implied it).
 std::map<Name, TypeId> TraitResolver::implementTraits(
@@ -1009,7 +1040,7 @@ std::map<Name, TypeId> TraitResolver::implementTraits(
             // A static (on the trait's value) is overridden by the class's own static, an instance member by its own member
             if (member.isPlacedOn(valueReaders) && !own.count(member.name))
                 providers[{member.name, /* static */ false}].push_back(traitType);
-            if (member.isReadOnClassValues() && !ownStatics.count(member.name))
+            if (isReadOnValueOf(*cls, member) && !ownStatics.count(member.name))
                 providers[{member.name, /* static */ true}].push_back(traitType);
         }
     }
@@ -1153,7 +1184,7 @@ std::map<Name, TypeId> TraitResolver::implementTraits(
         {
             for (const ExternType::Member& member : info.members)
             {
-                if (!isProvidedToClass(member) || !member.isReadOnClassValues())
+                if (!isProvidedToClass(member) || !isReadOnValueOf(*cls, member))
                     continue;
 
                 const Name& name = member.name;
@@ -1200,6 +1231,9 @@ std::map<Name, TypeId> TraitResolver::implementTraits(
                 classValueMetatable->props[member.name] = instantiateMemberOf(trait, member, Property::readonly(*member.prop.readTy), location);
         }
     }
+
+    if (cls->tagKind == AstTagKind::Bodyless && classValueType)
+        addClassValueMembers(*classType, *classValueType, ownStatics);
 
     // Every expectation has to be met by the finished class, by the class itself or by another trait
     for (const auto& [trait, location] : traits)

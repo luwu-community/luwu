@@ -352,6 +352,11 @@ bool luaY_istype(const TValue* type)
     return ttistag(type) && !taghaspayload(type);
 }
 
+bool luaY_canreceive(const TValue* sym, bool classmethod)
+{
+    return classmethod ? luaY_istype(sym) : !ttistagconstructor(sym);
+}
+
 bool luaY_isinstance(const TValue* value, const TValue* type)
 {
     // `Some` only makes tags: it isn't an instance
