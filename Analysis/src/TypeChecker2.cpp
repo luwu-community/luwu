@@ -1438,11 +1438,6 @@ static std::optional<LoopVariableMistake::Fix> removePlaceholders(
     return LoopVariableMistake::Fix{std::move(title), range, between};
 }
 
-static bool endsWith(std::string_view text, std::string_view suffix)
-{
-    return text.size() >= suffix.size() && text.substr(text.size() - suffix.size()) == suffix;
-}
-
 static std::string lowercase(std::string_view text)
 {
     std::string lower(text);
@@ -2285,8 +2280,7 @@ void TypeChecker2::visit(AstStatClass* stat)
             bool visit(AstExprCall* call) override
             {
                 AstExpr* callee = call->func;
-                while (AstExprGroup* group = callee->as<AstExprGroup>())
-                    callee = group->expr;
+                callee = unwrapGroup(callee);
 
                 if (AstExprGlobal* global = callee->as<AstExprGlobal>(); global && global->name == classLocal->name)
                     found = true;
@@ -3936,12 +3930,6 @@ static bool isOkToCompare(
     return false;
 };
 
-static bool isComparisonOp(AstExprBinary::Op op)
-{
-    return op == AstExprBinary::CompareNe || op == AstExprBinary::CompareEq || op == AstExprBinary::CompareGe || op == AstExprBinary::CompareGt ||
-           op == AstExprBinary::CompareLe || op == AstExprBinary::CompareLt;
-}
-
 // The metamethod `expr` is checked against. `a >= b` runs `b <= a`, and without `__le` the VM answers that with `__lt`
 static const char* binaryMetamethodName(
     NotNull<BuiltinTypes> builtinTypes,
@@ -3977,7 +3965,7 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
     NotNull<Scope> scope = stack.back();
 
     bool isEquality = expr->op == AstExprBinary::Op::CompareEq || expr->op == AstExprBinary::Op::CompareNe;
-    bool isComparison = isComparisonOp(expr->op);
+    bool isComparison = Luau::isComparison(expr->op);
     bool isLogical = expr->op == AstExprBinary::Op::And || expr->op == AstExprBinary::Op::Or;
 
     TypeId leftType = follow(lookupType(expr->left));
@@ -4320,8 +4308,7 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
 void TypeChecker2::visit(AstExprTypeAssertion* expr)
 {
     AstExpr* operand = expr->expr;
-    while (AstExprGroup* group = operand->as<AstExprGroup>())
-        operand = group->expr;
+    operand = unwrapGroup(operand);
     if (AstExprLocal* local = operand->as<AstExprLocal>())
         noTypeUsesCast.insert(local);
 
@@ -4648,24 +4635,6 @@ void TypeChecker2::visit(AstTypeFunction* ty)
     visit(ty->returnTypes);
 }
 
-// The source spelling of a name or a chain of field reads (`Cat`, `a.Node`).
-static std::optional<std::string> spellNameExpr(const AstExpr* expr)
-{
-    if (const AstExprLocal* local = expr->as<AstExprLocal>())
-        return std::string(local->local->name.value);
-
-    if (const AstExprGlobal* global = expr->as<AstExprGlobal>())
-        return std::string(global->name.value);
-
-    if (const AstExprIndexName* index = expr->as<AstExprIndexName>())
-    {
-        if (std::optional<std::string> prefix = spellNameExpr(index->expr))
-            return *prefix + "." + index->index.value;
-    }
-
-    return std::nullopt;
-}
-
 void TypeChecker2::reportClassTypeofSpelling(AstTypeTypeof* ty, const std::string& className, TypeId objectTy)
 {
     // The suggestion names the class's type only where that name resolves to it: an imported class
@@ -4674,7 +4643,7 @@ void TypeChecker2::reportClassTypeofSpelling(AstTypeTypeof* ty, const std::strin
     std::optional<TypeFun> named = scope ? scope->lookupType(className) : std::nullopt;
     const bool nameable = named && follow(named->type) == follow(objectTy);
 
-    std::string written = "typeof(" + spellNameExpr(ty->expr).value_or("...") + ")";
+    std::string written = "typeof(" + spellMemberChain(ty->expr).value_or("...") + ")";
     reportError(ClassTypeofSpelling{className, std::move(written), nameable}, ty->location);
 }
 
