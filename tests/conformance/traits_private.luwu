@@ -1,0 +1,198 @@
+-- Private access from the functions of a trait
+
+--- Calls `f` and checks that it raises an error holding the text `expected`. `s` says what the case is.
+const function expectfail(s: string, expected: string, f: () -> ())
+    const ok, err = pcall(f)
+    assert(not ok, `{s}: succeeded`)
+    assert(type(err) == "string", `{s}: error is a {type(err)}`)
+    assert(string.find(err, expected, 1, true), `{s} expected:\n\t{expected}\nActual:\n\t{err}`)
+    return err
+end
+
+--- A trait whose functions use its private members on values of other classes
+trait Ranked
+    expect public level: number
+    private shared scale = 10
+    private function rank(self): number
+        return self.level * self.scale
+    end
+    private static function name_of(Self): string
+        return class.name(Self)
+    end
+    private function __tostring(self): string
+        return `rank {self:rank()}`
+    end
+    public function outranks(self, other: Ranked): boolean
+        return self:rank() > other:rank()
+    end
+    public function later(self, other: Ranked): () -> number
+        return function()
+            const function inner(): number
+                return other:rank()
+            end
+            return inner()
+        end
+    end
+    public function scale_of(self, other): number
+        return other.scale
+    end
+    public function name_from(self, cls): string
+        return cls:name_of()
+    end
+    public function text_of(self, other): string
+        return tostring(other)
+    end
+    public function secret_of(self, other): number
+        return other.secret
+    end
+end
+
+class Custom(public level: number, private secret: number = 1) implements Ranked
+end
+class Deadline(public level: number, private secret: number = 2) implements Ranked
+    public function steal(self, other): number
+        return other:rank()
+    end
+end
+class Rankless
+    private function rank(self): number
+        return 0
+    end
+end
+
+do
+    const custom, deadline = Custom(5), Deadline(3)
+    for _ = 1, 3 do
+        assert(custom:outranks(deadline) and not deadline:outranks(custom) and not custom:outranks(Custom(5)))
+        assert(custom:later(deadline)() == 30)
+        assert(custom:scale_of(deadline) == 10 and custom:scale_of(Deadline) == 10)
+        assert(custom:name_from(Deadline) == "Deadline")
+        assert(custom:text_of(deadline) == "rank 30")
+    end
+
+    -- a class's private members stay private to it, like the trait's do outside the trait's code
+    assert(custom:secret_of(Custom(1)) == 1)
+    expectfail("a class's own private field", "'secret' is a private member of 'Deadline'", function()
+        return custom:secret_of(deadline)
+    end)
+    expectfail("a method the class wrote", "'rank' is a private member of 'Custom'", function()
+        return deadline:steal(custom)
+    end)
+    expectfail("outside code", "'rank' is a private member of 'Custom'", function()
+        return custom:rank()
+    end)
+    expectfail("a class without the trait", "'rank' is a private member of 'Rankless'", function()
+        return custom:outranks(Rankless())
+    end)
+    assert(not string.find(tostring(custom), "rank", 1, true))
+end
+
+--- A trait whose methods call a private constructor of a class implementing it
+trait Connection
+    function connect(self, host: string): Connection
+        return Open(host)
+    end
+    function connect_later(self, host: string): () -> Connection
+        return function()
+            return Open(host)
+        end
+    end
+end
+class Closed implements Connection
+    function sneak(self): Connection
+        return Open("sneaky")
+    end
+end
+class Open private (public host: string) implements Connection
+end
+
+do
+    const closed = Closed()
+    const reconnected = closed
+        :connect("a.com")
+        :connect("c.com")
+    assert(closed:connect("a.com").host == "a.com" and closed:connect_later("b.com")().host == "b.com")
+    assert(reconnected.host == "c.com")
+    expectfail("a class's own method", "the constructor of 'Open' is private", function()
+        return closed:sneak()
+    end)
+    expectfail("outside code", "the constructor of 'Open' is private", function()
+        return Open("nope")
+    end)
+end
+
+--- A trait whose methods call its classes' methods, and the other way round. -O2 may inline those calls. The inlined code
+--- keeps the access it had before.
+trait Guarded
+    private function code(self): number
+        return 7
+    end
+    public function code_of(self, other): number
+        const found = other:code()
+        return found
+    end
+    public function ask_class(self, other): number
+        const found = self:class_code_of(other)
+        return found
+    end
+    public function open_vault(self): Vault
+        const vault = Vault(1)
+        return vault
+    end
+    public function ask_class_to_open(self): Vault
+        const vault = self:class_open()
+        return vault
+    end
+    public function build_peeker(self, other): Peeker
+        const peeker = Peeker(other)
+        return peeker
+    end
+end
+class Vault private (public const id: number) implements Guarded
+end
+--- Its field reads another object's private member with the class's access, which isn't enough
+class Peeker(const from: unknown)
+    const seen: number = from:code()
+end
+class Gate(const level: number) implements Guarded
+    function class_code_of(self, other): number
+        const found = other:code()
+        return found
+    end
+    function class_open(self): Vault
+        const vault = Vault(2)
+        return vault
+    end
+    function ask_trait(self, other): number
+        const found = self:code_of(other)
+        return found
+    end
+    function ask_trait_to_open(self): Vault
+        const vault = self:open_vault()
+        return vault
+    end
+end
+class Fence(public level: number) implements Guarded
+end
+
+do
+    const gate, fence = Gate(1), Fence(2)
+    for _ = 1, 3 do
+        assert(gate:code_of(fence) == 7 and gate:ask_trait(fence) == 7)
+        assert(gate:open_vault().id == 1 and gate:ask_trait_to_open().id == 1)
+        expectfail("a class's method called by the trait", "'code' is a private member of 'Fence'", function()
+            const found = gate:ask_class(fence)
+            print(found)
+        end)
+        expectfail("a class's method that constructs, called by the trait", "the constructor of 'Vault' is private", function()
+            const vault = gate:ask_class_to_open()
+            print(vault)
+        end)
+        expectfail("a class's field constructed by the trait", "'code' is a private member of 'Fence'", function()
+            const peeker = gate:build_peeker(fence)
+            print(peeker)
+        end)
+    end
+end
+
+return 'OK'

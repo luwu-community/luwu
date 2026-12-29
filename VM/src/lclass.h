@@ -133,12 +133,15 @@ LUAI_FUNC bool luaR_isvminternalfunction(lua_State* L, const Closure* cl);
  * the class statement runs (see luaR_addclassmember and luaR_stampownerclass). Calling a method with
  * `.` syntax and a mismatched `self` (`SomeClass.method(notAnInstance)`) can't spoof it: the field
  * access still runs inside the same proto, whatever `self` is.
+ *
+ * This doesn't cover code written in a trait. luaR_checkprivateaccess lets that use the trait's private members on
+ * any value implementing it (Proto::trait).
  */
 LUAI_FUNC bool luaR_closureownsprivateaccess(const LuauClass* classdef, const Closure* cl);
 
 /**
  * Errors (via luaG_privateaccesserror) if the member at `offset` is private and `cl` is not one
- * of `classdef`'s own methods, or (via luaG_blockedinitaccesserror) if it is `__init`
+ * of `classdef`'s own methods, or a function of the trait that declares the member, or (via luaG_blockedinitaccesserror) if it is `__init`
  * (LBC_CLASSMEMBER_UNREADABLE), whoever `cl` is. `key` is only used for the error message.
  * Readers call it through luaR_checkprivateaccessfast.
  */
@@ -152,7 +155,7 @@ LUAU_FORCEINLINE bool luaR_hasprivateconstructor(const LuauClass* classdef)
 
 /**
  * The private-constructor check construction performs: errors if `classdef`'s custom `__init` is
- * private and `cl` is not one of `classdef`'s own methods. Unlike luaR_checkprivateaccess this ignores
+ * private and `cl` is not one of `classdef`'s own methods or a function of a trait it implements. Unlike luaR_checkprivateaccess this ignores
  * LBC_CLASSMEMBER_UNREADABLE, which restricts reading `__init`, not constructing with it. Callers
  * test luaR_hasprivateconstructor first.
  */
