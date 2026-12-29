@@ -1000,7 +1000,7 @@ static const TValue* variantfield(const TValue* fields, int count, int index)
 }
 
 // Adds `value` to `b` the way a constructor call in `__tostring` shows it. A class or a trait is added by name, like
-// `class 'Sloop'`: `tostring` gives its address.
+// `class 'Sloop'`, because `tostring` gives an address.
 static void addvariantvalue(luaL_Strbuf* b, const TValue* value)
 {
     if (ttisclass(value))
