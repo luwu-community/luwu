@@ -6477,7 +6477,7 @@ counter = Counter { a = 1, b = 2 }
         namecalls++;
         uint8_t slot = LUAU_INSN_C(proto->code[pc]);
         REQUIRE(slot < counterClass->membercount);
-        CHECK(strcmp(getstr(counterClass->offsettomember[slot]), "second") == 0);
+        CHECK(strcmp(getstr(counterClass->members[slot].name), "second") == 0);
     }
 
     CHECK(namecalls == 1);

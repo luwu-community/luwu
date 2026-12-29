@@ -134,7 +134,7 @@ allowing it to work on objects as well. This allows us to optimize methodcalls a
 the existing mechanism, without needing a dedicated opcode for methods on objects.
 
 At runtime, the first time `obj:method()` is called (when not inlined), it finds the offset slot of the method
-alongside the call in `memberstooffset`. It then saves that offset into a cached slot so later calls from the
+alongside the call in `offsetsbyname`. It then saves that offset into a cached slot so later calls from the
 same call site can skip the lookup, as long as the receiver is the same class. Like upstream's, it only helps
 code that runs more than once: a loop, or a function called repeatedly. Thankfully, hot code usually does,
 making this a worthwhile optimization for speeding up hot loops and hot function calls.
@@ -156,7 +156,7 @@ addition to extra testing coverage.
   objects stays correct: the check fails, the lookup runs again, and the cache is updated.
 - A dedicated `METHODCALL` opcode was rejected: across modules the compiler can't know the receiver is an
   object, so it would still have to emit `NAMECALL`.
-- The check is `offsettomember[C] == name`, in the interpreter and in native code
+- The check is `members[C].name == name`, in the interpreter and in native code
   (`TRY_OBJECT_NAMECALL_ADDR`).
 - Native code only reads the cache. The interpreter writes it, and under native code only the fallbacks
   in `CodeGenUtils.cpp` (`executeNAMECALL` etc.) do. Any new object fast path needs a fallback that
