@@ -91,6 +91,23 @@ inline std::optional<double> evaluateNumberBinaryOp(double a, double b, LuauOpco
     }
 }
 
+// Whether both operands are the same constant of `func`. This relies on findOrAddConst for de-duplication.
+template<typename VmConst>
+bool isSameConstant(BcFunction<VmConst>& func, const BcOp& lhsOp, const BcOp& rhsOp)
+{
+    if (lhsOp.kind != rhsOp.kind)
+        return false;
+
+    if (lhsOp.kind == BcOpKind::Imm)
+        return func.immOp(lhsOp) == func.immOp(rhsOp);
+
+    if (lhsOp.kind == BcOpKind::VmConst)
+        return lhsOp.index == rhsOp.index;
+
+    LUAU_ASSERT(!"unsupported kind");
+    return false;
+}
+
 // SCCP is generic over the constant representation
 // Each instantiation inherits VmConstOps with the operations the pass needs to evaluate constants
 struct VmConstOps

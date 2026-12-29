@@ -2,6 +2,7 @@
 #pragma once
 
 #include "Luau/BytecodeGraph.h"
+#include "Luau/StringUtils.h"
 
 #include <algorithm>
 #include <string>
@@ -14,11 +15,9 @@ namespace Luau
 namespace Bytecode
 {
 
-LUAU_PRINTF_ATTR(2, 3)
-void append(std::string& result, const char* fmt, ...);
+// The column that a dump's details, like an instruction's uses, start at
+const int kDumpDetailColumn = 60;
 
-void padToDetailColumn(std::string& result, size_t lineStart);
-bool isPrintableStringConstant(const char* str, size_t len);
 int decomposeImportId(uint32_t ids, int32_t& id0, int32_t& id1, int32_t& id2);
 
 const char* getBlockEdgeKindName(BcBlockEdgeKind kind);
@@ -45,7 +44,7 @@ void toStringUses(ToStringContext& ctx, BcFunction<VmConst>& function, const std
     for (const BcOp& use : uses)
     {
         if (comma)
-            append(ctx.result, ", ");
+            formatAppend(ctx.result, ", ");
         comma = true;
 
         toString(ctx, function, use);
@@ -60,11 +59,11 @@ void toStringBlockEdges(ToStringContext& ctx, BcFunction<VmConst>& function, con
     for (const BcBlockEdge& edge : edges)
     {
         if (comma)
-            append(ctx.result, ", ");
+            formatAppend(ctx.result, ", ");
         comma = true;
 
         toString(ctx, function, edge.target);
-        append(ctx.result, " [%s]", getBlockEdgeKindName(edge.kind));
+        formatAppend(ctx.result, " [%s]", getBlockEdgeKindName(edge.kind));
     }
 }
 
@@ -72,47 +71,47 @@ template<typename VmConst>
 void toStringFunctionHeader(ToStringContext& ctx, BcFunction<VmConst>& function)
 {
     if (!function.debugname.empty())
-        append(ctx.result, "; function %s(", function.debugname.c_str());
+        formatAppend(ctx.result, "; function %s(", function.debugname.c_str());
     else
-        append(ctx.result, "; function(");
+        formatAppend(ctx.result, "; function(");
 
     for (int i = 0; i < function.numparams; i++)
     {
         if (i < int(function.locals.size()))
         {
             const DebugLocal& local = function.locals[i];
-            append(ctx.result, "%s%.*s", i == 0 ? "" : ", ", int(local.varname.length()), local.varname.data());
+            formatAppend(ctx.result, "%s%.*s", i == 0 ? "" : ", ", int(local.varname.length()), local.varname.data());
         }
         else
         {
-            append(ctx.result, "%s$arg%d", i == 0 ? "" : ", ", i);
+            formatAppend(ctx.result, "%s$arg%d", i == 0 ? "" : ", ", i);
         }
     }
 
     if (function.numparams != 0 && function.is_vararg)
-        append(ctx.result, ", ...)");
+        formatAppend(ctx.result, ", ...)");
     else if (function.is_vararg)
-        append(ctx.result, "...)");
+        formatAppend(ctx.result, "...)");
     else
-        append(ctx.result, ")");
+        formatAppend(ctx.result, ")");
 
     if (function.linedefined != ~0u)
-        append(ctx.result, " line %u", function.linedefined);
+        formatAppend(ctx.result, " line %u", function.linedefined);
 
-    append(ctx.result, " maxstacksize: %d upvalues: %d flags: %d", function.maxstacksize, function.nups, function.flags);
+    formatAppend(ctx.result, " maxstacksize: %d upvalues: %d flags: %d", function.maxstacksize, function.nups, function.flags);
 }
 template<typename VmConst>
 void toString(ToStringContext& ctx, BcFunction<VmConst>& function, const BcInst& inst, uint32_t index)
 {
     size_t start = ctx.result.size();
 
-    append(ctx.result, "  %%%u = %s", index, getLuauOpcodeName(inst.op));
+    formatAppend(ctx.result, "  %%%u = %s", index, getLuauOpcodeName(inst.op));
 
     bool comma = false;
 
     for (const BcOp& op : inst.ops)
     {
-        append(ctx.result, comma ? ", " : " ");
+        formatAppend(ctx.result, comma ? ", " : " ");
         comma = true;
 
         toString(ctx, function, op);
@@ -120,9 +119,9 @@ void toString(ToStringContext& ctx, BcFunction<VmConst>& function, const BcInst&
 
     if (ctx.includeDetailColumn && !inst.uses.empty())
     {
-        padToDetailColumn(ctx.result, start);
+        padToColumn(ctx.result, start, kDumpDetailColumn);
 
-        append(ctx.result, " ; uses: ");
+        formatAppend(ctx.result, " ; uses: ");
         toStringUses(ctx, function, inst.uses);
     }
 }
@@ -131,7 +130,7 @@ template<typename VmConst>
 void toString(ToStringContext& ctx, BcFunction<VmConst>& function, const BcProj& proj)
 {
     toString(ctx, function, proj.op);
-    append(ctx.result, "[%d]", proj.index);
+    formatAppend(ctx.result, "[%d]", proj.index);
 }
 
 template<typename VmConst>
@@ -139,21 +138,21 @@ void toString(ToStringContext& ctx, BcFunction<VmConst>& function, const BcPhi& 
 {
     size_t start = ctx.result.size();
 
-    append(ctx.result, "  phi.%u = ", index);
+    formatAppend(ctx.result, "  phi.%u = ", index);
 
     bool comma = false;
 
     for (const BcOp& op : phi.ops)
     {
         if (comma)
-            append(ctx.result, ", ");
+            formatAppend(ctx.result, ", ");
         comma = true;
 
         toString(ctx, function, op);
 
         if (op.kind == BcOpKind::Inst)
         {
-            append(ctx.result, " from ");
+            formatAppend(ctx.result, " from ");
 
             toString(ctx, function, function.instOp(op).block);
         }
@@ -161,9 +160,9 @@ void toString(ToStringContext& ctx, BcFunction<VmConst>& function, const BcPhi& 
 
     if (ctx.includeDetailColumn && !phi.uses.empty())
     {
-        padToDetailColumn(ctx.result, start);
+        padToColumn(ctx.result, start, kDumpDetailColumn);
 
-        append(ctx.result, " ; uses: ");
+        formatAppend(ctx.result, " ; uses: ");
         toStringUses(ctx, function, phi.uses);
     }
 }
@@ -179,32 +178,32 @@ void toString(ToStringContext& ctx, BcFunction<VmConst>& function, BcOp op)
         toString(ctx, *function.imm(op));
         break;
     case BcOpKind::Inst:
-        append(ctx.result, "%%%u", op.index);
+        formatAppend(ctx.result, "%%%u", op.index);
         break;
     case BcOpKind::Block:
-        append(ctx.result, "bb_%u", op.index);
+        formatAppend(ctx.result, "bb_%u", op.index);
         break;
     case BcOpKind::Phi:
-        append(ctx.result, "phi.%u", op.index);
+        formatAppend(ctx.result, "phi.%u", op.index);
         break;
     case BcOpKind::Proj:
         toString(ctx, function, function.projOp(op));
         break;
     case BcOpKind::VmReg:
-        append(ctx.result, "R%d", op.index);
+        formatAppend(ctx.result, "R%d", op.index);
         break;
     case BcOpKind::VmConst:
-        append(ctx.result, "K%d", op.index);
+        formatAppend(ctx.result, "K%d", op.index);
 
-        append(ctx.result, " (");
+        formatAppend(ctx.result, " (");
         toString(ctx, function, function.constOp(op), false);
-        append(ctx.result, ")");
+        formatAppend(ctx.result, ")");
         break;
     case BcOpKind::VmUpvalue:
-        append(ctx.result, "U%d", op.index);
+        formatAppend(ctx.result, "U%d", op.index);
         break;
     case BcOpKind::VmProto:
-        append(ctx.result, "P%d", op.index);
+        formatAppend(ctx.result, "P%d", op.index);
         break;
     }
 }
@@ -214,47 +213,47 @@ void toString(ToStringContext& ctx, BcFunction<VmConst>& function, const BcBlock
 {
     size_t start = ctx.result.size();
 
-    append(ctx.result, "bb_%d", blockIdx);
+    formatAppend(ctx.result, "bb_%d", blockIdx);
 
     if (function.entryBlock.index == blockIdx)
-        append(ctx.result, " (entry)");
+        formatAppend(ctx.result, " (entry)");
     else if (function.exitBlock.index == blockIdx)
-        append(ctx.result, " (exit)");
+        formatAppend(ctx.result, " (exit)");
 
-    append(ctx.result, ":");
+    formatAppend(ctx.result, ":");
 
     if (ctx.includeDetailColumn && block.startpc != kBlockNoStartPc)
     {
-        padToDetailColumn(ctx.result, start);
-        append(ctx.result, " ; startpc: %u", block.startpc);
+        padToColumn(ctx.result, start, kDumpDetailColumn);
+        formatAppend(ctx.result, " ; startpc: %u", block.startpc);
     }
 
-    append(ctx.result, "\n");
+    formatAppend(ctx.result, "\n");
 
     if (!block.predecessors.empty())
     {
-        append(ctx.result, "; predecessors: ");
+        formatAppend(ctx.result, "; predecessors: ");
         toStringBlockEdges(ctx, function, block.predecessors);
-        append(ctx.result, "\n");
+        formatAppend(ctx.result, "\n");
     }
 
     if (!block.successors.empty())
     {
-        append(ctx.result, "; successors: ");
+        formatAppend(ctx.result, "; successors: ");
         toStringBlockEdges(ctx, function, block.successors);
-        append(ctx.result, "\n");
+        formatAppend(ctx.result, "\n");
     }
 
     for (const BcOp& phi : block.phis)
     {
         toString(ctx, function, function.phiOp(phi), phi.index);
-        append(ctx.result, "\n");
+        formatAppend(ctx.result, "\n");
     }
 
     for (const BcOp& op : block.ops)
     {
         toString(ctx, function, *function.inst(op), op.index);
-        append(ctx.result, "\n");
+        formatAppend(ctx.result, "\n");
     }
 }
 
@@ -265,7 +264,7 @@ std::string toString(BcFunction<VmConst>& function, bool includeDetailColumn)
     ToStringContext ctx{result, includeDetailColumn};
 
     toStringFunctionHeader(ctx, function);
-    append(ctx.result, "\n");
+    formatAppend(ctx.result, "\n");
 
     for (uint32_t i = 0; i < function.feedbackSlots.size(); ++i)
     {
@@ -273,7 +272,7 @@ std::string toString(BcFunction<VmConst>& function, bool includeDetailColumn)
 
         if (slot.kind == LFT_CALLTARGET)
         {
-            append(ctx.result, "; feedback slot %u: CALLTARGET %%%u\n", i, slot.callTarget.inst);
+            formatAppend(ctx.result, "; feedback slot %u: CALLTARGET %%%u\n", i, slot.callTarget.inst);
         }
         else
         {
@@ -314,9 +313,9 @@ std::string toString(BcFunction<VmConst>& function, bool includeDetailColumn)
             continue;
 
         if (block.ops.empty())
-            append(ctx.result, "  *empty*\n");
+            formatAppend(ctx.result, "  *empty*\n");
 
-        append(ctx.result, "\n");
+        formatAppend(ctx.result, "\n");
     }
 
     return result;
