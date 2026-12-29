@@ -159,7 +159,7 @@ void luaA_pushvalue(lua_State* L, const TValue* o)
     api_incr_top(L);
 }
 
-void luaA_pushclass(lua_State* L, LuauClass* lco)
+void luaA_pushclass(lua_State* L, Class* lco)
 {
     ensure_stack(L, 1);
     api_check(L, lco != nullptr);
@@ -1572,7 +1572,7 @@ void lua_pusherror(lua_State* L, lua_ErrorVariant variant, int nargs)
     api_check(L, nargs >= 0);
     api_checknelems(L, nargs);
 
-    LuauClass* classdef = luaR_errorvariantclass(L, "lua_pusherror", variant, nargs);
+    Class* classdef = luaR_errorvariantclass(L, "lua_pusherror", variant, nargs);
     luaC_threadbarrier(L);
     luaA_pushclass(L, classdef);
     lua_insert(L, -(nargs + 1));
@@ -1802,7 +1802,7 @@ void* lua_getstringexternaluserdata(lua_State* L, int idx)
 
 // Luwu Classes (rfcs/classes): the class a class-or-object value belongs to, or NULL for any other
 // value.
-static LuauClass* classofvalue(const TValue* o)
+static Class* classofvalue(const TValue* o)
 {
     if (ttisclass(o))
         return classvalue(o);
@@ -1812,9 +1812,9 @@ static LuauClass* classofvalue(const TValue* o)
 }
 
 // classofvalue, for a value that has to be a class or an object
-static LuauClass* checkclassofvalue(lua_State* L, const TValue* o)
+static Class* checkclassofvalue(lua_State* L, const TValue* o)
 {
-    LuauClass* classdef = classofvalue(o);
+    Class* classdef = classofvalue(o);
     if (!classdef)
         luaG_raiseexpected(
             L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDTYPE, "the value", "class or object", o,
@@ -1823,7 +1823,7 @@ static LuauClass* checkclassofvalue(lua_State* L, const TValue* o)
     return classdef;
 }
 
-static const TValue* findclassmember(lua_State* L, int idx, const char* membername, LuauClass** classdef)
+static const TValue* findclassmember(lua_State* L, int idx, const char* membername, Class** classdef)
 {
     const TValue* o = index2addr(L, idx);
     *classdef = checkclassofvalue(L, o);
@@ -1832,7 +1832,7 @@ static const TValue* findclassmember(lua_State* L, int idx, const char* memberna
     if (ttisclass(o))
         return luaR_classvalueoffset(*classdef, name);
 
-    return luaH_getstr((*classdef)->memberstooffset, name);
+    return luaH_getstr((*classdef)->offsetsbyname, name);
 }
 
 void lua_setclassopaque(lua_State* L, int idx)
@@ -1855,7 +1855,7 @@ void lua_packbundle(lua_State* L, int n)
     luaC_threadbarrier(L);
 
     // A new object is white, so storing into it needs no barrier
-    LuauObject* bundle = luaR_newbundleuninit(L, n, "lua_packbundle");
+    Object* bundle = luaR_newbundleuninit(L, n, "lua_packbundle");
     TValue* members = luaR_members(bundle);
     for (int i = 0; i < n; i++)
         setobj(L, &members[i], L->top - n + i);
@@ -1874,7 +1874,7 @@ int lua_unpackbundle(lua_State* L, int idx)
         return -1;
 
     // the bundle is on the heap, so growing the stack doesn't move it
-    const LuauObject* bundle = objectvalue(value);
+    const Object* bundle = objectvalue(value);
     lua_rawcheckstack(L, size);
     luaC_threadbarrier(L);
     for (int i = 0; i < size; i++)
@@ -1906,7 +1906,7 @@ void lua_newobject(lua_State* L, int idx)
     int nargs = cast_int(L->top - (cls + 1));
     api_check(L, nargs >= 0);
 
-    LuauClass* classdef = classvalue(cls);
+    Class* classdef = classvalue(cls);
 
     luaR_checktraitsimplemented(L, classdef);
 
@@ -1924,7 +1924,7 @@ void lua_newobject(lua_State* L, int idx)
     // slot. That anchors it during construction, and once the arguments are dropped it ends up exactly
     // where the class was.
     ptrdiff_t objectslot = savestack(L, cls);
-    LuauObject* object = luaR_newobject(L, classdef);
+    Object* object = luaR_newobject(L, classdef);
     setobjectvalue(L, cls, object);
 
     if (!classdef->hascustominit)
@@ -1935,7 +1935,7 @@ void lua_newobject(lua_State* L, int idx)
         return;
     }
 
-    const TValue* init = &classdef->staticmembers[classdef->initoffset - classdef->numberofinstancemembers];
+    const TValue* init = &classdef->slots[classdef->initoffset - classdef->fieldcount];
 
     if (!lua_checkstack(L, 2 + nargs))
         luaG_raiseabout(
@@ -1956,7 +1956,7 @@ void lua_newobject(lua_State* L, int idx)
 
 int lua_getmemberaccess(lua_State* L, int idx, const char* membername)
 {
-    LuauClass* classdef;
+    Class* classdef;
     const TValue* offset = findclassmember(L, idx, membername, &classdef);
     if (ttisnil(offset))
         return LUA_MEMBERMISSING;
@@ -1966,25 +1966,25 @@ int lua_getmemberaccess(lua_State* L, int idx, const char* membername)
 
 int lua_ismemberconst(lua_State* L, int idx, const char* membername)
 {
-    LuauClass* classdef;
+    Class* classdef;
     const TValue* offset = findclassmember(L, idx, membername, &classdef);
     if (ttisnil(offset))
         return 0;
 
     uint32_t offsetnum = uint32_t(nvalue(offset));
     // functions (static members) are always immutable; a field on the class value is unless it's const
-    bool function = offsetnum >= classdef->numberofinstancemembers && !(classdef->memberflags[offsetnum] & LBC_CLASSMEMBER_FIELD);
+    bool function = offsetnum >= classdef->fieldcount && !(classdef->memberflags[offsetnum] & LBC_CLASSMEMBER_FIELD);
     return function || (classdef->memberflags[offsetnum] & LBC_CLASSMEMBER_CONST) != 0;
 }
 
 // Whether a trait the class implements, directly or through `needs`, declares `name` final. The class's own copy of a
 // trait's function doesn't carry the trait's `final` flag.
-static bool finalintrait(const LuauClass* classdef, TString* name)
+static bool finalintrait(const Class* classdef, TString* name)
 {
-    for (uint32_t i = 0; i < classdef->numtraits; i++)
+    for (uint32_t i = 0; i < classdef->traitcount; i++)
     {
-        const LuauClass* trait = classdef->traits[i];
-        const TValue* offset = luaH_getstr(trait->memberstooffset, name);
+        const Class* trait = classdef->traits[i];
+        const TValue* offset = luaH_getstr(trait->offsetsbyname, name);
         if (!ttisnil(offset) && (trait->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_FINAL))
             return true;
     }
@@ -1994,7 +1994,7 @@ static bool finalintrait(const LuauClass* classdef, TString* name)
 
 int lua_ismemberfinal(lua_State* L, int idx, const char* membername)
 {
-    LuauClass* classdef;
+    Class* classdef;
     const TValue* offset = findclassmember(L, idx, membername, &classdef);
     if (ttisnil(offset))
         return 0;
@@ -2019,13 +2019,13 @@ int lua_classimplements(lua_State* L, int idx, int traitidx)
 
 const char* lua_getclassname(lua_State* L, int idx)
 {
-    LuauClass* classdef = classofvalue(index2addr(L, idx));
+    Class* classdef = classofvalue(index2addr(L, idx));
     return classdef ? getstr(classdef->name) : NULL;
 }
 
 const char* lua_getclasstypeof(lua_State* L, int idx)
 {
-    LuauClass* classdef = classofvalue(index2addr(L, idx));
+    Class* classdef = classofvalue(index2addr(L, idx));
     return classdef && classdef->typeofname ? getstr(classdef->typeofname) : NULL;
 }
 
@@ -2044,7 +2044,7 @@ int lua_classof(lua_State* L, int idx)
 }
 
 // Luwu Destructuring (rfcs/destructuring.md): the class of the class or object at `idx`, or NULL
-static const LuauClass* positionalclass(lua_State* L, int idx)
+static const Class* positionalclass(lua_State* L, int idx)
 {
     const TValue* o = index2addr(L, idx);
     if (ttisobject(o))
@@ -2054,15 +2054,15 @@ static const LuauClass* positionalclass(lua_State* L, int idx)
 
 int lua_getpositionalcount(lua_State* L, int idx)
 {
-    const LuauClass* classdef = positionalclass(L, idx);
-    return classdef ? classdef->numberofpositional : -1;
+    const Class* classdef = positionalclass(L, idx);
+    return classdef ? classdef->objectpositioncount : -1;
 }
 
 int lua_getpositionalslot(lua_State* L, int idx, int position)
 {
-    const LuauClass* classdef = positionalclass(L, idx);
-    bool inrange = classdef && position >= 1 && position <= classdef->numberofpositional;
-    return inrange ? int(classdef->positionalmembers[position - 1]) + 1 : 0;
+    const Class* classdef = positionalclass(L, idx);
+    bool inrange = classdef && position >= 1 && position <= classdef->objectpositioncount;
+    return inrange ? int(classdef->objectpositions[position - 1]) + 1 : 0;
 }
 
 int lua_classis(lua_State* L, int idx, int classidx)
@@ -2083,7 +2083,7 @@ static void pushpayload(lua_State* L, LuwuBuiltinClass kind, int idx)
     luaC_checkGC(L);
     luaC_threadbarrier(L);
     ensure_stack(L, 1);
-    LuauObject* object = luaR_newpayload(L, kind, index2addr(L, idx));
+    Object* object = luaR_newpayload(L, kind, index2addr(L, idx));
     setobjectvalue(L, L->top, object);
     api_incr_top(L);
 }
@@ -2336,7 +2336,7 @@ static void newnativeclass(
     const char* name,
     const lua_ClassMember* members,
     int count,
-    size_t nativesize,
+    size_t nativedatasize,
     bool istrait
 )
 {
@@ -2352,10 +2352,10 @@ static void newnativeclass(
             L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDVALUE, "the namespace", "a require-by-string path", namevalue(L, &given, namespacename),
             luaG_errortext(L, "'%s' isn't a valid namespace for %s '%s': use a require-by-string path, like '@std/fs'", namespacename, kind, name)
         );
-    // LuauClass::nativesize is 32 bits
-    if (nativesize > UINT32_MAX)
+    // Class::nativedatasize is 32 bits
+    if (nativedatasize > UINT32_MAX)
         luaG_raisetoolarge(
-            L, LUWU_ERRORAT_RUNNING, double(nativesize),
+            L, LUWU_ERRORAT_RUNNING, double(nativedatasize),
             luaG_errortext(L, "class '%s' can't have more than %u bytes of native data", name, unsigned(UINT32_MAX))
         );
 
@@ -2447,19 +2447,19 @@ static void newnativeclass(
         }
     }
 
-    LuauClass* classdef = luaR_newnativewith(L, name, ordered, numordered, istrait, L->base + firstcopy);
+    Class* classdef = luaR_newnativewith(L, name, ordered, numordered, istrait, L->base + firstcopy);
 
     if (initfunction >= 0)
         luaR_addclassmember(L, classdef, luaS_newliteral(L, "__init"), L->base + initfunction, LUAR_NEWMEMBER_CLASSVALUE);
 
     // A collection step may have run since the class was made, so these writes need barriers
-    classdef->nativenamespace = luaS_new(L, namespacename);
-    luaC_objbarrier(L, classdef, classdef->nativenamespace);
+    classdef->hostnamespace = luaS_new(L, namespacename);
+    luaC_objbarrier(L, classdef, classdef->hostnamespace);
     if (!istrait)
     {
         classdef->typeofname = id;
         luaC_objbarrier(L, classdef, id);
-        luaR_setclassnativedata(classdef, uint32_t(nativesize), NULL);
+        luaR_setclassnativedata(classdef, uint32_t(nativedatasize), NULL);
     }
 
     TValue key;
@@ -2478,10 +2478,10 @@ void lua_newclass(
     const char* name,
     const lua_ClassMember* members,
     int count,
-    size_t nativesize
+    size_t nativedatasize
 )
 {
-    newnativeclass(L, namespacename, name, members, count, nativesize, /* istrait= */ false);
+    newnativeclass(L, namespacename, name, members, count, nativedatasize, /* istrait= */ false);
 }
 
 void lua_newtrait(
@@ -2492,15 +2492,15 @@ void lua_newtrait(
     int count
 )
 {
-    newnativeclass(L, namespacename, name, members, count, /* nativesize= */ 0, /* istrait= */ true);
+    newnativeclass(L, namespacename, name, members, count, /* nativedatasize= */ 0, /* istrait= */ true);
 }
 
 // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the class or trait lua_newclass or lua_newtrait built at `idx`, raising for
 // any other value
-static LuauClass* checknativeclass(lua_State* L, int idx)
+static Class* checknativeclass(lua_State* L, int idx)
 {
     const TValue* o = index2addr(L, idx);
-    if (!ttisclass(o) || !classvalue(o)->nativenamespace)
+    if (!ttisclass(o) || !classvalue(o)->hostnamespace)
         luaG_raiseexpected(
             L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDTYPE, "the value", "class or trait from lua_newclass or lua_newtrait", o,
             luaG_errortext(L, "expected a class or trait from lua_newclass or lua_newtrait, got %s", luaT_objtypename(L, o))
@@ -2511,18 +2511,18 @@ static LuauClass* checknativeclass(lua_State* L, int idx)
 void lua_traitneeds(lua_State* L, int idx, int n)
 {
     api_checknelems(L, n);
-    LuauClass* trait = checknativeclass(L, idx);
+    Class* trait = checknativeclass(L, idx);
     if (!trait->istrait)
         luaG_raiseexpected(
             L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDTYPE, "the value", "trait", index2addr(L, idx),
             luaG_errortext(L, "lua_traitneeds expects a trait, but '%s' is a class; use lua_implementtraits", getstr(trait->name))
         );
-    if (trait->listedneeds || !ttisnil(luaH_getstr(trait->memberstooffset, luaS_newliteral(L, "__needs"))))
+    if (trait->nativeneeds || !ttisnil(luaH_getstr(trait->offsetsbyname, luaS_newliteral(L, "__needs"))))
         luaG_raiseaboutclass(
             L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDSTATE, trait,
             luaG_errortext(L, "trait '%s' already says what it needs", getstr(trait->name))
         );
-    if (trait->traitcopies != LUAR_TRAITCOPIES_PENDING)
+    if (trait->resolvestate != LUAR_TRAITCOPIES_PENDING)
         luaG_raiseaboutclass(
             L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDSTATE, trait,
             luaG_errortext(L, "call lua_traitneeds on trait '%s' before anything implements or needs it", getstr(trait->name))
@@ -2543,11 +2543,11 @@ void lua_traitneeds(lua_State* L, int idx, int n)
 void lua_setmemberdefault(lua_State* L, int idx, const char* name)
 {
     api_checknelems(L, 1);
-    LuauClass* classdef = checknativeclass(L, idx);
+    Class* classdef = checknativeclass(L, idx);
 
     TString* fieldname = luaS_new(L, name);
-    const TValue* offset = luaH_getstr(classdef->memberstooffset, fieldname);
-    bool isobjectfield = !ttisnil(offset) && uint32_t(nvalue(offset)) < classdef->numberofinstancemembers;
+    const TValue* offset = luaH_getstr(classdef->offsetsbyname, fieldname);
+    bool isobjectfield = !ttisnil(offset) && uint32_t(nvalue(offset)) < classdef->fieldcount;
 
     // Luwu Traits (rfcs/classes/traits.md): a field with OWN or CLASSES has one value, in its class or trait value's slot
     const TValue* valueoffset = luaR_classvalueoffset(classdef, fieldname);
@@ -2567,15 +2567,15 @@ void lua_setmemberdefault(lua_State* L, int idx, const char* name)
 }
 
 // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the native class at `idx`, raising unless it can still be given traits
-static LuauClass* checknotimplemented(lua_State* L, int idx)
+static Class* checknotimplemented(lua_State* L, int idx)
 {
-    LuauClass* classdef = checknativeclass(L, idx);
+    Class* classdef = checknativeclass(L, idx);
     if (classdef->istrait)
         luaG_contracterror(
             L, classdef,
             luaG_errortext(L, "trait '%s' can't implement traits: give it a '__needs' instead", getstr(classdef->name))
         );
-    if (classdef->numtraits > 0)
+    if (classdef->traitcount > 0)
         luaG_raiseaboutclass(
             L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDSTATE, classdef,
             luaG_errortext(L, "class '%s' already implements its traits", getstr(classdef->name))
@@ -2591,7 +2591,7 @@ static LuauClass* checknotimplemented(lua_State* L, int idx)
 void lua_implementtraits(lua_State* L, int idx, int n)
 {
     api_checknelems(L, n);
-    LuauClass* classdef = checknotimplemented(L, idx);
+    Class* classdef = checknotimplemented(L, idx);
 
     // the `implements` list as the compiler lays it out: the traits, then how many arguments each takes (none)
     luaD_checkstack(L, n);
@@ -2621,7 +2621,7 @@ void lua_implementtraits(lua_State* L, int idx, int n)
 void lua_setqualified(lua_State* L, int idx, int traitidx, const char* name)
 {
     api_checknelems(L, 1);
-    LuauClass* classdef = checknotimplemented(L, idx);
+    Class* classdef = checknotimplemented(L, idx);
     if (!ttisfunction(L->top - 1))
         luaG_contracterror(
             L, classdef,
@@ -2645,7 +2645,7 @@ void lua_getqualified(lua_State* L, int idx, int traitidx, const char* name)
 
 // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): a builtin class's layout is the VM's (unboxed elements, an element-mode
 // slot, length fields), so a slot write from C would corrupt its objects
-static void checknotbuiltin(lua_State* L, const LuauClass* classdef)
+static void checknotbuiltin(lua_State* L, const Class* classdef)
 {
     if (classdef->isbuiltin)
         luaG_raiseaboutclass(
@@ -2656,10 +2656,10 @@ static void checknotbuiltin(lua_State* L, const LuauClass* classdef)
 
 // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the class of the class or object at `idx`, or NULL. Raises for a builtin
 // class.
-static const LuauClass* fieldsclass(lua_State* L, int idx)
+static const Class* fieldsclass(lua_State* L, int idx)
 {
     const TValue* o = index2addr(L, idx);
-    const LuauClass* classdef = NULL;
+    const Class* classdef = NULL;
     if (ttisobject(o))
         classdef = objectvalue(o)->lclass;
     else if (ttisclass(o))
@@ -2681,11 +2681,11 @@ static TValue* objectfieldslot(lua_State* L, int idx, int slot)
             luaG_errortext(L, "expected an object, got %s", luaT_objtypename(L, o))
         );
 
-    LuauObject* object = objectvalue(o);
+    Object* object = objectvalue(o);
     checknotbuiltin(L, object->lclass);
-    if (slot < 1 || uint32_t(slot) > object->lclass->numberofinstancemembers)
+    if (slot < 1 || uint32_t(slot) > object->lclass->fieldcount)
         luaG_raiseoutofrange(
-            L, LUWU_ERRORAT_RUNNING, slot, 1, object->lclass->numberofinstancemembers,
+            L, LUWU_ERRORAT_RUNNING, slot, 1, object->lclass->fieldcount,
             luaG_errortext(L, "class '%s' has no field slot %d", getstr(object->lclass->name), slot)
         );
 
@@ -2694,14 +2694,14 @@ static TValue* objectfieldslot(lua_State* L, int idx, int slot)
 
 int lua_getfieldcount(lua_State* L, int idx)
 {
-    const LuauClass* classdef = fieldsclass(L, idx);
-    return classdef ? int(classdef->numberofinstancemembers) : 0;
+    const Class* classdef = fieldsclass(L, idx);
+    return classdef ? int(classdef->fieldcount) : 0;
 }
 
 int lua_getfieldinfo(lua_State* L, int idx, int slot)
 {
-    const LuauClass* classdef = fieldsclass(L, idx);
-    bool inrange = classdef && slot >= 1 && uint32_t(slot) <= classdef->numberofinstancemembers;
+    const Class* classdef = fieldsclass(L, idx);
+    bool inrange = classdef && slot >= 1 && uint32_t(slot) <= classdef->fieldcount;
     TString* name = inrange ? classdef->offsettomember[slot - 1] : NULL;
     if (!name)
         return -1;
@@ -2748,20 +2748,20 @@ int lua_isopaque(lua_State* L, int idx)
 
 void lua_setnativeobjectdtor(lua_State* L, int idx, lua_Destructor dtor)
 {
-    LuauClass* classdef = checknativeclass(L, idx);
+    Class* classdef = checknativeclass(L, idx);
     if (classdef->istrait)
         luaG_raiseaboutclass(
             L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_UNSUPPORTED, classdef,
             luaG_errortext(L, "trait '%s' has no objects to destroy", getstr(classdef->name))
         );
 
-    luaR_setclassnativedata(classdef, classdef->nativesize, dtor);
+    luaR_setclassnativedata(classdef, classdef->nativedatasize, dtor);
 }
 
 void* lua_tonativeobject(lua_State* L, int idx)
 {
     const TValue* o = index2addr(L, idx);
-    if (!ttisobject(o) || !objectvalue(o)->lclass->nativenamespace)
+    if (!ttisobject(o) || !objectvalue(o)->lclass->hostnamespace)
         return NULL;
 
     return luaR_objectdata(objectvalue(o));
@@ -2773,10 +2773,10 @@ int lua_isnativeobject(lua_State* L, int idx, const char* namespacename, const c
     if (!ttisobject(o))
         return 0;
 
-    const LuauClass* classdef = objectvalue(o)->lclass;
-    if (!classdef->nativenamespace)
+    const Class* classdef = objectvalue(o)->lclass;
+    if (!classdef->hostnamespace)
         return 0;
-    if (namespacename && strcmp(getstr(classdef->nativenamespace), namespacename) != 0)
+    if (namespacename && strcmp(getstr(classdef->hostnamespace), namespacename) != 0)
         return 0;
     if (name && strcmp(getstr(classdef->name), name) != 0)
         return 0;

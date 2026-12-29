@@ -177,7 +177,7 @@ LUAI_FUNC void luaC_enumheap(
 LUAI_FUNC int64_t luaC_allocationrate(lua_State* L);
 LUAI_FUNC const char* luaC_statename(int state);
 
-// Luwu builtin classes: upstream defines this in lvmload.cpp; Luwu moved it here so luaR_newnativeclass, which builds a
+// Luwu builtin classes: upstream defines this in lvmload.cpp; Luwu moved it here so luaR_newbuiltinclass, which builds a
 // class the way the loader does, can pause the GC the same way.
 struct ScopedSetGCThreshold
 {
