@@ -4029,6 +4029,24 @@ static AstType* parameterAnnotation(
     return fn->args.data[argIndex]->annotation;
 }
 
+// Luwu: `debug.profilebegin or fallback` and `(x :: any) or fallback` give a union with an `*error-type*` member
+// and a `~(false?)` one, because `any` (and an error) refined by truthiness splits that way. Normalizing that union
+// loses the error, so upstream reports "Cannot call a value of type ~(false?) in union" on every call of it: a second
+// error for a mistake already reported where the error came from, or for an `any` the user chose.
+static bool hasErrorSuppressingMember(TypeId ty)
+{
+    const UnionType* ut = get<UnionType>(follow(ty));
+    if (!ut)
+        return false;
+
+    for (TypeId member : ut)
+    {
+        if (get<ErrorType>(member) || get<AnyType>(member))
+            return true;
+    }
+    return false;
+}
+
 void TypeChecker2::appendArgumentTypes(TypePack& args, AstExprCall* call)
 {
     for (size_t i = 0; i < call->args.size; ++i)
@@ -4379,7 +4397,12 @@ void TypeChecker2::visitCall(AstExprCall* call)
             }
             else if (const auto errorVec = get_if<ErrorVec>(&reasons))
             {
-                reportErrors(*errorVec);
+                for (const TypeError& error : *errorVec)
+                {
+                    const CannotCallNonFunction* uncallable = get<CannotCallNonFunction>(error);
+                    if (!uncallable || !hasErrorSuppressingMember(uncallable->ty))
+                        reportError(error);
+                }
             }
             else
                 LUAU_ASSERT(!"Unreachable");
