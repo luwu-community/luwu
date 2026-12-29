@@ -52,14 +52,15 @@ do
     assert(ast.parse("local a = 1"):expect("parses").root.body:at(1):source() == "local a = 1")
 end
 
--- `update` doesn't keep the parses it replaced
+-- `update` doesn't keep the parses it replaced. `gcinfo()` counts live memory. `used()` also counts free space in the
+-- allocator's pages, and the amount changes from run to run.
 do
     collect()
-    const empty = used()
+    const empty = gcinfo()
     const doc = ast.parse(source):expect("parses")
     doc:update()
     collect()
-    const before = used()
+    const before = gcinfo()
     const size = before - empty
     -- a function, so no register still holds a removed statement when the memory is measured
     const function change(round)
@@ -75,7 +76,7 @@ do
     end
     change(0)
     collect()
-    assert(used() - before < size / 2, `{used() - before} bytes more, the document has {size}`)
+    assert(gcinfo() - before < size / 2, `{gcinfo() - before} KB more, the document has {size} KB`)
 end
 
 -- a node, or a list nothing has read, still works after an update replaced the parse it came from
