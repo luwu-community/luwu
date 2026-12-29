@@ -3545,4 +3545,21 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "narrowing_a_modules_own_varargs")
     LUAU_REQUIRE_NO_ERRORS(result);
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "calling_a_method_of_an_any_narrowed_to_string")
+{
+    ScopedFastFlag _{FFlag::LuauIndexingIntoErrorGivesError, true};
+
+    CheckResult result = check(R"(
+        --!strict
+        local function shout(x: any): string
+            if type(x) == "string" then
+                return x:upper()
+            end
+            return ""
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
 TEST_SUITE_END();
