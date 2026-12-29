@@ -11671,10 +11671,10 @@ private:
             const AstClassProperty* prop = member.get_if<AstClassProperty>();
             const AstClassMethod* method = member.get_if<AstClassMethod>();
             const AstClassInheritPattern* pattern = prop ? prop->inheritPattern : method->inheritPattern;
-            if (!pattern || pattern->bits == 0)
+            if (!pattern || pattern->placement.empty())
                 continue;
 
-            const bool takesSelf = method && method->function->args.size > 0 && method->function->args.data[0]->name == "self";
+            const bool takesSelf = method && hasSelfParameter(*method->function);
             check(node, *pattern, prop != nullptr, takesSelf, prop ? wordAfter(*prop, *pattern) : wordAfter(*method, *pattern));
         }
 
@@ -11710,17 +11710,11 @@ private:
         Position nextWord
     )
     {
-        const uint8_t onValue = AstClassInherit_Own | AstClassInherit_Classes;
+        const Placement placement = pattern.placement.in(decl->isTrait);
+        std::string written = classInheritPatternText(pattern);
 
-        // in a class, `own` and `classes` both mean the class value
-        uint8_t bits = pattern.bits;
-        if (!decl->isTrait && (bits & onValue))
-            bits |= onValue;
-
-        std::string written = toString(pattern);
-
-        bool fieldDefault = isField && bits == AstClassInherit_Objects;
-        bool methodDefault = !isField && takesSelf && bits == (onValue | AstClassInherit_Objects);
+        bool fieldDefault = isField && placement == PlacementWord::Objects;
+        bool methodDefault = !isField && takesSelf && placement == kSharedPlacement;
         if (fieldDefault || methodDefault)
         {
             const char* kind = isField ? "a field" : "a method";
@@ -11737,33 +11731,13 @@ private:
             return;
         }
 
-        const char* keyword = nullptr;
-        if (bits == onValue)
-            keyword = "static";
-        else if (bits == (onValue | AstClassInherit_Objects))
-            keyword = "shared";
-        else if (decl->isTrait && bits == AstClassInherit_Own)
-            keyword = "own";
-
-        if (keyword)
+        if (const char* keyword = toString(keywordOf(placement)))
         {
             LintWarning* warning = emitWarning(
                 *context, LintWarning::Code_PlacementKeyword, pattern.location, "Write '%s' here: '%s' is the same placement", keyword, written.c_str()
             );
             suggestReplacing(warning, pattern.location, written, keyword);
         }
-    }
-
-    static std::string toString(const AstClassInheritPattern& pattern)
-    {
-        std::string text = "inherit(";
-        for (const AstClassInheritWordAt& word : pattern.words)
-        {
-            if (word.ampersandLocation)
-                text += " & ";
-            text += Luau::toString(word.word);
-        }
-        return text + ")";
     }
 };
 

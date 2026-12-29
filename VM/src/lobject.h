@@ -621,7 +621,7 @@ typedef struct LuauClass
     // Mapping from member name to offset.
     LuaTable* memberstooffset;
 
-    // Luwu Traits (rfcs/classes/traits.md): the members objects don't read (luaR_isclassonly, `inherit(traits)`) that share their
+    // Luwu Traits (rfcs/classes/traits.md): the members objects don't read (Placement::isValueOnly, `inherit(traits)`) that share their
     // name with a member only objects read (luaR_isobjectsonlyat), by name. `memberstooffset` maps such a name to the
     // objects' member, and reads through the class value look here (luaR_classvalueoffset). NULL when there are none.
     LuaTable* staticshadows;
@@ -663,8 +663,8 @@ typedef struct LuauClass
     uint32_t numberofallmembers;
 
     // Luwu Traits (rfcs/classes/traits.md): the members an object of this class can read, from offset 0 up to this one.
-    // The static slots past it hold the members only the class value can read (luaR_isclassonly), so an object's
-    // slot check against this count leaves them out at no extra cost.
+    // The static slots past it hold the members only the class value can read (Placement::isValueOnly). An object's slot
+    // check against this count leaves them out at no extra cost.
     uint32_t numberofobjectmembers;
 
     // Set when this class defines a user `__init` method. When true, the
