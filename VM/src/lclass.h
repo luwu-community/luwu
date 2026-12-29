@@ -288,6 +288,16 @@ LUAI_FUNC bool luaR_prepareclasscall(lua_State* L, StkId func, StkId argtop);
  */
 LUAI_FUNC void luaR_checkconstassign(lua_State* L, const TValue* key, const Object* object, const Closure* cl, uint32_t offset);
 
+// Whether reading or writing the member at `offset` has to pass luaR_checkprivateaccess
+LUAU_FORCEINLINE bool luaR_needsaccesscheck(const Class* classdef, uint32_t offset)
+{
+    return (classdef->members[offset].flags & (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_UNREADABLE)) != 0;
+}
+
+// luaR_checkprivateaccess for code that knows the member's offset but not its name, like a read by position. Loads the name
+// for the error. Call it only when luaR_needsaccesscheck is true.
+LUAI_FUNC void luaR_checkprivateaccessat(lua_State* L, const Class* classdef, uint32_t offset);
+
 // Every member read that resolved its offset by name runs this. So does a read from a cached slot on a
 // class with `hasprivatemembers`. It tests the member's own flag bits first, so the out-of-line
 // authorization call only happens for members that are actually private, or for `__init`. `__init` is
@@ -303,7 +313,7 @@ LUAU_FORCEINLINE void luaR_checkprivateaccessfast(
     const Instruction* pc = NULL
 )
 {
-    if (LUAU_UNLIKELY((classdef->members[offset].flags & (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_UNREADABLE)) != 0))
+    if (LUAU_UNLIKELY(luaR_needsaccesscheck(classdef, offset)))
     {
         if (pc)
             L->ci->savedpc = pc;
