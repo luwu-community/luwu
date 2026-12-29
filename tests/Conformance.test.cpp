@@ -4970,6 +4970,24 @@ TEST_CASE("TraitsPrivateInlining")
     runConformance("traits_private_inlining.luwu", nullptr, nullptr, nullptr, &copts);
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a trait's methods give the same results inlined (-O2) and called (-O0 and -O1)
+TEST_CASE("TraitsInlining")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDefaultArguments, true},
+        {FFlag::LuwuNonePrimitive, true},
+    };
+
+    for (int level : {0, 1, 2})
+    {
+        luwu_CompileOptions copts = defaultOptions();
+        copts.optimizationLevel = level;
+        runConformance("traits_inlining.luwu", nullptr, nullptr, nullptr, &copts);
+    }
+}
+
 // Luwu Traits (rfcs/classes/traits.md): a trait's functions use its private members on any value implementing it
 TEST_CASE("TraitsPrivate")
 {
