@@ -24,7 +24,7 @@
 LUAU_FASTFLAG(DebugLuwuTags)
 
 // Luwu try expressions: options, results, and the globals that make them (`Some`, `None`, `Ok`, and `Err`). `Some`, `Ok`,
-// and `Err` are builtin classes made with luaR_newnativeclass.
+// and `Err` are builtin classes made with luaR_newbuiltinclass.
 //
 // An option is a tag made by `Some`, or `none` when it's empty. The global `None` holds the `none` primitive, and an
 // empty option allocates nothing. Without DebugLuwuTags, `Some` and `Ok` make objects instead of tags.
@@ -35,7 +35,7 @@ LUAU_FASTFLAG(DebugLuwuTags)
 // A result is a tag made by `Ok` or an object made by `Err`. Tags and `Err` objects hold their value in their first
 // field. An `Err` object also has fields for the place its error was raised. A `try` expression fills them in.
 
-static LuauClass* builtinclass(lua_State* L, LuwuBuiltinClass kind)
+static Class* builtinclass(lua_State* L, LuwuBuiltinClass kind)
 {
     return L->global->builtinclasses[kind];
 }
@@ -79,7 +79,7 @@ static const int kRaiseCatcherMask = 7;
 static const int kRaiseRepeated = 1 << 13;
 
 template<LuwuBuiltinClass Kind>
-static LuauObject* checkpayload(lua_State* L, const char* method)
+static Object* checkpayload(lua_State* L, const char* method)
 {
     return luaR_checknativeself(L, builtinclass(L, Kind), method);
 }
@@ -88,7 +88,7 @@ static LuauObject* checkpayload(lua_State* L, const char* method)
 // slot after the object isn't an argument then: it's stale stack the collector doesn't mark.
 static int payloadinit(lua_State* L)
 {
-    LuauObject* holder = objectvalue(L->base);
+    Object* holder = objectvalue(L->base);
     if (lua_gettop(L) < 2)
     {
         setnilvalue(&luaR_members(holder)[kPayload]);
@@ -102,7 +102,7 @@ static int payloadinit(lua_State* L)
 
 void luaR_setpayload(lua_State* L, TValue* out, LuwuBuiltinClass kind, const TValue* value)
 {
-    LuauClass* classdef = builtinclass(L, kind);
+    Class* classdef = builtinclass(L, kind);
     if (!classdef)
         luaG_raiseabout(
             L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDSTATE, NULL,
@@ -119,7 +119,7 @@ void luaR_setpayload(lua_State* L, TValue* out, LuwuBuiltinClass kind, const TVa
     }
 
     // A new object is white, so storing into it needs no barrier
-    LuauObject* object = luaR_newobjectuninit(L, classdef);
+    Object* object = luaR_newobjectuninit(L, classdef);
     TValue* members = luaR_members(object);
     setobj(L, &members[kPayload], &payload);
     for (int i = kPayload + 1; i < int(object->numberofmembers); i++)
@@ -138,7 +138,7 @@ static int blameoffsetof(lua_State* L, const TValue* value);
 // The slot of trait `Error`'s scoped field `name` in `value`, or NULL when `value` isn't an `Error`
 static TValue* errorfield(lua_State* L, const TValue* value, const char* name)
 {
-    LuauClass* error = L->global->errortrait;
+    Class* error = L->global->errortrait;
     if (!error || !ttisobject(value))
         return NULL;
     return luaR_scopedobjectfield(L, objectvalue(value), error, luaS_new(L, name));
@@ -172,11 +172,11 @@ void luaR_writefirstraise(lua_State* L, const TValue* value)
 }
 
 // An `Err` with room for `nummembers` members. The caller has to fill every member before anything runs the collector.
-static LuauObject* newerr(lua_State* L, uint32_t nummembers, uint8_t storagekind)
+static Object* newerr(lua_State* L, uint32_t nummembers, uint8_t storagekind)
 {
-    LuauClass* classdef = builtinclass(L, LUWU_BUILTIN_ERR);
-    LUAU_ASSERT(classdef->numberofinstancemembers == uint32_t(kErrFields) && nummembers >= uint32_t(kErrFields));
-    LuauObject* object = luaM_newgco(L, LuauObject, luaR_objectsize(nummembers), L->activememcat);
+    Class* classdef = builtinclass(L, LUWU_BUILTIN_ERR);
+    LUAU_ASSERT(classdef->fieldcount == uint32_t(kErrFields) && nummembers >= uint32_t(kErrFields));
+    Object* object = luaM_newgco(L, Object, luaR_objectsize(nummembers), L->activememcat);
     luaC_init(L, object, LUA_TOBJECT);
     object->storagekind = storagekind;
     object->lclass = classdef;
@@ -185,38 +185,38 @@ static LuauObject* newerr(lua_State* L, uint32_t nummembers, uint8_t storagekind
 }
 
 // The `Err` whose `raise` runs in the frame `ci`, or NULL. It's the C function's first argument (raiseerr).
-static LuauObject* raisederr(CallInfo* ci)
+static Object* raisederr(CallInfo* ci)
 {
     return (ci->flags & LUA_CALLINFO_RAISEERR) ? objectvalue(ci->base) : NULL;
 }
 
 // The flags and subkind in an `Err`, 0 for one that code made
-static int raiseflags(const LuauObject* err)
+static int raiseflags(const Object* err)
 {
     return int(err->numberofmembers) >= kErrFrames ? int(nvalue(&luaR_members(err)[kErrRaise])) : 0;
 }
 
-LuwuCatcher luaR_catcher(const LuauObject* err)
+LuwuCatcher luaR_catcher(const Object* err)
 {
     return LuwuCatcher((raiseflags(err) >> kRaiseCatcherShift) & kRaiseCatcherMask);
 }
 
 bool luaR_raisedbytry(CallInfo* ci)
 {
-    const LuauObject* raised = raisederr(ci);
+    const Object* raised = raisederr(ci);
     return raised && (raiseflags(raised) & kRaiseByTry);
 }
 
 // Whether an `Err` says where its error was raised. One that code made with only an error doesn't.
-static bool hasorigin(const LuauObject* err)
+static bool hasorigin(const Object* err)
 {
     const TValue* members = luaR_members(err);
     return !ttisnil(&members[kErrModule]) || !ttisnil(&members[kErrLine]) || !ttisnil(&members[kErrTraceback]);
 }
 
-LuauObject* luaR_firsterr(lua_State* L, CallInfo* ci, const TValue* error)
+Object* luaR_firsterr(lua_State* L, CallInfo* ci, const TValue* error)
 {
-    LuauObject* raised = raisederr(ci);
+    Object* raised = raisederr(ci);
     if (raised && hasorigin(raised))
         return raised;
     if (!error)
@@ -227,7 +227,7 @@ LuauObject* luaR_firsterr(lua_State* L, CallInfo* ci, const TValue* error)
 }
 
 // Makes the `Err` that raising `error` again finds. Does nothing for a value that isn't an `Error`.
-static void setcaught(lua_State* L, const TValue* error, LuauObject* err)
+static void setcaught(lua_State* L, const TValue* error, Object* err)
 {
     TValue* caught = errorfield(L, error, "caught");
     if (!caught)
@@ -238,7 +238,7 @@ static void setcaught(lua_State* L, const TValue* error, LuauObject* err)
 }
 
 // Where the notes of an `Err` with saved frames start. The count is nil for one that's finished.
-static int firstnote(const LuauObject* err)
+static int firstnote(const Object* err)
 {
     return kErrFrames + luaG_savedframecount(int(nvalue(&luaR_members(err)[kErrTraceback])));
 }
@@ -248,9 +248,9 @@ static const size_t kTracebackLimit = 4096;
 
 // A copy of `first` that holds `error`. Its traceback also has the `callers` frames from the level `start` down, unless it
 // ends with them already, and the `numlive` notes for the frames on the stack. Doesn't run the collector.
-static LuauObject* copyerr(
+static Object* copyerr(
     lua_State* L,
-    const LuauObject* first,
+    const Object* first,
     const TValue* error,
     int start,
     int callers,
@@ -317,7 +317,7 @@ static LuauObject* copyerr(
     }
 
     int numframes = saved ? luaG_savedframecount(levels + added) : 1;
-    LuauObject* object = newerr(L, uint32_t(kErrFrames + numframes + numnotes), first->storagekind);
+    Object* object = newerr(L, uint32_t(kErrFrames + numframes + numnotes), first->storagekind);
     TValue* members = luaR_members(object);
     // Storing into a new object needs no barrier because it's white
     int existing = int(first->numberofmembers);
@@ -382,7 +382,7 @@ static void saverecord(lua_State* L, TValue* members)
     }
 }
 
-LuauObject* luaR_newcaughterr(
+Object* luaR_newcaughterr(
     lua_State* L,
     const TValue* error,
     int levels,
@@ -394,7 +394,7 @@ LuauObject* luaR_newcaughterr(
     if (!builtinclass(L, LUWU_BUILTIN_ERR))
         return NULL;
 
-    if (const LuauObject* first = luaR_firsterr(L, L->ci, error))
+    if (const Object* first = luaR_firsterr(L, L->ci, error))
     {
         bool raisedbytry = luaR_raisedbytry(L->ci);
         TValue live[LUWU_MAXTRYNOTES];
@@ -411,7 +411,7 @@ LuauObject* luaR_newcaughterr(
             callers = 0;
             numnotes = 0;
         }
-        LuauObject* object = copyerr(L, first, error, start, callers, live, numnotes);
+        Object* object = copyerr(L, first, error, start, callers, live, numnotes);
         // `pcall` gets the object when code raises an error that it caught
         int flags = raisedbytry ? raiseflags(object) : 0;
         if (repeated)
@@ -422,7 +422,7 @@ LuauObject* luaR_newcaughterr(
     }
 
     int numframes = luaG_savedframecount(levels);
-    LuauObject* object = newerr(L, uint32_t(kErrFrames + numframes + numnotes), LUAR_STORAGE_SAVEDFRAMES);
+    Object* object = newerr(L, uint32_t(kErrFrames + numframes + numnotes), LUAR_STORAGE_SAVEDFRAMES);
 
     // Until luaR_writeerrorigin runs, `traceback` holds the number of frames. `module` holds the raising frame unless the
     // error already stores the module of its first raise.
@@ -454,7 +454,7 @@ LuauObject* luaR_newcaughterr(
     return object;
 }
 
-LuwuFirstTrace luaR_firsttrace(const LuauObject* err)
+LuwuFirstTrace luaR_firsttrace(const Object* err)
 {
     const TValue* members = luaR_members(err);
     LuwuFirstTrace trace = {NULL, NULL, 0, NULL, 0, NULL, &members[kPayload]};
@@ -474,7 +474,7 @@ LuwuFirstTrace luaR_firsttrace(const LuauObject* err)
     return trace;
 }
 
-void luaR_writeerrorigin(lua_State* L, LuauObject* object)
+void luaR_writeerrorigin(lua_State* L, Object* object)
 {
     TValue* members = luaR_members(object);
     if (object->storagekind != LUAR_STORAGE_SAVEDFRAMES)
@@ -518,7 +518,7 @@ static int blameindex(lua_State* L, const TValue* blame)
 
 static bool isuncatchable(lua_State* L, const TValue* error)
 {
-    const LuauClass* trait = L->global->uncatchabletrait;
+    const Class* trait = L->global->uncatchabletrait;
     return trait && ttisobject(error) && luaR_implements(objectvalue(error)->lclass, trait);
 }
 
@@ -575,7 +575,7 @@ LuwuTryNote luaR_raisednote(lua_State* L, const TValue* error)
 
 // The `Err` that the `try` of the running instruction raises the error of `err` again with: a copy with a note for that
 // `try`. `arm` is the note's value.
-static LuauObject* noteerr(lua_State* L, const LuauObject* err, LuwuTryNote kind, const TValue* arm)
+static Object* noteerr(lua_State* L, const Object* err, LuwuTryNote kind, const TValue* arm)
 {
     TValue note;
     luaG_setnote(&note, 0, kind);
@@ -586,7 +586,7 @@ static LuauObject* noteerr(lua_State* L, const LuauObject* err, LuwuTryNote kind
     int start = hasorigin(err) ? 1 : 0;
     const TValue* error = &luaR_members(err)[kPayload];
     int repeated = raiseflags(err) & kRaiseRepeated;
-    LuauObject* noted = copyerr(L, err, error, start, 1 - start, &note, repeated ? 0 : 1);
+    Object* noted = copyerr(L, err, error, start, 1 - start, &note, repeated ? 0 : 1);
     TValue* flags = &luaR_members(noted)[kErrRaise];
     setnvalue(flags, int(nvalue(flags)) | kRaiseByTry | repeated);
     setcaught(L, error, noted);
@@ -597,23 +597,23 @@ static LuauObject* noteerr(lua_State* L, const LuauObject* err, LuwuTryNote kind
 static void writeraise(
     lua_State* L,
     StkId func,
-    const LuauObject* err,
+    const Object* err,
     LuwuTryNote kind,
     const TValue* arm
 )
 {
-    LuauObject* noted = noteerr(L, err, kind, arm);
-    const LuauClass* classdef = noted->lclass;
-    const TValue* raise = luaH_getstr(classdef->memberstooffset, luaS_newliteral(L, "raise"));
+    Object* noted = noteerr(L, err, kind, arm);
+    const Class* classdef = noted->lclass;
+    const TValue* raise = luaH_getstr(classdef->offsetsbyname, luaS_newliteral(L, "raise"));
     LUAU_ASSERT(ttisnumber(raise));
-    setobj2s(L, func, &classdef->staticmembers[int(nvalue(raise)) - int(classdef->numberofinstancemembers)]);
+    setobj2s(L, func, &classdef->slots[int(nvalue(raise)) - int(classdef->fieldcount)]);
     setobjectvalue(L, func + 1, noted);
 }
 
 // Raises the uncatchable error in `err` again because an arm tried to catch it
-static l_noret raiseuncatchable(lua_State* L, const LuauObject* err)
+static l_noret raiseuncatchable(lua_State* L, const Object* err)
 {
-    LuauObject* error = objectvalue(&luaR_members(err)[kPayload]);
+    Object* error = objectvalue(&luaR_members(err)[kPayload]);
     TValue* attempted = luaR_scopedobjectfield(L, error, L->global->uncatchabletrait, luaS_newliteral(L, "attempted"));
     LUAU_ASSERT(attempted);
     setbvalue(attempted, 1);
@@ -627,7 +627,7 @@ static l_noret raiseuncatchable(lua_State* L, const LuauObject* err)
 
 // Whether an arm that matches the error of `err` takes it. Only an arm that names the error's class (`named`) takes an
 // interrupt. The first arm that skips the error stays in the `Err` for the traceback.
-static bool armtakes(lua_State* L, LuauObject* err, const TValue* arm, bool named)
+static bool armtakes(lua_State* L, Object* err, const TValue* arm, bool named)
 {
     const TValue* error = &luaR_members(err)[kPayload];
     if (isfailure(L, error) || (named && blameoferror(L, error) == LUWU_BLAME_INTERRUPT))
@@ -644,7 +644,7 @@ static bool armtakes(lua_State* L, LuauObject* err, const TValue* arm, bool name
 }
 
 // Lays out the call that raises the error of `err` again because no arm took it
-static void raiseuntaken(lua_State* L, StkId func, const LuauObject* err)
+static void raiseuntaken(lua_State* L, StkId func, const Object* err)
 {
     LuwuTryNote kind = luaR_passednote(L, &luaR_members(err)[kPayload], LUWU_BLAME_FAILURE);
     bool skipped = int(err->numberofmembers) >= kErrFrames && ttisstring(&luaR_members(err)[kErrArm]);
@@ -674,7 +674,7 @@ void luaR_wrapresult(lua_State* L, StkId ra, int form)
         return;
     }
 
-    LuauObject* err = objectvalue(caught);
+    Object* err = objectvalue(caught);
     const TValue* error = &luaR_members(err)[kPayload];
 
     switch (form)
@@ -711,7 +711,7 @@ bool luaR_wascatchattempted(lua_State* L, const TValue* value)
 
 void luaR_adduncatchable(lua_State* L, int idx)
 {
-    const LuauObject* object = objectvalue(luaA_toobject(L, idx));
+    const Object* object = objectvalue(luaA_toobject(L, idx));
     const TValue* why = luaR_scopedobjectfield(L, objectvalue(luaA_toobject(L, idx)), L->global->uncatchabletrait, luaS_newliteral(L, "why"));
 
     luaL_checkstack(L, LUA_MINSTACK, "error message");
@@ -733,7 +733,7 @@ static int uncatchableinit(lua_State* L)
     luaL_checkany(L, 1);
     lua_settop(L, 2);
     LUAU_ASSERT(isuncatchable(L, L->base));
-    LuauObject* object = objectvalue(L->base);
+    Object* object = objectvalue(L->base);
     TValue* why = luaR_scopedobjectfield(L, object, L->global->uncatchabletrait, luaS_newliteral(L, "why"));
     setobj(L, why, L->base + 1);
     luaC_barrier(L, object, why);
@@ -798,7 +798,7 @@ static int payloadexpect(lua_State* L)
 template<LuwuBuiltinClass Kind>
 static int payloadeq(lua_State* L)
 {
-    LuauObject* holder = checkpayload<Kind>(L, "__eq");
+    Object* holder = checkpayload<Kind>(L, "__eq");
     luaL_checkany(L, 2);
     const TValue* other = L->base + 1;
     bool equal = ttisobject(other) && objectvalue(other)->lclass == holder->lclass &&
@@ -824,7 +824,7 @@ static int payloadtostring(lua_State* L)
     // an `Err` is always an object
     if (Kind == LUWU_BUILTIN_ERR)
     {
-        LuauObject* holder = objectvalue(L->base);
+        Object* holder = objectvalue(L->base);
         luaR_writeerrorigin(L, holder);
         const TValue* members = luaR_members(holder);
         if (ttisstring(&members[kErrModule]))
@@ -873,7 +873,7 @@ static int errerr(lua_State* L)
 
 // Raises the error in `failed` again with the module, line, and traceback stored in `failed`. `failed` has to be the first
 // argument of the running C function. This is the first raise when no `try` made the `Err`.
-static int raiseerr(lua_State* L, const LuauObject* failed)
+static int raiseerr(lua_State* L, const Object* failed)
 {
     LUAU_ASSERT(ttisobject(L->base) && objectvalue(L->base) == failed);
     L->ci->flags |= LUA_CALLINFO_RAISEERR;
@@ -901,7 +901,7 @@ static l_noret raiseunexpected(lua_State* L, const TValue* message, const TValue
 // that isn't a string intact
 static int errexpect(lua_State* L)
 {
-    LuauObject* failed = checkpayload<LUWU_BUILTIN_ERR>(L, "expect");
+    Object* failed = checkpayload<LUWU_BUILTIN_ERR>(L, "expect");
     const char* message = luaL_optstring(L, 2, NULL);
     if (!message)
         return raiseerr(L, failed);
@@ -913,21 +913,21 @@ static int errexpect(lua_State* L)
 
 // The fast methods of `Some`, `Ok` and `Err` (luaR_FastMethod): each gives the one field or `none`
 
-static int payloadgetfast(lua_State* L, LuauObject* holder, StkId res, StkId args, int nargs)
+static int payloadgetfast(lua_State* L, Object* holder, StkId res, StkId args, int nargs)
 {
     setobj2s(L, res, &luaR_members(holder)[kPayload]);
     return 1;
 }
 
 // `expect` of a `Some` or an `Ok`. A message that isn't a string is left to the C method, which converts or refuses it.
-static int payloadexpectfast(lua_State* L, LuauObject* holder, StkId res, StkId args, int nargs)
+static int payloadexpectfast(lua_State* L, Object* holder, StkId res, StkId args, int nargs)
 {
     if (nargs >= 1 && !ttisnil(args) && !ttisstring(args))
         return -1;
     return payloadgetfast(L, holder, res, args, nargs);
 }
 
-static int nonefast(lua_State* L, LuauObject* holder, StkId res, StkId args, int nargs)
+static int nonefast(lua_State* L, Object* holder, StkId res, StkId args, int nargs)
 {
     setsymnonevalue(res);
     return 1;
@@ -1045,7 +1045,7 @@ static void addvariantvalue(luaL_Strbuf* b, const TValue* value)
 {
     if (ttisclass(value))
     {
-        const LuauClass* cls = classvalue(value);
+        const Class* cls = classvalue(value);
         luaL_addstring(b, luaR_kindname(cls));
         luaL_addstring(b, " '");
         luaL_addlstring(b, getstr(cls->name), cls->name->len);
@@ -1236,7 +1236,7 @@ static void addmissingmembermessage(luaL_Strbuf* b, lua_State* L, const VariantF
     const char* name = svalue(fields.own(1));
     char text[LUA_BUFFERSIZE];
 
-    const LuauClass* classdef = NULL;
+    const Class* classdef = NULL;
     bool onobject = false;
     if (ttisclass(object))
     {
@@ -1291,7 +1291,7 @@ static void addreadonlymessage(luaL_Strbuf* b, const VariantFields& fields)
 {
     const TValue* target = fields.own(0);
     const TValue* name = fields.own(1);
-    const LuauClass* classdef = ttisclass(target) ? classvalue(target) : ttisobject(target) ? objectvalue(target)->lclass : NULL;
+    const Class* classdef = ttisclass(target) ? classvalue(target) : ttisobject(target) ? objectvalue(target)->lclass : NULL;
     if (ttistag(target))
     {
         luaL_addstring(b, "Can't assign to tag '");
@@ -2258,7 +2258,7 @@ static void readcontextvalue(lua_State* L, const TValue* option, TValue* out)
 
 // Writes an error record's `value` to the `value` of `context` as an `Option`. Storing into the context needs no barrier
 // because it's a new object.
-static void writecontextvalue(lua_State* L, LuauObject* context, const TValue* value)
+static void writecontextvalue(lua_State* L, Object* context, const TValue* value)
 {
     TValue* field = &luaR_members(context)[LUWU_CONTEXT_VALUE];
     if (luaR_isnovalue(value))
@@ -2289,7 +2289,7 @@ static void setvalueposition(lua_State* L, LuwuBuiltinClass kind, TValue* out, c
     }
 }
 
-static void setvariantmember(lua_State* L, LuauObject* object, int member, const TValue* value)
+static void setvariantmember(lua_State* L, Object* object, int member, const TValue* value)
 {
     setobj(L, &luaR_members(object)[member], value);
     luaC_barrier(L, object, value);
@@ -2301,11 +2301,11 @@ template<LuwuBuiltinClass Kind>
 static int variantinit(lua_State* L)
 {
     const ErrorVariant& variant = variantinfo(Kind);
-    LuauObject* object = objectvalue(L->base);
+    Object* object = objectvalue(L->base);
     lua_settop(L, 1 + variant.positions);
 
     // A new object is white, so storing into it needs no barrier
-    LuauObject* context = luaR_newobjectuninit(L, builtinclass(L, LUWU_BUILTIN_ERRORCONTEXT));
+    Object* context = luaR_newobjectuninit(L, builtinclass(L, LUWU_BUILTIN_ERRORCONTEXT));
     TValue* contextfields = luaR_members(context);
     const TValue* positions = L->base + 1;
     setnilvalue(&contextfields[LUWU_CONTEXT_OPERATION]);
@@ -2347,7 +2347,7 @@ static int variantwith(lua_State* L)
     luaC_checkGC(L);
 
     // A new object is white, so storing into it needs no barrier
-    LuauObject* object = luaR_newobjectuninit(L, builtinclass(L, Kind));
+    Object* object = luaR_newobjectuninit(L, builtinclass(L, Kind));
     TValue* members = luaR_members(object);
     const TValue* given = L->base + 1;
     for (int i = 0; i < variant.positions; i++)
@@ -2379,7 +2379,7 @@ static int variantwith(lua_State* L)
 template<LuwuBuiltinClass Kind>
 static int variantmessage(lua_State* L)
 {
-    LuauObject* object = luaR_checknativeself(L, builtinclass(L, Kind), "message");
+    Object* object = luaR_checknativeself(L, builtinclass(L, Kind), "message");
     luaL_checkany(L, 2);
     setvariantmember(L, object, variantinfo(Kind).replacementoffset(), L->base + 1);
     lua_settop(L, 1);
@@ -2387,7 +2387,7 @@ static int variantmessage(lua_State* L)
 }
 
 // Writes the values of `object`, an object of `variant`, to `flat` the way an error record holds them
-static void flattenvariant(lua_State* L, const ErrorVariant& variant, const LuauObject* object, TValue* flat)
+static void flattenvariant(lua_State* L, const ErrorVariant& variant, const Object* object, TValue* flat)
 {
     const TValue* members = luaR_members(object);
     const TValue* context = contextmembers(L, &members[variant.positions]);
@@ -2409,7 +2409,7 @@ static void flattenvariant(lua_State* L, const ErrorVariant& variant, const Luau
 }
 
 // The blame of `object`, an object of `variant`
-static LuwuErrorBlame blameof(lua_State* L, const ErrorVariant& variant, const LuauObject* object)
+static LuwuErrorBlame blameof(lua_State* L, const ErrorVariant& variant, const Object* object)
 {
     int blame = blameindex(L, &luaR_members(object)[variant.blameoffset()]);
     return blame == LUWU_BLAME__COUNT ? variant.blame : LuwuErrorBlame(blame);
@@ -2418,7 +2418,7 @@ static LuwuErrorBlame blameof(lua_State* L, const ErrorVariant& variant, const L
 template<LuwuBuiltinClass Kind>
 static int varianttostring(lua_State* L)
 {
-    LuauObject* object = luaR_checknativeself(L, builtinclass(L, Kind), "__tostring");
+    Object* object = luaR_checknativeself(L, builtinclass(L, Kind), "__tostring");
     const ErrorVariant& variant = variantinfo(Kind);
     int replacement = variant.replacementoffset();
     if (replacement >= 0 && !ttisnil(&luaR_members(object)[replacement]))
@@ -2488,7 +2488,7 @@ LuwuErrorBlame luaR_variantblame(LuwuBuiltinClass variant)
 
 void luaR_recordagain(lua_State* L)
 {
-    const LuauObject* err = raisederr(L->ci);
+    const Object* err = raisederr(L->ci);
     const int flags = err ? raiseflags(err) : 0;
     if (!(flags & kRaiseByTry) || !(flags & kRaiseAsMessage))
         return;
@@ -2545,11 +2545,11 @@ static void setmessage(lua_State* L, const ErrorVariant& variant, TValue* member
         setsvalue(L, &members[last], message);
 }
 
-LuauObject* luaR_newerrorvariant(lua_State* L)
+Object* luaR_newerrorvariant(lua_State* L)
 {
     LuwuErrorRecord& record = L->global->errorrecord;
     LUAU_ASSERT(record.active);
-    LuauClass* classdef = builtinclass(L, LuwuBuiltinClass(record.variant));
+    Class* classdef = builtinclass(L, LuwuBuiltinClass(record.variant));
     if (!classdef)
         return NULL;
 
@@ -2568,7 +2568,7 @@ LuauObject* luaR_newerrorvariant(lua_State* L)
     // A new object is white, so storing into it needs no barrier
     if (hascontext)
     {
-        LuauObject* context = luaR_newobjectuninit(L, builtinclass(L, LUWU_BUILTIN_ERRORCONTEXT));
+        Object* context = luaR_newobjectuninit(L, builtinclass(L, LUWU_BUILTIN_ERRORCONTEXT));
         for (int i = 0; i < LUWU_CONTEXT__COUNT; i++)
             setobj(L, &luaR_members(context)[i], variantfield(record.fields, record.count, i));
         writecontextvalue(L, context, variantfield(record.fields, record.count, LUWU_CONTEXT_VALUE));
@@ -2578,7 +2578,7 @@ LuauObject* luaR_newerrorvariant(lua_State* L)
     L->top++;
 
     const ErrorVariant& variant = variantinfo(LuwuBuiltinClass(record.variant));
-    LuauObject* object = luaR_newobjectuninit(L, classdef);
+    Object* object = luaR_newobjectuninit(L, classdef);
     TValue* members = luaR_members(object);
     for (int i = 0; i < variant.positions; i++)
     {
@@ -2609,11 +2609,11 @@ LuauObject* luaR_newerrorvariant(lua_State* L)
 // The offset of `blame` in `value`, or -1 when its class doesn't implement `Error`
 static int blameoffsetof(lua_State* L, const TValue* value)
 {
-    LuauClass* error = L->global->errortrait;
+    Class* error = L->global->errortrait;
     if (!error || !ttisobject(value) || !luaR_implements(objectvalue(value)->lclass, error))
         return -1;
 
-    const TValue* offset = luaH_getstr(objectvalue(value)->lclass->memberstooffset, luaS_newliteral(L, "blame"));
+    const TValue* offset = luaH_getstr(objectvalue(value)->lclass->offsetsbyname, luaS_newliteral(L, "blame"));
     LUAU_ASSERT(ttisnumber(offset));
     return int(nvalue(offset));
 }
@@ -2887,7 +2887,7 @@ static const luaR_NativeMember kErrorContextMembers[] = {
 // other value: it can be the value that caused the error. Without a value the field is `None`.
 static int contextinit(lua_State* L)
 {
-    LuauObject* object = objectvalue(L->base);
+    Object* object = objectvalue(L->base);
     lua_settop(L, 2);
     TValue novalue;
     setsymnonevalue(&novalue);
@@ -3025,13 +3025,13 @@ int luaR_errorlevel(lua_State* L, int idx)
 static void setcontextfield(
     lua_State* L,
     const ErrorVariant& variant,
-    LuauObject* object,
+    Object* object,
     LuwuContextField field,
     const TValue* value
 )
 {
     // The field is set in a copy because `with` can put one context in several errors
-    LuauObject* copy = luaR_newobjectuninit(L, builtinclass(L, LUWU_BUILTIN_ERRORCONTEXT));
+    Object* copy = luaR_newobjectuninit(L, builtinclass(L, LUWU_BUILTIN_ERRORCONTEXT));
     TValue* fields = luaR_members(copy);
     if (const TValue* context = contextmembers(L, &luaR_members(object)[variant.contextoffset()]))
     {
@@ -3104,7 +3104,7 @@ void luaR_seterrorcontext(
         luaR_raisewithtext(L, LUWU_BUILTIN_ERR_INVALIDTYPE, functionname, "idx", error, "builtin Error variant");
     checkcontextfield(L, functionname, field, value);
 
-    LuauObject* object = objectvalue(error);
+    Object* object = objectvalue(error);
     if (field != LUWU_CONTEXT_VALUE)
     {
         setcontextfield(L, *variant, object, field, value);
@@ -3125,7 +3125,7 @@ void luaR_seterrorcontext(
     }
 }
 
-LuauClass* luaR_errorvariantclass(
+Class* luaR_errorvariantclass(
     lua_State* L,
     const char* functionname,
     lua_ErrorVariant variant,
@@ -3140,7 +3140,7 @@ LuauClass* luaR_errorvariantclass(
     }
     LUAU_ASSERT(found);
 
-    LuauClass* classdef = builtinclass(L, found->kind);
+    Class* classdef = builtinclass(L, found->kind);
     if (!classdef)
         luaR_raisewithtext(L, LUWU_BUILTIN_ERR_INVALIDSTATE, functionname, NULL, NULL, "open the result library (luaopen_result) first");
 
@@ -3162,7 +3162,7 @@ void luaR_nameerror(lua_State* L, int idx, int level)
     if (!variant)
         return;
 
-    LuauObject* object = objectvalue(value);
+    Object* object = objectvalue(value);
     const TValue* context = contextmembers(L, &luaR_members(object)[variant->contextoffset()]);
     if (!context || !ttisnil(&context[LUWU_CONTEXT_OPERATION]))
         return;
@@ -3239,23 +3239,23 @@ static void addclass(
     lua_CFunction init
 )
 {
-    LuauClass* classdef = luaR_newnativeclass(L, name, members, int(N), init);
+    Class* classdef = luaR_newbuiltinclass(L, name, members, int(N), init);
     classdef->typeofname = luaS_new(L, typeofname);
     L->global->builtinclasses[kind] = classdef;
     lua_setglobal(L, name);
 }
 
 // Makes the class, trait, or tag on top of the stack the member `name` of `outer`, then pops it
-static void addnested(lua_State* L, LuauClass* outer, const char* name)
+static void addnested(lua_State* L, Class* outer, const char* name)
 {
     luaR_addclassfield(L, outer, luaS_new(L, name), L->top - 1, LUAR_NEWMEMBER_CLASSVALUE);
     L->top--;
 }
 
 // Makes `classdef`, a class built from C, implement `trait` and then `second` when it isn't NULL. Neither gets arguments.
-static void implementtraits(lua_State* L, LuauClass* classdef, LuauClass* trait, LuauClass* second)
+static void implementtraits(lua_State* L, Class* classdef, Class* trait, Class* second)
 {
-    LuauClass* traits[] = {trait, second};
+    Class* traits[] = {trait, second};
     int count = second ? 2 : 1;
 
     luaD_checkstack(L, 2 * count);
@@ -3271,7 +3271,7 @@ static void implementtraits(lua_State* L, LuauClass* classdef, LuauClass* trait,
     L->top -= 2 * count;
 }
 
-static void implementtrait(lua_State* L, LuauClass* classdef, LuauClass* trait)
+static void implementtrait(lua_State* L, Class* classdef, Class* trait)
 {
     implementtraits(L, classdef, trait, NULL);
 }
@@ -3301,14 +3301,14 @@ static const luaR_NativeMember kBlameMembers[] = {
 
 // Builds `Error.Blame`, an enum with a tag for each blame. Without tags, each blame is a class and every error shares one
 // object of it.
-static void addblame(lua_State* L, LuauClass* error, uint32_t nestedflags)
+static void addblame(lua_State* L, Class* error, uint32_t nestedflags)
 {
     // a tag prints only its name by default. This `__tostring` gives every blame its full path.
     luaR_NativeMember members[1 + LUWU_BLAME__COUNT];
     members[0] = {"__tostring", blametostring, 0};
     for (int i = 0; i < LUWU_BLAME__COUNT; i++)
         members[1 + i] = {kBlameNames[i], NULL, nestedflags, NULL};
-    LuauClass* blame = luaR_newnativetrait(L, "Blame", members, 1 + LUWU_BLAME__COUNT);
+    Class* blame = luaR_newbuiltintrait(L, "Blame", members, 1 + LUWU_BLAME__COUNT);
 
     for (int i = 0; i < LUWU_BLAME__COUNT; i++)
     {
@@ -3327,7 +3327,7 @@ static void addblame(lua_State* L, LuauClass* error, uint32_t nestedflags)
         }
 
         const int count = int(sizeof(kBlameMembers) / sizeof(kBlameMembers[0]));
-        LuauClass* classdef = luaR_newnativeclass(L, kBlameNames[i], kBlameMembers, count, NULL);
+        Class* classdef = luaR_newbuiltinclass(L, kBlameNames[i], kBlameMembers, count, NULL);
         lua_pushfstring(L, "Error.Blame.%s", kBlameNames[i]);
         classdef->typeofname = tsvalue(L->top - 1);
         luaC_objbarrier(L, classdef, classdef->typeofname);
@@ -3335,7 +3335,7 @@ static void addblame(lua_State* L, LuauClass* error, uint32_t nestedflags)
         classdef->isvariant = true;
         implementtrait(L, classdef, blame);
 
-        LuauObject* value = luaR_newobjectuninit(L, classdef);
+        Object* value = luaR_newobjectuninit(L, classdef);
         setobjectvalue(L, &L->global->errorblames[i], value);
         addnested(L, blame, kBlameNames[i]);
     }
@@ -3345,9 +3345,9 @@ static void addblame(lua_State* L, LuauClass* error, uint32_t nestedflags)
 }
 
 // Builds `Error.Uncatchable`, a trait that needs `Error`
-static void adduncatchable(lua_State* L, LuauClass* error)
+static void adduncatchable(lua_State* L, Class* error)
 {
-    LuauClass* trait = luaR_newnativetrait(L, "Uncatchable", kUncatchableMembers, int(sizeof(kUncatchableMembers) / sizeof(kUncatchableMembers[0])));
+    Class* trait = luaR_newbuiltintrait(L, "Uncatchable", kUncatchableMembers, int(sizeof(kUncatchableMembers) / sizeof(kUncatchableMembers[0])));
     L->global->uncatchabletrait = trait;
 
     luaD_checkstack(L, 1);
@@ -3378,9 +3378,9 @@ static const luaR_NativeMember kResultMembers[] = {
 
 // Builds the builtin enum `kind` and makes it the global `name`
 template<size_t N>
-static LuauClass* addenum(lua_State* L, LuwuBuiltinClass kind, const char* name, const luaR_NativeMember (&members)[N])
+static Class* addenum(lua_State* L, LuwuBuiltinClass kind, const char* name, const luaR_NativeMember (&members)[N])
 {
-    LuauClass* enumdef = luaR_newnativetrait(L, name, members, int(N));
+    Class* enumdef = luaR_newbuiltintrait(L, name, members, int(N));
     enumdef->isenum = true;
     L->global->builtinclasses[kind] = enumdef;
     lua_setglobal(L, name);
@@ -3388,9 +3388,9 @@ static LuauClass* addenum(lua_State* L, LuwuBuiltinClass kind, const char* name,
 }
 
 // Makes the builtin class `kind` the variant `name` of `enumdef`. The class is also a global.
-static void addvariant(lua_State* L, LuauClass* enumdef, LuwuBuiltinClass kind, const char* name)
+static void addvariant(lua_State* L, Class* enumdef, LuwuBuiltinClass kind, const char* name)
 {
-    LuauClass* classdef = builtinclass(L, kind);
+    Class* classdef = builtinclass(L, kind);
     classdef->isvariant = true;
     implementtrait(L, classdef, enumdef);
 
@@ -3406,7 +3406,7 @@ static void addvariant(lua_State* L, LuauClass* enumdef, LuwuBuiltinClass kind, 
 template<size_t N>
 static int addtagvariant(
     lua_State* L,
-    LuauClass* enumdef,
+    Class* enumdef,
     LuwuBuiltinClass kind,
     const char* name,
     const char* typeofname,
@@ -3423,7 +3423,7 @@ static int addtagvariant(
             methods[count++] = {member.name, member.method, member.flags};
     }
 
-    LuauClass* body = luaR_newnativetrait(L, name, methods, count);
+    Class* body = luaR_newbuiltintrait(L, name, methods, count);
     L->global->builtinclasses[kind] = body;
     // lets it need the enum, as the body of a variant can
     body->isvariant = true;
@@ -3478,7 +3478,7 @@ static int rawpcallcont(lua_State* L, int status)
     // the protected call made an `Err`, unless there was no room for one
     if (status == LUA_ERRRUN)
     {
-        LuauObject* err = objectvalue(L->top - 1);
+        Object* err = objectvalue(L->top - 1);
         luaR_writeerrorigin(L, err);
         const TValue* members = luaR_members(err);
         setobj2s(L, L->top - 1, &members[kPayload]);
@@ -3506,7 +3506,7 @@ int luaopen_result(lua_State* L)
     }
     addclass(L, LUWU_BUILTIN_ERR, "Err", "err", kErrMembers, luaR_fieldsinit);
 
-    LuauClass* option = addenum(L, LUWU_BUILTIN_OPTION, "Option", kOptionMembers);
+    Class* option = addenum(L, LUWU_BUILTIN_OPTION, "Option", kOptionMembers);
     if (tags)
         L->global->tags.some = addtagvariant(L, option, LUWU_BUILTIN_SOME, "Some", "some", kSomeMembers);
     else
@@ -3515,7 +3515,7 @@ int luaopen_result(lua_State* L)
     setsymnonevalue(&none);
     luaR_addclassfield(L, option, luaS_newliteral(L, "None"), &none, LUAR_NEWMEMBER_CLASSVALUE);
 
-    LuauClass* result = addenum(L, LUWU_BUILTIN_RESULT, "Result", kResultMembers);
+    Class* result = addenum(L, LUWU_BUILTIN_RESULT, "Result", kResultMembers);
     if (tags)
         L->global->tags.ok = addtagvariant(L, result, LUWU_BUILTIN_OK, "Ok", "ok", kOkMembers);
     else
@@ -3548,7 +3548,7 @@ int luaopen_result(lua_State* L)
     errormembers[providedcount + variantcount] = {"Context", NULL, kNestedFlags, NULL};
     errormembers[providedcount + variantcount + 1] = {"Blame", NULL, kNestedFlags, NULL};
     errormembers[providedcount + variantcount + 2] = {"Uncatchable", NULL, kNestedFlags, NULL};
-    LuauClass* error = luaR_newnativetrait(L, "Error", errormembers, providedcount + variantcount + 3);
+    Class* error = luaR_newbuiltintrait(L, "Error", errormembers, providedcount + variantcount + 3);
     L->global->errortrait = error;
     addblame(L, error, kNestedFlags);
     adduncatchable(L, error);
@@ -3556,7 +3556,7 @@ int luaopen_result(lua_State* L)
     for (const ErrorVariant& variant : kErrorVariants)
     {
         LUAU_ASSERT(&variantinfo(variant.kind) == &variant && strcmp(variant.members[variant.positions].name, "context") == 0);
-        LuauClass* classdef = luaR_newnativeclass(L, variant.name, variant.members, variant.count, variant.init);
+        Class* classdef = luaR_newbuiltinclass(L, variant.name, variant.members, variant.count, variant.init);
         classdef->typeofname = luaS_new(L, variant.typeofname);
         L->global->builtinclasses[variant.kind] = classdef;
         classdef->isvariant = true;
@@ -3565,7 +3565,7 @@ int luaopen_result(lua_State* L)
     }
 
     const int contextcount = int(sizeof(kErrorContextMembers) / sizeof(kErrorContextMembers[0]));
-    LuauClass* context = luaR_newnativeclass(L, "Context", kErrorContextMembers, contextcount, contextinit);
+    Class* context = luaR_newbuiltinclass(L, "Context", kErrorContextMembers, contextcount, contextinit);
     context->typeofname = luaS_newliteral(L, "Error.Context");
     L->global->builtinclasses[LUWU_BUILTIN_ERRORCONTEXT] = context;
     addnested(L, error, "Context");

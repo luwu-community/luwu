@@ -151,11 +151,11 @@ const TValue* luaT_gettmbyobj(lua_State* L, const TValue* o, TMS event)
     {
         // We store a metatable for class objects on the
         // class object itself, use that.
-        mt = classvalue(o)->metatable;
+        mt = classvalue(o)->classmetatable;
         break;
     }
     case LUA_TOBJECT:
-        mt = objectvalue(o)->lclass->instancemetatable;
+        mt = objectvalue(o)->lclass->objectmetatable;
         break;
     // Luwu Tags (rfcs/tags.md): a tag has the metamethods of its traits
     case LUA_TTAG:
