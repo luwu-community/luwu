@@ -671,8 +671,8 @@ enum class MadeBy : uint8_t
 {
     // a class or trait statement
     User,
-    // the VM, in C++ (luaR_newbuiltinclass, luaR_newbuiltintrait): bundles, collections, and the other builtin classes. The VM
-    // chooses the layout of their objects, so C code can't reach their fields by slot.
+    // the VM, in C++ (luaR_newbuiltinclass, luaR_newbuiltintrait): bundles, collections, and the other builtin classes. C code can't
+    // reach the fields of their objects by slot because the VM chooses the layout.
     Builtin,
     // the host, through lua_newclass or lua_newtrait
     Host,
