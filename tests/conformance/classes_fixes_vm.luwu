@@ -591,4 +591,30 @@ do
     collectgarbage("setstepsize", stepsize)
 end
 
+-- A class has at most 65534 members. The slot for `__init` and the members from traits count too.
+do
+    local function fields(prefix, count, default)
+        local lines = table.create(count)
+        for i = 1, count do
+            lines[i] = `public {prefix}{i}{default or ""}`
+        end
+        return table.concat(lines, "\n")
+    end
+
+    local fits = assert(loadstring(`class Big\n{fields("a", 65533)}\nend\nreturn Big`))()
+    assert(fits({ a65533 = 3 }).a65533 == 3)
+
+    local chunk, err = loadstring(`class Big\n{fields("a", 65534)}\nend`)
+    assert(chunk == nil and string.find(err, "Class 'Big' has too many members", 1, true))
+
+    -- a static member and an object member with the same name, at the end of the class's offsets
+    local shadowed = assert(loadstring(`class Big\n{fields("a", 65531)}\npublic inherit(objects) function hi(self) return 1 end\n`
+        .. `public own function hi() return 2 end\nend\nreturn Big`))()
+    assert(shadowed({}):hi() == 1 and shadowed.hi() == 2)
+
+    local grown = assert(loadstring(`trait More\n{fields("t", 40000, " = 1")}\nend\nclass Big implements More\n{fields("a", 40000)}\nend`))
+    local ok, message = pcall(grown)
+    assert(not ok and string.find(message, "class 'Big' and the implemented traits have more than 65534 members", 1, true))
+end
+
 return 'OK'

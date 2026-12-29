@@ -7078,6 +7078,16 @@ struct Compiler
         shape.methodNames.insert(shape.methodNames.end(), staticOnlyNames.begin(), staticOnlyNames.end());
         shape.methodFlags.insert(shape.methodFlags.end(), staticOnlyFlags.begin(), staticOnlyFlags.end());
 
+        // the loader adds a slot for `__init` to a class without one
+        if (shape.propertyNames.size() + shape.methodNames.size() >= LBC_CLASS_MEMBER_LIMIT)
+            CompileError::raise(
+                decl->location,
+                "%s '%s' has too many members: the limit is %d",
+                decl->isTrait ? "Trait" : "Class",
+                decl->name->name.value,
+                LBC_CLASS_MEMBER_LIMIT - 1
+            );
+
         // Finally, we create the class constant and patch the AUX slot
         // from before.
         int32_t classConst = bytecode.addClassShape(std::move(shape));

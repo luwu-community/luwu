@@ -5393,8 +5393,8 @@ static std::string vmClassMembers(const Class* classdef)
     std::set<std::string> names;
     for (uint32_t i = 0; i < classdef->objectmembercount; i++)
     {
-        const TString* name = classdef->offsettomember[i];
-        if (name && !(classdef->memberflags[i] & LBC_CLASSMEMBER_PRIVATE))
+        const TString* name = classdef->members[i].name;
+        if (name && !(classdef->members[i].flags & LBC_CLASSMEMBER_PRIVATE))
             names.insert(getstr(name));
     }
     return joinNames(names);
@@ -7999,7 +7999,7 @@ static int newNativeClassFromCall(lua_State* L)
         if (call->members[i].flags & (LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_FUNCTION))
             lua_pushcfunction(L, nativeCounterZero, call->members[i].name);
     }
-    lua_newclass(L, call->namespacename, call->name, call->members, call->count, call->nativedatasize);
+    lua_newclass(L, call->namespacename, call->name, call->members, call->count, call->nativesize);
     return 1;
 }
 
@@ -9214,7 +9214,7 @@ counter = Counter { a = 1, b = 2 }
         namecalls++;
         uint8_t slot = LUAU_INSN_C(proto->code[pc]);
         REQUIRE(slot < counterClass->membercount);
-        CHECK(strcmp(getstr(counterClass->offsettomember[slot]), "second") == 0);
+        CHECK(strcmp(getstr(counterClass->members[slot].name), "second") == 0);
     }
 
     CHECK(namecalls == 1);
