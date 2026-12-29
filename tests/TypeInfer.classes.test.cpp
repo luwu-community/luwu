@@ -2031,8 +2031,6 @@ TEST_CASE_FIXTURE(ClassesFixture, "misspelled_field_is_one_typo")
     CHECK_EQ(toString(result.errors[0]), "Did you mean 'self.level' instead of 'self.levle'?");
 }
 
-// Luwu Generic Nominals (rfcs/generics-on-extern-types.md): a declared generic class's member typed by a type function
-// of the class's generics (`keyof<T>`) is reduced in each instantiation, which builds the member on its first read
 // Luwu Traits (rfcs/classes/traits.md): a definition file's module is freed once its types are copied into the globals
 TEST_CASE_FIXTURE(BuiltinsFixture, "declared_trait_keeps_no_types_of_its_definition_file")
 {
@@ -2046,7 +2044,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "declared_trait_keeps_no_types_of_its_definit
         trait type Codec
             inherit(traits) function encode(Self, value: unknown): string
             inherit(classes) function decode(text: string): unknown
-            inherit(classes) function __len(cls: unknown): number
+            inherit(classes) function __len(Self): number
         end
     )");
 
@@ -2062,18 +2060,80 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "declared_trait_keeps_no_types_of_its_definit
     REQUIRE(info.implementorTrait);
     CHECK(isInArena(*info.implementorTrait, globals.globalTypes));
 
-    for (const ExternType::Props* props : {&info.classesOnlyProps, &info.classValueMetamethods, &info.forTraitsProps})
+    CHECK_EQ(info.members.size(), 3);
+    for (const ExternType::Member& member : info.members)
     {
-        CHECK(!props->empty());
-        for (const auto& [name, prop] : *props)
-        {
-            INFO(name);
-            REQUIRE(prop.readTy);
-            CHECK(isInArena(*prop.readTy, globals.globalTypes));
-        }
+        INFO(member.name);
+        REQUIRE(member.prop.readTy);
+        CHECK(isInArena(*member.prop.readTy, globals.globalTypes));
     }
 }
 
+// Luwu Traits (rfcs/classes/traits.md): checking a module frees every type that wasn't copied into the module's interface.
+// An exported trait's interface copy must only point to other interface copies.
+TEST_CASE_FIXTURE(BuiltinsFixture, "exported_trait_keeps_no_types_of_its_module")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuauExportValueTypecheck, true},
+    };
+
+    fileResolver.source["game/A"] = R"(
+        export trait Codec
+            inherit(classes) function decode(x: { a: number }): { a: number } return x end
+            inherit(classes) function __add(Self, b: { a: number }): { a: number } return b end
+            inherit(traits) function encode(Self, x: { a: number }): { a: number } return x end
+        end
+        export trait Boxed<T>
+            inherit(classes) function only(x: T): T return x end
+            inherit(traits) function given(x: T): T return x end
+        end
+    )";
+    fileResolver.source["game/B"] = R"(
+        local A = require(game.A)
+        class Json implements A.Codec, A.Boxed<number> end
+        trait Text needs A.Codec, A.Boxed<string> end
+        local decoded: { a: number } = Json.decode({ a = 1 })
+        local added: { a: number } = Json + { a = 1 }
+        local encoded: { a: number } = Text.encode(Text, { a = 1 })
+        local only: string = Json.only(1)
+        local given: number = Text.given("x")
+    )";
+
+    CheckResult result = getFrontend().check("game/B");
+
+    ModulePtr module = getFrontend().moduleResolver.getModule("game/A");
+    REQUIRE(module);
+    for (const char* name : {"Codec", "Boxed"})
+    {
+        INFO(name);
+        const ExternType* trait = get<ExternType>(follow(module->exportedTypeBindings.at(name).type));
+        REQUIRE(trait);
+        REQUIRE(trait->traitInfo);
+
+        const ExternType::TraitInfo& info = *trait->traitInfo;
+        REQUIRE(info.implementorTrait);
+        CHECK(isInArena(*info.implementorTrait, module->interfaceTypes));
+        CHECK(!info.members.empty());
+        for (const ExternType::Member& member : info.members)
+        {
+            INFO(member.name);
+            REQUIRE(member.prop.readTy);
+            CHECK(isInArena(*member.prop.readTy, module->interfaceTypes));
+        }
+    }
+
+    // `Boxed` gives each its own type argument
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 7);
+    CHECK_EQ(result.errors[1].location.begin.line, 8);
+}
+
+// Luwu Generic Nominals (rfcs/generics-on-extern-types.md): the first read of a declared generic class's member reduces
+// the type function in the member's type (`keyof<T>`) for that instantiation
 TEST_CASE_FIXTURE(BuiltinsFixture, "declared_generic_class_member_typed_by_a_type_function_of_its_generics")
 {
     ScopedFastFlag sffs[] = {
@@ -6474,7 +6534,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "class_and_trait_values_use_their_metamethods
             end
         end
         trait Things
-            own function __len(trait): number
+            own function __len(Self): number
                 return 2
             end
         end
@@ -6509,10 +6569,10 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "trait_metamethods_follow_their_placement")
             function __lt(self, other: Ranked): boolean
                 return self.rank < other.rank
             end
-            static function __le(a, b): boolean
+            static function __le(Self, b): boolean
                 return true
             end
-            inherit(classes) function __len(cls: unknown): number
+            inherit(classes) function __len(Self): number
                 return 1
             end
         end
@@ -7735,17 +7795,17 @@ TEST_CASE_FIXTURE(ClassesFixture, "scoped_value_placements_are_checked")
     CHECK(toString(result.errors[0]).find("'Animal.items' must be a field of each object") != std::string::npos);
     const ScopedFieldPlacement* items = get<ScopedFieldPlacement>(result.errors[0]);
     REQUIRE(items);
-    CHECK(items->placement == AstClassMemberPlacement::Default);
+    CHECK(items->placement == PlacementWord::Objects);
     CHECK_EQ(result.errors[1].location.begin.line, 15);
     CHECK(toString(result.errors[1]).find("'Animal.kind' must be shared") != std::string::npos);
     const ScopedFieldPlacement* kind = get<ScopedFieldPlacement>(result.errors[1]);
     REQUIRE(kind);
-    CHECK(kind->placement == AstClassMemberPlacement::Shared);
+    CHECK(kind->placement == kSharedPlacement);
     CHECK_EQ(result.errors[2].location.begin.line, 16);
     CHECK(toString(result.errors[2]).find("'Animal.registry' must be static") != std::string::npos);
     const ScopedFieldPlacement* registry = get<ScopedFieldPlacement>(result.errors[2]);
     REQUIRE(registry);
-    CHECK(registry->placement == AstClassMemberPlacement::Static);
+    CHECK(registry->placement == kStaticPlacement);
 
     const char* typed = "trait Animal\n"
                         "    scoped shared kind = \"animal\"\n"
@@ -7756,6 +7816,307 @@ TEST_CASE_FIXTURE(ClassesFixture, "scoped_value_placements_are_checked")
                         "    static Animal.registry = 1\n"
                         "end";
     checkTypewriting(*this, "local a = 1\n", typed, kTraitTypewriterAfter);
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a scoped member is where its `inherit(...)` pattern puts it, whether or not a keyword
+// spells the pattern
+TEST_CASE_FIXTURE(ClassesFixture, "scoped_members_follow_their_inherit_pattern")
+{
+    ScopedFastFlag _{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+        trait Animal
+            scoped inherit(classes) items = 0
+            scoped inherit(classes & objects) label = "animal"
+            scoped inherit(classes & objects) function twice(x: number): number return x * 2 end
+        end
+
+        class Cat implements Animal
+            static Animal.items = 1
+            shared Animal.label = "cat"
+        end
+
+        local cat = Cat()
+        local a: number = Cat:Animal.items
+        local b: string = Cat:Animal.label
+        local c: string = cat:Animal.label
+        local d: number = cat:Animal.twice(1)
+        local e: number = Cat:Animal.twice(1)
+    )");
+    LUAU_REQUIRE_NO_ERRORS(result);
+
+    CheckResult misplaced = check(R"(
+        trait Animal
+            scoped inherit(classes) items = 0
+        end
+
+        class Cat implements Animal end
+        class Dog implements Animal
+            Animal.items = 1
+        end
+
+        local a = Cat():Animal.items
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(2, misplaced);
+
+    const ScopedFieldPlacement* items = get<ScopedFieldPlacement>(misplaced.errors[0]);
+    REQUIRE(items);
+    CHECK(items->placement == kStaticPlacement);
+    CHECK_EQ(misplaced.errors[1].location.begin.line, 10);
+}
+
+// Luwu Traits (rfcs/classes/traits.md): `final` is about one member, not every member with its name
+TEST_CASE_FIXTURE(ClassesFixture, "final_member_leaves_other_members_of_its_name_overridable")
+{
+    ScopedFastFlag _{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+        trait Named
+            scoped final function hi(): number return 1 end
+            function hi(self): number return 2 end
+        end
+        class Cat implements Named
+            function hi(self): number return 3 end
+        end
+
+        trait Built
+            inherit(traits) final function make() return 1 end
+            inherit(objects) function make(self): number return 2 end
+        end
+        class House implements Built
+            inherit(objects) function make(self): number return 3 end
+        end
+
+        trait Base
+            final function run(self): number return 1 end
+            inherit(objects) final function stop(self): number return 1 end
+            final function hide(self): number return 1 end
+        end
+        trait Derived needs Base
+            own function run(): string return "own" end
+            static function stop(): string return "static" end
+            scoped function hide(): string return "scoped" end
+        end
+        class Both implements Derived end
+
+        local a: number = Cat():hi()
+        local b: number = House():make()
+        local c: number = Both():run()
+        local d: string = Derived.run()
+        local e: string = Both.stop()
+        local f: number = Both():stop()
+    )");
+    LUAU_REQUIRE_NO_ERRORS(result);
+
+    CheckResult overridden = check(R"(
+        trait Built
+            inherit(objects) final function make(self): number return 1 end
+            static function make(): number return 2 end
+        end
+        class House implements Built
+            static function make(): number return 3 end
+            inherit(objects) function make(self): number return 4 end
+        end
+    )");
+    // on the `implements` entry and on the member
+    LUAU_REQUIRE_ERROR_COUNT(2, overridden);
+    CHECK_EQ(overridden.errors[0].location.begin.line, 5);
+    REQUIRE(get<GenericError>(overridden.errors[0]));
+    CHECK(toString(overridden.errors[0]).find("final") != std::string::npos);
+}
+
+// Luwu Traits (rfcs/classes/traits.md): an expected member doesn't make another member of its name expected, and its type is
+// its own
+TEST_CASE_FIXTURE(ClassesFixture, "expected_member_leaves_other_members_of_its_name_provided")
+{
+    ScopedFastFlag _{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+        trait Built
+            expect static function make(): number
+            inherit(objects) function make(self): string return "object" end
+        end
+        class House implements Built
+            static function make(): number return 1 end
+        end
+
+        local a: number = House.make()
+        local b: string = House():make()
+    )");
+    LUAU_REQUIRE_NO_ERRORS(result);
+
+    CheckResult missing = check(R"(
+        trait Built
+            expect static function make(): number
+            inherit(objects) function make(self): string return "object" end
+        end
+        class House implements Built end
+        class Shed implements Built
+            static function make(): string return "" end
+        end
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(2, missing);
+    CHECK_EQ(missing.errors[0].location.begin.line, 5);
+    CHECK(toString(missing.errors[0]).find("static function make") != std::string::npos);
+    CHECK_EQ(missing.errors[1].location.begin.line, 7);
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a function doesn't meet an expected field, nor a field an expected function, whatever
+// their types are
+TEST_CASE_FIXTURE(ClassesFixture, "expected_member_is_a_field_or_a_function")
+{
+    ScopedFastFlag _{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+        trait Built
+            expect static make: (number) -> number
+            expect static function plan(n: number): number
+        end
+        class House implements Built
+            static function make(n: number): number return n end
+            static plan = function(n: number): number return n end
+        end
+    )");
+    // each is reported on the trait and on the member
+    LUAU_REQUIRE_ERROR_COUNT(4, result);
+    std::string text;
+    for (const TypeError& error : result.errors)
+        text += toString(error) + "\n";
+    CHECK(text.find("'make' must be a field") != std::string::npos);
+    CHECK(text.find("'plan' must be a function") != std::string::npos);
+
+    CheckResult met = check(R"(
+        trait Built
+            expect static make: (number) -> number
+            expect static function plan(n: number): number
+            inherit(objects) function make(self): string return "" end
+        end
+        trait Planned needs Built
+            static function plan(n: number): number return n end
+        end
+        class House implements Planned
+            static make = function(n: number): number return n end
+        end
+    )");
+    LUAU_REQUIRE_NO_ERRORS(met);
+}
+
+// Luwu Traits (rfcs/classes/traits.md): `Self` in a trait's `own` function is the trait's value
+TEST_CASE_FIXTURE(ClassesFixture, "own_function_takes_the_trait_as_Self")
+{
+    ScopedFastFlag _{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+        trait Named
+            own count = 1
+            own function total(Self): number return Self.count end
+            own function __len(Self): number return Self.count end
+            own function isNamed(Self): boolean return Self == Named end
+        end
+        local total: number = Named:total()
+        local length: number = #Named
+        local same: boolean = Named:isNamed()
+    )");
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+// Luwu Traits (rfcs/classes/traits.md): who may provide an expected member is about that member only
+TEST_CASE_FIXTURE(ClassesFixture, "expect_target_applies_to_one_member_of_its_name")
+{
+    ScopedFastFlag _{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+        trait Built
+            expect trait to implement own function make(): number
+            expect inherit(objects) function make(self): string
+            expect class to implement static function plan(): number
+        end
+        trait Brick needs Built
+            own function make(): number return 1 end
+            inherit(objects) function plan(self): string return "object" end
+        end
+        class House implements Brick
+            inherit(objects) function make(self): string return "object" end
+            static function plan(): number return 2 end
+        end
+
+        local a: number = Brick.make()
+        local b: string = House():make()
+        local c: number = House.plan()
+        local d: string = House():plan()
+    )");
+    LUAU_REQUIRE_NO_ERRORS(result);
+
+    CheckResult provided = check(R"(
+        trait Built
+            expect trait to implement inherit(objects) function make(self): string
+        end
+        class House implements Built
+            inherit(objects) function make(self): string return "object" end
+        end
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(2, provided);
+    CHECK_EQ(provided.errors[0].location.begin.line, 4);
+    CHECK_EQ(provided.errors[1].location.begin.line, 5);
+}
+
+// Luwu Traits (rfcs/classes/traits.md): an unannotated override takes its types from the function it overrides, not from
+// another function of that name
+TEST_CASE_FIXTURE(ClassesFixture, "override_takes_its_types_from_the_member_with_its_readers")
+{
+    ScopedFastFlag _{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+        trait Built
+            static function make(x: number): number return x end
+            inherit(objects) function make(self, s: string): string return s end
+        end
+        class House implements Built
+            static function make(x) return x + 1 end
+            inherit(objects) function make(self, s) return s .. "!" end
+        end
+
+        local a = House.make(1)
+        local b = House():make("a")
+    )");
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("a")), "number");
+    CHECK_EQ(toString(requireType("b")), "string");
+}
+
+// Luwu Traits (rfcs/classes/traits.md): two traits clash over a name only when they give it to the same reader
+TEST_CASE_FIXTURE(ClassesFixture, "traits_clash_over_a_name_only_for_the_same_readers")
+{
+    ScopedFastFlag _{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+        trait Plan
+            static function make(): number return 1 end
+        end
+        trait Brick
+            inherit(objects) function make(self): string return "object" end
+        end
+        class House implements Plan, Brick end
+
+        local a: number = House.make()
+        local b: string = House():make()
+    )");
+    LUAU_REQUIRE_NO_ERRORS(result);
+
+    CheckResult clash = check(R"(
+        trait Plan
+            static function make(): number return 1 end
+        end
+        trait Sketch
+            static function make(): number return 2 end
+        end
+        class House implements Plan, Sketch end
+        class Shed implements Plan, Sketch
+            static function make(): number return 3 end
+        end
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(1, clash);
+    CHECK_EQ(clash.errors[0].location, Location{{7, 37}, {7, 43}});
 }
 
 // Luwu Traits (rfcs/classes/traits.md): a class value's own `__tostring` is checked like its objects' one, with `Self` the
@@ -7786,7 +8147,7 @@ TEST_CASE_FIXTURE(ClassesFixture, "value_metamethods_are_typed")
         end
 
         trait Json
-            own function __tostring(trait)
+            own function __tostring(Self)
                 return "json"
             end
         end

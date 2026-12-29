@@ -782,8 +782,8 @@ struct ScopedFieldPlacement
     std::string traitName;
     std::string field;
     std::string className;
-    // the placement the trait declares it with
-    AstClassMemberPlacement placement = AstClassMemberPlacement::Default;
+    // where the trait puts it: `objects`, `static` or `shared` (Placement::ofScopedField)
+    Placement placement;
 
     bool operator==(const ScopedFieldPlacement& rhs) const;
 };
