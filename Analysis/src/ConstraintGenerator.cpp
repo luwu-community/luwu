@@ -4557,7 +4557,7 @@ void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExprLocal* local
         return;
     }
 
-    // An assignment to a final binding is a syntax error, and it can be above the declaration that binds the type
+    // An assignment to a final binding is a syntax error. It can be above the declaration that binds the type
     std::optional<TypeId> annotatedTy = scope->lookup(local->local);
     LUAU_ASSERT(annotatedTy || local->local->isFinal);
 

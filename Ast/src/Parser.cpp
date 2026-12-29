@@ -1783,7 +1783,7 @@ AstStat* Parser::parseLocal(
         // declaration as-is, as it's still reasonable syntactically.
         // Luwu: a name that's still being typed (`const` alone) already reported that, so the missing value isn't
         // reported too. Upstream reports both.
-        // A value that failed to parse in a final declaration has its own error too.
+        // A final declaration doesn't report it for a value that failed to parse either.
         bool valueReportedError = isFinal && values.size() > 0 && values.back()->is<AstExprError>();
         if (isConst && !isEnoughValues(values, vars.size()) && !namesReportedError && !valueReportedError)
             report(node->location, "Missing initializer in %s declaration", isFinal ? "final" : "const");

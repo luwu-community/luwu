@@ -1,6 +1,6 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 
-// Luwu Final Bindings (rfcs/final-bindings.md): parsing, bytecode, and types. See tests/conformance/final_bindings.luwu for behavior.
+// Luwu Final Bindings (rfcs/final-bindings.md): parsing, bytecode, types, and lints. See tests/conformance/final_bindings.luwu for behavior.
 #include "Luau/Ast.h"
 #include "Luau/BytecodeBuilder.h"
 #include "Luau/Compiler.h"
@@ -686,6 +686,144 @@ TEST_CASE_FIXTURE(FinalBindingTypesFixture, "typing_final_bindings")
         INFO(text);
         checkTypewriting(*this, before, text, after);
     }
+
+}
+
+namespace
+{
+
+struct FinalBindingLintsFixture : ClassesFixture
+{
+    ScopedFastFlag finalBindings{FFlag::DebugLuwuFinalBindings, true};
+
+    // Each warning from the two lints as "line: message". Lines count from 1.
+    std::vector<std::string> warnings(const std::string& source)
+    {
+        LintOptions options;
+        options.enableWarning(LintWarning::Code_FinalFunction);
+        options.enableWarning(LintWarning::Code_MisplacedTraitFunction);
+
+        std::vector<std::string> found;
+        for (const LintWarning& warning : lint(source, options).warnings)
+            found.push_back(std::to_string(warning.location.begin.line + 1) + ": " + warning.text);
+        return found;
+    }
+
+    void checkQuiet(const std::string& source)
+    {
+        INFO(source);
+        for (const std::string& warning : warnings(source))
+            FAIL_CHECK(warning);
+    }
+
+    // The source has one warning, on `line`, that contains `text`
+    void checkWarning(const std::string& source, unsigned line, const std::string& text)
+    {
+        INFO(source);
+        std::vector<std::string> found = warnings(source);
+        for (const std::string& warning : found)
+            INFO(warning);
+        REQUIRE_EQ(found.size(), 1);
+        CHECK_EQ(found[0].substr(0, found[0].find(':')), std::to_string(line));
+        CHECK(found[0].find(text) != std::string::npos);
+    }
+};
+
+} // namespace
+
+TEST_CASE_FIXTURE(FinalBindingLintsFixture, "lint_global_functions_that_can_be_final")
+{
+    checkWarning("function foo() end", 1, "'final function foo'");
+    checkWarning("const function main() return foo() end\nfunction foo() end\nmain()\nfoo()", 2, "'final function foo'");
+    checkWarning("function foo() return foo() end", 1, "'final function foo'");
+    checkWarning("function foo() end\ndo local foo = 1 end", 1, "'final function foo'");
+
+    // reassigned
+    checkQuiet("function foo() end\nfoo = nil");
+    checkQuiet("function foo() end\nfunction foo() end");
+    checkQuiet("function foo() end\nconst function reset() foo = nil end");
+    checkQuiet("function foo() end\nfoo += 1");
+    // a final binding can't be read here
+    checkQuiet("foo()\nfunction foo() end");
+    checkQuiet("if foo then foo() end\nfunction foo() end");
+    // or share its name
+    checkQuiet("function foo() end\nlocal foo = foo");
+    checkQuiet("function foo() end\nclass foo end");
+    // not at the top level, or not a variable
+    checkQuiet("do function foo() end end");
+    checkQuiet("const t = {}\nfunction t.foo() end\nfunction t:bar() end");
+    // the host's functions
+    checkQuiet("function print() end");
+    // already hoisted
+    checkQuiet("final function foo() end\nconst function bar() end\nlocal function baz() end");
+}
+
+TEST_CASE_FIXTURE(FinalBindingLintsFixture, "lint_functions_hoisted_by_hand")
+{
+    checkWarning("local foo\nconst function main() return foo() end\nfunction foo() end", 3, "remove 'local foo' on line 1");
+    checkWarning("local foo\nconst function main() return foo() end\nfoo = function() end", 3, "remove 'local foo' on line 1");
+    checkWarning("const function outer()\n    local foo, bar\n    bar = 1\n    function foo() return bar end\n    return foo\nend", 4, "line 2");
+    checkWarning("class Cat\n    function f(self)\n        local g\n        function g() return g() end\n        return g\n    end\nend", 4, "line 3");
+
+    checkQuiet("local foo\nfunction foo() end\nfoo = nil");
+    checkQuiet("local foo = nil\nfunction foo() end");
+    checkQuiet("local foo\nif math then function foo() end end");
+    checkQuiet("local foo\nprint(foo)\nfunction foo() end");
+    checkQuiet("local foo\nfoo = 1");
+    checkQuiet("local foo\nlocal bar\nfoo, bar = function() end, function() end");
+    checkQuiet("local foo\nfunction foo() end\nlocal foo = 1");
+}
+
+TEST_CASE_FIXTURE(FinalBindingLintsFixture, "lint_final_functions_meant_for_a_trait")
+{
+    checkWarning("final function greet(self) return self.name end", 1, "'const function greet'");
+    checkWarning("do\n    final function make(Self, name) return Self(name) end\nend", 2, "'const function make'");
+
+    checkQuiet("const function greet(self) return self.name end");
+    checkQuiet("local function greet(self) return self.name end");
+    checkQuiet("function greet(self) return self.name end");
+    checkQuiet("final function greet(cat, self) return self.name end");
+    checkQuiet("final greet = function(self) return self.name end");
+    checkQuiet("class Cat\n    function greet(self) return self end\nend");
+}
+
+TEST_CASE_FIXTURE(FinalBindingLintsFixture, "lints_skip_luau_modules_and_the_flag")
+{
+    LintOptions options;
+    options.enableWarning(LintWarning::Code_FinalFunction);
+    options.enableWarning(LintWarning::Code_MisplacedTraitFunction);
+
+    fileResolver.source["Module.luau"] = "function foo() end";
+    configResolver.defaultConfig.language = Language::Luau;
+    CHECK(lintModule("Module.luau", options).warnings.empty());
+
+    configResolver.defaultConfig.language = Language::Luwu;
+    ScopedFastFlag off{FFlag::DebugLuwuFinalBindings, false};
+    CHECK(warnings("function foo() end").empty());
+}
+
+TEST_CASE_FIXTURE(FinalBindingLintsFixture, "lint_an_inner_block_that_shadows_a_final_binding")
+{
+    LintOptions options;
+    options.enableWarning(LintWarning::Code_LocalShadow);
+
+    for (const char* source : {
+             "final limit = 10\ndo\n    local limit = 5\n    print(limit)\nend\nprint(limit)",
+             "do\n    local limit = 5\n    print(limit)\nend\nfinal limit = 10\nprint(limit)",
+         })
+    {
+        INFO(source);
+        LintResult result = lint(source, options);
+        REQUIRE_EQ(result.warnings.size(), 1);
+        CHECK_EQ(result.warnings[0].code, LintWarning::Code_LocalShadow);
+    }
+}
+
+TEST_CASE_FIXTURE(FinalBindingLintsFixture, "typing_functions_the_lints_report")
+{
+    const char* after = "\nlocal unrelated = 1\nprint(unrelated + 1)\n";
+    checkTypewriting(*this, "local a = 1\n", "function double(n: number): number\n    return n * 2\nend", after);
+    checkTypewriting(*this, "local a = 1\n", "final function double(self: number): number\n    return self * 2\nend", after);
 
 }
 

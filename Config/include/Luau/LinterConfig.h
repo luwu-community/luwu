@@ -52,6 +52,8 @@ struct LintWarning
         Code_RedundantNativeAttribute = 29,
         Code_NilNoneComparison = 30, // Luwu: comparing with nil where only none is possible, or the reverse
         Code_VarargCast = 31,        // Luwu: `f(... :: T)` passes only the first value
+        Code_FinalFunction = 32,          // Luwu: a function that `final function` would hoist
+        Code_MisplacedTraitFunction = 33, // Luwu: `final function` with a `self` parameter outside a trait
 
         Code__Count
     };
@@ -121,6 +123,8 @@ inline constexpr const char* kWarningNames[] = {
     "RedundantNativeAttribute",
     "NilNoneComparison",
     "VarargCast",
+    "FinalFunction",
+    "MisplacedTraitFunction",
 };
 // clang-format on
 
