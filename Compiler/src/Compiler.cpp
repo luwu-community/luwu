@@ -282,8 +282,8 @@ static AstExprFunction* tagWrapFunction(AstStatClass* decl)
 }
 
 // Luwu Nested Declarations (rfcs/nested-declarations.md): the class `decl` is nested in that an `implements` or `needs`
-// entry names by its path (`implements Outer.Inner`), or nullptr. The entry reads that class's binding (classLocals): the
-// member only gets the class once the class is built, which is after the classes nested in it are.
+// entry names by its path (`implements Outer.Inner`), or nullptr. The entry reads that class's binding
+// (DeclarationBindings) because the outer class only gets `Inner` as a member after `Inner` is built.
 static const AstStatClass* enclosingClassNamed(AstExpr* expr, const AstStatClass* decl)
 {
     if (!expr->is<AstExprIndexName>())
@@ -302,6 +302,15 @@ static const AstStatClass* enclosingClassNamed(AstExpr* expr, const AstStatClass
 struct Compiler
 {
     struct RegScope;
+
+    // Luwu Classes (rfcs/classes): the locals that class, trait, enum, and tag statements bind. See declarationOf.
+    struct DeclarationBindings
+    {
+        // The local that a top-level declaration binds. Code reads it by name.
+        DenseHashMap<AstName, AstLocal*> topLevel{AstName{}};
+        // The declaration that binds each local, in any scope
+        DenseHashMap<AstLocal*, AstStatClass*> declarations{nullptr};
+    };
 
     // Data compileFunction needs to emit a method's CHECKSELFCLASS: an expression that evaluates to
     // the owning class (for the check's class register), and the method's name for the error the
@@ -1123,7 +1132,17 @@ struct Compiler
         }
 
         ReceiverClass receiver = resolveReceiverClass(idx->expr);
-        return receiver && receiver.proven ? findInstanceMethod(receiver.cls, idx->index) : nullptr;
+        if (!receiver || !receiver.proven)
+            return nullptr;
+
+        // Luwu Tags (rfcs/tags.md): a tag without a body runs the functions written in its traits
+        if (receiver.cls->isBodylessTag())
+        {
+            const AstClassMethod* method = findTagMethod(receiver.cls, idx->index).method;
+            return method ? method->function : nullptr;
+        }
+
+        return findInstanceMethod(receiver.cls, idx->index);
     }
 
     // note: this doesn't just clobber target (assuming it's temp), but also clobbers *all* allocated registers >= target!
@@ -2170,6 +2189,29 @@ struct Compiler
         return nullptr;
     }
 
+    // Luwu Classes (rfcs/classes): whether code in `cls` may use something that code outside it can't: a private member, or
+    // the private constructor of a class nested in it
+    bool grantsPrivateAccess(AstStatClass* cls)
+    {
+        if (!cls->isTrait)
+            return classesWithPrivateMembers.contains(cls);
+
+        for (const AstClassMember& member : cls->members)
+        {
+            if (member.modifiers().visibility == AstClassMemberVisibility::Private)
+                return true;
+        }
+
+        for (const AstClassNestedDeclaration& nested : cls->nestedDeclarations)
+        {
+            bool isPrivate = nested.visibility == AstClassMemberVisibility::Private;
+            if (isPrivate || (nested.classDecl && !nested.classDecl->isBodylessTag()))
+                return true;
+        }
+
+        return false;
+    }
+
     bool isPrivateClassMethod(AstStatClass* cls, AstExprFunction* func)
     {
         for (const AstClassMember& member : cls->members)
@@ -2598,7 +2640,8 @@ struct Compiler
             if (!self->classMemberIsPrivate(accessClass, name))
                 return;
 
-            if (isProvenSelf(object) && self->classInstanceMemberOffset(cls, name, isWrite) >= 0)
+            // a trait's function is only inlined for a tag, and a tag has no fields at offsets
+            if (isProvenSelf(object) && !cls->isTrait && self->classInstanceMemberOffset(cls, name, isWrite) >= 0)
                 return;
 
             keeps = false;
@@ -2741,6 +2784,10 @@ struct Compiler
 
         if (!recv.proven)
             return false;
+
+        // Luwu Tags (rfcs/tags.md): the function was found through the tag's declaration (tryResolveTagCall)
+        if (recv.cls->isBodylessTag())
+            return true;
 
         AstStatClass** calleeOwner = classMethodOwner.find(func);
 
@@ -3002,6 +3049,7 @@ struct Compiler
         }
 
         AstStatClass** selfProvenClass = nullptr;
+        AstStatClass* provenReceiver = nullptr;
 
         if (FFlag::LuwuClasses && func->args.size > 0)
         {
@@ -3061,8 +3109,10 @@ struct Compiler
             }
             else if (selfCheck && getLocalReg(func->args.data[0]) >= 0)
             {
-                // selfIsAlreadyChecked: the receiver is already proven to be an instance of this method's class
-                selfProvenClass = classMethodOwner.find(func);
+                // selfIsAlreadyChecked: the receiver is already proven to be an instance of this method's class.
+                // Luwu Tags (rfcs/tags.md): or a tag of a known declaration, whose own methods can be inlined in the body
+                provenReceiver = resolveReceiverClass(selfExpr).cls;
+                selfProvenClass = &provenReceiver;
             }
         }
 
@@ -3271,23 +3321,205 @@ struct Compiler
             return nullptr;
 
         AstExprCall* call = v->init->as<AstExprCall>();
+        return call && !call->self ? classBindingOf(call->func) : nullptr;
+    }
 
-        if (!call || call->self)
-            return nullptr;
+    // Luwu Classes (rfcs/classes): the class, trait, enum, or tag statement whose binding `expr` reads: a name, or the path of
+    // a nested declaration (`Outer.Inner`). nullptr for any other expression. Declarations of one name in different scopes are
+    // told apart by the local each one binds. The binding can still be nil at `expr` (isDeclaredAt).
+    AstStatClass* declarationOf(AstExpr* expr)
+    {
+        expr = unwrapGroups(expr);
 
-        AstExpr* callee = call->func;
+        AstLocal* binding = nullptr;
+        if (AstExprLocal* local = expr->as<AstExprLocal>())
+        {
+            binding = local->local;
+        }
+        else if (AstExprGlobal* global = expr->as<AstExprGlobal>())
+        {
+            // code reads a top-level declaration by name
+            AstLocal* const* local = bindings.topLevel.find(global->name);
+            binding = local ? *local : nullptr;
+        }
+        else if (AstExprIndexName* index = expr->as<AstExprIndexName>(); index && index->op == '.' && !index->qualifiedTrait)
+        {
+            const AstStatClass* outer = declarationOf(index->expr);
+            return outer ? constNestedDeclaration(outer, index->index) : nullptr;
+        }
 
-        while (AstExprGroup* group = callee->as<AstExprGroup>())
-            callee = group->expr;
-
-        AstExprGlobal* global = callee->as<AstExprGlobal>();
-
-        if (!global || !classLocals.contains(global->name))
-            return nullptr;
-
-        AstStatClass** decl = classByName.find(global->name);
-
+        AstStatClass* const* decl = binding ? bindings.declarations.find(binding) : nullptr;
         return decl ? *decl : nullptr;
+    }
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the declaration that `outer.<name>` always reads, or nullptr.
+    // Code can replace one that isn't const, and reading a private one can raise.
+    static AstStatClass* constNestedDeclaration(const AstStatClass* outer, AstName name)
+    {
+        for (const AstClassNestedDeclaration& nested : outer->nestedDeclarations)
+        {
+            if (nested.classDecl && name == nested.classDecl->memberName())
+                return nested.isConst && nested.visibility == AstClassMemberVisibility::Public ? nested.classDecl : nullptr;
+        }
+        return nullptr;
+    }
+
+    // Luwu Classes (rfcs/classes): whether the binding of `decl` certainly has its value when code at `use` runs
+    // (see isClassBoundAt)
+    bool isDeclaredAt(const AstStatClass* decl, const Location& use)
+    {
+        // code only sees the local after the declaration
+        if (decl->isLocalTag)
+            return true;
+
+        // a nested declaration is set on the outer class before the outer statement ends
+        if (decl->outerClass)
+        {
+            while (decl->outerClass)
+                decl = decl->outerClass;
+            return !(use.begin < decl->location.end);
+        }
+
+        return !(use.begin < decl->location.begin);
+    }
+
+    // Luwu Tags (rfcs/tags.md): the declaration of the tag that `value` always evaluates to, or nullptr: a tag's name
+    // (`Continue`), a call of its constructor (`Wins(40)`), or a local that holds one of those and is never assigned.
+    // Only tags without a body.
+    AstStatClass* knownTagOf(AstExpr* value)
+    {
+        value = unwrapGroups(value);
+
+        AstExprCall* call = value->as<AstExprCall>();
+        AstStatClass* decl = call && call->self ? nullptr : declarationOf(call ? call->func : value);
+        if (decl)
+        {
+            AstTagKind expected = call ? AstTagKind::OneValue : AstTagKind::Bodyless;
+            return decl->tagKind == expected && isDeclaredAt(decl, value->location) ? decl : nullptr;
+        }
+
+        AstExprLocal* local = value->as<AstExprLocal>();
+        const Variable* variable = local ? variables.find(local->local) : nullptr;
+        return variable && !variable->written && variable->init ? knownTagOf(variable->init) : nullptr;
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): the trait an `implements` or `needs` entry of `decl` names, or nullptr when it
+    // isn't declared in this module
+    AstStatClass* traitNamedBy(const AstClassTraitRef& ref, const AstStatClass* decl)
+    {
+        const AstStatClass* enclosing = enclosingClassNamed(ref.trait, decl);
+        AstStatClass* trait = enclosing ? bindings.declarations[enclosing->name] : declarationOf(ref.trait);
+        return trait && trait->isTrait ? trait : nullptr;
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): adds every trait that `decl` implements or needs to `traits`, along with
+    // the traits those need. Returns false when one of these traits isn't declared in this module.
+    bool collectAllTraits(const AstStatClass* decl, std::vector<AstStatClass*>& traits)
+    {
+        const AstArray<AstClassTraitRef>& refs = decl->isTrait ? decl->needs : decl->implements;
+        for (const AstClassTraitRef& ref : refs)
+        {
+            AstStatClass* trait = traitNamedBy(ref, decl);
+            if (!trait)
+                return false;
+
+            if (std::find(traits.begin(), traits.end(), trait) != traits.end())
+                continue;
+
+            traits.push_back(trait);
+            if (!collectAllTraits(trait, traits))
+                return false;
+        }
+        return true;
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): whether `trait` needs `other` directly or through another trait
+    // allow(similar-code): hasTag searches the tag names of an extern type and can't follow `needs` lists
+    bool needsTrait(const AstStatClass* trait, const AstStatClass* other)
+    {
+        std::vector<AstStatClass*> needed;
+        collectAllTraits(trait, needed);
+        return std::find(needed.begin(), needed.end(), other) != needed.end();
+    }
+
+    // Luwu Tags (rfcs/tags.md): a method that a tag without a body gets from a trait
+    struct TagMethod
+    {
+        AstStatClass* trait = nullptr;
+        const AstClassMethod* method = nullptr;
+        // every trait the tag implements
+        std::vector<AstStatClass*> traits;
+    };
+
+    // Luwu Tags (rfcs/tags.md): finds the method that `value.<name>` reads on every value of the tag `decl`, like
+    // luaR_tagmember does at runtime. Leaves `trait` as nullptr when something else might be read.
+    TagMethod findTagMethod(const AstStatClass* decl, AstName name)
+    {
+        TagMethod found;
+        bool readsField = decl->primaryConstructor && decl->primaryConstructor->args.data[0]->name == name;
+        if (readsField || !collectAllTraits(decl, found.traits))
+            return {};
+
+        for (AstStatClass* trait : found.traits)
+        {
+            const AstClassMethod* provided = nullptr;
+            for (const AstClassMember& member : trait->members)
+            {
+                const AstClassMemberModifiers& modifiers = member.modifiers();
+                if (modifiers.scopedLocation || modifiers.qualifiedTrait)
+                    continue;
+
+                const AstClassProperty* property = member.get_if<AstClassProperty>();
+                const AstClassMethod* method = member.get_if<AstClassMethod>();
+                if (property && property->name == name)
+                    return {};
+                if (!method || method->functionName != name || modifiers.expectLocation)
+                    continue;
+
+                // which of two functions with one name the tag reads depends on their placements
+                bool isMethod = !provided && modifiers.placement.isPlacedOn(PlacementWord::Tags) && classMethodSelfChecks.contains(method->function);
+                if (!isMethod)
+                    return {};
+                provided = method;
+            }
+
+            for (const AstClassNestedDeclaration& nested : trait->nestedDeclarations)
+            {
+                if (nested.classDecl && name == nested.classDecl->memberName())
+                    return {};
+            }
+
+            if (!provided)
+                continue;
+
+            // the version of the trait that needs the others replaces theirs
+            if (!found.trait || needsTrait(trait, found.trait))
+            {
+                found.trait = trait;
+                found.method = provided;
+            }
+            else if (!needsTrait(found.trait, trait))
+            {
+                return {};
+            }
+        }
+
+        return found;
+    }
+
+    // Luwu Tags (rfcs/tags.md): the function that `call` runs when it calls `name` on a value of the tag `decl`, or nullptr
+    // when that function can't be inlined here
+    AstExprFunction* tryResolveTagCall(AstExprCall* call, const AstStatClass* decl, AstName name)
+    {
+        TagMethod found = findTagMethod(decl, name);
+        if (!found.trait)
+        {
+            bytecode.addDebugRemark("inlining failed: '%s' isn't a method that this file's traits give %s", name.value, decl->name->name.value);
+            return nullptr;
+        }
+
+        AstExprFunction* function = found.method->function;
+        return classFunctionInlinesHere(call, found.trait, function, name.value, found.traits) ? function : nullptr;
     }
 
     // The object field `name` of `cls`, as its body declares it
@@ -3386,6 +3618,9 @@ struct Compiler
         if (AstStatClass* inlined = inlineProvenSelfClass(recv))
             return {inlined, /* proven= */ true};
 
+        if (AstStatClass* tag = knownTagOf(recv))
+            return {tag, /* proven= */ true};
+
         if (AstExprLocal* local = recv->as<AstExprLocal>())
         {
             // the enclosing method's own `self`, which its prologue checked and nothing can reassign
@@ -3452,6 +3687,10 @@ struct Compiler
 
         AstStatClass* recvClass = receiver.cls;
 
+        // Luwu Tags (rfcs/tags.md): a tag without a body runs the functions written in its traits
+        if (recvClass->isBodylessTag())
+            return tryResolveTagCall(expr, recvClass, idx->index);
+
         // The inline site's CHECKSELFCLASS reads the class binding, which is nil before the declaration runs. A
         // proven receiver is an instance, so the declaration has run; an annotation proves nothing.
         if (!receiver.proven && !isClassBoundAt(recvClass, expr->location))
@@ -3467,11 +3706,18 @@ struct Compiler
         return classFunctionInlinesHere(expr, recvClass, method, idx->index.value) ? method : nullptr;
     }
 
-    // Luwu Classes (rfcs/classes): may `func`, a method or static function of `cls` that `call` calls by `name`, be
-    // inlined here as far as private access goes? Code lexically inside `cls` (its methods and closures nested in
-    // them) runs with its private access, so the body behaves the same inlined there. Anywhere else, only a body whose
-    // private access doesn't depend on the running closure can move (see InlinedPrivateAccessCheck).
-    bool classFunctionInlinesHere(AstExprCall* call, AstStatClass* cls, AstExprFunction* func, const char* name)
+    // Luwu Classes (rfcs/classes): whether private access lets `func` be inlined at `call`. The call names this method or
+    // static function of `cls` as `name`. Code lexically inside `cls` already runs with the private access of `cls`, and
+    // the body behaves the same when it's inlined there. Anywhere else, only a body whose private access doesn't depend on the running closure can move (see InlinedPrivateAccessCheck).
+    // Luwu Tags (rfcs/tags.md): a trait's function called on a tag also uses the private members of `traits`, every trait the
+    // tag implements.
+    bool classFunctionInlinesHere(
+        AstExprCall* call,
+        AstStatClass* cls,
+        AstExprFunction* func,
+        const char* name,
+        const std::vector<AstStatClass*>& traits = {}
+    )
     {
         AstStatClass* callerClass = lexicalClassOf(currentFunction);
         bool sameClass = callerClass == cls;
@@ -3486,6 +3732,8 @@ struct Compiler
         }
 
         bool bodyLosesAccess = !sameClass && classesWithPrivateMembers.contains(cls) && !classInlinedBodyKeepsPrivateAccess(cls, cls, func);
+        for (AstStatClass* trait : traits)
+            bodyLosesAccess = bodyLosesAccess || (!sameClass && grantsPrivateAccess(trait) && !classInlinedBodyKeepsPrivateAccess(cls, trait, func));
 
         if (bodyLosesAccess)
         {
@@ -3496,7 +3744,7 @@ struct Compiler
 
         // A free function inlined into a method does gain its class's private access; that is accepted (a class
         // answers for the functions its own methods call). Another class's method is not the class's own logic.
-        bool callerHasPrivateMembers = callerClass && classesWithPrivateMembers.contains(callerClass);
+        bool callerHasPrivateMembers = callerClass && grantsPrivateAccess(callerClass);
         bool bodyGainsAccess = !sameClass && callerHasPrivateMembers && !classInlinedBodyKeepsPrivateAccess(cls, callerClass, func);
 
         if (bodyGainsAccess)
@@ -4242,7 +4490,7 @@ struct Compiler
     // evaluates its arguments before it raises.
     uint8_t compileClassOperand(AstExpr* callee, RegScope& rs)
     {
-        AstLocal** classLocal = classLocals.find(callee->as<AstExprGlobal>()->name);
+        AstLocal** classLocal = bindings.topLevel.find(callee->as<AstExprGlobal>()->name);
         int classLocalReg = classLocal ? getLocalReg(*classLocal) : -1;
 
         // the class normally already lives in a register, so NEWOBJECT can read it in place
@@ -5441,18 +5689,11 @@ struct Compiler
 
     // Luwu Traits (rfcs/classes/traits.md): if `expr` (an `implements` or `needs` entry) names a trait declared earlier
     // in this file, returns that trait's declaration; otherwise nullptr. Trait names parse as globals but compile to
-    // reads of the declaration's const binding (classLocals), so a name bound to the trait always evaluates to it.
+    // reads of the declaration's const binding (DeclarationBindings). A name bound to the trait always evaluates to it.
     AstStatClass* sameFileTrait(AstExpr* expr)
     {
-        AstExprGlobal* global = expr->as<AstExprGlobal>();
-        AstStatClass* const* trait = global ? traitByName.find(global->name) : nullptr;
-        if (!trait)
-            return nullptr;
-
-        AstLocal* const* binding = classLocals.find(global->name);
-        bool namesTheTrait = binding && *binding == (*trait)->name;
-
-        return namesTheTrait ? *trait : nullptr;
+        AstStatClass* trait = declarationOf(expr);
+        return trait && traitsDeclaredSoFar.contains(trait) ? trait : nullptr;
     }
 
     // Luwu Traits (rfcs/classes/traits.md): the same-file traits `cls` implements, in the order luaR_collecttraits
@@ -6247,7 +6488,7 @@ struct Compiler
 
             if (decl->isTrait)
             {
-                traitByName[decl->name->name] = decl;
+                traitsDeclaredSoFar.insert(decl);
                 continue;
             }
 
@@ -6354,7 +6595,7 @@ struct Compiler
 
         for (AstStatClass* trait : *traits)
         {
-            AstLocal* const* binding = classLocals.find(trait->name->name);
+            AstLocal* const* binding = bindings.topLevel.find(trait->name->name);
             LUAU_ASSERT(binding);
             int reg = getLocalReg(*binding);
             LUAU_ASSERT(reg >= 0);
@@ -6424,7 +6665,7 @@ struct Compiler
         // Luwu Classes (rfcs/classes): upstream still has this TODO; Luwu's parser reports a member that
         // reuses another member's name, so it cannot reach the compiler.
 
-        AstLocal** classLocal = classLocals.find(decl->name->name);
+        AstLocal** classLocal = bindings.topLevel.find(decl->name->name);
         LUAU_ASSERT(classLocal);
         int destReg = getLocalReg(*classLocal);
         LUAU_ASSERT(destReg >= 0);
@@ -7162,16 +7403,10 @@ struct Compiler
     // The class a known class expression names (see isKnownClassExpr), or null.
     AstStatClass* classBindingOf(AstExpr* node)
     {
-        while (AstExprGroup* group = node->as<AstExprGroup>())
-            node = group->expr;
+        node = unwrapGroups(node);
 
-        AstExprGlobal* global = node->as<AstExprGlobal>();
-
-        if (!global || !classLocals.contains(global->name))
-            return nullptr;
-
-        AstStatClass** decl = classByName.find(global->name);
-        return decl ? *decl : nullptr;
+        AstStatClass* decl = node->is<AstExprGlobal>() ? declarationOf(node) : nullptr;
+        return decl && !decl->isTrait && !decl->isBodylessTag() ? decl : nullptr;
     }
 
     // Luwu Classes (rfcs/classes): does the class expression `node` certainly hold its class when it is
@@ -9152,7 +9387,7 @@ struct Compiler
             import1 = expr;
         }
 
-        if (importRoot && canImportChain(importRoot) && !(FFlag::LuwuClasses && classLocals.contains(importRoot->name)))
+        if (importRoot && canImportChain(importRoot) && !(FFlag::LuwuClasses && bindings.topLevel.contains(importRoot->name)))
         {
             int32_t id0 = bytecode.addConstantString(sref(importRoot->name));
             int32_t id1 = bytecode.addConstantString(sref(import1->index));
@@ -9289,7 +9524,7 @@ struct Compiler
     {
         if (FFlag::LuwuClasses)
         {
-            if (AstLocal** local = classLocals.find(expr->name))
+            if (AstLocal** local = bindings.topLevel.find(expr->name))
                 return compileClassLocal(*local, target);
         }
 
@@ -9891,7 +10126,7 @@ struct Compiler
         {
             if (FFlag::LuwuClasses)
             {
-                if (AstLocal** classLocal = classLocals.find(expr->name))
+                if (AstLocal** classLocal = bindings.topLevel.find(expr->name))
                     CompileError::raise(
                         expr->location,
                         "'%s' refers to a class and cannot be used as a variable name (defined on line %d)",
@@ -10070,7 +10305,7 @@ struct Compiler
         {
             if (AstExprGlobal* g = node->as<AstExprGlobal>())
             {
-                if (AstLocal** local = classLocals.find(g->name))
+                if (AstLocal** local = bindings.topLevel.find(g->name))
                     return getLocalReg(*local);
             }
         }
@@ -11493,7 +11728,7 @@ struct Compiler
             // the default's function can read the tag. It captures the local by reference like a class's functions do.
             classLocalFinalized[decl->name] = false;
             pushLocal(decl->name, reg, allocpc);
-            // The traits go on the constant tag that each new tag is copied from. Only the first run has to set them.
+            // The traits go on the constant tag that each new tag is copied from. Only the first run has to set the traits.
             if (decl->implements.size > 0)
             {
                 emitLoadK(reg, addTagConstant(decl));
@@ -12968,8 +13203,8 @@ struct Compiler
     DenseHashMap<AstExprFunction*, AstStatClass*> classLexicalOwner{nullptr};
 
 
-    // Luwu Traits (rfcs/classes/traits.md): every trait declared so far, by name, while buildTraitFunctionCopies runs
-    DenseHashMap<AstName, AstStatClass*> traitByName{AstName()};
+    // Luwu Traits (rfcs/classes/traits.md): every trait declared so far while buildTraitFunctionCopies runs
+    DenseHashSet<AstStatClass*> traitsDeclaredSoFar{nullptr};
     // Luwu Traits (rfcs/classes/traits.md): the traits to resolve right after each class or trait statement
     // (planTraitCopyResolution)
     DenseHashMap<AstStatClass*, std::vector<AstStatClass*>> traitCopyResolution{nullptr};
@@ -13077,7 +13312,7 @@ struct Compiler
     DenseHashMap<AstExprFunction*, std::string> functionTypes;
     DenseHashMap<AstLocal*, LuauBytecodeType> localTypes;
     NodeMap<AstExpr, LuauBytecodeType> exprTypes;
-    DenseHashMap<AstName, AstLocal*> classLocals{AstName{}};
+    DeclarationBindings bindings;
 
     DenseHashMap<AstExprCall*, int> inlineBuiltins{nullptr};
     DenseHashMap<AstExprCall*, int> inlineBuiltinsBackup{nullptr};
@@ -13328,8 +13563,9 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
     moduleFacts.facts.push_back(makeClassLexicalOwnersFact(compiler.classLexicalOwner));
     if (!privateNestedClasses.empty())
         moduleFacts.facts.push_back(makePrivateNestedReadsFact(privateNestedClasses, compiler.privateNestedReads));
+    moduleFacts.facts.push_back(makeDeclarationsFact(compiler.bindings.declarations));
     moduleFacts.facts.push_back(makeShadowingTypeNamesFact(shadowingTypeNames));
-    moduleFacts.facts.push_back(makeValueFact(compiler.globals, compiler.variables, compiler.classLocals));
+    moduleFacts.facts.push_back(makeValueFact(compiler.globals, compiler.variables, compiler.bindings.topLevel));
     moduleFacts.facts.push_back(makeFenvUsesFact(getfenvUsed, setfenvUsed));
     moduleFacts.facts.push_back(makeTableShapeFact(tableShapes));
     moduleFacts.facts.push_back(compiler.functionContents.moduleFact());
@@ -13462,7 +13698,7 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
         compiler.valueTags.resolve();
         compiler.buildTagDefaults(classMemberSynthesis, functions);
 
-        // Luwu Traits (rfcs/classes/traits.md): needs classLocals, from the module walk
+        // Luwu Traits (rfcs/classes/traits.md): needs DeclarationBindings, from the module walk
         compiler.buildTraitFunctionCopies(root, classSynthesisAllocator, functions);
         compiler.planTraitCopyResolution(root);
     }

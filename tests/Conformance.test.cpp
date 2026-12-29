@@ -10131,6 +10131,21 @@ TEST_CASE("TagVariants")
     runConformance("tag_variants.luwu");
 }
 
+// Luwu Tags (rfcs/tags.md): calls of trait functions on known tags, inlined
+TEST_CASE("TagsInlining")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuTags, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    luwu_CompileOptions copts = defaultOptions();
+    copts.optimizationLevel = 2;
+    runConformance("tags_inlining.luwu", nullptr, nullptr, nullptr, &copts);
+}
+
 // Luwu Tags (rfcs/tags.md)
 TEST_CASE("Tags")
 {

@@ -148,7 +148,7 @@ do
         tag Here(v: unknown = n)
         return Here()
     end)
-    -- the first run builds the table of traits, and later runs share it
+    -- every run after the first shares the table of traits that the first one built
     check_allocation("declaring a tag that implements a trait", PER_DECLARATION, function()
         tag Here implements Marked
         return Here

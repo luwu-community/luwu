@@ -281,6 +281,36 @@ struct PrivateNestedReads
 
 LUWU_REGISTER_FACT(PrivateNestedReads);
 
+struct Declarations
+{
+    static constexpr const char* kName = "Declarations";
+
+    using Handles = NodeKinds<AstStatClass>;
+    using Ignores = Concat<NodeKinds<AstStatTypeAlias, AstStatTypeFunction, AstExprFunction>, ClassFactIgnores>;
+
+    DenseHashMap<AstLocal*, AstStatClass*>& declarations;
+
+    explicit Declarations(DenseHashMap<AstLocal*, AstStatClass*>& declarations)
+        : declarations(declarations)
+    {
+    }
+
+    void enter(AstStatClass* node, WalkContext& context)
+    {
+        declarations[node->name] = node;
+    }
+
+    // Every declaration is an AstStatClass
+    void fallback(AstNode* node, WalkContext& context, bool entering) {}
+};
+
+LUWU_REGISTER_FACT(Declarations);
+
+std::unique_ptr<ErasedFact> makeDeclarationsFact(DenseHashMap<AstLocal*, AstStatClass*>& declarations)
+{
+    return std::make_unique<ErasedFactOf<Declarations>>(declarations);
+}
+
 // Every name a type alias, type function or generic parameter declares. Generic parameters of function types count
 // wherever the function type is written.
 struct ShadowingTypeNames
