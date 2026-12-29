@@ -2011,11 +2011,6 @@ bool ClassTypeofSpelling::operator==(const ClassTypeofSpelling& rhs) const
     return className == rhs.className && written == rhs.written && nameable == rhs.nameable;
 }
 
-bool LoopVariableMistake::Fix::operator==(const Fix& rhs) const
-{
-    return title == rhs.title && range == rhs.range && replacement == rhs.replacement;
-}
-
 bool LoopVariableMistake::operator==(const LoopVariableMistake& rhs) const
 {
     return message == rhs.message && fix == rhs.fix;
