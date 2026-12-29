@@ -198,13 +198,6 @@ inline const char* luaR_kindname(const LuauClass* cls)
     return cls->traitkind == LUAR_TRAIT_ENUM ? "enum" : cls->istrait ? "trait" : "class";
 }
 
-// Luwu Tags (rfcs/tags.md): what calling `classdef` makes, for error messages: "tag" for a tag class and "object" for any
-// other class
-inline const char* luaR_madenoun(const LuauClass* classdef)
-{
-    return classdef->tagid >= 0 ? "tag" : "object";
-}
-
 // Luwu Classes (rfcs/classes): the closure of the Luwu code a VM-internal C function acts for, or NULL
 LUAI_FUNC const Closure* luaR_callinglua(lua_State* L);
 
@@ -341,7 +334,7 @@ LUAI_FUNC bool luaR_ownstag(const LuaTable* traits, const Closure* cl);
 LUAI_FUNC const TValue* luaR_tagwrap(lua_State* L, const LuaTable* traits);
 LUAI_FUNC bool luaR_readtagmember(lua_State* L, const TValue* sym, TString* name, const Closure* accessor, StkId val);
 
-// Luwu Tags (rfcs/tags.md): the metamethod `name` of the tag `sym`, from its tag class or its traits, or nil
+// Luwu Tags (rfcs/tags.md): the metamethod `name` that the tag `sym` gets from its traits, or nil
 LUAI_FUNC const TValue* luaR_tagmetamethod(lua_State* L, const TValue* sym, TString* name);
 
 // Luwu Tags (rfcs/tags.md): whether `trait` is one of a tag's `traits` (LuwuTagInfo::traits)
@@ -416,10 +409,10 @@ inline const TValue* luaR_membermapget(LuaTable* map, TString* key)
     return luaH_getstr(map, key);
 }
 
-// Luwu Tags (rfcs/tags.md): what `classdef` makes, as the word of a placement that reaches it
+// Luwu Tags (rfcs/tags.md): the word of a placement that reaches what `classdef` makes, or the tag it resolves the traits of
 inline Luau::PlacementWord luaR_instanceword(const LuauClass* classdef)
 {
-    return classdef->tagid >= 0 ? Luau::PlacementWord::Tags : Luau::PlacementWord::Objects;
+    return classdef->istagresolver ? Luau::PlacementWord::Tags : Luau::PlacementWord::Objects;
 }
 
 /**
@@ -593,10 +586,6 @@ struct luaR_NativeMember
  * state: methods use them as their debug names.
  */
 LUAI_FUNC LuauClass* luaR_newnativeclass(lua_State* L, const char* name, const luaR_NativeMember* members, int count, lua_CFunction init);
-
-// Luwu Tags (rfcs/tags.md): makes a class built from C++ the tag class of the tag `id` (luaY_register). Its tags read the
-// members that objects would.
-LUAI_FUNC void luaR_settagid(LuauClass* classdef, int id);
 
 // Luwu builtin classes: builds a trait from C++ the way luaR_newnativeclass builds a class, and leaves it on the stack.
 // Classes implement it like a trait written in Luwu.

@@ -1553,7 +1553,6 @@ static void analyzeBytecodeTypesPass(
             case LOP_GETQUALIFIED:
             case LOP_INITTRAITS:
             case LOP_GETTABLEBUNDLE:
-            case LOP_NEWTAG:
             case LOP_MAKETAG:
             case LOP_DECLARETAG:
             {
@@ -1683,7 +1682,6 @@ static void visitBytecodeRegWrites(const IrFunction& function, const std::vector
     case LOP_INITTRAITS:
     case LOP_GETQUALIFIED:
     case LOP_GETTABLEBUNDLE:
-    case LOP_NEWTAG:
     case LOP_MAKETAG:
     case LOP_DECLARETAG:
         visit(ra, uint8_t(LBC_TYPE_ANY));

@@ -3092,19 +3092,6 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         finalizeTargetLabel(OP_C(inst), index, fresh);
         break;
     }
-    case IrCmd::CHECK_TAG_CLASS:
-    {
-        Label fresh; // used when guard aborts execution or jumps to a VM exit
-        Label& fail = getTargetLabel(OP_C(inst), index, fresh);
-        RegisterA64 id = regs.allocTemp(KindA64::w);
-        RegisterA64 expected = regs.allocTemp(KindA64::w);
-        build.lsr(id, regOp(OP_A(inst)), uint8_t(LUAY_ID_SHIFT));
-        build.ldr(expected, mem(regOp(OP_B(inst)), offsetof(LuauClass, tagid)));
-        build.cmp(id, expected);
-        build.b(ConditionA64::NotEqual, fail);
-        finalizeTargetLabel(OP_C(inst), index, fresh);
-        break;
-    }
     case IrCmd::TRY_OBJECT_MEMBER_ADDR:
     {
         Label abort; // used when guard aborts execution
@@ -3432,7 +3419,6 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
     }
     case IrCmd::CHECK_CLASS_FIELDS_CONSTRUCTIBLE:
     case IrCmd::CHECK_CLASS_ALLOCATABLE:
-    case IrCmd::CHECK_CLASS_TAG_CONSTRUCTIBLE:
     {
         // See the X64 lowering.
         Label fresh;
@@ -3441,18 +3427,12 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         RegisterA64 tempw = regs.allocTemp(KindA64::w);
         RegisterA64 tempx = regs.allocTemp(KindA64::x);
 
-        // Luwu Tags (rfcs/tags.md): see the X64 lowering
-        bool tagClass = inst.cmd == IrCmd::CHECK_CLASS_TAG_CONSTRUCTIBLE;
-        build.ldr(tempw, mem(classReg, offsetof(LuauClass, tagid)));
-        build.cmn(tempw, 1);
-        build.b(tagClass ? ConditionA64::Equal : ConditionA64::NotEqual, fail);
-
-        if (inst.cmd == IrCmd::CHECK_CLASS_ALLOCATABLE || tagClass)
+        if (inst.cmd == IrCmd::CHECK_CLASS_ALLOCATABLE)
         {
             build.ldrb(tempw, mem(classReg, offsetof(LuauClass, traitspending)));
             build.cbnz(tempw, fail);
         }
-        else if (!tagClass)
+        else
         {
             build.ldr(tempx, mem(classReg, offsetof(LuauClass, memberdefaults)));
             build.cbnz(tempx, fail);
@@ -3480,7 +3460,6 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         finalizeTargetLabel(OP_B(inst), index, fresh);
         break;
     }
-    case IrCmd::NEW_TAG_EXTRA:
     case IrCmd::MAKE_TAG_EXTRA:
     {
         // See the X64 lowering.
@@ -3492,16 +3471,8 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         inst.regA64 = regs.allocReg(KindA64::w, index);
         RegisterA64 extra = inst.regA64;
 
-        bool fromConstructor = inst.cmd == IrCmd::MAKE_TAG_EXTRA;
         auto loadId = [&](RegisterA64 dest)
         {
-            if (!fromConstructor)
-            {
-                build.ldr(dest, mem(regOp(OP_A(inst)), offsetof(LuauClass, tagid)));
-                build.lsl(dest, dest, uint8_t(LUAY_ID_SHIFT));
-                return;
-            }
-
             if (OP_A(inst).kind == IrOpKind::Constant)
                 build.mov(dest, intOp(OP_A(inst)));
             else
@@ -3509,7 +3480,7 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
             build.and_(dest, dest, ~0u << LUAY_ID_SHIFT);
         };
 
-        if (OP_B(inst).kind == IrOpKind::Constant && !tagPayloadRefused(tagOp(OP_B(inst)), fromConstructor) &&
+        if (OP_B(inst).kind == IrOpKind::Constant && !tagPayloadRefused(tagOp(OP_B(inst))) &&
             !tagPayloadHasMode(tagOp(OP_B(inst))))
         {
             loadId(extra);
@@ -3527,9 +3498,6 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
 
         for (uint8_t refusedTag : kTagPayloadsRefused)
         {
-            if (!tagPayloadRefused(refusedTag, fromConstructor))
-                continue;
-
             build.cmp(tt, uint16_t(refusedTag));
             build.b(ConditionA64::Equal, fail);
         }

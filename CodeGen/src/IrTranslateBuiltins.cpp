@@ -1007,12 +1007,6 @@ static BuiltinImplResult translateBuiltinClassIsinstance(IrBuilder& build, int n
 
     IrOp valueTag = build.inst(IrCmd::LOAD_TAG, build.vmReg(arg));
 
-    // CLASS_ISINSTANCE only reads an object's class
-    if (FFlag::DebugLuwuTags)
-    {
-        build.jumpIfTagValue(valueTag, build.vmReg(arg), args, matched, unmatched, pcpos);
-    }
-
     IrOp valuePtr = build.inst(IrCmd::LOAD_POINTER, build.vmReg(arg));
     IrOp classPtr = build.inst(IrCmd::LOAD_POINTER, args);
 

@@ -375,7 +375,7 @@ void luaV_settable(lua_State* L, const TValue* t, TValue* key, StkId val)
         // Luwu Tags (rfcs/tags.md): a tag can't be changed
         else if (LUAU_UNLIKELY(ttistag(t)))
         {
-            luaY_assignerror(L, t, key);
+            luaG_constassignerror(L, t, key);
         }
         else if (LUAU_UNLIKELY(FFlag::LuwuClasses && ttisobject(t)))
         {
@@ -1057,7 +1057,7 @@ LUAU_NOINLINE int luaV_tryfuncTM(lua_State* L, StkId func, StkId argtop)
     if (ttisclass(func) && luaR_prepareclasscall(L, func, argtop))
         return 0;
 
-    // Luwu Tags (rfcs/tags.md): a tag class's values have its `__call`, and a bodyless tag raises
+    // Luwu Tags (rfcs/tags.md): a tag gets a `__call` from its traits, and a constructor makes a tag
     const TValue* tm = ttistag(func) ? luaY_gettmcall(L, func) : luaT_gettmbyobj(L, func, TM_CALL);
     if (!ttisfunction(tm))
         luaG_typeerror(L, func, "call");

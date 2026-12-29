@@ -667,8 +667,8 @@ LUA_API const char* lua_getclassname(lua_State* L, int idx);
 // at `idx`, when it isn't the class's name: a builtin class's (`vec`) or a native class's (`seal.FileSize`). NULL for
 // a class written in Luwu, whose objects' `typeof` is `object`, and for any other value.
 LUA_API const char* lua_getclasstypeof(lua_State* L, int idx);
-// Luwu Classes (rfcs/classes): `class.of` for embedders. Pushes the class of the object at `idx`, or of the tag at
-// `idx` when a tag class made it, and returns 1. Returns 0 and pushes nothing for any other value, a class included.
+// Luwu Classes (rfcs/classes): `class.of` for embedders. Pushes the class of the object at `idx` and returns 1.
+// Returns 0 and pushes nothing for any other value, including a class or a tag.
 LUA_API int lua_classof(lua_State* L, int idx);
 // Luwu Classes (rfcs/classes): `class.is` for embedders. Returns 1 if the value at `idx` is an object of exactly the class
 // at `classidx`, 0 otherwise. Raises if the value at `classidx` isn't a class.
@@ -702,14 +702,14 @@ LUA_API int lua_newtagtype(lua_State* L, const char* name, const char* field);
 LUA_API void lua_pushtag(lua_State* L, int id, int idx);
 LUA_API int lua_istag(lua_State* L, int idx);
 // The declaration id of the tag at `idx`, or -1 for any other value. The GC frees a script's declaration once no
-// value, class or constant of it is left, and a later declaration can then get the same id.
+// value or constant of it is left, and a later declaration can then get the same id.
 LUA_API int lua_tagid(lua_State* L, int idx);
 // Pushes the value the tag at `idx` holds and returns its type. Pushes nothing and returns LUA_TNONE for a tag
 // without one (`Continue`, or the constructor `Some`) and for any other value.
 LUA_API int lua_gettagpayload(lua_State* L, int idx);
 // The name of the tag's declaration, or NULL for any other value
 LUA_API const char* lua_gettagname(lua_State* L, int idx);
-// The name of the field that tags of the declaration at `idx` hold. `idx` is a tag, a constructor, or a tag class. NULL for a
+// The name of the field that tags of the declaration at `idx` hold. `idx` is a tag or a constructor. NULL for a
 // declaration without a field and for any other value.
 LUA_API const char* lua_gettagfield(lua_State* L, int idx);
 // Declares a tag like lua_newtag, or like lua_newtagtype when `field` isn't NULL, and pushes the same value. The GC

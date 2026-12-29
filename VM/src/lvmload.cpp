@@ -880,13 +880,6 @@ static int loadsafe(
                     }
                 }
 
-                // Luwu Tags (rfcs/tags.md): its field is the first property, when it has one
-                if (shapeFlags & LBC_CLASSSHAPE_TAG)
-                {
-                    TString* field = numProperties > 0 ? lco->offsettomember[0] : NULL;
-                    lco->tagid = luaY_register(L, lco->name, field, lco, /* pinned= */ false);
-                }
-
                 luaR_sealclassshape(L, lco);
                 setclassvalue(L, &p->k[j], lco);
                 break;
@@ -930,7 +923,7 @@ static int loadsafe(
                 LUAU_ASSERT(nameid >= 1 && nameid <= strings.count && fieldid <= strings.count);
 
                 TString* field = fieldid ? strings.data[fieldid - 1] : NULL;
-                int id = luaY_register(L, strings.data[nameid - 1], field, NULL, /* pinned= */ false);
+                int id = luaY_register(L, strings.data[nameid - 1], field, /* pinned= */ false);
                 L->global->tags.infos[id].privatefield = (flags & LBC_TAG_PRIVATEFIELD) != 0;
                 L->global->tags.infos[id].privateconstructor = (flags & LBC_TAG_PRIVATECONSTRUCTOR) != 0;
                 luaY_settag(L, &p->k[j], id, NULL);

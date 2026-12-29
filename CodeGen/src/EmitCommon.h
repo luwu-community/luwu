@@ -20,10 +20,8 @@ constexpr unsigned kTKeyTagMask = (1 << kTKeyTagBits) - 1;
 
 constexpr unsigned kOffsetOfInstructionC = 3;
 
-// Luwu Tags (rfcs/tags.md): the payloads NEW_TAG_EXTRA leaves to the fallback: nil, which takes the field's default, and
-// the ones luaY_settag boxes
+// Luwu Tags (rfcs/tags.md): the payloads MAKE_TAG_EXTRA leaves to the fallback because luaY_settag boxes each one
 constexpr uint8_t kTagPayloadsRefused[] = {
-    LUA_TNIL,
 #if LUA_VECTOR_DOUBLE == 0
     LUA_TVECTOR,
 #endif
@@ -32,12 +30,8 @@ constexpr uint8_t kTagPayloadsRefused[] = {
     LUA_TGCTAG,
 };
 
-// `storesNil` is for MAKE_TAG_EXTRA: it stores a nil payload
-inline bool tagPayloadRefused(uint8_t tag, bool storesNil)
+inline bool tagPayloadRefused(uint8_t tag)
 {
-    if (tag == LUA_TNIL && storesNil)
-        return false;
-
     for (uint8_t refused : kTagPayloadsRefused)
         if (tag == refused)
             return true;

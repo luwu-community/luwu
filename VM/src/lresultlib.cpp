@@ -1231,10 +1231,9 @@ static void addmissingmembermessage(luaL_Strbuf* b, lua_State* L, const VariantF
         classdef = classvalue(object);
         onobject = fields.subkind == 1;
     }
-    // Luwu Tags (rfcs/tags.md): a tag class's value misses a member like an object
-    else if (const LuauClass* instanceclass = luaY_instanceclass(L->global, object))
+    else if (ttisobject(object))
     {
-        classdef = instanceclass;
+        classdef = objectvalue(object)->lclass;
         onobject = true;
     }
     else if (ttistag(object))
@@ -1252,14 +1251,13 @@ static void addmissingmembermessage(luaL_Strbuf* b, lua_State* L, const VariantF
         snprintf(
             text,
             sizeof(text),
-            "%ss of class '%s' can't reach its static %s '%s'; use it through the class, or declare it 'shared'",
-            luaR_madenoun(classdef),
+            "objects of class '%s' can't reach its static %s '%s'; use it through the class, or declare it 'shared'",
             getstr(classdef->name),
             statickind,
             name
         );
     else if (onobject)
-        snprintf(text, sizeof(text), "%ss of class '%s' do not have a field or function named '%s'", luaR_madenoun(classdef), getstr(classdef->name), name);
+        snprintf(text, sizeof(text), "objects of class '%s' do not have a field or function named '%s'", getstr(classdef->name), name);
     // Luwu Traits (rfcs/classes/traits.md): a trait has no objects of its own to point at
     else if (classdef->istrait)
         snprintf(text, sizeof(text), "trait '%s' does not have a member named '%s'", getstr(classdef->name), name);
@@ -1267,10 +1265,9 @@ static void addmissingmembermessage(luaL_Strbuf* b, lua_State* L, const VariantF
         snprintf(
             text,
             sizeof(text),
-            "class '%s' does not have a member named '%s'; did you mean to access a field of %s of this class instead?",
+            "class '%s' does not have a member named '%s'; did you mean to access a field of an object of this class instead?",
             getstr(classdef->name),
-            name,
-            classdef->tagid >= 0 ? "a tag" : "an object"
+            name
         );
 
     luaL_addstring(b, text);
@@ -1282,9 +1279,8 @@ static void addreadonlymessage(luaL_Strbuf* b, const VariantFields& fields)
 {
     const TValue* target = fields.own(0);
     const TValue* name = fields.own(1);
-    // Luwu Tags (rfcs/tags.md): a tag class's value names its class like an object
-    const LuauClass* classdef = ttisclass(target) ? classvalue(target) : luaY_instanceclass(b->L->global, target);
-    if (!classdef && ttistag(target))
+    const LuauClass* classdef = ttisclass(target) ? classvalue(target) : ttisobject(target) ? objectvalue(target)->lclass : NULL;
+    if (ttistag(target))
     {
         luaL_addstring(b, "Can't assign to tag '");
         luaL_addstring(b, getstr(luaY_info(b->L->global, tagid(target))->name));

@@ -19,17 +19,16 @@ static int class_isinstance(lua_State* L)
     const TValue* inst = luaA_toobject(L, 1);
     const TValue* obj = luaA_toobject(L, 2);
 
-    // Luwu Tags (rfcs/tags.md): a bodyless tag's declaration value is a type too
-    if (obj && ttistag(obj) && luaY_istype(L->global, obj))
+    // Luwu Tags (rfcs/tags.md): a constructor and a tag that holds nothing are types too
+    if (obj && luaY_istype(obj))
     {
-        lua_pushboolean(L, luaY_isinstance(L->global, inst, obj));
+        lua_pushboolean(L, luaY_isinstance(inst, obj));
         return 1;
     }
 
     luaL_checktype(L, 2, LUA_TCLASS);
     const LuauClass* lclass = classvalue(obj);
-    bool isInstance = (ttisobject(inst) && objectvalue(inst)->lclass == lclass) || luaY_isinstance(L->global, inst, obj);
-    lua_pushboolean(L, isInstance);
+    lua_pushboolean(L, ttisobject(inst) && objectvalue(inst)->lclass == lclass);
     return 1;
 }
 
@@ -54,7 +53,7 @@ static int class_of(lua_State* L)
 {
     luaL_checkany(L, 1);
 
-    // Luwu Tags (rfcs/tags.md): a tag's class, or its declaration value without a class
+    // Luwu Tags (rfcs/tags.md): the constructor that made the tag, or the tag itself when it holds nothing
     if (lua_istag(L, 1))
     {
         luaY_pushdeclaration(L, luaA_toobject(L, 1));
@@ -149,8 +148,8 @@ static int class_parent(lua_State* L)
     LuauClass* outerclass;
     LuauClass* option = L->global->builtinclasses[LUWU_BUILTIN_OPTION];
 
-    // Luwu Tags (rfcs/tags.md): a bodyless tag is its own declaration, unlike a tag class's value
-    if (ttistag(declared) && luaY_istype(L->global, declared))
+    // Luwu Tags (rfcs/tags.md): a constructor and a tag that holds nothing are declarations, unlike a tag with a value
+    if (luaY_istype(declared))
     {
         outerclass = luaY_info(L->global, tagid(declared))->outerclass;
     }

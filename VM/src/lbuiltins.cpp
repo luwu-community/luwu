@@ -1024,9 +1024,9 @@ static int luauF_class_isinstance(lua_State* L, StkId res, TValue* arg0, int nre
 
     // Luwu Tags (rfcs/tags.md): a tag can be the value and the type
     bool tags = ttistag(arg0) || ttistag(args);
-    if (tags && luaY_istype(L->global, args))
+    if (tags && luaY_istype(args))
     {
-        setbvalue(res, luaY_isinstance(L->global, arg0, args));
+        setbvalue(res, luaY_isinstance(arg0, args));
         return 1;
     }
 

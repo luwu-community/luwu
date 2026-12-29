@@ -157,7 +157,7 @@ const TValue* luaT_gettmbyobj(lua_State* L, const TValue* o, TMS event)
     case LUA_TOBJECT:
         mt = objectvalue(o)->lclass->instancemetatable;
         break;
-    // Luwu Tags (rfcs/tags.md): a tag class's values have its objects' metamethods, and any other tag its traits'
+    // Luwu Tags (rfcs/tags.md): a tag has the metamethods of its traits
     case LUA_TTAG:
     case LUA_TGCTAG:
         return luaR_tagmetamethod(L, o, L->global->tmname[event]);
@@ -214,9 +214,8 @@ const TString* luaT_objtypenamestr(lua_State* L, const TValue* o)
     }
 
     // Luwu builtin classes: an object of one is named after what it is ("bundle", "vec"), not "object"
-    LuauClass* lclass = luaY_instanceclass(L->global, o);
-    if (lclass && lclass->typeofname)
-        return lclass->typeofname;
+    if (ttisobject(o) && objectvalue(o)->lclass->typeofname)
+        return objectvalue(o)->lclass->typeofname;
 
     // For all types except userdata and table, a global metatable can be set with a global name override
     if (LuaTable* mt = L->global->mt[ttype(o)])

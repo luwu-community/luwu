@@ -91,7 +91,6 @@ LuauClass* luaR_newclass(
     classdef->numberofallmembers = numberofinstancemembers + numberofstaticmembers;
     classdef->numberofobjectmembers = classdef->numberofallmembers;
     classdef->hascustominit = false;
-    classdef->haswrap = false;
     classdef->initoffset = 0;
     classdef->hasprimaryinit = false;
     classdef->memberflags = NULL;
@@ -104,7 +103,7 @@ LuauClass* luaR_newclass(
     classdef->podimplementsoffset = 0;
     classdef->memberdefaults = NULL;
     classdef->istrait = false;
-    classdef->tagid = -1;
+    classdef->istagresolver = false;
     classdef->traitkind = LUAR_TRAIT_PLAIN;
     classdef->isvariant = false;
     classdef->expecttargets = NULL;
@@ -595,10 +594,9 @@ void luaR_checkclassvalueaccess(lua_State* L, const TValue* key, const LuauClass
     if (LUAU_UNLIKELY(instancesonly))
         luaG_runerror(
             L,
-            "%s '%s' is a member of %ss of '%s' but not the '%s' class itself",
+            "%s '%s' is a member of objects of '%s' but not the '%s' class itself",
             (flags & LBC_CLASSMEMBER_FIELD) ? "Field" : "Function",
             ttisstring(key) ? svalue(key) : "?",
-            luaR_madenoun(classdef),
             getstr(classdef->name),
             getstr(classdef->name)
         );
@@ -654,12 +652,13 @@ bool luaR_hidesprivatetostring(lua_State* L, const TValue* value)
     if (!ttisobject(value) && !ttisclass(value) && !ttistag(value))
         return false;
 
-    // Luwu Tags (rfcs/tags.md): a tag hides a private `__tostring` of its traits from other code, and one of its tag class
-    // like the class's objects would
+    // Luwu Tags (rfcs/tags.md): a tag hides a private `__tostring` of its traits from other code
     TString* name = luaS_newliteral(L, "__tostring");
-    const LuaTable* tagtraits = ttistag(value) && !ttistagconstructor(value) ? luaY_traitsof(L->global, value) : NULL;
-    if (tagtraits)
-        return luaR_hidestagmember(L, tagtraits, name);
+    if (ttistag(value))
+    {
+        const LuaTable* tagtraits = ttistagconstructor(value) ? NULL : luaY_traitsof(L->global, value);
+        return tagtraits && luaR_hidestagmember(L, tagtraits, name);
+    }
 
     if (ttisclass(value))
     {
@@ -667,19 +666,14 @@ bool luaR_hidesprivatetostring(lua_State* L, const TValue* value)
         return classdef->hasprivatevaluetostring && luaR_hidesmember(L, classdef, luaR_classvalueoffset(classdef, name));
     }
 
-    const LuauClass* classdef = ttistag(value) ? luaY_classof(L->global, value) : objectvalue(value)->lclass;
-    return classdef && classdef->hasprivatemembers && luaR_hidesmember(L, classdef, luaH_getstr(classdef->memberstooffset, name));
+    const LuauClass* classdef = objectvalue(value)->lclass;
+    return classdef->hasprivatemembers && luaR_hidesmember(L, classdef, luaH_getstr(classdef->memberstooffset, name));
 }
 
 bool luaR_hidestagfield(lua_State* L, const TValue* sym)
 {
     const LuwuTagInfo* info = luaY_info(L->global, tagid(sym));
-    if (info->privatefield && !info->lclass)
-        return !luaR_ownstag(info->traits, luaR_callinglua(L));
-
-    const LuauClass* classdef = info->lclass;
-    TString* field = info->field;
-    return classdef && field && classdef->hasprivatemembers && luaR_hidesmember(L, classdef, luaH_getstr(classdef->memberstooffset, field));
+    return info->privatefield && !luaR_ownstag(info->traits, luaR_callinglua(L));
 }
 
 void luaR_checkprivateconstructor(lua_State* L, const LuauClass* classdef, const Closure* cl)
@@ -785,7 +779,7 @@ bool luaR_prepareclasscall(lua_State* L, StkId func, StkId argtop)
     if (luaR_hasprivateconstructor(classdef))
         luaR_checkprivateconstructor(L, classdef, luaR_callinglua(L));
 
-    bool podconstructor = !classdef->hascustominit && !classdef->haswrap;
+    bool podconstructor = !classdef->hascustominit;
     if (podconstructor && argtop - func > 2)
         luaR_podargumentcounterror(L, classdef);
 
@@ -945,8 +939,8 @@ static int luaR_traitmethod(lua_State* L)
     const LuauClass* cls = NULL;
     if (receiver && classmethod && ttisclass(receiver) && !classvalue(receiver)->istrait)
         cls = classvalue(receiver);
-    else if (receiver && !classmethod)
-        cls = luaY_instanceclass(L->global, receiver);
+    else if (receiver && !classmethod && ttisobject(receiver))
+        cls = objectvalue(receiver)->lclass;
 
     if (!cls || !luaR_implements(cls, trait))
         luaL_error(
@@ -1146,10 +1140,6 @@ void luaR_addclassmember(lua_State* L, LuauClass* classdef, TString* name, TValu
         // A primary constructor's `__init` only assigns fields from its parameters, so a construction
         // site is allowed to do that itself and skip the call (LOP_NEWOBJECT's FIELDS form).
         classdef->hasprimaryinit = (classdef->memberflags[offsetint] & LBC_CLASSMEMBER_PRIMARYINIT) != 0;
-    }
-    else if (name == luaS_newlstr(L, "__wrap", 6))
-    {
-        classdef->haswrap = true;
     }
     else if (name == luaS_newlstr(L, "__defaults", 10))
     {
@@ -2910,9 +2900,9 @@ static l_noret luaR_bodylesstagfielderror(lua_State* L, const LuauClass* classde
 }
 
 // Luwu Tags (rfcs/tags.md): whether `classdef` resolves the traits of a tag that holds nothing (luaR_implementtagtraits)
-static bool luaR_isbodylesstag(lua_State* L, const LuauClass* classdef)
+static bool luaR_isbodylesstag(const LuauClass* classdef)
 {
-    return classdef->tagid >= 0 && !luaY_info(L->global, classdef->tagid)->field;
+    return classdef->istagresolver && classdef->numberofinstancemembers == 0;
 }
 
 // "missing field 'x' required for 'C' to implement 'T'"; `name` is NULL for a constructor
@@ -2927,7 +2917,7 @@ static l_noret luaR_traitmissingerror(
     if (!name)
         luaG_runerror(L, "missing %s required for '%s' to implement '%s'", kind, getstr(classdef->name), getstr(trait->name));
 
-    if (strcmp(kind, "field") == 0 && luaR_isbodylesstag(L, classdef))
+    if (strcmp(kind, "field") == 0 && luaR_isbodylesstag(classdef))
         luaR_bodylesstagfielderror(L, classdef, trait);
 
     luaG_runerror(L, "missing %s '%s' required for '%s' to implement '%s'", kind, getstr(name), getstr(classdef->name), getstr(trait->name));
@@ -3672,7 +3662,7 @@ static void luaR_implementqualified(lua_State* L, LuauClass* classdef, int first
 }
 
 // Luwu Tags (rfcs/tags.md): raises for the first per-value field one of the `numtraits` traits at `traits` would add
-// to the tag class `classdef`
+// to the tag that `classdef` resolves the traits of
 static l_noret luaR_tagtraitfielderror(lua_State* L, const LuauClass* classdef, StkId traits, int numtraits)
 {
     for (int i = 0; i < numtraits; i++)
@@ -3686,7 +3676,7 @@ static l_noret luaR_tagtraitfielderror(lua_State* L, const LuauClass* classdef, 
             if (!perValue || (name && !ttisnil(luaH_getstr(classdef->memberstooffset, name))))
                 continue;
 
-            if (luaR_isbodylesstag(L, classdef))
+            if (luaR_isbodylesstag(classdef))
                 luaR_bodylesstagfielderror(L, classdef, trait);
 
             // TODO: replace with Error.InvalidImplementation in try-expressions
@@ -3712,8 +3702,8 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
     if (!classdef->traitspending)
         return;
 
-    // Luwu Tags (rfcs/tags.md): a tag class's values are tags, which read what a trait's member places on `tags` where an
-    // object reads what it places on `objects`. These two are about a trait's member in the class.
+    // Luwu Tags (rfcs/tags.md): a tag reads what a trait's member places on `tags` where an object reads what it places on
+    // `objects`. These two are about a trait's member in the class.
     const PlacementWord instances = luaR_instanceword(classdef);
     auto flagsat = [instances](const LuauClass* trait, uint32_t off)
     {
@@ -3998,7 +3988,7 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
     uint32_t newninst = firstscoped + newscoped;
 
     // Luwu Tags (rfcs/tags.md): a tag holds its one field in the TValue, so no trait can add one per value
-    if (classdef->tagid >= 0 && newninst > ownninst)
+    if (classdef->istagresolver && newninst > ownninst)
         luaR_tagtraitfielderror(L, classdef, L->base + first, numtraits);
     uint32_t newnstatic = ownnstatic + newstatics;
     uint32_t newall = newninst + newnstatic;
@@ -4741,11 +4731,12 @@ const TValue* luaR_tagwrap(lua_State* L, const LuaTable* traits)
     LuauClass* trait;
     for (int i = 1; (trait = luaR_tagtraitat(traits, i)) != NULL; i++)
     {
-        if (trait->traitkind != LUAR_TRAIT_TAGBODY || !trait->haswrap)
+        if (trait->traitkind != LUAR_TRAIT_TAGBODY)
             continue;
 
-        uint32_t off = luaR_traitmemberoffset(trait, luaS_newliteral(L, "__wrap"), /* classvalue= */ false, PlacementWord::Tags);
-        return luaR_traitownfunction(trait, off);
+        int off = luaR_instanceoffset(trait, luaS_newliteral(L, "__wrap"), PlacementWord::Tags);
+        if (off >= 0)
+            return luaR_traitownfunction(trait, uint32_t(off));
     }
 
     return NULL;
@@ -4793,8 +4784,6 @@ const TValue* luaR_tagmetamethod(lua_State* L, const TValue* sym, TString* name)
         return luaO_nilobject;
 
     const LuwuTagInfo* info = luaY_info(L->global, tagid(sym));
-    if (info->lclass)
-        return info->lclass->instancemetatable ? luaH_getstr(info->lclass->instancemetatable, name) : luaO_nilobject;
     if (!info->traits)
         return luaO_nilobject;
 
@@ -4869,6 +4858,18 @@ static void luaR_addtagtrait(lua_State* L, LuaTable* traits, LuauClass* trait, i
         setbvalue(luaH_set(L, traits, &key), 1);
 }
 
+// Luwu Tags (rfcs/tags.md): makes the class resolve its traits' members for a tag instead of an object
+static void luaR_maketagresolver(LuauClass* classdef)
+{
+    classdef->istagresolver = true;
+    for (uint32_t off = 0; off < classdef->numberofallmembers; off++)
+    {
+        uint32_t& flags = classdef->memberflags[off];
+        if (flags & LBC_CLASSMEMBER_OBJECTS)
+            flags = (flags & ~LBC_CLASSMEMBER_OBJECTS) | LBC_CLASSMEMBER_TAGS;
+    }
+}
+
 // Luwu Tags (rfcs/tags.md): gives the tag `id` the `n` traits at `listed` (the layout is luaR_implementtraits's).
 // Implementing them on a class that's dropped afterwards finds every trait they need and raises for whatever a class's
 // `implements` list would.
@@ -4894,7 +4895,7 @@ static void luaR_implementtagtraits(
         LBC_CLASSMEMBER_FIELD | LBC_CLASSMEMBER_OBJECTS | LBC_CLASSMEMBER_HASDEFAULT | LBC_CLASSMEMBER_CONST,
     };
     LuauClass* resolver = luaR_newnativewith(L, getstr(info->name), &field, info->field ? 1 : 0, /* istrait= */ false, /* functions= */ NULL);
-    luaR_settagid(resolver, id);
+    luaR_maketagresolver(resolver);
     resolver->isvariant = isvariant;
     resolver->traitspending = true;
     luaR_implementtraits(L, resolver, restorestack(L, listedslot), n);
@@ -5386,17 +5387,6 @@ static LuauClass* luaR_newnative(
         luaR_addnativemethod(L, classdef, "__init", init);
 
     return classdef;
-}
-
-void luaR_settagid(LuauClass* classdef, int id)
-{
-    classdef->tagid = id;
-    for (uint32_t off = 0; off < classdef->numberofallmembers; off++)
-    {
-        uint32_t& flags = classdef->memberflags[off];
-        if (flags & LBC_CLASSMEMBER_OBJECTS)
-            flags = (flags & ~LBC_CLASSMEMBER_OBJECTS) | LBC_CLASSMEMBER_TAGS;
-    }
 }
 
 LuauClass* luaR_newnativeclass(lua_State* L, const char* name, const luaR_NativeMember* members, int count, lua_CFunction init)

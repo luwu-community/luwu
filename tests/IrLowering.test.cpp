@@ -8911,7 +8911,7 @@ bb_fallback_2:
     );
 }
 
-// Luwu Tags (rfcs/tags.md): native code tests a tag by comparing its id
+// Luwu Tags (rfcs/tags.md): native code tests a value for a class without leaving for the interpreter, tags included
 TEST_CASE_FIXTURE(LoweringFixture, "ClassIsinstanceOfTagStaysNative")
 {
     ScopedFastFlag sffs[] = {
@@ -8930,7 +8930,7 @@ local function f(value: any)
     return 2
 end
 )");
-    CHECK(branch.find("CHECK_TAG_CLASS") != std::string::npos);
+    CHECK(branch.find("CLASS_ISINSTANCE") != std::string::npos);
     CHECK(branch.find("JUMP exit") == std::string::npos);
 
     const std::string stored = getCodegenAssembly(R"(
@@ -8941,7 +8941,7 @@ local function f(value: any)
     return class.isinstance(value, Point)
 end
 )");
-    CHECK(stored.find("CHECK_TAG_CLASS") != std::string::npos);
+    CHECK(stored.find("CLASS_ISINSTANCE") != std::string::npos);
     CHECK(stored.find("JUMP exit") == std::string::npos);
 }
 

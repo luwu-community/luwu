@@ -404,8 +404,6 @@ const char* getCmdName(IrCmd cmd)
         return "CHECK_NODE_VALUE";
     case IrCmd::CHECK_OBJECT_CLASS:
         return "CHECK_OBJECT_CLASS";
-    case IrCmd::CHECK_TAG_CLASS:
-        return "CHECK_TAG_CLASS";
     case IrCmd::TRY_OBJECT_MEMBER_ADDR:
         return "TRY_OBJECT_MEMBER_ADDR";
     case IrCmd::OBJECT_MEMBER_ADDR:
@@ -436,10 +434,6 @@ const char* getCmdName(IrCmd cmd)
         return "CHECK_CLASS_ALLOCATABLE";
     case IrCmd::NEW_OBJECT_DEFAULTS:
         return "NEW_OBJECT_DEFAULTS";
-    case IrCmd::CHECK_CLASS_TAG_CONSTRUCTIBLE:
-        return "CHECK_CLASS_TAG_CONSTRUCTIBLE";
-    case IrCmd::NEW_TAG_EXTRA:
-        return "NEW_TAG_EXTRA";
     case IrCmd::MAKE_TAG_EXTRA:
         return "MAKE_TAG_EXTRA";
     case IrCmd::TAG_TVALUE:

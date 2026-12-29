@@ -1801,12 +1801,11 @@ void* lua_getstringexternaluserdata(lua_State* L, int idx)
 
 // Luwu Classes (rfcs/classes): the class a class-or-object value belongs to, or NULL for any other
 // value.
-// Luwu Tags (rfcs/tags.md): a tag class's value has its class too
-static LuauClass* classofvalue(lua_State* L, const TValue* o)
+static LuauClass* classofvalue(const TValue* o)
 {
     if (ttisclass(o))
         return classvalue(o);
-    return luaY_instanceclass(L->global, o);
+    return ttisobject(o) ? objectvalue(o)->lclass : NULL;
 }
 
 // The offset of the member in `*classdef`, the class or trait that has it, or -1
@@ -1820,7 +1819,7 @@ static int findclassmember(lua_State* L, int idx, const char* membername, LuauCl
     if (tagtraits)
         return luaR_tagmember(tagtraits, name, ttistagconstructor(o), classdef);
 
-    *classdef = classofvalue(L, o);
+    *classdef = classofvalue(o);
     if (!*classdef)
         luaG_runerror(L, "expected a class or object, got %s", luaT_objtypename(L, o));
 
@@ -1831,7 +1830,7 @@ static int findclassmember(lua_State* L, int idx, const char* membername, LuauCl
 void lua_setclassopaque(lua_State* L, int idx)
 {
     const TValue* o = index2addr(L, idx);
-    LuauClass* classdef = classofvalue(L, o);
+    LuauClass* classdef = classofvalue(o);
     if (!classdef)
         luaG_runerror(L, "expected a class or object, got %s", luaT_objtypename(L, o));
 
@@ -1920,15 +1919,6 @@ void lua_newobject(lua_State* L, int idx)
         return;
     }
 
-    // Luwu Tags (rfcs/tags.md): a tag class's values are tags, which its compiled constructor builds, through `__wrap`
-    // when it has one. The constructor belongs to the class, so a private constructor lets it through.
-    if (classdef->tagid >= 0 && classdef->constructor)
-    {
-        setclvalue(L, cls, classdef->constructor);
-        lua_call(L, nargs, 1);
-        return;
-    }
-
     // Construction runs here instead of through the class's `__call`. Doing it here skips the private
     // constructor check, because the embedder is trusted. It also reads `__init` by offset rather than
     // as a member, since `__init` is never readable by name. The object replaces the class in its stack
@@ -1992,7 +1982,7 @@ static bool finalintrait(const LuauClass* classdef, TString* name)
     for (uint32_t i = 0; i < classdef->numtraits; i++)
     {
         const LuauClass* trait = classdef->traits[i];
-        int offset = luaR_instanceoffset(trait, name, luaR_instanceword(classdef));
+        int offset = luaR_instanceoffset(trait, name, Luau::PlacementWord::Objects);
         if (offset >= 0 && (trait->memberflags[offset] & LBC_CLASSMEMBER_FINAL))
             return true;
     }
@@ -2024,13 +2014,13 @@ int lua_classimplements(lua_State* L, int idx, int traitidx)
 
 const char* lua_getclassname(lua_State* L, int idx)
 {
-    LuauClass* classdef = classofvalue(L, index2addr(L, idx));
+    LuauClass* classdef = classofvalue(index2addr(L, idx));
     return classdef ? getstr(classdef->name) : NULL;
 }
 
 const char* lua_getclasstypeof(lua_State* L, int idx)
 {
-    LuauClass* classdef = classofvalue(L, index2addr(L, idx));
+    LuauClass* classdef = classofvalue(index2addr(L, idx));
     return classdef && classdef->typeofname ? getstr(classdef->typeofname) : NULL;
 }
 
@@ -2039,12 +2029,11 @@ int lua_classof(lua_State* L, int idx)
     // growing the stack moves it, so this goes before `o` points into it
     ensure_stack(L, 1);
     const TValue* o = index2addr(L, idx);
-    LuauClass* classdef = luaY_instanceclass(L->global, o);
-    if (!classdef)
+    if (!ttisobject(o))
         return 0;
 
     luaC_threadbarrier(L);
-    setclassvalue(L, L->top, classdef);
+    setclassvalue(L, L->top, objectvalue(o)->lclass);
     api_incr_top(L);
     return 1;
 }
@@ -2118,7 +2107,7 @@ int lua_newtag(lua_State* L, const char* name)
     luaC_checkGC(L);
     luaC_threadbarrier(L);
     TString* tname = luaS_new(L, name);
-    int id = luaY_register(L, tname, NULL, NULL, /* pinned= */ true);
+    int id = luaY_register(L, tname, NULL, /* pinned= */ true);
     luaY_settag(L, L->top, id, NULL);
     api_incr_top(L);
     return id;
@@ -2131,7 +2120,7 @@ int lua_newtagtype(lua_State* L, const char* name, const char* field)
     luaC_threadbarrier(L);
     TString* tname = luaS_new(L, name);
     TString* tfield = luaS_new(L, field);
-    int id = luaY_register(L, tname, tfield, NULL, /* pinned= */ true);
+    int id = luaY_register(L, tname, tfield, /* pinned= */ true);
     luaY_settag(L, L->top, id, NULL);
     api_incr_top(L);
     return id;
@@ -2190,11 +2179,10 @@ const char* lua_gettagname(lua_State* L, int idx)
 const char* lua_gettagfield(lua_State* L, int idx)
 {
     const TValue* o = index2addr(L, idx);
-    int id = ttistag(o) ? tagid(o) : ttisclass(o) ? classvalue(o)->tagid : -1;
-    if (id < 0)
+    if (!ttistag(o))
         return NULL;
 
-    const TString* field = luaY_info(L->global, id)->field;
+    const TString* field = luaY_info(L->global, tagid(o))->field;
     return field ? getstr(field) : NULL;
 }
 
@@ -2216,7 +2204,7 @@ void lua_pushnewtag(lua_State* L, const char* name, const char* field)
         api_incr_top(L);
     }
     StkId slot = L->top - (field ? 2 : 1);
-    int id = luaY_register(L, tsvalue(slot), tfield, NULL, /* pinned= */ false);
+    int id = luaY_register(L, tsvalue(slot), tfield, /* pinned= */ false);
     luaY_settag(L, slot, id, NULL);
     L->top = slot + 1;
 }
@@ -2622,7 +2610,7 @@ static LuauClass* checknotimplemented(lua_State* L, int idx)
 static void checktagimplementsnone(lua_State* L, int id)
 {
     const LuwuTagInfo* info = luaY_info(L->global, id);
-    if (!luaY_namedbytag(info) || !info->pinned)
+    if (!info->pinned)
     {
         // TODO: replace with Error.InvalidValue in try-expressions
         luaG_runerror(

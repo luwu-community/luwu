@@ -245,7 +245,7 @@ static void removeentry(LuaNode* n)
 
 static void reallymarkobject(global_State* g, GCObject* o);
 
-// Luwu Tags (rfcs/tags.md): keeps declaration `id` with its name, class, and traits this cycle
+// Luwu Tags (rfcs/tags.md): keeps declaration `id` with its name and traits this cycle
 static void marktagid(global_State* g, int id)
 {
     LUAU_ASSERT(unsigned(id) < unsigned(g->tags.count));
@@ -260,8 +260,6 @@ static void marktagid(global_State* g, int id)
     markobject(g, info.name);
     if (info.field)
         markobject(g, info.field);
-    if (info.lclass)
-        markobject(g, info.lclass);
     if (info.traits)
         markobject(g, info.traits);
     if (info.outerclass)
@@ -526,8 +524,6 @@ static void traversestack(global_State* g, lua_State* l)
 
 static void traverseclass(global_State* g, LuauClass* classdef)
 {
-    if (classdef->tagid >= 0)
-        marktagid(g, classdef->tagid);
     markobject(g, classdef->name);
     markobject(g, classdef->memberstooffset);
     if (classdef->staticshadows)

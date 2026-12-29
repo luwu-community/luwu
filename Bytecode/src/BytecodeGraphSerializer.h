@@ -584,7 +584,6 @@ struct BytecodeGraphSerializer
             bcb.emitAux(getVmConstInputAux(insn, 3));
             break;
 
-        case LOP_NEWTAG:
         case LOP_MAKETAG:
             bcb.emitABC(insn.op, getRegister(insnOp), getRegInput(insn, 0), getRegInput(insn, 1));
             break;

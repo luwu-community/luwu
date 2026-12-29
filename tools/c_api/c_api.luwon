@@ -32,11 +32,11 @@ declare enum c
     tag RequireConfiguration, RequireConfigurationInit
 
     --- `T*`
-    tag class Ptr(to: unknown) end
+    tag Ptr(to: unknown)
     --- `const T*`
-    tag class ConstPtr(to: unknown) end
+    tag ConstPtr(to: unknown)
     --- `const T name[]`, for a parameter
-    tag class ConstArray(of: unknown) end
+    tag ConstArray(of: unknown)
 end
 
 -- The types `Pops` and `Pushes` take. `any` is a value of any type.
@@ -2046,8 +2046,8 @@ const lua_compat = {
     Function {
         name = "lua_classof",
         docs = [[
-            Luwu Classes (rfcs/classes): `class.of` for embedders. Pushes the class of the object at `idx`, or of the tag at
-            `idx` when a tag class made it, and returns 1. Returns 0 and pushes nothing for any other value, a class included.
+            Luwu Classes (rfcs/classes): `class.of` for embedders. Pushes the class of the object at `idx` and returns 1.
+            Returns 0 and pushes nothing for any other value, including a class or a tag.
         ]],
         params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
         returns = c.int,
@@ -2208,7 +2208,7 @@ const lua_compat = {
         name = "lua_tagid",
         docs = [[
             The declaration id of the tag at `idx`, or -1 for any other value. The GC frees a script's declaration once no
-            value, class or constant of it is left, and a later declaration can then get the same id.
+            value or constant of it is left, and a later declaration can then get the same id.
         ]],
         params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
         returns = c.int,
@@ -2234,7 +2234,7 @@ const lua_compat = {
     Function {
         name = "lua_gettagfield",
         docs = [[
-            The name of the field that tags of the declaration at `idx` hold. `idx` is a tag, a constructor, or a tag class. NULL for a
+            The name of the field that tags of the declaration at `idx` hold. `idx` is a tag or a constructor. NULL for a
             declaration without a field and for any other value.
         ]],
         params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },

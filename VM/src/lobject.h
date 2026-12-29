@@ -801,8 +801,6 @@ typedef struct LuauClass
     // class's constructor (`ClassName(...)`) calls `__init(self, ...)`
     // instead of the default POD table-copy constructor.
     bool hascustominit;
-    // Luwu Tags (rfcs/tags.md): a tag class's `__wrap` is set, so a call on the class passes its arguments to `__wrap`
-    bool haswrap;
 
     // The member offset of `__init` (index `staticmembers` with it minus `numberofinstancemembers`).
     // Every class has an `__init` member; its slot holds a closure only when `hascustominit` is set.
@@ -868,9 +866,8 @@ typedef struct LuauClass
     // `needs` list (LBC_CLASSSHAPE_VARIANT). luaR_collecttraits lets it implement or need that trait when it's an enum
     bool isvariant;
 
-    // Luwu Tags (rfcs/tags.md): the id of a tag class's declaration (luaY_register), whose values are tags; -1
-    // for any other class
-    int tagid;
+    // Luwu Tags (rfcs/tags.md): this is the temporary class that resolves the traits of a tag (luaR_implementtagtraits)
+    bool istagresolver;
 
     // Luwu Traits (rfcs/classes/traits.md): who may provide each of a trait's expected members, a LuauClassExpectTarget
     // per member offset (0 when anyone may). NULL when no member says. A trait's layout never changes, so the offsets

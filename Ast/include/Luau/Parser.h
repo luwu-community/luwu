@@ -318,8 +318,8 @@ private:
         const TagBodyHeader* tagBody = nullptr
     );
 
-    // Luwu Tags (rfcs/tags.md): parses what follows `tag` in `tag Name`, `tag A, B`, or `tag Name(value: T)`,
-    // and an optional `with ... end` after them
+    // Luwu Tags (rfcs/tags.md): parses what follows `tag` in `tag Name`, `tag A, B`, or `tag Name(value: T)`.
+    // An optional `with ... end` body ends each form
     AstStat* parseTagStat(const Location& start, bool exported, const Location& tagLocation, const AstArray<AstAttr*>& attributes);
     // Luwu Tags (rfcs/tags.md): gives every tag of `tag A, B implements C` the traits written after the last one
     void shareTagListTraits(const std::vector<AstStatClass*>& tags);

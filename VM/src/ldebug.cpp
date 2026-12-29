@@ -1245,11 +1245,9 @@ l_noret luaG_instancefieldonclasserror(lua_State* L, const TValue* p1, const TVa
     runtimeerror(
         L,
         LUWU_RUNTIME_MEMBER,
-        "'%s' is a field of %ss of class '%s', not a member of the class itself; did you mean to access it on %s of '%s' instead?",
+        "'%s' is a field of objects of class '%s', not a member of the class itself; did you mean to access it on an object of '%s' instead?",
         getstr(tsvalue(p2)),
-        luaR_madenoun(classvalue(p1)),
         className,
-        classvalue(p1)->tagid >= 0 ? "a tag" : "an object",
         className
     );
 }
@@ -1352,9 +1350,8 @@ l_noret luaG_blockedinitaccesserror(lua_State* L, const LuauClass* classdef)
     runtimeerror(
         L,
         LUWU_RUNTIME_MEMBER,
-        "'__init' of '%s' cannot be accessed or called explicitly; construct a new %s with %s(...) instead",
+        "'__init' of '%s' cannot be accessed or called explicitly; construct a new object with %s(...) instead",
         t1,
-        luaR_madenoun(classdef),
         t1
     );
 }

@@ -177,7 +177,6 @@ IrValueKind getCmdValueKind(IrCmd cmd)
     case IrCmd::NEW_OBJECT:
     case IrCmd::NEW_OBJECT_DEFAULTS:
         return IrValueKind::Pointer;
-    case IrCmd::NEW_TAG_EXTRA:
     case IrCmd::MAKE_TAG_EXTRA:
         return IrValueKind::Int;
     case IrCmd::TAG_TVALUE:
@@ -237,7 +236,6 @@ IrValueKind getCmdValueKind(IrCmd cmd)
     case IrCmd::CHECK_NODE_NO_NEXT:
     case IrCmd::CHECK_NODE_VALUE:
     case IrCmd::CHECK_OBJECT_CLASS:
-    case IrCmd::CHECK_TAG_CLASS:
     case IrCmd::CHECK_STORAGE:
     case IrCmd::CHECK_STORAGE_ELEMENT:
     case IrCmd::STORE_STORAGE_INT:
@@ -246,7 +244,6 @@ IrValueKind getCmdValueKind(IrCmd cmd)
     case IrCmd::COPY_STORAGE_ENTRY:
     case IrCmd::CHECK_CLASS_FIELDS_CONSTRUCTIBLE:
     case IrCmd::CHECK_CLASS_ALLOCATABLE:
-    case IrCmd::CHECK_CLASS_TAG_CONSTRUCTIBLE:
     case IrCmd::CHECK_BUFFER_LEN:
     case IrCmd::CHECK_BUFFER_MUTABLE:
     case IrCmd::CHECK_USERDATA_TAG:
