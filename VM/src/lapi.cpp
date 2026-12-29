@@ -151,8 +151,11 @@ const TValue* luaA_toobject(lua_State* L, int idx)
 
 void luaA_pushvalue(lua_State* L, const TValue* o)
 {
+    // `o` can point into the stack, and growing the stack moves it
+    TValue value;
+    setobj(L, &value, o);
     ensure_stack(L, 1);
-    setobj2s(L, L->top, o);
+    setobj2s(L, L->top, &value);
     api_incr_top(L);
 }
 

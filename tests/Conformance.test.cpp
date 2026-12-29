@@ -2251,6 +2251,40 @@ TEST_CASE("Debug")
     runConformance("debug.luau");
 }
 
+TEST_CASE("DebuggerReadsAnArgumentWhenTheStackGrows")
+{
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+
+    lua_pushcfunction(
+        L,
+        [](lua_State* L) -> int
+        {
+            // enough values to move the stack several times
+            for (int i = 0; i < 2000; i++)
+            {
+                REQUIRE(lua_getargument(L, 1, 1) == 1);
+                REQUIRE(lua_tonumber(L, -1) == 50);
+                REQUIRE(lua_getlocal(L, 1, 1) != nullptr);
+                REQUIRE(lua_tonumber(L, -1) == 50);
+            }
+            return 0;
+        },
+        "readargument"
+    );
+    lua_setglobal(L, "readargument");
+
+    lua_CompileOptions options = {};
+    options.optimizationLevel = 1;
+    options.debugLevel = 2;
+    size_t size = 0;
+    char* bytecode = luau_compile("local function f(a) readargument() return a end f(50)", 53, &options, &size);
+    int loaded = luau_load(L, "=argument", bytecode, size, 0);
+    free(bytecode);
+    REQUIRE(loaded == 0);
+    CHECK(lua_pcall(L, 0, 0, 0) == LUA_OK);
+}
+
 TEST_CASE("Debugger")
 {
     static int breakhits = 0;
