@@ -914,6 +914,62 @@ do
     doc:update()
     assert(doc.original == "local y = x * 1\n" and product:location().line == 1)
 end
+-- update refuses a node or a NodeList that is in two places, and leaves the tree as it was
+do
+    const function refused(source, change)
+        const doc = ast.parse(source):expect("parses")
+        change(doc.root.body)
+        const printed = doc:source()
+        const ok, message = pcall(doc.update, doc)
+        assert(not ok, source)
+        assert(doc:source() == printed)
+        return tostring(message)
+    end
+    const function names(message, expected)
+        assert(string.find(message, expected, 1, true), message)
+    end
+
+    const statement = refused("local v = match t case { a } then a else 1\n", function(body)
+        body:insert(1, body:at(#body))
+    end)
+    names(statement, "the same node is in the tree twice")
+    -- the reason is still given for a second `return`, though that code doesn't parse
+    names(refused("local x = 1\nreturn x\n", function(body)
+        body:insert(1, body:at(#body))
+    end), "the same node is in the tree twice")
+    names(refused("local a = x + y\n", function(body)
+        const sum = body:at(1).values:at(1)
+        sum.right = sum.left
+    end), "the same node is in the tree twice")
+    names(refused("f(x, y)\n", function(body)
+        const args = body:at(1).args
+        args:pushback(args:at(1))
+    end), "the same node is in the tree twice")
+    names(refused("local a = 1\n", function(body)
+        const bindings = body:at(1).bindings
+        bindings:pushback(bindings:at(1))
+    end), "the same node is in the tree twice")
+    names(refused("if a then\n    f()\nend\nif b then\n    g()\nend\n", function(body)
+        body:at(2).body.body = body:at(1).body.body
+    end), "the same NodeList is in the tree twice")
+
+    -- a node that was moved is in one place
+    const doc = ast.parse("local a = 1\nlocal b = 2\n"):expect("parses")
+    const body = doc.root.body
+    const first = body:at(1)
+    body:remove(1)
+    body:pushback(first)
+    doc:update()
+    assert(body:at(2) == first and doc:source() == "local b = 2\nlocal a = 1\n")
+
+    -- the parser itself puts the bindings of these in two places
+    for _, text in { "local .{x, y} = p\n", "if v is Done(n) | Failed(n) then\n    print(n)\nend\n" } do
+        const shared = ast.parse(text):expect("parses")
+        shared:update()
+        shared:update()
+        assert(shared:source() == text)
+    end
+end
 -- a long list diffs in linear memory: moving one of 20000 statements to the end keeps the others' text
 do
     const doc = ast.parse(string.rep("local x = 1\n", 19999) .. "local last = 2\n"):expect("parses")

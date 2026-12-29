@@ -95,6 +95,9 @@ class type Document
     --- `uses`, `assignments`, `declaration`, `constant`, comments and queries all still describe the code as it was
     --- parsed until then.
     ---
+    --- A node can only be in one place in the tree when you call it. To have the same code in two places, parse it a
+    --- second time (`ast.expr(node:source())` for an expression) instead of inserting the node twice.
+    ---
     --- ```luwu
     --- body:insert(1, ast.parse("local debug = false"):expect("parses").root.body:at(1))
     --- doc:update()

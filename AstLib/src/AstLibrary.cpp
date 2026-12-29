@@ -28,6 +28,7 @@
 #include <cmath>
 #include <stdio.h>
 #include <string.h>
+#include <unordered_map>
 #include <unordered_set>
 
 LUAU_FASTFLAG(DebugLuwuAstLibrary)
@@ -1297,6 +1298,8 @@ struct Descent
     // The nodes and lists already entered. Luwu code can put one in several places, and it's only walked once.
     std::unordered_set<LuauObject*> seen;
     WalkLimit limit;
+    // The first node or list the walk found in a second place
+    LuauObject* twice = NULL;
 
     // Whether the walk down from `from` reaches the target
     bool descend(LuauObject* from, int depth);
@@ -1361,7 +1364,12 @@ bool Descent::descend(LuauObject* from, int depth)
     if (limit.exceeded(depth))
         luaL_error(L, "the syntax tree is nested too deeply");
     if (!seen.insert(from).second)
+    {
+        // the parser itself puts some bindings in two places
+        if (!twice && from->lclass != classof(library, kClass_Binding))
+            twice = from;
         return false;
+    }
 
     TValue value;
     setobjectvalue(L, &value, from);
@@ -4392,10 +4400,28 @@ private:
     }
 };
 
+// Raises that the node or NodeList `twice` is in two places in the tree
+static l_noret raisetwice(lua_State* L, LibraryState* library, LuauObject* twice)
+{
+    TValue repeated;
+    setobjectvalue(L, &repeated, twice);
+    bool islist = isnodelist(library, &repeated);
+    // a list is named by a node that holds it
+    anchorobject(L, islist ? objectvalue(member(twice, kListOwnerSlot)) : twice);
+    // TODO: replace with Error.InvalidState in try-expressions
+    luaL_error(
+        L,
+        "Document:update: %s is in the tree twice (%s). Take one out, or parse its code again to get a separate copy",
+        islist ? "the same NodeList" : "the same node",
+        luaL_tolstring(L, -1, NULL)
+    );
+}
+
 // Moves the objects of a tree onto a new parse. The new parse bounds the work of the walk through both trees. The walk
 // checks that every object has a match and fills tables for the new parse that nothing reads yet. Writes to the tree are
-// queued for `commit`. `commit` makes them without allocating. An update that raises an error leaves the tree as it was,
-// running out of memory included. The host's interrupt never runs here because it could change the tree during the walk.
+// queued for `commit`. `commit` makes them without allocating. An update that raises any error, such as running out of memory,
+// leaves the tree as it was. The host's interrupt only runs here after an update has failed because it could change the tree
+// during the walk.
 struct Rebinder
 {
     lua_State* L;
@@ -4406,6 +4432,11 @@ struct Rebinder
     LuaTable* nodes;
     LuaTable* originals;
     WalkLimit limit;
+    // the tree's root
+    LuauObject* tree = NULL;
+    // The new parse's object for each node and NodeList the walk has reached. The parser puts some bindings in two
+    // places and the new parse does the same. A script that puts an object in two places gets two different matches.
+    std::unordered_map<LuauObject*, LuauObject*> matched;
     // A field that points to a declaration elsewhere in the tree (`Identifier.binding`), and the object the new parse
     // built for that declaration
     struct Reference
@@ -4444,8 +4475,22 @@ struct Rebinder
         }
     }
 
+    void match(LuauObject* old, LuauObject* fresh)
+    {
+        auto [entry, added] = matched.emplace(old, fresh);
+        if (!added && entry->second != fresh)
+            raisetwice(L, library, old);
+    }
+
     l_noret fail(const std::string& path)
     {
+        // code with a node in two places may not parse back the same, such as a second `return`
+        Descent walk{L, library, NULL, NULL};
+        walk.descend(tree, 0);
+        if (walk.twice)
+            raisetwice(L, library, walk.twice);
+
+        // TODO: replace with Error.InvalidState in try-expressions
         luaL_error(
             L,
             "Document:update: %s parsed back as different code, so the tree can't be updated; report this with the code",
@@ -4525,6 +4570,7 @@ struct Rebinder
     {
         if (limit.exceeded(depth))
             luaL_error(L, "Document:update: the tree is nested too deeply");
+        match(old, fresh);
         if (old->lclass != fresh->lclass)
             fail(path);
 
@@ -4635,6 +4681,7 @@ struct Rebinder
 
     void list(LuauObject* old, LuauObject* fresh, const std::string& path, int depth)
     {
+        match(old, fresh);
         std::vector<TValue> now = entries(old);
         std::vector<TValue> parsed = entries(fresh);
         if (now.size() != parsed.size())
@@ -4701,6 +4748,7 @@ static int document_update(lua_State* L)
     // originals. Printing reads those when Luwu code puts the objects back.
     Rebinder rebinder{L, library, {}, hvalue(luaA_toobject(L, nodesindex)), hvalue(luaA_toobject(L, originalsindex))};
     setobjectvalue(L, &rebinder.parse, parse);
+    rebinder.tree = objectvalue(root);
     if (!isnode(library, member(scratch, kDocRootSlot)))
         rebinder.fail("root");
     rebinder.node(objectvalue(root), objectvalue(member(scratch, kDocRootSlot)), "root", 0);
