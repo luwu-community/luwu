@@ -863,7 +863,6 @@ static int loadsafe(
                         luaR_mapmembername(
                             L,
                             lco->offsetsbyname,
-                            &lco->staticshadows,
                             &lco->scopedoffsetsbyname,
                             tsvalue(memberName),
                             memberOffset,

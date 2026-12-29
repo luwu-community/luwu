@@ -468,8 +468,6 @@ static void traverseclass(global_State* g, Class* classdef)
 {
     markobject(g, classdef->name);
     markobject(g, classdef->offsetsbyname);
-    if (classdef->staticshadows)
-        markobject(g, classdef->staticshadows);
     if (classdef->scopedoffsetsbyname)
         markobject(g, classdef->scopedoffsetsbyname);
     for (uint32_t i = 0; i < classdef->membercount; i++)

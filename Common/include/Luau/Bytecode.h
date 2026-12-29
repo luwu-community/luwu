@@ -803,6 +803,10 @@ enum LuauClassExpectTarget
     LBC_EXPECTTARGET_TRAIT = 2,
 };
 
+// Luwu Classes (rfcs/classes): the most members a class can have. The slot for `__init` and
+// the members a trait gives the class count too. The VM keeps some member offsets in 16 bits.
+#define LBC_CLASS_MEMBER_LIMIT 65534
+
 // Luwu Traits (rfcs/classes/traits.md): operand B of LOP_NEWCLASSMEMBER for a class's `implements` list
 #define LBC_NEWCLASSMEMBER_IMPLEMENTS 1
 // Luwu Traits (rfcs/classes/traits.md): operand B of LOP_NEWCLASSMEMBER for a class's compiled copy of a trait's function

@@ -711,20 +711,19 @@ reentry:
                         // slow-er path: the slot mismatched so we fall back to looking up the offset from the string.
                         else
                         {
-                            const TValue* offset = luaR_classvalueoffset(lco, tsvalue(kv));
+                            const uint32_t offsetnum = luaR_classvalueoffset(lco, tsvalue(kv));
                             // Luwu Traits (rfcs/classes/traits.md): a trait's copies of needed traits' members are read
                             // through the slow path, which may run code to resolve them (luaR_traitcopy)
-                            if (ttisnil(offset) && lco->istrait)
+                            if (offsetnum == LUAR_NOMEMBER && lco->istrait)
                             {
                                 VM_PROTECT(luaV_gettable(L, rb, kv, ra));
                                 VM_NEXT();
                             }
-                            if (ttisnil(offset))
+                            if (offsetnum == LUAR_NOMEMBER)
                             {
                                 VM_PROTECT_PC();
                                 luaG_missingmembererror(L, rb, kv);
                             }
-                            const uint32_t offsetnum = uint32_t(nvalue(offset));
                             // accessing an instance member (field) through the class object itself is an error
                             if (offsetnum < lco->fieldcount)
                             {

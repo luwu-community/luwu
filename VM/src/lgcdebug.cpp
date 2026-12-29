@@ -154,8 +154,6 @@ static void validateclass(global_State* g, Class* lco)
     validateobjref(g, obj, obj2gco(lco->name));
     if (lco->offsetsbyname)
         validateobjref(g, obj, obj2gco(lco->offsetsbyname));
-    if (lco->staticshadows)
-        validateobjref(g, obj, obj2gco(lco->staticshadows));
     if (lco->scopedoffsetsbyname)
         validateobjref(g, obj, obj2gco(lco->scopedoffsetsbyname));
     if (lco->copiesfromneeded)
@@ -672,8 +670,6 @@ static void dumpclass(FILE* f, Class* lco)
     dumpoptref(f, (GCObject*)lco->objectmetatable);
     fprintf(f, R"(,"memberstooffset":)");
     dumpoptref(f, (GCObject*)lco->offsetsbyname);
-    fprintf(f, R"(,"staticshadows":)");
-    dumpoptref(f, (GCObject*)lco->staticshadows);
     fprintf(f, R"(,"scopedtooffset":)");
     dumpoptref(f, (GCObject*)lco->scopedoffsetsbyname);
     fprintf(f, "}");
@@ -1064,8 +1060,6 @@ static void enumclass(EnumContext* ctx, Class* lco)
     enumedge(ctx, obj, obj2gco(lco->name), "classname");
     if (lco->offsetsbyname)
         enumedge(ctx, obj, obj2gco(lco->offsetsbyname), "classoffsets");
-    if (lco->staticshadows)
-        enumedge(ctx, obj, obj2gco(lco->staticshadows), "classstaticshadows");
     if (lco->scopedoffsetsbyname)
         enumedge(ctx, obj, obj2gco(lco->scopedoffsetsbyname), "classscopedtooffset");
     uint32_t numberofstaticmembers = lco->membercount - lco->fieldcount;

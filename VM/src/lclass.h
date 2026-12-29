@@ -289,7 +289,7 @@ inline const TValue* luaR_membermapget(LuaTable* map, TString* key)
 /**
  * Luwu Traits (rfcs/classes/traits.md): whether only objects read `classdef`'s member at `offset`: an object field, or a
  * static member without `own` or `classes` (`inherit(objects) function f(self)`). A member only the class value reads
- * may share its name (Class::staticshadows).
+ * may share its name (Member::nextnamesake).
  */
 inline bool luaR_isobjectsonlyat(const Class* classdef, uint32_t offset)
 {
@@ -303,43 +303,46 @@ inline bool luaR_isobjectsonlyat(const Class* classdef, uint32_t offset)
  */
 inline bool luaR_readsshadowedslot(const Class* classdef, uint32_t slot)
 {
-    return LUAU_UNLIKELY(classdef->hasprivatemembers) && classdef->staticshadows != NULL && luaR_isobjectsonlyat(classdef, slot);
+    return LUAU_UNLIKELY(classdef->hasprivatemembers) && classdef->members[slot].nextnamesake != 0 && luaR_isobjectsonlyat(classdef, slot);
+}
+
+// The offset of `classdef`'s member `key` as its objects read it, or LUAR_NOMEMBER. Members that only the class value reads
+// are found too, unless objects read another member of the same name.
+template<typename Key>
+LUAU_FORCEINLINE uint32_t luaR_memberoffset(const Class* classdef, Key key)
+{
+    const TValue* offset = luaR_membermapget(classdef->offsetsbyname, key);
+    return ttisnil(offset) ? LUAR_NOMEMBER : uint32_t(nvalue(offset));
 }
 
 /**
- * Luwu Traits (rfcs/classes/traits.md): the offset of `classdef`'s member `key` as a read through the class value finds
- * it, or nil. A static member may share its name with a member only objects read: `offsetsbyname` then has the
- * objects' member and `staticshadows` the static. The second lookup only happens where the first found a member the
- * class value can't read.
+ * Luwu Traits (rfcs/classes/traits.md): the offset of the member `key` that a read through the class value of `classdef`
+ * finds, or LUAR_NOMEMBER. A member only objects read is skipped for the static member of the same name.
  */
 template<typename Key>
-LUAU_FORCEINLINE const TValue* luaR_classvalueoffset(const Class* classdef, Key key)
+LUAU_FORCEINLINE uint32_t luaR_classvalueoffset(const Class* classdef, Key key)
 {
-    const TValue* offset = luaR_membermapget(classdef->offsetsbyname, key);
+    uint32_t offset = luaR_memberoffset(classdef, key);
+    if (offset == LUAR_NOMEMBER)
+        return offset;
 
-    if (LUAU_UNLIKELY(classdef->staticshadows != NULL) && !ttisnil(offset) && luaR_isobjectsonlyat(classdef, uint32_t(nvalue(offset))))
-    {
-        const TValue* shadow = luaR_membermapget(classdef->staticshadows, key);
-        if (!ttisnil(shadow))
-            return shadow;
-    }
-
-    return offset;
+    uint16_t namesake = classdef->members[offset].nextnamesake;
+    return LUAU_UNLIKELY(namesake != 0) && luaR_isobjectsonlyat(classdef, offset) ? namesake - 1u : offset;
 }
 
 /**
  * Luwu Traits (rfcs/classes/traits.md): the offset of trait `trait`'s member `name` as a qualified read
- * (`obj:Trait.name`) finds it, or nil: its scoped member of that name (Class::scopedoffsetsbyname), and otherwise what the
- * trait value reads.
+ * (`obj:Trait.name`) finds it, or LUAR_NOMEMBER: its scoped member of that name (Class::scopedoffsetsbyname), and
+ * otherwise what the trait value reads.
  */
 template<typename Key>
-LUAU_FORCEINLINE const TValue* luaR_qualifiedoffset(const Class* trait, Key key)
+LUAU_FORCEINLINE uint32_t luaR_qualifiedoffset(const Class* trait, Key key)
 {
     if (LUAU_UNLIKELY(trait->scopedoffsetsbyname != NULL))
     {
-        const TValue* shadow = luaR_membermapget(trait->scopedoffsetsbyname, key);
-        if (!ttisnil(shadow))
-            return shadow;
+        const TValue* scoped = luaR_membermapget(trait->scopedoffsetsbyname, key);
+        if (!ttisnil(scoped))
+            return uint32_t(nvalue(scoped));
     }
 
     return luaR_classvalueoffset(trait, key);
@@ -347,18 +350,17 @@ LUAU_FORCEINLINE const TValue* luaR_qualifiedoffset(const Class* trait, Key key)
 
 /**
  * Luwu Traits (rfcs/classes/traits.md): maps the member `name` to `offset` in `map`, a members-to-offset table being
- * filled for `members`. When a member objects read and one they don't share a name, the one they don't goes in
- * `*staticshadows` instead (Class::staticshadows), and a trait's scoped member goes in `*scopedoffsetsbyname`
- * (Class::scopedoffsetsbyname). Each is created when it's first needed.
+ * filled for `members`. When a member objects read and one they don't share a name, the map has the first and
+ * its `nextnamesake` leads to the second. A trait's scoped member goes in `*scopedoffsetsbyname` instead
+ * (Class::scopedoffsetsbyname). The first scoped member creates that table.
  */
 LUAI_FUNC void luaR_mapmembername(
     lua_State* L,
     LuaTable* map,
-    LuaTable** staticshadows,
     LuaTable** scopedoffsetsbyname,
     TString* name,
     uint32_t offset,
-    const Member* members,
+    Member* members,
     uint32_t fieldcount
 );
 

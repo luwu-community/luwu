@@ -609,16 +609,15 @@ const Instruction* executeGETTABLEKS(lua_State* L, const Instruction* pc, StkId 
             }
             else
             {
-                const TValue* offset = luaR_classvalueoffset(lco, tsvalue(kv));
+                const uint32_t offsetnum = luaR_classvalueoffset(lco, tsvalue(kv));
                 // Luwu Traits (rfcs/classes/traits.md): a trait's copies of needed traits' members may run code to resolve
-                if (ttisnil(offset) && lco->istrait)
+                if (offsetnum == LUAR_NOMEMBER && lco->istrait)
                 {
                     VM_PROTECT(luaV_gettable(L, rb, kv, ra));
                     return pc;
                 }
-                if (ttisnil(offset))
+                if (offsetnum == LUAR_NOMEMBER)
                     luaG_missingmembererror(L, rb, kv);
-                const uint32_t offsetnum = uint32_t(nvalue(offset));
                 // accessing an instance member (field) through the class object itself is an error
                 if (offsetnum < lco->fieldcount)
                     luaG_instancefieldonclasserror(L, rb, kv);

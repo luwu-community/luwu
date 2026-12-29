@@ -623,6 +623,10 @@ typedef struct Member
     TString* name;
     // LBC_CLASSMEMBER_* bits (see Luau/Bytecode.h)
     uint32_t flags;
+    // Luwu Traits (rfcs/classes/traits.md): one more than the offset of a member with the same name that objects don't
+    // read, or 0. A static member may share its name with a member only objects read: `offsetsbyname` has the objects'
+    // member, and reads through the class value continue to this one (luaR_classvalueoffset).
+    uint16_t nextnamesake;
     // Luwu Traits (rfcs/classes/traits.md): who may provide a trait's expected member, a LuauClassExpectTarget, or 0 when
     // anyone may
     uint8_t expectedfrom;
@@ -653,11 +657,6 @@ typedef struct Class
 
     // Mapping from member name to offset.
     LuaTable* offsetsbyname;
-
-    // Luwu Traits (rfcs/classes/traits.md): the members objects don't read (Placement::isValueOnly, `inherit(traits)`) that share their
-    // name with a member only objects read (luaR_isobjectsonlyat), by name. `offsetsbyname` maps such a name to the
-    // objects' member, and reads through the class value look here (luaR_classvalueoffset). NULL when there are none.
-    LuaTable* staticshadows;
 
     // Luwu Traits (rfcs/classes/traits.md): a trait's scoped members (LBC_CLASSMEMBER_SCOPED), by name. They belong to
     // implementing classes, so `offsetsbyname` doesn't have them and only qualified reads (`obj:Trait.name`) find them
