@@ -11558,6 +11558,44 @@ end
 }
 
 // `Cat():meow()` inlines like a call on a local that holds `Cat()`
+// `First` and `Second` stand for two bundled files that declare a class with the same name
+TEST_CASE("ClassConstructionInPlaceInlinesMethodsOfBlockClasses")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuClassesInFunctions, true}};
+
+    std::string code = "\n" + compileFunction(
+                                  R"(
+local First
+local Second
+do
+    class Cat
+        function meow(self) return "meow1" end
+    end
+    First = Cat
+end
+do
+    class Cat
+        function meow(self) return "meow2" end
+    end
+    Second = Cat
+end
+const one = First():meow()
+const two = Second():meow()
+return one, two
+)",
+                                  4,
+                                  2
+                              );
+    CHECK(code.find("NAMECALL") == std::string::npos);
+    CHECK(code.find("CALL") == std::string::npos);
+
+    size_t first = code.find("['meow1']");
+    size_t second = code.find("['meow2']");
+    REQUIRE(first != std::string::npos);
+    REQUIRE(second != std::string::npos);
+    CHECK(first < second);
+}
+
 TEST_CASE("ClassConstructionInPlaceInlinesMethods")
 {
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
