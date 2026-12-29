@@ -323,4 +323,69 @@ for i = 1, 500 do
 end
 assert(tostring(empty_dones.type) == "Done")
 
+-- Tags without a field or traits are registered apart from the others. Their ids are reused separately, and a tag of one kind
+-- never equals a tag of the other.
+trait Labeled
+    function label(self): string
+        return tostring(self)
+    end
+end
+
+const function declare_both()
+    tag Plain
+    tag Holder(value: number)
+    tag Labelled implements Labeled
+    return Plain, Holder, Labelled
+end
+
+const first_plain, first_holder, first_labelled = declare_both()
+const kept = {}
+for i = 1, 600 do
+    const plain, holder, labelled = declare_both()
+    assert(plain ~= first_plain and plain ~= holder and plain ~= labelled)
+    assert(holder(i).value == i and labelled:label() == "Labelled")
+    if i % 7 == 0 then
+        kept[plain] = i
+        kept[holder] = -i
+        kept[holder(i)] = i * 2
+    end
+    if i % 50 == 0 then
+        collectgarbage()
+        validate_gc()
+    end
+end
+
+local counted = 0
+for key, value in kept do
+    counted += 1
+    assert(tostring(key) == "Plain" or tostring(key) == "Holder" or (key :: any).value * 2 == value)
+end
+assert(counted == 255)
+assert(tostring(first_plain) == "Plain" and first_holder(3).value == 3 and first_labelled:label() == "Labelled")
+assert(not pcall(function()
+    return (first_plain :: any).value
+end))
+assert(not pcall(function()
+    return (first_plain :: any)()
+end))
+assert(not pcall(function()
+    return (first_plain :: any)[1]
+end))
+assert(class.name(first_plain) == "Plain")
+assert(class.isinstance(first_plain, first_plain) and not class.isinstance(first_plain, first_holder))
+assert((first_plain :: any) ~= first_holder)
+
+-- a Vec of plain tags finds them by declaration
+const stops = collections.Vec()
+for _ = 1, 100 do
+    stops:push(first_plain)
+end
+for _, stop in stops do
+    assert(stop == first_plain)
+end
+assert(not pcall(function()
+    stops:push(declare_both())
+    return true
+end))
+
 return "OK"

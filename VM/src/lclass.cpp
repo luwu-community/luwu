@@ -671,6 +671,10 @@ bool luaR_hidesprivatetostring(lua_State* L, const TValue* value)
 
 bool luaR_hidestagfield(lua_State* L, const TValue* sym)
 {
+    // a plain tag has no field
+    if (luaY_isplain(tagid(sym)))
+        return false;
+
     const LuwuTagInfo* info = luaY_info(L->global, tagid(sym));
     return info->privatefield && !luaR_ownstag(info->traits, luaR_callinglua(L));
 }
@@ -878,9 +882,9 @@ static const char* luaR_receivername(lua_State* L, const TValue* receiver, char*
     // Luwu Tags (rfcs/tags.md): `Wins` of `tag Wins(count: number)` isn't one of its values
     if (ttistag(receiver))
     {
-        const LuwuTagInfo* info = luaY_info(L->global, tagid(receiver));
-        bool isvalue = info->field && !ttistagconstructor(receiver);
-        snprintf(buffer, size, "%stag '%s'%s", isvalue ? "a value of " : "", getstr(info->name), ttistagconstructor(receiver) ? " itself" : "");
+        bool isvalue = luaY_field(L->global, tagid(receiver)) && !ttistagconstructor(receiver);
+        const char* name = getstr(luaY_name(L->global, tagid(receiver)));
+        snprintf(buffer, size, "%stag '%s'%s", isvalue ? "a value of " : "", name, ttistagconstructor(receiver) ? " itself" : "");
         return buffer;
     }
 
@@ -4617,7 +4621,7 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
 // returns how many it pushed
 static uint32_t luaR_pushtaghooks(lua_State* L, int id)
 {
-    LuwuTagInfo& info = L->global->tags.infos[id];
+    LuwuTagInfo& info = *luaY_info(L->global, id);
     if (!info.hookspending)
         return 0;
 
@@ -4950,12 +4954,12 @@ const TValue* luaR_tagmetamethod(lua_State* L, const TValue* sym, TString* name)
     if (ttistagconstructor(sym))
         return luaO_nilobject;
 
-    const LuwuTagInfo* info = luaY_info(L->global, tagid(sym));
-    if (!info->traits)
+    const LuaTable* traits = luaY_traitsof(L->global, sym);
+    if (!traits)
         return luaO_nilobject;
 
     LuauClass* provider;
-    int offset = luaR_tagmember(info->traits, name, /* classvalue= */ false, &provider);
+    int offset = luaR_tagmember(traits, name, /* classvalue= */ false, &provider);
     bool isfunction = offset >= 0 && !(provider->memberflags[offset] & (LBC_CLASSMEMBER_FIELD | LBC_CLASSMEMBER_EXPECTED));
     return isfunction ? luaR_traitownfunction(provider, uint32_t(offset)) : luaO_nilobject;
 }

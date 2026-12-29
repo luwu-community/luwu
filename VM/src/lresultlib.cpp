@@ -1198,11 +1198,10 @@ static void addoperationmessage(luaL_Strbuf* b, lua_State* L, const VariantField
 // The message of a member that a tag doesn't have (MissingMember)
 static void addmissingtagmembermessage(luaL_Strbuf* b, const TValue* tag, const TString* name)
 {
-    const LuwuTagInfo* info = luaY_info(b->L->global, tagid(tag));
-    const char* tagname = getstr(info->name);
+    const char* tagname = getstr(luaY_name(b->L->global, tagid(tag)));
     char text[LUA_BUFFERSIZE];
 
-    if (ttistagconstructor(tag) && name == info->field)
+    if (ttistagconstructor(tag) && name == luaY_field(b->L->global, tagid(tag)))
         snprintf(text, sizeof(text), "Can't read '%s' of '%s' itself: call '%s(...)' to make a tag that holds one", getstr(name), tagname, tagname);
     else
         snprintf(text, sizeof(text), "Tag '%s' has no field '%s'", tagname, getstr(name));
@@ -1283,7 +1282,7 @@ static void addreadonlymessage(luaL_Strbuf* b, const VariantFields& fields)
     if (ttistag(target))
     {
         luaL_addstring(b, "Can't assign to tag '");
-        luaL_addstring(b, getstr(luaY_info(b->L->global, tagid(target))->name));
+        luaL_addstring(b, getstr(luaY_name(b->L->global, tagid(target))));
         luaL_addstring(b, "': tags can't be changed");
         return;
     }
@@ -1608,7 +1607,7 @@ static bool isnamesaketag(lua_State* L, const TValue* value, const TValue* expec
         return false;
 
     char name[128];
-    snprintf(name, sizeof(name), "'%s' tag", getstr(luaY_info(L->global, tagid(value))->name));
+    snprintf(name, sizeof(name), "'%s' tag", getstr(luaY_name(L->global, tagid(value))));
     return strcmp(name, svalue(expected)) == 0;
 }
 
@@ -3234,7 +3233,7 @@ static int blametostring(lua_State* L)
     // a blame is a tag, or an object without DebugLuwuTags (addblame)
     const TString* name = NULL;
     if (ttistag(L->base))
-        name = luaY_info(L->global, tagid(L->base))->name;
+        name = luaY_name(L->global, tagid(L->base));
     else if (ttisobject(L->base))
         name = objectvalue(L->base)->lclass->name;
     else

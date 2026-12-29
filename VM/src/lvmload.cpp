@@ -919,10 +919,20 @@ static int loadsafe(
                 uint32_t flags = readVarInt(data, size, offset);
                 LUAU_ASSERT(nameid >= 1 && nameid <= strings.count && fieldid <= strings.count);
 
-                TString* field = fieldid ? strings.data[fieldid - 1] : NULL;
-                int id = luaY_register(L, strings.data[nameid - 1], field, /* pinned= */ false);
-                L->global->tags.infos[id].privatefield = (flags & LBC_TAG_PRIVATEFIELD) != 0;
-                L->global->tags.infos[id].privateconstructor = (flags & LBC_TAG_PRIVATECONSTRUCTOR) != 0;
+                TString* name = strings.data[nameid - 1];
+                int id;
+                if (flags & LBC_TAG_PLAIN)
+                {
+                    LUAU_ASSERT(flags == LBC_TAG_PLAIN && fieldid == 0);
+                    id = luaY_registerplain(L, name);
+                }
+                else
+                {
+                    id = luaY_register(L, name, fieldid ? strings.data[fieldid - 1] : NULL, /* pinned= */ false);
+                    LuwuTagInfo* info = luaY_info(L->global, id);
+                    info->privatefield = (flags & LBC_TAG_PRIVATEFIELD) != 0;
+                    info->privateconstructor = (flags & LBC_TAG_PRIVATECONSTRUCTOR) != 0;
+                }
                 luaY_settag(L, &p->k[j], id, NULL);
                 break;
             }

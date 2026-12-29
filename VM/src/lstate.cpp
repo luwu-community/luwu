@@ -292,11 +292,8 @@ lua_State* lua_newstate(lua_Alloc f, void* ud)
     }
 
     g->nativeclassids = NULL;
-    g->tags.infos = NULL;
-    g->tags.marks = NULL;
-    g->tags.count = 0;
-    g->tags.capacity = 0;
-    g->tags.firstfree = -1;
+    g->tags.plain = {NULL, NULL, 0, 0, 0, -1};
+    g->tags.full = {NULL, NULL, 0, 0, 0, -1};
     g->tags.some = -1;
     g->tags.ok = -1;
     setnilvalue(&g->tags.construct);

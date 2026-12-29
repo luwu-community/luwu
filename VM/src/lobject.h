@@ -98,7 +98,9 @@ typedef struct lua_TValue
 #define LUAY_TAG_BITS 5
 #define LUAY_MODE_BITS 4
 #define LUAY_ID_SHIFT (LUAY_TAG_BITS + LUAY_MODE_BITS)
-#define LUAY_MAX_ID ((1 << (32 - LUAY_ID_SHIFT)) - 1)
+// Set in the id of a plain tag: a tag singleton that has no field and no traits and is declared outside every body. The other
+// bits are an index into LuwuTagRegistry::plain. Without this bit, the id is an index into LuwuTagRegistry::full.
+#define LUAY_PLAIN_ID (1 << (32 - LUAY_ID_SHIFT - 1))
 
 static_assert(LUA_T_COUNT < LUAY_PAYLOAD_BOXED, "payload type tags must fit below the reserved codes");
 static_assert(IntegerMode_U64 < (1 << LUAY_MODE_BITS), "integer modes must fit in a tag's mode bits");

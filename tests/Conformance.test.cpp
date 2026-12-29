@@ -3593,6 +3593,50 @@ TEST_CASE("ApiClassOfTag")
     CHECK(lua_gettop(L) == 4);
 }
 
+TEST_CASE("PlainTagsFromScriptsInTheApi")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    const char* source = "trait Named end\ntag Stop\nreturn Stop, Named";
+    size_t size = 0;
+    char* bytecode = luwu_compile(source, strlen(source), nullptr, &size);
+    REQUIRE(luau_load(L, "=tags", bytecode, size, 0) == 0);
+    free(bytecode);
+    REQUIRE(lua_pcall(L, 0, 2, 0) == LUA_OK);
+
+    CHECK(strcmp(lua_gettagname(L, 1), "Stop") == 0);
+    CHECK(lua_gettagfield(L, 1) == nullptr);
+    CHECK(lua_gettagpayload(L, 1) == LUA_TNONE);
+    CHECK(lua_classof(L, 1) == 0);
+
+    // only a tag that the embedder made can be given traits
+    auto implement = [](lua_State* L) -> int
+    {
+        lua_implementtraits(L, 1, 1);
+        return 0;
+    };
+    lua_pushcfunction(L, implement, "implement");
+    lua_pushvalue(L, 1);
+    lua_pushvalue(L, 2);
+    CHECK(lua_pcall(L, 2, 0, 0) == LUA_ERRRUN);
+    CHECK(strstr(luaL_tolstring(L, -1, NULL), "'Stop'"));
+
+    auto hold = [](lua_State* L) -> int
+    {
+        lua_pushtag(L, lua_tagid(L, 1), 2);
+        return 1;
+    };
+    lua_settop(L, 2);
+    lua_pushcfunction(L, hold, "hold");
+    lua_pushvalue(L, 1);
+    lua_pushnumber(L, 5);
+    CHECK(lua_pcall(L, 2, 1, 0) == LUA_ERRRUN);
+    CHECK(strstr(luaL_tolstring(L, -1, NULL), "'Stop'"));
+}
+
 TEST_CASE("ApiPushNewTag")
 {
     StateRef globalState(luaL_newstate(), lua_close);

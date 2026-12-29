@@ -10,11 +10,18 @@
 //
 // The encoding is in lobject.h (`tagid`, `tagpayloadtt`).
 
-// What a declaration registered: its name for tostring/typeof, the field its values hold, and the traits it
-// implements. A freed entry has no name.
+// The declaration of a plain tag (LUAY_PLAIN_ID): `tag Continue`
+struct LuwuPlainTagInfo
+{
+    TString* name; // NULL once freed
+    int nextfree;  // once freed, the next freed entry, or -1
+};
+static_assert(sizeof(void*) != 8 || sizeof(LuwuPlainTagInfo) == 16, "a plain tag's declaration is no bigger than a value");
+
+// The declaration of any other tag
 struct LuwuTagInfo
 {
-    TString* name;
+    TString* name;            // NULL once freed
     TString* field;           // `count` for `tag Wins(count: number)`, NULL for `tag Continue`
     // The traits the tag implements, NULL when it has none. The tag runs the traits' functions themselves.
     // The runs of one declaration share the table while the traits' fields keep the recorded values. One write reaches a
@@ -27,7 +34,7 @@ struct LuwuTagInfo
     //   fields had when the tag implemented the trait
     // - the boolean true: the `with` body, an anonymous trait that several tags can share (luaR_tagbody)
     struct LuaTable* traits;
-    int nextfree;             // once freed, the next freed id, or -1
+    int nextfree;             // once freed, the next freed entry, or -1
     bool pinned;              // declared by the embedder or a builtin library, so the GC never frees it
     bool privatefield;        // only the code of the `with` body may read `field`
     bool privateconstructor;  // only the code of the `with` body may call the constructor
@@ -39,12 +46,43 @@ struct LuwuTagInfo
     // every call was compiled with the default in place.
     struct Closure* fielddefault;
 };
+static_assert(sizeof(void*) != 8 || sizeof(LuwuTagInfo) == 48, "a tag's declaration should stay small");
+
+inline bool luaY_isplain(int id)
+{
+    return (id & LUAY_PLAIN_ID) != 0;
+}
+
+// Whether `id` names a declaration that hasn't been freed
+inline bool luaY_isregistered(const global_State* g, int id)
+{
+    return luaY_isplain(id) ? g->tags.plain.has(id & ~LUAY_PLAIN_ID) : g->tags.full.has(id);
+}
+
+// The declaration of a tag that isn't plain. Registering a tag can move it.
+inline LuwuTagInfo* luaY_info(global_State* g, int id)
+{
+    LUAU_ASSERT(!luaY_isplain(id) && luaY_isregistered(g, id));
+    return &g->tags.full.infos[id];
+}
+
+inline TString* luaY_name(global_State* g, int id)
+{
+    LUAU_ASSERT(luaY_isregistered(g, id));
+    return luaY_isplain(id) ? g->tags.plain.infos[id & ~LUAY_PLAIN_ID].name : g->tags.full.infos[id].name;
+}
+
+// The name of the field that the tag's values hold, or NULL
+inline TString* luaY_field(global_State* g, int id)
+{
+    return luaY_isplain(id) ? NULL : luaY_info(g, id)->field;
+}
 
 // The traits of the tag `sym` (LuwuTagInfo::traits), or NULL. A constructor (`Some`) isn't one of the values it makes. It
 // stands for the class value where code expects one, as in `Some.make()` for a trait's `function make(Self)`.
 inline const struct LuaTable* luaY_traitsof(global_State* g, const TValue* sym)
 {
-    return g->tags.infos[tagid(sym)].traits;
+    return luaY_isplain(tagid(sym)) ? NULL : luaY_info(g, tagid(sym))->traits;
 }
 
 // The id of the builtin `kind` when it's a tag, and otherwise -1. Only `Some` and `Ok` can be tags.
@@ -62,10 +100,12 @@ LUAU_FORCEINLINE bool luaY_isbuiltin(const global_State* g, const TValue* value,
     return ttisobject(value) && objectvalue(value)->lclass == g->builtinclasses[kind];
 }
 
-// Registers a declaration and returns its id, reusing a freed one first. Raises when every id is taken. A pinned
-// declaration is never freed; any other lasts while the GC reaches a value of it or a constant holding it.
+// Registers a declaration that can have a field, traits, and an outer class. Returns the id and reuses a freed one first.
+// Raises when every id is taken. A pinned declaration is never freed. Any other lasts while the GC reaches one of the tags or
+// a constant that is one.
 LUAI_FUNC int luaY_register(lua_State* L, TString* name, TString* field, bool pinned);
-LUAI_FUNC const LuwuTagInfo* luaY_info(global_State* g, int id);
+// The same for a plain tag. It can't get a field or traits later because its id says that it's plain.
+LUAI_FUNC int luaY_registerplain(lua_State* L, TString* name);
 // Frees the ids of unreachable declarations with a full collection when every id is taken. The collection can move
 // the stack.
 LUAI_FUNC void luaY_reserveid(lua_State* L);
@@ -129,8 +169,10 @@ inline void luaY_unboxedpayload(const TValue* sym, TValue* out)
 // Returns false for every other read, which luaY_index does.
 LUAU_FORCEINLINE bool luaY_readpublicfield(global_State* g, const TValue* sym, const TString* key, TValue* out)
 {
-    const LuwuTagInfo& info = g->tags.infos[tagid(sym)];
-    if (tagpayloadtt(sym) >= LUAY_PAYLOAD_BOXED || key != info.field || info.privatefield)
+    // the id of a tag that holds a payload is the index: such a tag is never plain
+    const LuwuTagInfo* infos = g->tags.full.infos;
+    int id = tagid(sym);
+    if (tagpayloadtt(sym) >= LUAY_PAYLOAD_BOXED || key != infos[id].field || infos[id].privatefield)
         return false;
 
     luaY_unboxedpayload(sym, out);

@@ -151,7 +151,8 @@ static int class_parent(lua_State* L)
     // Luwu Tags (rfcs/tags.md): a constructor and a tag that holds nothing are declarations, unlike a tag with a value
     if (luaY_istype(declared))
     {
-        outerclass = luaY_info(L->global, tagid(declared))->outerclass;
+        int id = tagid(declared);
+        outerclass = luaY_isplain(id) ? NULL : luaY_info(L->global, id)->outerclass;
     }
     else if (option && ttissymnone(declared))
     {

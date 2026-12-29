@@ -1401,9 +1401,8 @@ l_noret luaG_classmethoderror(lua_State* L, const TValue* self, const LuauClass*
     // Luwu Tags (rfcs/tags.md): only the tag itself can be `Self`. A value of the tag can't.
     if (ttistag(self))
     {
-        const LuwuTagInfo* info = luaY_info(L->global, tagid(self));
-        const char* tagName = getstr(info->name);
-        bool isvalue = info->field && !ttistagconstructor(self) && luaY_implements(L->global, self, expected);
+        const char* tagName = getstr(luaY_name(L->global, tagid(self)));
+        bool isvalue = luaY_field(L->global, tagid(self)) && !ttistagconstructor(self) && luaY_implements(L->global, self, expected);
         // TODO: replace with Error.InvalidType in try-expressions
         if (isvalue)
             luaG_runerrorL(
@@ -1442,7 +1441,7 @@ l_noret luaG_selfclasserror(lua_State* L, const TValue* self, const LuauClass* e
     // Luwu Tags (rfcs/tags.md): `Some` of `tag Some(value: T)` isn't one of the values that have the method
     if (ttistag(self))
     {
-        const char* tagName = getstr(luaY_info(L->global, tagid(self))->name);
+        const char* tagName = getstr(luaY_name(L->global, tagid(self)));
         if (ttistagconstructor(self) && luaY_implements(L->global, self, expected))
             snprintf(
                 result,

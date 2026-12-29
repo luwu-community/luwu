@@ -2128,12 +2128,11 @@ int lua_newtagtype(lua_State* L, const char* name, const char* field)
 
 void lua_pushtag(lua_State* L, int id, int idx)
 {
-    api_check(L, unsigned(id) < unsigned(L->global->tags.count) && L->global->tags.infos[id].name);
+    api_check(L, luaY_isregistered(L->global, id));
     api_check(L, index2addr(L, idx) != luaO_nilobject);
 
-    const LuwuTagInfo* info = luaY_info(L->global, id);
-    if (!info->field)
-        luaG_runerror(L, "Tag '%s' has no field to hold a value", getstr(info->name));
+    if (!luaY_field(L->global, id))
+        luaG_runerror(L, "Tag '%s' has no field to hold a value", getstr(luaY_name(L->global, id)));
 
     ensure_stack(L, 1);
     luaC_checkGC(L);
@@ -2173,7 +2172,7 @@ int lua_gettagpayload(lua_State* L, int idx)
 const char* lua_gettagname(lua_State* L, int idx)
 {
     const TValue* o = index2addr(L, idx);
-    return ttistag(o) ? getstr(luaY_info(L->global, tagid(o))->name) : NULL;
+    return ttistag(o) ? getstr(luaY_name(L->global, tagid(o))) : NULL;
 }
 
 const char* lua_gettagfield(lua_State* L, int idx)
@@ -2182,7 +2181,7 @@ const char* lua_gettagfield(lua_State* L, int idx)
     if (!ttistag(o))
         return NULL;
 
-    const TString* field = luaY_info(L->global, tagid(o))->field;
+    const TString* field = luaY_field(L->global, tagid(o));
     return field ? getstr(field) : NULL;
 }
 
@@ -2609,18 +2608,19 @@ static LuauClass* checknotimplemented(lua_State* L, int idx)
 // Luwu Tags (rfcs/tags.md): raises unless the tag `id` is from lua_newtag or lua_newtagtype and can still be given traits
 static void checktagimplementsnone(lua_State* L, int id)
 {
-    const LuwuTagInfo* info = luaY_info(L->global, id);
-    if (!info->pinned)
+    // a tag from the C API is never plain
+    bool fromapi = !luaY_isplain(id) && luaY_info(L->global, id)->pinned;
+    if (!fromapi)
     {
         // TODO: replace with Error.InvalidValue in try-expressions
         luaG_runerror(
             L,
             "lua_implementtraits expects a class from lua_newclass or a tag from lua_newtag or lua_newtagtype, got tag '%s'",
-            getstr(info->name)
+            getstr(luaY_name(L->global, id))
         );
     }
-    if (info->traits)
-        luaG_runerror(L, "tag '%s' already implements its traits", getstr(info->name));
+    if (luaY_info(L->global, id)->traits)
+        luaG_runerror(L, "tag '%s' already implements its traits", getstr(luaY_name(L->global, id)));
 }
 
 void lua_implementtraits(lua_State* L, int idx, int n)

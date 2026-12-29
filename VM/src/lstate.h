@@ -411,16 +411,46 @@ struct LuwuErrorRecord
     TString* prefix;
 };
 
-// Luwu Tags (rfcs/tags.md): the tag declarations of a state
-struct LuwuTagRegistry
+// Luwu Tags (rfcs/tags.md): the tag declarations of one kind. A freed entry has no name.
+template<typename Info>
+struct LuwuTagArray
 {
-    // Indexed by the id in a tag's `extra`. A tag value doesn't reference its declaration. The GC marks the tag's id
-    // instead (luaC_marktag), and the atomic phase frees the ids it didn't reach.
-    struct LuwuTagInfo* infos;
-    uint32_t* marks; // one bit per id, set once this cycle's marking reached it
+    Info* infos;
+    uint32_t* marks; // one bit per entry, set once this cycle's marking reached it
+    int markwords;   // how many words `marks` has
     int count;
     int capacity;
-    int firstfree; // the first freed id, or -1
+    int firstfree; // the first freed entry, or -1
+
+    bool has(int index) const
+    {
+        return unsigned(index) < unsigned(count) && infos[index].name;
+    }
+
+    bool ismarked(int index) const
+    {
+        return (marks[index >> 5] >> (index & 31)) & 1;
+    }
+
+    // Returns false when the entry was marked already
+    bool mark(int index)
+    {
+        LUAU_ASSERT(has(index));
+        if (ismarked(index))
+            return false;
+
+        marks[index >> 5] |= 1u << (index & 31);
+        return true;
+    }
+};
+
+// Luwu Tags (rfcs/tags.md): the tag declarations of a state. The id in a tag's `extra` says which array its declaration is in
+// (LUAY_PLAIN_ID). A tag value doesn't reference its declaration. The GC marks the tag's id instead (luaC_marktag), and the
+// atomic phase frees the ids it didn't reach.
+struct LuwuTagRegistry
+{
+    LuwuTagArray<struct LuwuPlainTagInfo> plain;
+    LuwuTagArray<struct LuwuTagInfo> full;
     // The ids of the builtin tags `Some` and `Ok`, -1 while they're classes. The traits with their methods are in
     // global_State::builtinclasses.
     int some;

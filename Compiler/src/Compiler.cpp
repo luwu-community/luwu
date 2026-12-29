@@ -393,6 +393,8 @@ struct Compiler
             flags |= LBC_TAG_PRIVATEFIELD;
         if (decl->hasPrivateTagConstructor())
             flags |= LBC_TAG_PRIVATECONSTRUCTOR;
+        if (decl->tagKind != AstTagKind::OneValue && decl->implements.size == 0 && !decl->outerClass)
+            flags |= LBC_TAG_PLAIN;
 
         int32_t cid = bytecode.addConstantTag(sref(AstName(decl->declaredName())), field, flags, declaration);
         checkConstant(cid, decl->name->location);

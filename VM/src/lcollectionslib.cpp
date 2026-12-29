@@ -537,7 +537,7 @@ static void addelementtype(luaL_Strbuf* b, const LuauStorage* storage, bool plur
     if (storage->elementtag == LUAR_STORAGE_TAG)
     {
         luaL_addchar(b, '\'');
-        luaL_addstring(b, getstr(luaY_info(b->L->global, storage->elementtagid)->name));
+        luaL_addstring(b, getstr(luaY_name(b->L->global, storage->elementtagid)));
         luaL_addstring(b, "' tag");
         luaL_addstring(b, s);
         return;
@@ -614,7 +614,7 @@ void luaR_addvaluetype(luaL_Strbuf* b, const TValue* value)
     else if (ttistag(value))
     {
         char name[128];
-        snprintf(name, sizeof(name), "'%s' tag", getstr(luaY_info(b->L->global, tagid(value))->name));
+        snprintf(name, sizeof(name), "'%s' tag", getstr(luaY_name(b->L->global, tagid(value))));
         luaR_addarticle(b, name);
     }
     else

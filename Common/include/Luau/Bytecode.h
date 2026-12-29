@@ -1018,6 +1018,9 @@ enum LuauClassExpectTarget
 // Luwu Tags (rfcs/tags.md): flags of LBC_CONSTANT_TAG. Only the tag's `with` body may read its field, or make its values.
 #define LBC_TAG_PRIVATEFIELD (1 << 0)
 #define LBC_TAG_PRIVATECONSTRUCTOR (1 << 1)
+// The tag has no field or traits and isn't nested in a class, trait, or enum. The VM keeps such a declaration in 16 bytes.
+// No other flag is set with it.
+#define LBC_TAG_PLAIN (1 << 2)
 
 // Luwu Tags (rfcs/tags.md): operand B of LOP_DECLARETAG
 // - NEW: declares a new tag for a statement in a function or block. Without it the register already holds the tag.
