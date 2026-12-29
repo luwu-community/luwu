@@ -157,13 +157,16 @@ static bool isOwnSelf(const Scope& scope, const ClassDeclRecord* record)
 
 // Luwu Traits (rfcs/classes/traits.md): the function `name` that a method of `type` overrides: the one the traits it
 // implements (a class) or needs (a trait) provide. Of several, the one that needs the others, as the runtime picks it. A
-// trait from this module has its signature in `signatures`; one from another module is solved already.
+// trait from this module has its signature in `signatures`; one from another module is solved already. `placement` is the
+// overriding method's, which tells apart two functions of a trait with one name.
 static std::optional<TypeId> overriddenTraitFunction(
     const ExternType* type,
     const Name& name,
-    const DenseHashMap<TypeId, std::map<Name, TypeId>>& signatures
+    Placement placement,
+    const DenseHashMap<const ExternType::Member*, TypeId>& signatures
 )
 {
+    bool onObjects = placement.isPlacedOn(PlacementWord::Objects);
     const ExternType* provider = nullptr;
     std::optional<TypeId> function;
 
@@ -173,12 +176,16 @@ static std::optional<TypeId> overriddenTraitFunction(
         if (!traitType || !traitType->traitInfo)
             continue;
 
+        const ExternType::Member* member = onObjects ? traitType->traitInfo->find(name, PlacementWord::Objects) : nullptr;
+        if (!member)
+            member = traitType->traitInfo->find(name, placement);
+
         std::optional<TypeId> provided;
-        const std::map<Name, TypeId>* local = signatures.find(follow(trait));
-        if (auto it = local ? local->find(name) : std::map<Name, TypeId>::const_iterator{}; local && it != local->end())
-            provided = it->second;
-        else if (const Property* prop = findNominalMember(traitType, name); prop && prop->readTy)
-            provided = follow(*prop->readTy);
+        const Property* onObject = onObjects ? findNominalMember(traitType, name) : nullptr;
+        if (const TypeId* signature = member ? signatures.find(member) : nullptr)
+            provided = *signature;
+        else if (onObject && onObject->readTy)
+            provided = follow(*onObject->readTy);
 
         if (!provided || !get<FunctionType>(follow(*provided)))
             continue;
@@ -207,9 +214,9 @@ static std::optional<TypePackId> variadicTailOf(const FunctionType* function)
 
 // Luwu Traits (rfcs/classes/traits.md): whether a trait member that `readers` read lacks the reader `required` or is a
 // method taking `self`
-static bool needsOtherThan(uint8_t bits, bool takesSelf, uint8_t readers, uint8_t required)
+static bool needsOtherThan(Placement placement, bool takesSelf, Placement readers, PlacementWord required)
 {
-    return (bits & readers) != 0 && ((bits & required) == 0 || takesSelf);
+    return placement.isPlacedOn(readers) && (!placement.isPlacedOn(required) || takesSelf);
 }
 
 // Luwu Traits (rfcs/classes/traits.md): TraitInfo::needsObject and TraitInfo::notOnTraitValues, in one pass over the
@@ -218,34 +225,18 @@ static bool needsOtherThan(uint8_t bits, bool takesSelf, uint8_t readers, uint8_
 // placed other than `inherit(traits)` or `own`, or when it's a method taking `self`.
 static void recordTraitMemberReaders(const AstStatClass* trait, ExternType::TraitInfo& info)
 {
-    const uint8_t classesAndObjects = AstClassInherit_Classes | AstClassInherit_Objects;
-    const uint8_t objectsAndTags = AstClassInherit_Objects | AstClassInherit_Tags;
-    // Luwu Tags (rfcs/tags.md): which of objects and tags read each name, over every member that has it
-    std::map<Name, uint8_t> valueReaders;
+    const Placement classesAndObjects = PlacementWord::Classes | PlacementWord::Objects;
 
     for (const AstClassMember& member : trait->members)
     {
         const AstClassMethod* method = member.get_if<AstClassMethod>();
-        const AstClassProperty* prop = member.get_if<AstClassProperty>();
         if (method && belongsToTraitAlone(method->functionName.value))
             continue;
 
-        uint8_t bits = method ? classPlacementBits(*method) : classPlacementBits(*prop);
+        Placement placement = member.modifiers().placement;
         bool takesSelf = method && hasSelfParameter(*method->function);
-        info.needsObject |= needsOtherThan(bits, takesSelf, classesAndObjects, AstClassInherit_Classes);
-        info.notOnTraitValues |= needsOtherThan(bits, takesSelf, classesAndObjects | AstClassInherit_Traits, AstClassInherit_Traits);
-
-        bool separate = method ? method->qualifiedTrait || method->scopedLocation : prop->qualifiedTrait || prop->scopedLocation;
-        if (FFlag::DebugLuwuTags && !separate && (bits & objectsAndTags))
-            valueReaders[method ? method->functionName.value : prop->name.value] |= bits & objectsAndTags;
-    }
-
-    for (const auto& [name, readers] : valueReaders)
-    {
-        if (!(readers & AstClassInherit_Objects))
-            info.notOnObjects.insert(name);
-        if (!(readers & AstClassInherit_Tags))
-            info.notOnTags.insert(name);
+        info.needsObject |= needsOtherThan(placement, takesSelf, classesAndObjects, PlacementWord::Classes);
+        info.notOnTraitValues |= needsOtherThan(placement, takesSelf, classesAndObjects | PlacementWord::Traits, PlacementWord::Traits);
     }
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class or trait is a member too
@@ -254,23 +245,99 @@ static void recordTraitMemberReaders(const AstStatClass* trait, ExternType::Trai
         if (!nested.classDecl)
             continue;
 
-        uint8_t bits = classPlacementBits(nested);
-        info.needsObject |= needsOtherThan(bits, /* takesSelf */ false, classesAndObjects, AstClassInherit_Classes);
-        info.notOnTraitValues |= needsOtherThan(bits, /* takesSelf */ false, classesAndObjects | AstClassInherit_Traits, AstClassInherit_Traits);
+        info.needsObject |= needsOtherThan(nested.placement, /* takesSelf */ false, classesAndObjects, PlacementWord::Classes);
+        info.notOnTraitValues |=
+            needsOtherThan(nested.placement, /* takesSelf */ false, classesAndObjects | PlacementWord::Traits, PlacementWord::Traits);
     }
 }
 
-// Luwu Traits (rfcs/classes/traits.md): whether only the traits needing this one get a member (`inherit(traits)`)
-static bool isTraitsOnlyPlacement(uint8_t bits)
+static bool isValidClassMetamethod(const Name& name)
 {
-    return bits == AstClassInherit_Traits;
+    const ClassMemberName* special = findClassMemberName(name.c_str());
+    return special && special->kind == ClassMemberNameKind::Metamethod;
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a trait's member as TraitInfo has it, with what fields and functions share
+static ExternType::Member traitMember(
+    const Name& name,
+    ExternType::Member::Kind kind,
+    Placement placement,
+    const AstClassMemberModifiers& written,
+    Property prop
+)
+{
+    ExternType::Member member{name, kind, placement};
+    if (written.scopedLocation)
+        member.modifiers |= ExternType::Member::Scoped;
+    if (written.expectLocation)
+        member.modifiers |= ExternType::Member::Expected;
+    if (written.finalLocation)
+        member.modifiers |= ExternType::Member::Final;
+    member.expectTarget = written.expectTarget;
+    member.prop = std::move(prop);
+    return member;
+}
+
+// The order of TraitInfo::members
+static bool isNamedBefore(const ExternType::Member& a, const ExternType::Member& b)
+{
+    return a.name < b.name;
+}
+
+static void insertInNameOrder(std::vector<ExternType::Member>& members, ExternType::Member member)
+{
+    auto position = std::upper_bound(members.begin(), members.end(), member, isNamedBefore);
+    members.insert(position, std::move(member));
+}
+
+static ExternType::Member traitField(const AstClassProperty& field, Property prop)
+{
+    return traitMember(field.name.value, ExternType::Member::Kind::Field, field.placement, field, std::move(prop));
+}
+
+// Luwu Traits (rfcs/classes/traits.md): who reads a trait's function. A metamethod taking `self` without a placement modifier
+// is only its objects' and tags', though it's `shared` like other methods.
+static Placement functionReaders(const AstClassMethod& method)
+{
+    bool onlyObjects = isValidClassMetamethod(method.functionName.value) && hasSelfParameter(*method.function) && !method.scopedLocation &&
+                       valueMetamethodPlacement(method).empty();
+    return onlyObjects ? method.placement.without(PlacementWord::Own | PlacementWord::Classes) : method.placement;
+}
+
+static ExternType::Member traitFunction(const AstClassMethod& method, Property prop)
+{
+    bool isMetamethod = isValidClassMetamethod(method.functionName.value);
+    ExternType::Member::Kind kind = isMetamethod ? ExternType::Member::Kind::Metamethod : ExternType::Member::Kind::Function;
+    ExternType::Member member = traitMember(method.functionName.value, kind, functionReaders(method), method, std::move(prop));
+    if (method.isOptional)
+        member.modifiers |= ExternType::Member::Optional;
+    member.takesSelf = hasSelfParameter(*method.function);
+    return member;
+}
+
+// Luwu Traits (rfcs/classes/traits.md): the member of `trait` with this name that one of `readers` reads, or its scoped one
+static ExternType::Member* findDeclared(ExternType::TraitInfo& trait, const Name& name, Placement readers, bool scoped)
+{
+    const ExternType::Member* member = scoped ? trait.findScoped(name) : trait.find(name, readers);
+    return const_cast<ExternType::Member*>(member);
+}
+
+// Luwu Traits (rfcs/classes/traits.md): the member of `trait` that a field or function in its body declares
+static ExternType::Member* memberOf(ExternType::TraitInfo& trait, const AstClassProperty& field)
+{
+    return findDeclared(trait, field.name.value, field.placement, field.scopedLocation.has_value());
+}
+
+static ExternType::Member* memberOf(ExternType::TraitInfo& trait, const AstClassMethod& method)
+{
+    return findDeclared(trait, method.functionName.value, functionReaders(method), method.scopedLocation.has_value());
 }
 
 // Luwu Traits (rfcs/classes/traits.md): the map of a class's member types that has the members of this placement. An
 // object field may share its name with a static member or an `inherit(traits)` one, and a trait's scoped member with an
 // unscoped one, so those have separate maps.
 static DenseHashMap<AstName, TypeId>& memberTypesFor(
-    uint8_t bits,
+    Placement placement,
     bool scoped,
     DenseHashMap<AstName, TypeId>& memberTypes,
     DenseHashMap<AstName, TypeId>& staticMemberTypes,
@@ -281,71 +348,11 @@ static DenseHashMap<AstName, TypeId>& memberTypesFor(
     if (scoped)
         return scopedMemberTypes;
 
-    if (isTraitsOnlyPlacement(bits))
+    if (placement == PlacementWord::Traits)
         return traitsMemberTypes;
 
-    return isClassOnlyPlacement(bits) ? staticMemberTypes : memberTypes;
+    return placement.isValueOnly() ? staticMemberTypes : memberTypes;
 }
-
-// Luwu Traits (rfcs/classes/traits.md): whether the declaring value reads a member: a trait's when its placement has `own`,
-// a class's when it has `own` or `classes`
-static bool onDeclaringValue(const AstStatClass* decl, uint8_t bits)
-{
-    uint8_t words = decl->isTrait ? AstClassInherit_Own : AstClassInherit_Own | AstClassInherit_Classes;
-    return (bits & words) != 0;
-}
-
-// Luwu Traits (rfcs/classes/traits.md): the names of the members a trait gives the classes implementing it. Members with
-// different placements can share a name.
-struct TraitMemberNames
-{
-    std::set<Name> onClassValues;
-    std::set<Name> onClassValuesOrObjects;
-
-    explicit TraitMemberNames(const AstStatClass& trait)
-    {
-        for (const AstClassMember& member : trait.members)
-        {
-            const AstClassProperty* field = member.get_if<AstClassProperty>();
-            const AstClassMethod* method = member.get_if<AstClassMethod>();
-            bool separate = field ? field->qualifiedTrait || field->scopedLocation : method->qualifiedTrait || method->scopedLocation;
-            if (!separate)
-                add(field ? field->name.value : method->functionName.value, field ? classPlacementBits(*field) : classPlacementBits(*method));
-        }
-
-        for (const AstClassNestedDeclaration& nested : trait.nestedDeclarations)
-        {
-            if (nested.classDecl)
-                add(nested.classDecl->memberName(), classPlacementBits(nested));
-        }
-    }
-
-private:
-    void add(const char* name, uint8_t bits)
-    {
-        if (bits & AstClassInherit_Classes)
-            onClassValues.insert(name);
-        // Luwu Tags (rfcs/tags.md): tags read a trait's members as objects do
-        if (bits & (AstClassInherit_Classes | AstClassInherit_Objects | AstClassInherit_Tags))
-            onClassValuesOrObjects.insert(name);
-    }
-};
-
-// Luwu Traits (rfcs/classes/traits.md): records a trait member that implementing classes' values don't read. Neither they nor
-// objects read an `own` member, and objects alone read an `inherit(objects)` one. Another member with the name can still give
-// it to them.
-static void recordTraitPlacement(ExternType::TraitInfo& info, const TraitMemberNames& names, const char* name, uint8_t bits)
-{
-    // Luwu Tags (rfcs/tags.md): tags read a trait's members as objects do
-    if (!(bits & (AstClassInherit_Classes | AstClassInherit_Objects | AstClassInherit_Tags)))
-    {
-        if (!names.onClassValuesOrObjects.count(name))
-            info.traitOnly.insert(name);
-    }
-    else if (!(bits & AstClassInherit_Classes) && !names.onClassValues.count(name))
-        info.notOnClassValues.insert(name);
-}
-
 
 // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): the types of a class's generics, for a function generic over them
 static std::vector<TypeId> genericTypesOf(const std::vector<GenericTypeDefinition>& params)
@@ -418,12 +425,6 @@ static bool signatureNamesSelf(AstExprFunction* fn)
         fn->returnAnnotation->visit(&names);
 
     return names.found;
-}
-
-static bool isValidClassMetamethod(const Name& name)
-{
-    const ClassMemberName* special = findClassMemberName(name.c_str());
-    return special && special->kind == ClassMemberNameKind::Metamethod;
 }
 
 // Whether `local` is assigned anywhere in the tree a visit starts from, by `=`, a compound assignment or a function
@@ -1567,7 +1568,6 @@ void ConstraintGenerator::prototypeNestedClasses(
     ExternType* objectType = getMutable<ExternType>(classInstanceTy);
     LUAU_ASSERT(objectType);
     std::optional<ExternType::TraitInfo>& traitInfo = objectType->traitInfo;
-    const TraitMemberNames memberNames{*classDecl};
 
     for (const AstClassNestedDeclaration& nested : classDecl->nestedDeclarations)
     {
@@ -1618,25 +1618,18 @@ void ConstraintGenerator::prototypeNestedClasses(
 
         // placed like a const field with a value (prototypeClass)
         const char* name = inner->memberName();
-        uint8_t bits = classPlacementBits(nested);
-        if (onDeclaringValue(classDecl, bits))
+        if (nested.placement.isOnDeclaringValue(classDecl->isTrait))
             staticProps[name] = prop;
-        else if (traitInfo && (bits & AstClassInherit_Classes))
-            traitInfo->classesOnlyProps[name] = prop;
 
-        if (bits & AstClassInherit_Objects)
+        if (nested.placement.isPlacedOn(PlacementWord::Objects))
         {
             Property objectProp = prop;
             objectProp.isSharedField = true;
             objectType->props()[name] = objectProp;
         }
 
-        if (!traitInfo)
-            continue;
-
-        if (bits & AstClassInherit_Traits)
-            traitInfo->forTraitsProps[name] = prop;
-        recordTraitPlacement(*traitInfo, memberNames, name, bits);
+        if (traitInfo)
+            insertInNameOrder(traitInfo->members, traitMember(name, ExternType::Member::Kind::Field, nested.placement, nested, prop));
     }
 }
 
@@ -2122,22 +2115,13 @@ void ConstraintGenerator::prototypeClass(
     DenseHashMap<AstName, TypeId> scopedMemberTypes{AstName{""}};
     DenseHashMap<const AstExprFunction*, TypeId> classValueMethodTypes{nullptr};
     DenseHashMap<AstName, TypeId> valueMetamethodTypes{AstName{""}};
-    // Luwu Traits (rfcs/classes/traits.md): a trait's members only implementing classes' values read (TraitInfo::classesOnlyProps)
-    ExternType::Props classesOnlyProps;
-    // Luwu Traits (rfcs/classes/traits.md): a trait's metamethods implementing classes' values use (TraitInfo::classValueMetamethods)
-    TableType::Props classValueMetamethods;
-    // Luwu Traits (rfcs/classes/traits.md): a trait's members the traits needing it get (TraitInfo::forTraitsProps). A copy
-    // is the needing trait's value's, read but not written through it.
-    ExternType::Props forTraitsProps;
-    auto addForTraits = [&](AstName name, TypeId type, const Location& location, bool isPrivate)
-    {
-        Property copy = Property::readonly(type);
-        copy.location = location;
-        copy.isPrivate = isPrivate;
-        forTraitsProps[name.value] = copy;
-    };
+    // Luwu Traits (rfcs/classes/traits.md): a trait's members (TraitInfo::members)
+    std::vector<ExternType::Member> traitMembers;
     const bool isGenericClass = FFlag::LuwuGenericNominals && (classDecl->generics.size != 0 || classDecl->genericPacks.size != 0 ||
                                                                !outerTypeParams.empty() || !outerTypePackParams.empty());
+    // The values made by the class or the implementing classes read a member placed on one of these.
+    // Luwu Tags (rfcs/tags.md): a tag class implementing a trait makes tags.
+    const Placement valueReaders = classDecl->isTrait ? PlacementWord::Objects | PlacementWord::Tags : Placement(PlacementWord::Objects);
     // Names of `props` entries that are actual fields (AstClassProperty), not methods.
     // See ClassFieldUserData's doc comment for why this needs tracking separately.
     std::set<Name> instanceFieldNames;
@@ -2183,15 +2167,11 @@ void ConstraintGenerator::prototypeClass(
 
                     bool scoped = classProp.scopedLocation.has_value();
                     DenseHashMap<AstName, TypeId>& types =
-                        memberTypesFor(classPlacementBits(classProp), scoped, memberTypes, staticMemberTypes, traitsMemberTypes, scopedMemberTypes);
+                        memberTypesFor(classProp.placement, scoped, memberTypes, staticMemberTypes, traitsMemberTypes, scopedMemberTypes);
                     if (types.contains(classProp.name))
                         return;
 
                     auto [propertyType, _] = types.try_insert(classProp.name, arena->addType(BlockedType{}));
-
-                    if (classDecl->isTrait && !classProp.scopedLocation && !classProp.expectLocation &&
-                        (classPlacementBits(classProp) & AstClassInherit_Traits))
-                        addForTraits(classProp.name, propertyType, classProp.nameLocation, classProp.visibility == AstClassMemberVisibility::Private);
 
                     // Luwu Traits (rfcs/classes/traits.md): a `shared`, `static` or `own` field is one value on the class
                     // value, written through it unless it's const. A shared one is read through objects too, but not written.
@@ -2206,16 +2186,13 @@ void ConstraintGenerator::prototypeClass(
                         classValueProp.isConst = classProp.isConst || classValueProp.isFinal;
                         // A scoped field belongs to implementing classes, so the trait's value doesn't have it. Otherwise the
                         // placement says who reads it: the declaring value, implementing classes' values, objects.
-                        uint8_t bits = classPlacementBits(classProp);
-                        if (!scoped && onDeclaringValue(classDecl, bits))
+                        if (!scoped && classProp.placement.isOnDeclaringValue(classDecl->isTrait))
                             staticProps[classProp.name.value] = classValueProp;
-                        else if (!scoped && classDecl->isTrait && (bits & AstClassInherit_Classes))
-                            classesOnlyProps[classProp.name.value] = classValueProp;
+                        if (classDecl->isTrait)
+                            traitMembers.push_back(traitField(classProp, classValueProp));
 
-                        // Luwu Tags (rfcs/tags.md): a trait's member that only tags read is still the trait's
-                        // (TraitInfo::notOnObjects keeps it from classes whose values are objects)
-                        const uint8_t valueReaders = AstClassInherit_Objects | (classDecl->isTrait ? AstClassInherit_Tags : 0);
-                        if ((bits & valueReaders) && !classProp.scopedLocation)
+                        // Luwu Tags (rfcs/tags.md): a trait's member that only tags read is still on the trait's object type
+                        if (classProp.placement.isPlacedOn(valueReaders) && !classProp.scopedLocation)
                         {
                             Property objectProp = classValueProp;
                             objectProp.isSharedField = true;
@@ -2241,6 +2218,8 @@ void ConstraintGenerator::prototypeClass(
                         p.isFinal = classDecl->isTrait && classProp.finalLocation.has_value();
                         p.isConst = classProp.isConst || p.isFinal;
                     }
+                    if (classDecl->isTrait)
+                        traitMembers.push_back(traitField(classProp, p));
 
                     // We make the constructor take read-only args.
                     // This is true, in that we do not write to the
@@ -2261,11 +2240,21 @@ void ConstraintGenerator::prototypeClass(
                 },
                 [&](const AstClassMethod& method)
                 {
+                    if (classDecl->isTrait && !method.expectLocation && method.placement == PlacementWord::Own)
+                        traitValueFunctions.own.insert(method.function);
+
                     // Luwu Traits (rfcs/classes/traits.md): the value's own metamethod is in the class value's metatable
                     if (isValueMetamethod(method, classDecl->isTrait))
                     {
                         if (!method.qualifiedTrait)
-                            valueMetamethodTypes.try_insert(method.functionName, arena->addType(BlockedType{}));
+                        {
+                            TypeId type = valueMetamethodTypes.try_insert(method.functionName, arena->addType(BlockedType{})).first;
+                            Property operatorProp = Property::readonly(type);
+                            operatorProp.location = method.nameLocation;
+                            operatorProp.isPrivate = method.visibility == AstClassMemberVisibility::Private;
+                            if (classDecl->isTrait)
+                                traitMembers.push_back(traitFunction(method, operatorProp));
+                        }
                         return;
                     }
 
@@ -2273,19 +2262,15 @@ void ConstraintGenerator::prototypeClass(
                     // (checkQualifiedImplementation)
                     bool scoped = method.scopedLocation.has_value();
                     DenseHashMap<AstName, TypeId>& types =
-                        memberTypesFor(classPlacementBits(method), scoped, memberTypes, staticMemberTypes, traitsMemberTypes, scopedMemberTypes);
+                        memberTypesFor(method.placement, scoped, memberTypes, staticMemberTypes, traitsMemberTypes, scopedMemberTypes);
                     if (method.qualifiedTrait || types.contains(method.functionName))
                         return;
 
                     auto [propertyType, _] = types.try_insert(method.functionName, arena->addType(BlockedType{}));
 
-                    uint8_t methodBits = classPlacementBits(method);
-                    if (classDecl->isTrait && !scoped && !method.expectLocation && (methodBits & AstClassInherit_Traits))
-                    {
-                        addForTraits(method.functionName, propertyType, method.nameLocation, method.visibility == AstClassMemberVisibility::Private);
-                        if (!(methodBits & AstClassInherit_Classes))
-                            forTraitsOnlyFunctions.insert(method.function);
-                    }
+                    const bool copiedToTraits = classDecl->isTrait && !scoped && !method.expectLocation && method.placement.isPlacedOn(PlacementWord::Traits);
+                    if (copiedToTraits && !method.placement.isPlacedOn(PlacementWord::Classes))
+                        traitValueFunctions.forTraitsOnly.insert(method.function);
 
                     auto prop = Property::readonly(propertyType);
                     prop.location = method.nameLocation;
@@ -2295,6 +2280,8 @@ void ConstraintGenerator::prototypeClass(
                         prop.readTy = makeOption(builtinTypes, *arena, propertyType);
                     if (FFlag::LuwuClasses)
                         prop.isPrivate = method.visibility == AstClassMemberVisibility::Private;
+                    if (classDecl->isTrait)
+                        traitMembers.push_back(traitFunction(method, prop));
                     // Luwu Classes (rfcs/classes): an instance method is also readable through the
                     // class value, with the same type (`self` is the object type): `Cls.method(obj)`
                     // and `Cls.method` as a value are how it is called without method-call syntax.
@@ -2306,15 +2293,10 @@ void ConstraintGenerator::prototypeClass(
                     const bool readableAsMember = (!takesSelf || method.functionName == "__init" || !isMetamethod) && !method.expectLocation && !scoped;
                     // Luwu Traits (rfcs/classes/traits.md): the placement says whether the declaring value reads it, or only
                     // implementing classes' values do (`inherit(classes)` in a trait)
-                    const uint8_t placementBits = classPlacementBits(method);
-                    const bool readableThroughClass = readableAsMember && onDeclaringValue(classDecl, placementBits);
-                    if (readableAsMember && !readableThroughClass && classDecl->isTrait && (placementBits & AstClassInherit_Classes))
-                        classesOnlyProps[method.functionName.value] = prop;
+                    const bool readableThroughClass = readableAsMember && method.placement.isOnDeclaringValue(classDecl->isTrait);
                     // Luwu Traits (rfcs/classes/traits.md): a method is shared, and a function without `self` static, unless
                     // it says otherwise. Objects can't read a static, trait-only, or scoped one.
-                    // Luwu Tags (rfcs/tags.md): a trait's member that only tags read is still the trait's (TraitInfo::notOnObjects)
-                    const uint8_t valueReaders = AstClassInherit_Objects | (classDecl->isTrait ? AstClassInherit_Tags : 0);
-                    const bool readableThroughObjects = !scoped && (placementBits & valueReaders) != 0;
+                    const bool readableThroughObjects = !scoped && method.placement.isPlacedOn(valueReaders);
                     // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): nothing instantiates a generic class's generics
                     // when a method is read through the class value, so it gets a type of its own that is generic over them
                     // (quantifyOverClassGenerics). A static (`function make(v: T): Box<T>`) needs it as much as a method does.
@@ -2334,17 +2316,14 @@ void ConstraintGenerator::prototypeClass(
                     // validClassMetamethod set.
                     // Luwu Traits (rfcs/classes/traits.md): a scoped function is on the trait's value only
                     // Luwu Traits (rfcs/classes/traits.md): a metamethod is its objects' unless its placement leaves them out,
-                    // and also every value its placement names (valueMetamethodBits)
-                    const uint8_t valueBits = valueMetamethodBits(method);
-                    const uint8_t declaringValueBits = classDecl->isTrait ? AstClassInherit_Own : AstClassInherit_Own | AstClassInherit_Classes;
-                    if (valueBits & declaringValueBits)
+                    // and also every value its placement names (valueMetamethodPlacement)
+                    const Placement values = valueMetamethodPlacement(method);
+                    if (values.isOnDeclaringValue(classDecl->isTrait))
                         valueMetamethodTypes.try_insert(method.functionName, propertyType);
-                    if (classDecl->isTrait && (valueBits & AstClassInherit_Classes))
-                        classValueMetamethods[method.functionName.value] = Property::readonly(propertyType);
 
                     if (isMetamethod)
                     {
-                        if (valueBits == 0 || (placementBits & valueReaders))
+                        if (values.empty() || method.placement.isPlacedOn(valueReaders))
                             instanceMetatableProps[method.functionName.value] = prop;
                     }
                     else if (readableThroughObjects)
@@ -2381,6 +2360,13 @@ void ConstraintGenerator::prototypeClass(
                 p.isPrivate = qualifiers.visibility == AstClassMemberVisibility::Private;
                 p.isConst = qualifiers.isConst;
             }
+
+            if (classDecl->isTrait)
+            {
+                ExternType::Member member{param->name.value, ExternType::Member::Kind::Field, PlacementWord::Objects};
+                member.prop = p;
+                traitMembers.push_back(std::move(member));
+            }
         }
     }
 
@@ -2410,7 +2396,6 @@ void ConstraintGenerator::prototypeClass(
         ExternType::TraitInfo info;
         info.hasParameters = classDecl->primaryConstructor && classDecl->primaryConstructor->args.size > 0;
         info.isEnum = classDecl->isEnum;
-        info.isSealed = classDecl->isSealed();
 
         if (const AstClassPrimaryConstructor* params = classDecl->primaryConstructor)
         {
@@ -2418,79 +2403,12 @@ void ConstraintGenerator::prototypeClass(
                 info.parameters.push_back({params->args.data[i]->name.value, params->argsDefaults.data[i] != nullptr});
         }
 
-        const TraitMemberNames memberNames{*classDecl};
         for (const AstClassMember& member : classDecl->members)
-        {
-            const AstClassProperty* written = member.get_if<AstClassProperty>();
-            const AstClassMethod* writtenMethod = member.get_if<AstClassMethod>();
-            if ((written && written->qualifierLocation) || (writtenMethod && writtenMethod->qualifierLocation))
-                info.hasAccessSpecifiers = true;
+            info.hasAccessSpecifiers |= member.modifiers().qualifierLocation.has_value();
 
-            AstName memberName = written ? written->name : writtenMethod->functionName;
-            uint8_t bits = written ? classPlacementBits(*written) : classPlacementBits(*writtenMethod);
-            bool qualified = written ? written->qualifiedTrait != nullptr : writtenMethod->qualifiedTrait != nullptr;
-            if (!qualified)
-                recordTraitPlacement(info, memberNames, memberName.value, bits);
-
-            bool expected = written ? written->expectLocation.has_value() : writtenMethod->expectLocation.has_value();
-            if (expected && (bits & AstClassInherit_Traits))
-                info.forTraitsExpectations.insert(memberName.value);
-
-            AstClassExpectTarget target = written ? written->expectTarget : writtenMethod->expectTarget;
-            if (target != AstClassExpectTarget::Any)
-                info.expectTargets[memberName.value] = target == AstClassExpectTarget::Class ? ExternType::TraitInfo::Provider::Class
-                                                                                               : ExternType::TraitInfo::Provider::Trait;
-
-            const AstClassProperty* scopedField = written && written->scopedLocation ? written : nullptr;
-            if (scopedField)
-            {
-                const char* fieldName = scopedField->name.value;
-                if (TypeId* type = scopedMemberTypes.find(scopedField->name))
-                    info.scopedMembers[fieldName] = *type;
-                info.scopedFields.insert(fieldName);
-
-                if (scopedField->placement == AstClassMemberPlacement::Default)
-                    info.scopedObjectFields.insert(fieldName);
-                else if (scopedField->placement == AstClassMemberPlacement::Static)
-                    info.scopedStatics.insert(fieldName);
-
-                if (scopedField->isConst || scopedField->finalLocation)
-                    info.scopedConsts.insert(fieldName);
-
-                if (scopedField->expectLocation)
-                    info.scopedExpectations[scopedField->name.value] = false;
-                else if (scopedField->finalLocation)
-                    info.finals.insert(scopedField->name.value);
-            }
-            else if (const AstClassProperty* prop = member.get_if<AstClassProperty>(); prop && prop->expectLocation)
-                info.expectations[prop->name.value] = false;
-            else if (prop && prop->finalLocation)
-                info.finals.insert(prop->name.value);
-            else if (const AstClassMethod* method = member.get_if<AstClassMethod>(); method && method->scopedLocation)
-            {
-                if (effectivePlacement(*method) == AstClassMemberPlacement::Static)
-                    info.scopedStatics.insert(method->functionName.value);
-
-                TypeId* type = scopedMemberTypes.find(method->functionName);
-                if (type && method->isOptional)
-                    info.scopedMembers[method->functionName.value] = makeOption(builtinTypes, *arena, *type);
-                else if (type)
-                    info.scopedMembers[method->functionName.value] = *type;
-
-                if (method->expectLocation)
-                    info.scopedExpectations[method->functionName.value] = method->isOptional;
-                else if (method->finalLocation)
-                    info.finals.insert(method->functionName.value);
-            }
-            else if (method && method->expectLocation)
-                info.expectations[method->functionName.value] = method->isOptional;
-            else if (method && method->finalLocation)
-                info.finals.insert(method->functionName.value);
-        }
-
-        info.classesOnlyProps = std::move(classesOnlyProps);
-        info.classValueMetamethods = std::move(classValueMetamethods);
-        info.forTraitsProps = std::move(forTraitsProps);
+        // in order of name, so errors about several members are too
+        std::stable_sort(traitMembers.begin(), traitMembers.end(), isNamedBefore);
+        info.members = std::move(traitMembers);
         recordTraitMemberReaders(classDecl, info);
         getMutable<ExternType>(classInstanceTy)->traitInfo = std::move(info);
     }
@@ -2641,13 +2559,18 @@ void ConstraintGenerator::prototypeClass(
     {
         const ExternType::TraitInfo& traitInfo = *get<ExternType>(classInstanceTy)->traitInfo;
         ExternType::Props implementorProps;
-        for (const auto& [name, prop] : staticProps)
+        for (const ExternType::Member& member : traitInfo.members)
         {
-            if (!belongsToTraitAlone(traitInfo, name) && !traitInfo.notOnClassValues.count(name))
-                implementorProps[name] = prop;
+            // an expected function's type is added below without its `?`
+            bool provided = member.isField() || !member.hasModifiers(ExternType::Member::Expected);
+            bool readOnClassValues = provided && member.isReadOnClassValues() && !member.hasModifiers(ExternType::Member::Scoped);
+            if (!readOnClassValues || belongsToTraitAlone(member.name))
+                continue;
+
+            auto onTraitValue = staticProps.find(member.name);
+            bool readOnTraitValue = member.isPlacedOn(PlacementWord::Own) && onTraitValue != staticProps.end();
+            implementorProps[member.name] = readOnTraitValue ? onTraitValue->second : member.prop;
         }
-        for (const auto& [name, prop] : traitInfo.classesOnlyProps)
-            implementorProps[name] = prop;
 
         for (const AstClassMember& member : classDecl->members)
         {
@@ -2655,9 +2578,13 @@ void ConstraintGenerator::prototypeClass(
             if (!method || !method->expectLocation || method->functionName == "__init")
                 continue;
 
+            // class values don't read this one, so it leaves the name to the member they do
+            if (!method->placement.isPlacedOn(PlacementWord::Classes) && implementorProps.count(method->functionName.value))
+                continue;
+
             bool scoped = method->scopedLocation.has_value();
             DenseHashMap<AstName, TypeId>& types =
-                memberTypesFor(classPlacementBits(*method), scoped, memberTypes, staticMemberTypes, traitsMemberTypes, scopedMemberTypes);
+                memberTypesFor(method->placement, scoped, memberTypes, staticMemberTypes, traitsMemberTypes, scopedMemberTypes);
             if (TypeId* methodTy = types.find(method->functionName))
             {
                 Property prop = Property::readonly(*methodTy);
@@ -2690,10 +2617,17 @@ void ConstraintGenerator::prototypeClass(
         getMutable<ExternType>(classInstanceTy)->traitInfo->implementorClass = implementorTy;
 
         // `trait<Trait>`, the value of any trait needing this one, which has the members those traits get
-        if (!traitInfo.forTraitsProps.empty())
+        ExternType::Props forTraitsProps;
+        for (const ExternType::Member& member : traitInfo.members)
+        {
+            if (member.isCopiedToTraits())
+                forTraitsProps[member.name] = member.asReadOnTraits();
+        }
+
+        if (!forTraitsProps.empty())
         {
             TypeId implementorTrait = arena->addType(
-                ExternType{"trait<" + typeName + ">", traitInfo.forTraitsProps, builtinTypes->traitType, std::nullopt, Tags{}, nullptr, module->name, classDecl->location}
+                ExternType{"trait<" + typeName + ">", std::move(forTraitsProps), builtinTypes->traitType, std::nullopt, Tags{}, nullptr, module->name, classDecl->location}
             );
             getMutable<ExternType>(classInstanceTy)->traitInfo->implementorTrait = implementorTrait;
         }
@@ -2961,33 +2895,24 @@ void ConstraintGenerator::checkQualifiedField(const ScopePtr& scope, AstStatClas
     const ExternType* traitType = trait ? get<ExternType>(trait) : nullptr;
     const ExternType::TraitInfo* info = traitType && traitType->traitInfo ? &*traitType->traitInfo : nullptr;
 
-    std::optional<TypeId> expected;
-    if (info && info->scopedFields.count(name))
-    {
-        if (auto it = info->scopedMembers.find(name); it != info->scopedMembers.end())
-            expected = it->second;
-    }
+    const ExternType::Member* member = info ? info->findScoped(name) : nullptr;
+    const ExternType::Member* field = member && member->isField() ? member : nullptr;
+    std::optional<TypeId> expected = field ? field->prop.readTy : std::nullopt;
 
     // Luwu Traits (rfcs/classes/traits.md): the class spells the field's placement: `Animal.x = v` for one in each object,
     // `shared Animal.x = v` and `static Animal.x = v` for one on the class
-    AstClassMemberPlacement placement = AstClassMemberPlacement::Shared;
-    if (info && info->scopedObjectFields.count(name))
-        placement = AstClassMemberPlacement::Default;
-    else if (info && info->scopedStatics.count(name))
-        placement = AstClassMemberPlacement::Static;
-
-    if (info && !info->scopedFields.count(name))
+    if (info && !field)
     {
         reportError(prop.nameLocation, GenericError{format("Trait '%s' has no scoped field '%s' to set", traitType->name.c_str(), name)});
     }
-    else if (info && info->finals.count(name))
+    else if (field && field->hasModifiers(ExternType::Member::Final))
     {
-        reportError(prop.nameLocation, GenericError{format("'%s' is final in trait '%s' and can't be overridden", name, traitType->name.c_str())});
+        reportError(prop.nameLocation, finalMemberError(name, traitType));
     }
-    else if (info && classMemberPlacementIn(cls->isTrait, prop.placement) != placement)
+    else if (field && prop.placement.ofScopedField() != field->placement.ofScopedField())
         reportError(
             prop.placementLocation ? *prop.placementLocation : prop.nameLocation,
-            ScopedFieldPlacement{traitType->name, name, cls->declaredName(), placement}
+            ScopedFieldPlacement{traitType->name, name, cls->declaredName(), field->placement.ofScopedField()}
         );
 
     std::optional<TypeId> annotated = prop.ty ? std::optional<TypeId>{resolveType(scope, prop.ty, false)} : std::nullopt;
@@ -3017,16 +2942,18 @@ void ConstraintGenerator::checkQualifiedImplementation(
 
     // the trait's function, as its own code has it
     std::optional<TypeId> expected;
+    const ExternType::Member* member = traitType && traitType->traitInfo ? traitType->traitInfo->findScoped(name) : nullptr;
+    if (traitType && traitType->traitInfo && (!member || member->isField()))
+        member = traitType->traitInfo->find(name, kSharedPlacement | PlacementWord::Traits);
+
     if (traitType)
     {
         // a trait from another module has its scoped functions' types in its TraitInfo, since its value doesn't have them
-        const std::map<Name, TypeId>* local = traitFunctionSignatures.find(trait);
-        const std::map<Name, TypeId>* scoped = traitType->traitInfo ? &traitType->traitInfo->scopedMembers : nullptr;
-        if (auto it = local ? local->find(name) : std::map<Name, TypeId>::const_iterator{}; local && it != local->end())
-            expected = it->second;
-        else if (auto found = scoped ? scoped->find(name) : std::map<Name, TypeId>::const_iterator{};
-                 scoped && found != scoped->end() && get<FunctionType>(follow(found->second)))
-            expected = follow(found->second);
+        bool isScoped = member && member->hasModifiers(ExternType::Member::Scoped);
+        if (const TypeId* signature = member ? traitFunctionSignatures.find(member) : nullptr)
+            expected = *signature;
+        else if (isScoped && get<FunctionType>(follow(*member->prop.readTy)))
+            expected = follow(*member->prop.readTy);
         else if (const ExternType* traitValue = declaringValueOf(traitType))
         {
             auto prop = traitValue->props().find(name);
@@ -3037,8 +2964,8 @@ void ConstraintGenerator::checkQualifiedImplementation(
 
     if (traitType && !expected)
         reportError(method.nameLocation, GenericError{format("Trait '%s' has no function '%s' to implement", traitType->name.c_str(), name)});
-    else if (traitType && traitType->traitInfo && traitType->traitInfo->finals.count(name))
-        reportError(method.nameLocation, GenericError{format("'%s' is final in trait '%s' and can't be overridden", name, traitType->name.c_str())});
+    else if (member && member->hasModifiers(ExternType::Member::Final))
+        reportError(method.nameLocation, finalMemberError(name, traitType));
 
     // an unannotated implementation takes its types from the trait's function, like an override
     bool overrides = expected && hasUnannotatedSignature(method.function);
@@ -3159,6 +3086,10 @@ void ConstraintGenerator::resolveSelfFieldTemplate(const ScopePtr& traitScope, C
         return;
 
     ExternType::TraitInfo& info = *traitType->traitInfo;
+    ExternType::Member* member = memberOf(info, field);
+    if (!member)
+        return;
+
     if (!info.selfMarker)
         info.selfMarker = arena->addType(GenericType{traitScope.get(), "Self", Polarity::Mixed});
 
@@ -3166,7 +3097,7 @@ void ConstraintGenerator::resolveSelfFieldTemplate(const ScopePtr& traitScope, C
     // module owns the scope: constraints made while resolving an alias point at it until the solver runs.
     ScopePtr templateScope = childScope(field.ty->location, traitScope);
     templateScope->privateTypeBindings["Self"] = TypeFun{*info.selfMarker};
-    info.selfFieldTemplates[field.name.value] = resolveType(templateScope, field.ty, /* inTypeArguments */ false);
+    member->selfTypes.fieldTemplate = resolveType(templateScope, field.ty, /* inTypeArguments */ false);
 }
 
 void ConstraintGenerator::prototypeTypeDefinitions(const ScopePtr& scope, AstStatBlock* block)
@@ -5304,7 +5235,7 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                     }
 
                     auto entry = memberTypesFor(
-                                     classPlacementBits(classProp),
+                                     classProp.placement,
                                      classProp.scopedLocation.has_value(),
                                      classDeclRecord->memberTypes,
                                      classDeclRecord->staticMemberTypes,
@@ -5364,8 +5295,7 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                         // with one
                         auto traitFieldType = traitFieldTypes.find(classProp.name.value);
                         std::optional<TypeId> expectedType;
-                        uint8_t bits = classPlacementBits(classProp);
-                        if (traitFieldType != traitFieldTypes.end() && !isClassOnlyPlacement(bits) && !isTraitsOnlyPlacement(bits))
+                        if (traitFieldType != traitFieldTypes.end() && !classProp.placement.isValueOnly() && classProp.placement != PlacementWord::Traits)
                             expectedType = traitFieldType->second;
 
                         target = check(fieldScope, classProp.defaultValue, expectedType).ty;
@@ -5396,7 +5326,7 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                     DenseHashMap<AstName, TypeId>* types = &classDeclRecord->valueMetamethodTypes;
                     if (!isValueMetamethod(method, statClass->isTrait))
                         types = &memberTypesFor(
-                            classPlacementBits(method),
+                            method.placement,
                             method.scopedLocation.has_value(),
                             classDeclRecord->memberTypes,
                             classDeclRecord->staticMemberTypes,
@@ -5440,22 +5370,24 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                     bool overrides = false;
                     if (mayOverride && method.functionName != "__create")
                     {
-                        expectedType = overriddenTraitFunction(overriding, method.functionName.value, traitFunctionSignatures);
+                        expectedType = overriddenTraitFunction(overriding, method.functionName.value, method.placement, traitFunctionSignatures);
                         overrides = expectedType.has_value();
                     }
 
                     FunctionSignature sig = checkMemberSignature(bodyScope, classDeclRecord, method.function, expectedType, overrides);
 
-                    if (statClass->isTrait)
-                        traitFunctionSignatures[follow(classDeclRecord->ty)][method.functionName.value] = sig.signature;
-
-                    // Luwu Traits (rfcs/classes/traits.md): what an implementing class replaces in its copy (implementTraits)
-                    ExternType* selfTrait = sig.traitSelf ? getMutable<ExternType>(follow(classDeclRecord->ty)) : nullptr;
-                    if (selfTrait && selfTrait->traitInfo)
+                    ExternType* declaringTrait = statClass->isTrait ? getMutable<ExternType>(follow(classDeclRecord->ty)) : nullptr;
+                    ExternType::Member* member = declaringTrait && declaringTrait->traitInfo ? memberOf(*declaringTrait->traitInfo, method) : nullptr;
+                    if (member)
                     {
-                        ExternType::TraitInfo& info = *selfTrait->traitInfo;
-                        auto& functions = method.scopedLocation ? info.scopedSelfFunctions : info.selfFunctions;
-                        functions[method.functionName.value] = {sig.traitSelf, sig.traitSelfType};
+                        traitFunctionSignatures[member] = sig.signature;
+
+                        // Luwu Traits (rfcs/classes/traits.md): what an implementing class replaces in its copy (implementTraits)
+                        if (sig.traitSelf)
+                        {
+                            member->selfTypes.generic = sig.traitSelf;
+                            member->selfTypes.self = sig.traitSelfType;
+                        }
                     }
 
                     Checkpoint start = checkpoint(this);
@@ -6493,8 +6425,8 @@ TypeId ConstraintGenerator::qualifiedMemberFor(
 )
 {
     const ExternType::TraitInfo& info = *get<ExternType>(follow(trait))->traitInfo;
-    const auto& functions = scoped ? info.scopedSelfFunctions : info.selfFunctions;
-    bool namesSelf = functions.count(indexName->index.value) > 0;
+    const ExternType::Member* declared = info.findQualified(indexName->index.value, scoped);
+    bool namesSelf = declared && declared->selfTypes.generic;
     if (!namesSelf)
         return member;
 
@@ -6516,7 +6448,7 @@ TypeId ConstraintGenerator::qualifiedMemberFor(
     if (!object)
         return member;
 
-    SelfSubstitution self = selfFunctionSubstitution(info, indexName->index.value, scoped, *object);
+    SelfSubstitution self = selfSubstitution(info, declared, *object);
     TraitInstantiation instantiation{trait, std::move(self.params), std::move(self.args)};
     return instantiateTraitMember(scope, indexName->location, trait, instantiation, member);
 }
@@ -6545,11 +6477,10 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprIndexName* in
         const ExternType* traitType = trait ? get<ExternType>(trait) : nullptr;
         if (traitType && traitType->traitInfo)
         {
-            auto scoped = traitType->traitInfo->scopedMembers.find(indexName->index.value);
-            if (scoped != traitType->traitInfo->scopedMembers.end())
+            if (const ExternType::Member* scoped = traitType->traitInfo->findScoped(indexName->index.value))
             {
                 check(scope, traitExpr);
-                return Inference{qualifiedMemberFor(scope, indexName, trait, scoped->second, receiver, /* scoped= */ true)};
+                return Inference{qualifiedMemberFor(scope, indexName, trait, *scoped->prop.readTy, receiver, /* scoped= */ true)};
             }
         }
 
@@ -7585,15 +7516,17 @@ ConstraintGenerator::FunctionSignature ConstraintGenerator::checkFunctionSignatu
     }
 
 
-    // Luwu Traits (rfcs/classes/traits.md): a class method's `Self` (`function f(Self)`) is the class value: the class's own,
-    // or in a trait, that of any class implementing it
+    // Luwu Traits (rfcs/classes/traits.md): `Self` in a class method (`function f(Self)`) is the value of the declaring class. In
+    // a trait it's the value of any class implementing the trait, except where TraitValueFunctions says otherwise.
     std::optional<TypeId> classMethodSelf;
     if (FFlag::LuwuTraits && enclosingClass && hasClassParameter(*fn))
     {
         const ExternType* objectType = get<ExternType>(follow(enclosingClass->ty));
-        bool forTraitsOnly = forTraitsOnlyFunctions.contains(fn);
+        bool forTraitsOnly = traitValueFunctions.forTraitsOnly.contains(fn);
         if (objectType && objectType->traitInfo && forTraitsOnly)
             classMethodSelf = objectType->traitInfo->implementorTrait;
+        else if (traitValueFunctions.own.contains(fn))
+            classMethodSelf = declaringValueOf(enclosingClass->ty);
         else
             classMethodSelf = classValueOfObjectType(builtinTypes, enclosingClass->ty);
     }

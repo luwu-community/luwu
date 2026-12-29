@@ -797,18 +797,16 @@ struct LoopVariableMistake
     bool operator==(const LoopVariableMistake& rhs) const;
 };
 
-// Luwu Enums (rfcs/nested-declarations.md): an `implements` or `needs` entry naming a sealed trait (an enum) from outside
+// Luwu Enums (rfcs/nested-declarations.md): an `implements` or `needs` entry naming an enum from outside
 // its variants. Only the variants declared in its body implement it.
-struct SealedTraitImplemented
+struct EnumImplemented
 {
     // the class or trait whose list has the entry, and whether it's a trait
     Name user;
     bool userIsTrait = false;
-    // the sealed trait, and whether it's an enum
-    Name trait;
-    bool traitIsEnum = false;
+    Name enumName;
 
-    bool operator==(const SealedTraitImplemented& rhs) const;
+    bool operator==(const EnumImplemented& rhs) const;
 };
 
 // Luwu Tags (rfcs/tags.md): a comparison that can't match. The tag is new each time its function or loop body runs and the
@@ -839,8 +837,8 @@ struct ScopedFieldPlacement
     std::string traitName;
     std::string field;
     std::string className;
-    // the placement the trait declares it with
-    AstClassMemberPlacement placement = AstClassMemberPlacement::Default;
+    // where the trait puts it: `objects`, `static` or `shared` (Placement::ofScopedField)
+    Placement placement;
 
     bool operator==(const ScopedFieldPlacement& rhs) const;
 };
@@ -1184,7 +1182,7 @@ using TypeErrorData = Variant<
     NoTypeUse,
     LuaIntegerUse,
     LoopVariableMistake,
-    SealedTraitImplemented,
+    EnumImplemented,
     UnsharedTagComparison,
     ClassTypeofSpelling,
     ScopedFieldPlacement,

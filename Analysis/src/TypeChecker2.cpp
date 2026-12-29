@@ -27,6 +27,7 @@
 #include "Luau/Subtyping.h"
 #include "Luau/TimeTrace.h"
 #include "Luau/ToString.h"
+#include "Luau/TraitResolver.h"
 #include "Luau/TypeNaming.h"
 #include "Luau/TxnLog.h"
 #include "Luau/Type.h"
@@ -2257,6 +2258,13 @@ static Location traitRefLocation(NotNull<Scope> scope, AstStatClass* stat, const
     return traitRefFor(scope, stat, trait).trait->location;
 }
 
+// Luwu Traits (rfcs/classes/traits.md): whether the trait expects `__init`, a constructor its code can call
+static bool expectsConstructor(const ExternType* traitType)
+{
+    const ExternType::Member* init = traitType->traitInfo->find("__init", kSharedPlacement);
+    return init && init->hasModifiers(ExternType::Member::Expected);
+}
+
 // Luwu Traits (rfcs/classes/traits.md): the class's constructor has to accept what the trait's expected `__init` takes
 // after `self`, since the trait's code constructs it with those; parameters beyond them must accept nil.
 void TypeChecker2::checkTraitConstructorExpectation(
@@ -2267,7 +2275,7 @@ void TypeChecker2::checkTraitConstructorExpectation(
 )
 {
     auto expectedInit = traitType->props().find("__init");
-    bool expectsInit = traitType->traitInfo->expectations.count("__init") && expectedInit != traitType->props().end() && expectedInit->second.readTy;
+    bool expectsInit = expectsConstructor(traitType) && expectedInit != traitType->props().end() && expectedInit->second.readTy;
     const FunctionType* expected = expectsInit ? get<FunctionType>(follow(*expectedInit->second.readTy)) : nullptr;
 
     std::optional<TypeId> call = classValueCallType(builtinTypes, declaringValueOf(classType));
@@ -2425,11 +2433,11 @@ static std::string conflictingTraitFunctionsMessage(
     return message;
 }
 
-// Luwu Traits (rfcs/classes/traits.md): a trait function as `classTy` has it, with the class for `Self`. `scoped` says it's
-// one of the trait's scoped functions.
-TypeId TypeChecker2::traitFunctionFor(const ExternType* traitType, TypeId classTy, const Name& name, TypeId function, bool scoped)
+// Luwu Traits (rfcs/classes/traits.md): the type `classTy` gets for the trait function `member`. The class replaces `Self`
+// in `function`, the member's type in the trait.
+TypeId TypeChecker2::traitFunctionFor(const ExternType* traitType, TypeId classTy, const ExternType::Member& member, TypeId function)
 {
-    SelfSubstitution self = selfFunctionSubstitution(*traitType->traitInfo, name, scoped, classTy);
+    SelfSubstitution self = selfSubstitution(*traitType->traitInfo, &member, classTy);
     if (self.params.empty())
         return function;
 
@@ -2447,9 +2455,9 @@ TypeId TypeChecker2::traitFunctionFor(const ExternType* traitType, TypeId classT
 }
 
 // Luwu Traits (rfcs/classes/traits.md): a trait field naming `Self`, as `classTy` has it
-std::optional<TypeId> TypeChecker2::selfFieldFor(const ExternType* traitType, TypeId classTy, const Name& name)
+std::optional<TypeId> TypeChecker2::selfFieldFor(const ExternType* traitType, TypeId classTy, const ExternType::Member& member)
 {
-    SelfSubstitution self = selfFieldSubstitution(*traitType->traitInfo, name, classTy);
+    SelfSubstitution self = selfSubstitution(*traitType->traitInfo, &member, classTy);
     if (!self.fieldTemplate)
         return std::nullopt;
 
@@ -2469,17 +2477,11 @@ static const Property* classValueMember(const ExternType* objectType, const Name
     return classValue ? findNominalMember(classValue, name) : nullptr;
 }
 
-// Luwu Traits (rfcs/classes/traits.md): the static member `name` of trait `traitType`. An expected one, or one only
-// implementing classes' values have (`static`), isn't on the trait's value but is on `class<Trait>`.
-static const Property* traitStaticMember(const ExternType* traitType, const Name& name)
+// Luwu Traits (rfcs/classes/traits.md): the property of an expected member. The trait's type has the ones objects read and fills in
+// its type arguments. The trait's value may lack the ones only values read. Those use the declared property.
+static const Property* expectedProperty(const ExternType* traitType, const ExternType::Member& member)
 {
-    if (const Property* onValue = classValueMember(traitType, name))
-        return onValue;
-    if (!traitType->traitInfo || !traitType->traitInfo->implementorClass)
-        return nullptr;
-
-    const ExternType* implementor = get<ExternType>(follow(*traitType->traitInfo->implementorClass));
-    return implementor ? findNominalMember(implementor, name) : nullptr;
+    return member.isPlacedOn(PlacementWord::Objects) ? findNominalMember(traitType, member.name) : &member.prop;
 }
 
 // Luwu Traits (rfcs/classes/traits.md): whether a trait `classType` implements, other than `expecting`, defines `name` as its own
@@ -2489,7 +2491,11 @@ static bool traitDefinesOwnMember(const ExternType* classType, const ExternType*
     for (TypeId trait : classType->implementedTraits)
     {
         const ExternType* traitType = get<ExternType>(follow(trait));
-        if (!traitType || traitType == expecting || !traitType->traitInfo || traitType->traitInfo->expectations.count(name))
+        if (!traitType || traitType == expecting || !traitType->traitInfo)
+            continue;
+
+        const ExternType::Member* own = traitType->traitInfo->find(name, PlacementWord::Own);
+        if (own && own->hasModifiers(ExternType::Member::Expected))
             continue;
 
         const ExternType* traitValue = declaringValueOf(traitType);
@@ -2522,6 +2528,8 @@ void TypeChecker2::checkTraitFieldExpectations(AstStatClass* stat, const AstClas
         if (!isTrait)
             continue;
 
+        const ExternType::TraitInfo& info = *traitType->traitInfo;
+
         checkTraitConstructorExpectation(stat, members, classType, traitType);
 
         // A field the class overrides has to fit the trait's type, as an expected field does. One the class doesn't
@@ -2531,13 +2539,16 @@ void TypeChecker2::checkTraitFieldExpectations(AstStatClass* stat, const AstClas
 
         for (const Name& name : traitFields->fieldNames)
         {
+            bool classHasField = classFields && classFields->fieldNames.count(name);
+            const ExternType::Member* field = info.find(name, PlacementWord::Objects);
+            bool expected = field && field->hasModifiers(ExternType::Member::Expected);
+
             // Luwu Tags (rfcs/tags.md): each value would store this field, but a tag without a class has no room for it
             const Property* traitField = stat->tagKind == AstTagKind::Bodyless ? findNominalMember(traitType, name) : nullptr;
-            if (traitField && !traitField->isSharedField && !traitType->traitInfo->expectations.count(name))
-                addMissingTraitMember(missing, stat, traitType, name, /* isField= */ true);
+            if (field && traitField && !traitField->isSharedField && !expected)
+                addMissingTraitMember(missing, stat, traitType, *field);
 
-            bool classHasField = classFields && classFields->fieldNames.count(name);
-            if (traitType->traitInfo->expectations.count(name) || !classHasField)
+            if (expected || !classHasField)
                 continue;
 
             const Property* provided = findNominalMember(traitType, name);
@@ -2549,7 +2560,7 @@ void TypeChecker2::checkTraitFieldExpectations(AstStatClass* stat, const AstClas
             // overridden, the class has it from the trait as written; overridden, it has to fit that.
             TypeId providedTy = *provided->readTy;
             std::optional<Location> declaredAt = members.location(name);
-            if (std::optional<TypeId> selfField = selfFieldFor(traitType, classTypeFun->type, name))
+            if (std::optional<TypeId> selfField = field ? selfFieldFor(traitType, classTypeFun->type, *field) : std::nullopt)
             {
                 if (!declaredAt)
                     continue;
@@ -2564,48 +2575,54 @@ void TypeChecker2::checkTraitFieldExpectations(AstStatClass* stat, const AstClas
         // Its `Self` is this class. One the trait has from a trait it needs is that trait's.
         for (const auto& [name, provided] : traitType->props())
         {
-            bool written = !traitFields->fieldNames.count(name) && !traitType->traitInfo->expectations.count(name);
-            bool checkable = written && name != "__init" && !traitType->traitInfo->fromNeeds.count(name) && provided.readTy;
+            const ExternType::Member* member = info.find(name, PlacementWord::Objects);
+            bool provides = member && !member->hasModifiers(ExternType::Member::Expected) && !traitFields->fieldNames.count(name);
+            bool checkable = provides && name != "__init" && provided.readTy;
             if (!checkable || containsErrorType(*provided.readTy) || !members.location(name))
                 continue;
 
-            TypeId providedFunction = traitFunctionFor(traitType, classTypeFun->type, name, *provided.readTy);
+            TypeId providedFunction = traitFunctionFor(traitType, classTypeFun->type, *member, *provided.readTy);
             if (get<FunctionType>(follow(providedFunction)))
                 overridden[name].push_back(OverriddenTraitFunction{traitType, providedFunction});
         }
 
-        for (const auto& [name, optional] : traitType->traitInfo->expectations)
+        for (const ExternType::Member& member : info.members)
         {
+            if (!member.hasModifiers(ExternType::Member::Expected) || member.hasModifiers(ExternType::Member::Scoped))
+                continue;
+
+            const Name& name = member.name;
+
             // Luwu Traits (rfcs/classes/traits.md): `expect own`, a member whoever implements the trait defines as its own. A
             // trait needing this one may define it instead of the class, unless the expectation is the class's alone. One
             // only needing traits get is for the traits the class implements to have (checkForwardedExpectations).
-            using ExpectedOf = ExternType::TraitInfo::ExpectedOf;
-            ExpectedOf expectedOf = traitType->traitInfo->expectedOf(name);
+            using ExpectedOf = ExternType::Member::ExpectedOf;
+            ExpectedOf expectedOf = member.expectedOf();
             if (expectedOf == ExpectedOf::ForTraits || expectedOf == ExpectedOf::OwnOfTrait)
                 continue;
             if (expectedOf == ExpectedOf::OwnOfClassOrTrait && traitDefinesOwnMember(classType, traitType, name))
                 continue;
 
+            // TraitResolver::implementTraits reports a field in place of a function, or the reverse
+            std::optional<bool> providedAsField = isProvidedAsField(*stat, *classType, member);
+            if (providedAsField && *providedAsField != member.isField())
+                continue;
+
             // A static member is on the class value only: objects don't read it
-            const Property* expected = findNominalMember(traitType, name);
-            bool isStatic = !expected && name != "__init";
-            if (isStatic)
-                expected = traitStaticMember(traitType, name);
-            const Property* found = isStatic ? classValueMember(classType, name) : findNominalMember(classType, name);
-            // a static field's type is the only thing that tells it from a static function
-            bool isStaticField = isStatic && expected && expected->readTy && !get<FunctionType>(follow(*expected->readTy));
-            bool isField = traitFields->fieldNames.count(name) > 0 || isStaticField;
+            const Property* expected = expectedProperty(traitType, member);
+            bool onObjects = member.isPlacedOn(PlacementWord::Objects);
+            const Property* found = onObjects ? findNominalMember(classType, name) : classValueMember(classType, name);
 
             // an expected constructor is checked by checkTraitConstructorExpectation
             if (name != "__init" && !found)
-                addMissingTraitMember(missing, stat, traitType, name, isField);
+                addMissingTraitMember(missing, stat, traitType, member);
 
             if (name == "__init" || !expected || !found || !expected->readTy || !found->readTy)
                 continue;
 
             Location location = members.location(name).value_or(traitRefLocation(scope, stat, traitType));
 
-            if (isField)
+            if (member.isField())
             {
                 testIsSubtype(*found->readTy, *expected->readTy, location);
                 continue;
@@ -2653,9 +2670,11 @@ void TypeChecker2::checkForwardedExpectations(AstStatClass* stat, const ExternTy
         if (!needed || !needed->traitInfo)
             return nullptr;
 
-        for (const Name& name : needed->traitInfo->forTraitsExpectations)
+        for (const ExternType::Member& member : needed->traitInfo->members)
         {
-            if (listedValue->props().count(name))
+            const Name& name = member.name;
+            bool expectedOfTraits = member.hasModifiers(ExternType::Member::Expected) && member.isPlacedOn(PlacementWord::Traits);
+            if (!expectedOfTraits || listedValue->props().count(name))
                 continue;
 
             reportError(
@@ -2703,8 +2722,8 @@ void TypeChecker2::checkQualifiedFunction(AstStatClass* stat, const AstClassMeth
         expected = isNil(follow(optional->options[0])) ? optional->options[1] : optional->options[0];
 
     // a class's version has the class for `Self`, and a trait's stays generic for the classes implementing it
-    if (!declaringType->traitInfo)
-        expected = traitFunctionFor(trait, declaring->type, name, expected, /* scoped= */ true);
+    if (const ExternType::Member* member = trait->traitInfo->findScoped(name); member && !declaringType->traitInfo)
+        expected = traitFunctionFor(trait, declaring->type, *member, expected);
 
     if (get<FunctionType>(follow(expected)))
         checkTraitFunctionOverride(declaringType, name, lookupType(method.function), {OverriddenTraitFunction{trait, expected}}, method.nameLocation);
@@ -2990,14 +3009,14 @@ void TypeChecker2::checkTraitRefs(AstStatClass* stat, const AstArray<AstClassTra
         bool isTraitValue = valueType && valueType->root == builtinTypes->traitType;
         bool isClassValue = valueType && valueType->root == builtinTypes->classType;
 
-        // Luwu Enums (rfcs/nested-declarations.md): only a sealed trait's variants implement or need it, through the entry
+        // Luwu Enums (rfcs/nested-declarations.md): only an enum's variants implement or need it, through the entry
         // the parser gives them
         if (std::optional<TypeFun> found = ref.isVariantOf ? std::nullopt : scope->lookupTraitRef(ref))
         {
             const ExternType* foundType = get<ExternType>(follow(found->type));
-            if (foundType && foundType->traitInfo && foundType->traitInfo->isSealed)
+            if (foundType && foundType->traitInfo && foundType->traitInfo->isEnum)
                 reportError(
-                    SealedTraitImplemented{stat->declaredName(), stat->isTrait, foundType->name, foundType->traitInfo->isEnum}, ref.trait->location
+                    EnumImplemented{stat->declaredName(), stat->isTrait, foundType->name}, ref.trait->location
                 );
         }
 
@@ -3111,15 +3130,17 @@ void TypeChecker2::checkTraitOverrides(AstStatClass* stat, const AstClassMemberI
         Name name;
         Location location;
         bool isField;
+        Placement placement;
     };
 
     std::vector<Declared> declared;
     for (const AstClassMember& member : stat->members)
     {
-        if (const AstClassProperty* prop = member.get_if<AstClassProperty>(); prop && !prop->expectLocation && !prop->qualifiedTrait)
-            declared.push_back({prop->name.value, prop->nameLocation, /* isField */ true});
-        else if (const AstClassMethod* method = member.get_if<AstClassMethod>(); method && !method->expectLocation && !method->qualifiedTrait)
-            declared.push_back({method->functionName.value, method->nameLocation, /* isField */ false});
+        const AstClassMemberModifiers& modifiers = member.modifiers();
+        if (!modifiers.expectLocation && !modifiers.qualifiedTrait && !modifiers.scopedLocation)
+            declared.push_back(
+                {member.name().value, member.nameLocation(), /* isField */ member.get_if<AstClassProperty>() != nullptr, modifiers.placement}
+            );
     }
 
     if (stat->primaryConstructor)
@@ -3129,7 +3150,7 @@ void TypeChecker2::checkTraitOverrides(AstStatClass* stat, const AstClassMemberI
             const AstClassMemberIndex::Entry* entry = members.find(param->name.value);
             bool restated = entry && entry->provided;
             if (!restated)
-                declared.push_back({param->name.value, param->location, /* isField */ true});
+                declared.push_back({param->name.value, param->location, /* isField */ true, PlacementWord::Objects});
         }
     }
 
@@ -3139,13 +3160,15 @@ void TypeChecker2::checkTraitOverrides(AstStatClass* stat, const AstClassMemberI
         if (mine.name == "__implemented")
             continue;
 
-        const Property* myProp = findNominalMember(traitType, mine.name);
+        const Property* myProp = mine.placement.isPlacedOn(PlacementWord::Objects) ? findNominalMember(traitType, mine.name) : nullptr;
 
         for (const ExternType* other : needed)
         {
-            // only where the member is written: an expectation, or a member the other trait has from its own needs
-            const ExternType::TraitInfo& info = *other->traitInfo;
-            if (info.expectations.count(mine.name) || info.fromNeeds.count(mine.name))
+            // only a member the other trait declares and provides, and only when implementing classes or their objects would
+            // read both of them
+            const ExternType::Member* member = other->traitInfo->find(mine.name, PlacementWord::Objects);
+            bool provides = member && !member->hasModifiers(ExternType::Member::Expected);
+            if (!provides || !member->isPlacedOn(mine.placement.among(PlacementWord::Classes | PlacementWord::Objects)))
                 continue;
 
             const Property* theirs = findNominalMember(other, mine.name);
@@ -3167,10 +3190,8 @@ void TypeChecker2::checkTraitOverrides(AstStatClass* stat, const AstClassMemberI
                     )},
                     mine.location
                 );
-            else if (info.finals.count(mine.name))
-                reportError(
-                    GenericError{format("'%s' is final in trait '%s' and can't be overridden", mine.name.c_str(), other->name.c_str())}, mine.location
-                );
+            else if (member->hasModifiers(ExternType::Member::Final))
+                reportError(finalMemberError(mine.name, other), mine.location);
             else if (myProp && myProp->isPrivate != theirs->isPrivate)
                 reportError(
                     GenericError{format(
@@ -3203,8 +3224,7 @@ void TypeChecker2::addMissingTraitMember(
     std::vector<MissingTraitMembers>& missing,
     AstStatClass* stat,
     const ExternType* traitType,
-    const Name& name,
-    bool isField
+    const ExternType::Member& member
 )
 {
     NotNull<Scope> scope{findInnermostScope(stat->location)};
@@ -3230,28 +3250,26 @@ void TypeChecker2::addMissingTraitMember(
 
     // the member as the trait declares it: `name: type` for a field, a signature for a function, on the trait's value for
     // a static one
-    const Property* expected = findNominalMember(traitType, name);
-    bool isStatic = !expected && traitStaticMember(traitType, name);
-    if (isStatic)
-        expected = traitStaticMember(traitType, name);
+    const Property* expected = expectedProperty(traitType, member);
+    bool isField = member.isField();
     std::optional<TypeId> expectedTy = expected ? expected->readTy : std::nullopt;
     const FunctionType* expectedFn = expectedTy ? get<FunctionType>(follow(*expectedTy)) : nullptr;
 
-    std::string member = name;
+    std::string written = member.name;
     if (isField && expectedTy)
-        member += ": " + toString(*expectedTy);
+        written += ": " + toString(*expectedTy);
     else if (expectedFn)
-        member = "function " + toStringNamedFunction(name, *expectedFn);
+        written = "function " + toStringNamedFunction(member.name, *expectedFn);
 
     // written as the class has to write it
     if (expected && isField && expected->isConst)
-        member = "const " + member;
-    if (isStatic)
-        member = "static " + member;
+        written = "const " + written;
+    if (!member.isPlacedOn(PlacementWord::Objects))
+        written = "static " + written;
     if (expected && traitType->traitInfo->hasAccessSpecifiers)
-        member = (expected->isPrivate ? "private " : "public ") + member;
+        written = (expected->isPrivate ? "private " : "public ") + written;
 
-    std::string entry = "'" + member + "'";
+    std::string entry = "'" + written + "'";
     if (traitType->name != group->traitName)
         entry += " (from '" + traitType->name + "')";
 
@@ -3514,7 +3532,7 @@ void TypeChecker2::visit(AstStatClass* stat)
             for (TypeId trait : classType ? classType->implementedTraits : std::vector<TypeId>{})
             {
                 const ExternType* traitType = get<ExternType>(follow(trait));
-                if (traitType && traitType->traitInfo && traitType->traitInfo->expectations.count("__init"))
+                if (traitType && traitType->traitInfo && expectsConstructor(traitType))
                     finder.found = true;
             }
         }
@@ -5092,6 +5110,9 @@ void TypeChecker2::checkScopedMemberAccess(AstExprIndexName* indexName, const Ex
 
     const char* verb = context == ValueContext::LValue ? "write" : "read";
     const Location& location = indexName->location;
+    const ExternType::Member* scoped = info.findScoped(name);
+    bool isField = scoped && scoped->isField();
+    bool perObject = isField && scoped->placement.ofScopedField() == PlacementWord::Objects;
 
     // `Trait:Self.name`: a trait's own version of its scoped function or class-level field. An object typed as a trait
     // (`self` in the trait's methods) reads the class's version as usual.
@@ -5109,7 +5130,7 @@ void TypeChecker2::checkScopedMemberAccess(AstExprIndexName* indexName, const Ex
             );
         else if (context == ValueContext::LValue)
             reportError(GenericError{format("%s:Self.%s is the trait's version and can't be written", trait->name.c_str(), name.c_str())}, location);
-        else if (info.scopedObjectFields.count(name))
+        else if (perObject)
             reportError(
                 GenericError{format(
                     "%s:Self.%s is a field of each object; read it through an object of a class implementing '%s'",
@@ -5119,25 +5140,25 @@ void TypeChecker2::checkScopedMemberAccess(AstExprIndexName* indexName, const Ex
                 )},
                 location
             );
-        else if (info.scopedExpectations.count(name))
+        else if (scoped && scoped->hasModifiers(ExternType::Member::Expected))
             reportError(GenericError{format("Trait '%s' has no '%s' to read: it only expects one from its classes", trait->name.c_str(), name.c_str())}, location);
         return;
     }
 
-    if (throughClass && info.scopedObjectFields.count(name))
+    if (throughClass && perObject)
         reportError(
             GenericError{format("%s:%s is a field of each object; %s it through an object of class '%s'", cls->name.c_str(), member.c_str(), verb, cls->name.c_str())},
             location
         );
-    else if (!throughClass && info.scopedStatics.count(name))
+    else if (!throughClass && scoped && scoped->placement.isValueOnly())
         reportError(GenericError{format("%s:%s is static; %s it through class '%s'", cls->name.c_str(), member.c_str(), verb, cls->name.c_str())}, location);
     else if (context != ValueContext::LValue)
         return;
-    else if (!info.scopedFields.count(name))
+    else if (!isField)
         reportError(GenericError{format("Trait '%s' has no scoped field '%s' to write", trait->name.c_str(), name.c_str())}, location);
-    else if (!throughClass && !info.scopedObjectFields.count(name))
+    else if (!throughClass && !perObject)
         reportSharedFieldWrite(cls, indexName->expr, member, location, ":");
-    else if (info.scopedConsts.count(name) && (throughClass || !isInitWritingItsSelf(cls, indexName->expr)))
+    else if (scoped->prop.isConst && (throughClass || !isInitWritingItsSelf(cls, indexName->expr)))
         reportError(GenericError{format("'%s' is a const field of '%s' and can't be assigned", member.c_str(), cls->name.c_str())}, location);
 }
 

@@ -1,11 +1,17 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #pragma once
 
+#include "Luau/Placement.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
 namespace Luau
 {
+
+// Luwu Traits (rfcs/classes/traits.md): the type checker and the VM both raise this error for overriding a trait's final member.
+// Its arguments are the member's name and the trait's name.
+constexpr char kFinalMemberErrorFormat[] = "'%s' is final in trait '%s' and can't be overridden";
 
 // Luwu Classes (rfcs/classes): what a member name the language gives a meaning is for. Every such name starts with `__`.
 enum class ClassMemberNameKind : uint8_t
@@ -36,14 +42,6 @@ enum ClassMemberNameScope : uint8_t
     ClassMemberName_InTraits = 1 << 1,
     // Luwu Tags (rfcs/tags.md): a tag class
     ClassMemberName_InTags = 1 << 2,
-};
-
-// Luwu Traits (rfcs/classes/traits.md): a member's placement, as `shared`, `static` and `own` write it
-enum class ClassMemberNamePlacement : uint8_t
-{
-    Shared,
-    Static,
-    TraitOnly,
 };
 
 // Luwu Classes (rfcs/classes): what a function of a given name must return, which Analysis checks
@@ -79,8 +77,8 @@ struct ClassMemberName
     // the ClassMemberNameScope bits for where it can be declared
     uint8_t scopes;
     // the placement it has without a modifier
-    ClassMemberNamePlacement placement;
-    // the placement modifiers it may be written with, as bits `1 << ClassMemberNamePlacement`
+    Placement placement;
+    // the placement modifiers it may be written with, as bits `1 << PlacementKeyword`
     uint8_t allowedPlacements;
     // whether a trait's member of this name is the trait's alone, so implementing classes don't get it
     bool traitAlone;
@@ -101,10 +99,12 @@ const ClassMemberName* findClassMemberName(const char* name);
 // Luwu Classes (rfcs/classes): every entry, `*count` of them
 const ClassMemberName* classMemberNames(size_t* count);
 
-// Luwu Traits (rfcs/classes/traits.md): whether `entry` may be written with the placement modifier `placement`
-inline bool allowsPlacement(const ClassMemberName& entry, ClassMemberNamePlacement placement)
+// Luwu Traits (rfcs/classes/traits.md): whether `entry` may be written with `placement`. A pattern no keyword is short for is
+// allowed where `shared` is.
+inline bool allowsPlacement(const ClassMemberName& entry, Placement placement)
 {
-    return (entry.allowedPlacements & (1 << int(placement))) != 0;
+    PlacementKeyword keyword = keywordOf(placement);
+    return (entry.allowedPlacements & (1 << int(keyword == PlacementKeyword::None ? PlacementKeyword::Shared : keyword))) != 0;
 }
 
 } // namespace Luau

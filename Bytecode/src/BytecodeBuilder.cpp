@@ -1296,8 +1296,6 @@ void BytecodeBuilder::writeClassShape(std::string& ss, const ClassShape& cs) con
         shapeFlags |= LBC_CLASSSHAPE_IMPLEMENTS;
     if (cs.isEnum)
         shapeFlags |= LBC_CLASSSHAPE_ENUM;
-    if (cs.isSealed)
-        shapeFlags |= LBC_CLASSSHAPE_SEALED;
     if (cs.isVariant)
         shapeFlags |= LBC_CLASSSHAPE_VARIANT;
     if (!cs.expectTargets.empty())

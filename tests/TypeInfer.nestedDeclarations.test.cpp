@@ -1154,13 +1154,13 @@ trait Reshaped needs Shape end
     // the variant that doesn't provide what the enum expects
     CHECK_EQ(result.errors[0].location.begin.line, 8);
 
-    const SealedTraitImplemented* outside = get<SealedTraitImplemented>(result.errors[1]);
+    const EnumImplemented* outside = get<EnumImplemented>(result.errors[1]);
     REQUIRE(outside);
     CHECK_EQ(outside->user, "Outside");
-    CHECK(outside->traitIsEnum);
+    CHECK_EQ(outside->enumName, "Shape");
     CHECK_EQ(result.errors[1].location.begin.line, 11);
 
-    const SealedTraitImplemented* reshaped = get<SealedTraitImplemented>(result.errors[2]);
+    const EnumImplemented* reshaped = get<EnumImplemented>(result.errors[2]);
     REQUIRE(reshaped);
     CHECK(reshaped->userIsTrait);
     CHECK_EQ(result.errors[2].location.begin.line, 15);

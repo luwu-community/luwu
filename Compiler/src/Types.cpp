@@ -638,7 +638,7 @@ struct TypeMapper
         for (const AstClassMember& member : decl->members)
         {
             const AstClassMethod* method = Luau::get_if<AstClassMethod>(&member);
-            bool onValue = method && (classPlacementBits(*method) & (AstClassInherit_Own | AstClassInherit_Classes)) != 0;
+            bool onValue = method && method->placement.isOnValue();
             if (onValue && method->functionName == name && !method->qualifiedTrait && !method->scopedLocation)
                 return method;
         }

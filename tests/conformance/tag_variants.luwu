@@ -349,7 +349,7 @@ end, "attempt to get length")
 
 trait Measured
     -- `inherit(classes)` gives `#` to the tag class's value
-    inherit(classes) function __len(cls)
+    inherit(classes) function __len(Self)
         return 7
     end
     -- `shared` gives `-` to the tag class's tags

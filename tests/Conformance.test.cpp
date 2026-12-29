@@ -6105,6 +6105,104 @@ return v:concat(",")
     CHECK(calls == 1);
 }
 
+// Luwu structured runtime errors: `pusherror(variant, ...)` gives the error that lua_pusherror builds
+static int pusherror(lua_State* L)
+{
+    lua_pusherror(L, lua_ErrorVariant(luaL_checkinteger(L, 1)), lua_gettop(L) - 1);
+    CHECK(lua_gettop(L) == 2);
+    return 1;
+}
+
+static int raiseerror(lua_State* L)
+{
+    pusherror(L);
+    return lua_raise(L);
+}
+
+// `setcontext(err, field, value)`
+static int setcontext(lua_State* L)
+{
+    lua_settop(L, 3);
+    lua_seterrorcontext(L, 1, lua_ErrorContext(luaL_checkinteger(L, 2)));
+    CHECK(lua_gettop(L) == 2);
+    lua_settop(L, 1);
+    return 1;
+}
+
+// `setbundlesubject(err, name, position)`
+static int setbundlesubject(lua_State* L)
+{
+    lua_settop(L, 3);
+    lua_packbundle(L, 2);
+    lua_seterrorcontext(L, -2, LUA_ERRORCONTEXT_SUBJECT);
+    CHECK(lua_gettop(L) == 1);
+    return 1;
+}
+
+// `setblame(err, blame)`
+static int setblame(lua_State* L)
+{
+    lua_seterrorblame(L, 1, lua_ErrorBlame(luaL_checkinteger(L, 2)));
+    lua_settop(L, 1);
+    return 1;
+}
+
+// Sets the global `name` to a table that gives each of the C enum's `names` its number
+static void setenumglobal(lua_State* L, const char* name, const std::vector<const char*>& names)
+{
+    lua_createtable(L, 0, int(names.size()));
+    for (size_t i = 0; i < names.size(); i++)
+    {
+        lua_pushinteger(L, int(i));
+        lua_setfield(L, -2, names[i]);
+    }
+    lua_setglobal(L, name);
+}
+
+TEST_CASE("ErrorCApi")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuwuDefaultArguments, true},
+    };
+
+    runConformance(
+        "error_c_api.luwu",
+        [](lua_State* L)
+        {
+            const std::vector<const char*> variants = {
+                "NotIndexable", "InvalidKey",     "NotCallable", "InvalidOperation", "MissingMember", "ReadOnly",     "DivisionByZero",   "NotYieldable",
+                "StackOverflow", "InvalidValue",  "InvalidType", "AssertionFailed",  "Overflow",      "Underflow",    "CannotBeParsed",   "Fractional",
+                "NaN",           "Infinite",      "Negative",    "Positive",         "Unreachable",   "Unimplemented", "Unsupported",     "NotFound",
+                "AlreadyExists", "PermissionDenied", "OutOfRange", "InvalidState",   "Interrupt",     "TimedOut",
+            };
+            REQUIRE(variants.size() == LUA_ERROR_COUNT);
+            setenumglobal(L, "VARIANTS", variants);
+            setenumglobal(L, "FIELDS", {"operation", "subject", "kind", "value", "label"});
+            setenumglobal(L, "BLAMES", {"Failure", "Misuse", "Defect", "Interrupt"});
+
+            const luaL_Reg functions[] = {
+                {"pusherror", pusherror},
+                {"raiseerror", raiseerror},
+                {"setcontext", setcontext},
+                {"setbundlesubject", setbundlesubject},
+                {"setblame", setblame},
+            };
+            for (const luaL_Reg& function : functions)
+            {
+                lua_pushcfunction(L, function.func, function.name);
+                lua_setglobal(L, function.name);
+            }
+        }
+    );
+}
+
 TEST_CASE("ProtectedCallErrorObjects")
 {
     ScopedFastFlag sffs[] = {
@@ -6882,6 +6980,79 @@ end
         lua_pushnumber(bare, 1);
         CHECK(lua_isresultok(bare, -1) == 0);
         CHECK(lua_getpayload(bare, -1) == LUA_TNONE);
+    }
+}
+
+// Luwu structured runtime errors: errors that an embedder builds with no Lua frame
+TEST_CASE("ErrorCApiWithoutLuaFrame")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+
+    SUBCASE("a raised error reaches lua_pcall as an object")
+    {
+        luaL_openlibs(L);
+
+        lua_pushcfunction(
+            L,
+            [](lua_State* L) -> int
+            {
+                lua_pushnumber(L, 12);
+                lua_pushnumber(L, 1);
+                lua_pushnumber(L, 10);
+                lua_pusherror(L, LUA_ERROR_OUTOFRANGE, 3);
+                lua_pushliteral(L, "resize");
+                lua_seterrorcontext(L, -2, LUA_ERRORCONTEXT_OPERATION);
+                lua_pushliteral(L, "count");
+                lua_seterrorcontext(L, -2, LUA_ERRORCONTEXT_SUBJECT);
+                lua_seterrorblame(L, -1, LUA_BLAME_MISUSE);
+                return lua_raise(L);
+            },
+            "resize"
+        );
+        REQUIRE(lua_pcall(L, 0, 0, 0) == LUA_ERRRUN);
+        REQUIRE(lua_type(L, -1) == LUA_TOBJECT);
+        CHECK(std::string(luaL_tolstring(L, -1, nullptr)) == "'resize': argument 'count' must be between 1 and 10, got 12");
+    }
+
+    SUBCASE("without the result library")
+    {
+        std::string err = classesCApiProtected(
+            L,
+            [](lua_State* L)
+            {
+                lua_pushnumber(L, 1);
+                lua_pusherror(L, LUA_ERROR_NOTFOUND, 1);
+            }
+        );
+        CHECK(err == "'lua_pusherror' can't be used in this state: open the result library (luaopen_result) first");
+
+        err = classesCApiProtected(
+            L,
+            [](lua_State* L)
+            {
+                lua_pushnumber(L, 1);
+                lua_pushliteral(L, "f");
+                lua_seterrorcontext(L, 1, LUA_ERRORCONTEXT_OPERATION);
+            }
+        );
+        CHECK(err == "'lua_seterrorcontext': argument 'idx' must be a builtin Error variant, got a number");
+
+        err = classesCApiProtected(
+            L,
+            [](lua_State* L)
+            {
+                lua_pushnumber(L, 1);
+                lua_seterrorblame(L, 1, LUA_BLAME_DEFECT);
+            }
+        );
+        CHECK(err == "'lua_seterrorblame': argument 'idx' must be an object that implements Error, got a number");
     }
 }
 

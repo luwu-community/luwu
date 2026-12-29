@@ -1071,24 +1071,83 @@ const ExternType::Props& ExternType::props() const
     return memberStorage;
 }
 
-ExternType::TraitInfo::ExpectedOf ExternType::TraitInfo::expectedOf(const Name& name) const
+bool ExternType::Member::hasModifiers(int wanted) const
 {
-    auto target = expectTargets.find(name);
-    bool byClass = target != expectTargets.end() && target->second == Provider::Class;
-    bool byTrait = target != expectTargets.end() && target->second == Provider::Trait;
+    return (modifiers & wanted) == wanted;
+}
 
-    if (!traitOnly.count(name))
+bool ExternType::Member::isPlacedOn(Placement readers) const
+{
+    return placement.isPlacedOn(readers);
+}
+
+bool ExternType::Member::isField() const
+{
+    return kind == Kind::Field;
+}
+
+bool ExternType::Member::isReadOnClassValues() const
+{
+    bool onlyOperator = kind == Kind::Metamethod && takesSelf;
+    return isPlacedOn(PlacementWord::Classes) && !onlyOperator;
+}
+
+bool ExternType::Member::isCopiedToTraits() const
+{
+    return isPlacedOn(PlacementWord::Traits) && !hasModifiers(Expected) && !hasModifiers(Scoped);
+}
+
+Property ExternType::Member::asReadOnTraits() const
+{
+    LUAU_ASSERT(prop.readTy);
+    Property copy = Property::readonly(*prop.readTy);
+    copy.location = prop.location;
+    copy.isPrivate = prop.isPrivate;
+    return copy;
+}
+
+ExternType::Member::ExpectedOf ExternType::Member::expectedOf() const
+{
+    bool byClass = expectTarget == AstClassExpectTarget::Class;
+    bool byTrait = expectTarget == AstClassExpectTarget::Trait;
+
+    if (!placement.isTraitAlone())
     {
         if (byClass)
             return ExpectedOf::Class;
         return byTrait ? ExpectedOf::Trait : ExpectedOf::ClassOrTrait;
     }
 
-    if (forTraitsExpectations.count(name))
+    if (isPlacedOn(PlacementWord::Traits))
         return ExpectedOf::ForTraits;
     if (byClass)
         return ExpectedOf::OwnOfClass;
     return byTrait ? ExpectedOf::OwnOfTrait : ExpectedOf::OwnOfClassOrTrait;
+}
+
+const ExternType::Member* ExternType::TraitInfo::find(const Name& name, Placement readers) const
+{
+    for (const Member& member : members)
+    {
+        if (member.name == name && member.isPlacedOn(readers) && !member.hasModifiers(Member::Scoped))
+            return &member;
+    }
+    return nullptr;
+}
+
+const ExternType::Member* ExternType::TraitInfo::findScoped(const Name& name) const
+{
+    for (const Member& member : members)
+    {
+        if (member.name == name && member.hasModifiers(Member::Scoped))
+            return &member;
+    }
+    return nullptr;
+}
+
+const ExternType::Member* ExternType::TraitInfo::findQualified(const Name& name, bool scoped) const
+{
+    return scoped ? findScoped(name) : find(name, PlacementWord::Own);
 }
 
 const char* nominalValueKind(const ExternType& etv)
