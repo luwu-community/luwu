@@ -449,6 +449,7 @@ private:
 
     // Luwu Final Bindings (rfcs/final-bindings.md): see their definitions
     bool declaredInCurrentBlock(const AstLocal* local) const;
+    void reportSharedName(const Name& name, const char* kind, const Location& other);
     void reportConflictingLocal(const Name& name, bool isFinal);
     void reportClassConflicts(const AstStatClass* classStat);
     void hoistFinalLocal(AstLocal* local, const Position& declaredAt);

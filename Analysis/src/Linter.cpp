@@ -4227,8 +4227,7 @@ private:
                     *context,
                     LintWarning::Code_FinalFunction,
                     candidate.location,
-                    "Declare '%s' here with 'final function %s' and remove 'local %s' on line %d; functions above can read a final function",
-                    name,
+                    "Use 'final function %s' here and remove 'local %s' on line %d",
                     name,
                     name,
                     local->location.begin.line + 1
@@ -4238,7 +4237,7 @@ private:
                     *context,
                     LintWarning::Code_FinalFunction,
                     candidate.location,
-                    "'%s' is a global function; use 'final function %s' if only this module needs it",
+                    "Use 'final function %s' unless another script needs the global function '%s'",
                     name,
                     name
                 );
@@ -4418,8 +4417,8 @@ private:
                 *context,
                 LintWarning::Code_MisplacedTraitFunction,
                 node->name->location,
-                "'%s' looks like a trait's final function outside its trait; move it into the trait or use 'const function %s' if it's meant to be "
-                "here",
+                "'%s' looks like a trait's final function outside its trait. Move '%s' into the trait or use 'const function %s' here",
+                node->name->name.value,
                 node->name->name.value,
                 node->name->name.value
             );

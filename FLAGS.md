@@ -1,8 +1,8 @@
 # Fast flags
 
 Luwu has 194 fast flags. This page lists every one of them with where it came from, what it does, and whether upstream
-Luau still has it. Most are upstream's, inherited when Luwu last merged upstream at 0.731 or ported since. The rest are
-Luwu's own.
+Luau still has it. Most are upstream's, inherited when Luwu last merged upstream at 0.731 or ported since. The rest were
+added by Luwu.
 
 A boolean `FFlag` defaults to off, as does a `DFFlag` whose row gives no default. An `FInt` or `DFInt` row gives the
 number it defaults to. Luwu's command-line tools turn on every flag whose name starts with `Luau` or `Luwu`. Embedders

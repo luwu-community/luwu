@@ -104,7 +104,7 @@ do
     assert(read() == 10 and nested() == 10 and not compares() and below() == 11 and constant * 2 == 20)
 end
 
--- nor is a function, a builtin, a library, or a table's field
+-- nor is a function, a builtin, a library, or a table's property
 do
     const function call_function() return callee(1) end
     const function call_builtin() return floor(1.5) end

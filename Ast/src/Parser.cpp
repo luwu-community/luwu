@@ -94,6 +94,8 @@ const LuwuFeature kClassesFeature{"classes", /* plural= */ true, "LuwuClasses"};
 const LuwuFeature kDefaultArgumentsFeature{"default arguments", /* plural= */ true, "LuwuDefaultArguments"};
 const LuwuFeature kFinalBindingsFeature{"final bindings", /* plural= */ true, "DebugLuwuFinalBindings"};
 
+const char* const kOuterLocalInTypeFunction = "Type function cannot reference outer local '%s'";
+
 // Luwu Classes (rfcs/classes): class members may not be named after the keywords that appear in the
 // class header or in front of a member. This keeps those positions unambiguous, and leaves room to give
 // these words meaning there later without breaking existing code.
@@ -3221,7 +3223,7 @@ AstStat* Parser::parseExportValue(
     // should have been
     if (FFlag::DebugLuwuFinalBindings && atFinalDeclaration())
     {
-        report(lexer.current().location, "Exports can't be 'final'; use 'export const' for a value or 'export function' for a function");
+        report(lexer.current().location, "Use 'export const' for a value or 'export function' for a function instead of 'export final'");
 
         Location finalKeywordLocation = lexer.current().location;
         nextLexeme();
@@ -4860,7 +4862,7 @@ AstExpr* Parser::parseNameExpr(const char* context)
         AstLocal* local = *value;
 
         if (local->functionDepth < nameUses.typeFunctionDepth)
-            return reportExprError(lexer.current().location, {}, "Type function cannot reference outer local '%s'", local->name.value);
+            return reportExprError(lexer.current().location, {}, kOuterLocalInTypeFunction, local->name.value);
 
         AstExprLocal* expr = allocator.alloc<AstExprLocal>(name->location, local, local->functionDepth != functionStack.size() - 1);
         recordNameUse(name->name, /* declared= */ nullptr, expr);
@@ -6318,6 +6320,18 @@ bool Parser::declaredInCurrentBlock(const AstLocal* local) const
     return !nameUses.blocks.empty() && nameUses.blocks.back().start <= local->location.begin;
 }
 
+void Parser::reportSharedName(const Name& name, const char* kind, const Location& other)
+{
+    report(
+        name.location,
+        "Rename '%s'. A %s can't share its name with another binding in the block ('%s' is also declared on line %d)",
+        name.name.value,
+        kind,
+        name.name.value,
+        other.begin.line + 1
+    );
+}
+
 // Luwu Final Bindings (rfcs/final-bindings.md): a block can't declare another binding with the name of one of its final
 // bindings or classes. Reports the second of the two declarations.
 void Parser::reportConflictingLocal(const Name& name, bool isFinal)
@@ -6328,27 +6342,13 @@ void Parser::reportConflictingLocal(const Name& name, bool isFinal)
     AstLocal* const* existing = localMap.find(name.name);
     if (existing && *existing && declaredInCurrentBlock(*existing) && (isFinal || (*existing)->isFinal))
     {
-        report(
-            name.location,
-            "Rename '%s'. A final binding can't share its name with another binding in the block ('%s' is also declared on line %d)",
-            name.name.value,
-            name.name.value,
-            (*existing)->location.begin.line + 1
-        );
+        reportSharedName(name, "final binding", (*existing)->location);
         return;
     }
 
     AstStatClass* const* classStat = classesWithinModule.find(name.name);
     if (classStat && nameUses.blocks.size() == 1)
-    {
-        report(
-            name.location,
-            "Rename '%s'. A class can't share its name with another binding in the block ('%s' is also declared on line %d)",
-            name.name.value,
-            name.name.value,
-            (*classStat)->name->location.begin.line + 1
-        );
-    }
+        reportSharedName(name, "class", (*classStat)->name->location);
 }
 
 // Luwu Final Bindings (rfcs/final-bindings.md): a class is a final binding of the module's top-level block. Reports the code
@@ -6362,13 +6362,7 @@ void Parser::reportClassConflicts(const AstStatClass* classStat)
     AstLocal* const* existing = localMap.find(name);
     if (existing && *existing && declaredInCurrentBlock(*existing))
     {
-        report(
-            classStat->name->location,
-            "Rename '%s'. A class can't share its name with another binding in the block ('%s' is also declared on line %d)",
-            name.value,
-            name.value,
-            (*existing)->location.begin.line + 1
-        );
+        reportSharedName(Name(name, classStat->name->location), "class", (*existing)->location);
         return;
     }
 
@@ -6433,7 +6427,7 @@ void Parser::hoistFinalLocal(AstLocal* local, const Position& declaredAt)
         Location location = use.expr->location;
         if (local->functionDepth < use.typeFunctionDepth)
         {
-            report(location, "Type function cannot reference outer local '%s'", local->name.value);
+            report(location, kOuterLocalInTypeFunction, local->name.value);
             continue;
         }
 
