@@ -266,6 +266,17 @@ static bool memberhasplacement(const LuauObject* member, Luau::Placement asked)
     return placementof(owner, uint32_t(nvalue(&fields[kMemberOffset]))) == asked.in(owner->istrait);
 }
 
+// Whether the class.Member `member` describes one that its trait expects, and `target` may provide it: a
+// LuauClassExpectTarget, or 0 for a member that anyone may provide
+static bool memberisexpected(const LuauObject* member, uint8_t target)
+{
+    if (!(describedflags(member) & LBC_CLASSMEMBER_EXPECTED))
+        return false;
+
+    const TValue* fields = luaR_members(member);
+    return luaR_expecttarget(classvalue(&fields[kMemberOwner]), uint32_t(nvalue(&fields[kMemberOffset]))) == target;
+}
+
 // Whether `word`, argument `arg` of member:is, is true of the class.Member `member`. Raises for a word `is` doesn't know.
 static bool memberis(lua_State* L, const LuauObject* member, int arg, const char* word)
 {
@@ -292,14 +303,40 @@ static bool memberis(lua_State* L, const LuauObject* member, int arg, const char
         return memberisvariant(member);
     if (asks("associated"))
         return (describedflags(member) & LBC_CLASSMEMBER_NESTED) != 0 && !memberisvariant(member);
+    if (asks("scoped"))
+        return (describedflags(member) & LBC_CLASSMEMBER_SCOPED) != 0;
+    if (asks("expect"))
+        return memberisexpected(member, 0);
+    if (asks("class to implement"))
+        return memberisexpected(member, LBC_EXPECTTARGET_CLASS);
+    if (asks("trait to implement"))
+        return memberisexpected(member, LBC_EXPECTTARGET_TRAIT);
+
+    // `own` is a keyword too, and was found above
+    if (Luau::findPlacementWord(word))
+    {
+        lua_pushfstring(L, "'%s' says who can read a member; use member:on(\"%s\")", word, word);
+        luaL_argerror(L, arg, lua_tostring(L, -1));
+    }
 
     lua_pushfstring(
         L,
         "'%s' doesn't describe a member; use 'public', 'private', 'own', 'static', 'shared', 'inherit(...)', 'field', 'function', 'const', 'final', "
-        "'nested', 'variant', or 'associated'",
+        "'nested', 'variant', 'associated', 'scoped', 'expect', 'class to implement', or 'trait to implement'",
         word
     );
     luaL_argerror(L, arg, lua_tostring(L, -1));
+}
+
+// Argument `arg` as a word of member:is or member:on. A word with a zero byte raises, because comparing it with the known
+// words would stop at that byte.
+static const char* checkmemberword(lua_State* L, int arg)
+{
+    size_t length = 0;
+    const char* word = luaL_checklstring(L, arg, &length);
+    if (strlen(word) != length)
+        luaL_argerror(L, arg, "a word with a zero byte doesn't describe a member");
+    return word;
 }
 
 // member:is(...): whether every word given is true of the member. `member:is("public", "static", "const")` asks for one
@@ -314,12 +351,7 @@ static int classmember_is(lua_State* L)
     bool all = true;
     for (int arg = 2; arg <= count; arg++)
     {
-        size_t length = 0;
-        const char* word = luaL_checklstring(L, arg, &length);
-        // the comparisons with known words stop at the first zero byte
-        if (strlen(word) != length)
-            luaL_argerror(L, arg, "a word with a zero byte doesn't describe a member");
-
+        const char* word = checkmemberword(L, arg);
         bool described = memberis(L, member, arg, word);
         all = all && described;
 
@@ -332,6 +364,42 @@ static int classmember_is(lua_State* L)
             lua_pushfstring(L, "no member is both '%s' and '%s'", other, word);
             luaL_argerror(L, arg, lua_tostring(L, -1));
         }
+    }
+
+    lua_pushboolean(L, all);
+    return 1;
+}
+
+// member:on(...): whether every reader given can read the member. The readers are `objects`, `classes` (the values of classes),
+// and `traits` (the traits that need this one). Others may read it too: `member:on("objects")` is true for a `shared` member.
+static int classmember_on(lua_State* L)
+{
+    const LuauObject* member = luaR_checknativeself(L, classmemberclass(L), "on");
+    const TValue* fields = luaR_members(member);
+    Luau::Placement placement = Luau::PlacementWord::Objects;
+    if (ttisnumber(&fields[kMemberOffset]))
+        placement = placementof(classvalue(&fields[kMemberOwner]), uint32_t(nvalue(&fields[kMemberOffset])));
+
+    int count = lua_gettop(L);
+    luaL_checkstring(L, 2);
+
+    bool all = true;
+    for (int arg = 2; arg <= count; arg++)
+    {
+        const char* text = checkmemberword(L, arg);
+        const Luau::PlacementWord* reader = Luau::findPlacementWord(text);
+        // member:is asks for `own`, a word a member is declared with
+        if (reader && *reader != Luau::PlacementWord::Own)
+        {
+            all = all && placement.isPlacedOn(*reader);
+            continue;
+        }
+
+        if (!Luau::parsePlacement(text).empty())
+            lua_pushfstring(L, "'%s' is a word a member is declared with; use member:is(\"%s\")", text, text);
+        else
+            lua_pushfstring(L, "'%s' doesn't name who can read a member; use 'objects', 'classes', or 'traits'", text);
+        luaL_argerror(L, arg, lua_tostring(L, -1));
     }
 
     lua_pushboolean(L, all);
@@ -366,6 +434,14 @@ static int classmember_tostring(lua_State* L)
     luaL_buffinit(L, &buffer);
     luaL_addstring(&buffer, svalue(&fields[kMemberVisibility]));
     luaL_addchar(&buffer, ' ');
+    if (memberisexpected(member, 0))
+        luaL_addstring(&buffer, "expect ");
+    else if (memberisexpected(member, LBC_EXPECTTARGET_CLASS))
+        luaL_addstring(&buffer, "expect class to implement ");
+    else if (memberisexpected(member, LBC_EXPECTTARGET_TRAIT))
+        luaL_addstring(&buffer, "expect trait to implement ");
+    if (describedflags(member) & LBC_CLASSMEMBER_SCOPED)
+        luaL_addstring(&buffer, "scoped ");
     // a field is `inherit(objects)` by default and declarations leave that out
     const char* placement = svalue(&fields[kMemberPlacement]);
     if (!isfield || strcmp(placement, "inherit(objects)") != 0)
@@ -408,6 +484,7 @@ static const luaR_NativeMember kClassMemberMembers[] = {
     {"offset", nullptr, LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_CONST, nullptr},
     {"get", classmember_get, 0, nullptr},
     {"is", classmember_is, 0, nullptr},
+    {"on", classmember_on, 0, nullptr},
     {"__tostring", classmember_tostring, 0, nullptr},
 };
 
@@ -527,7 +604,10 @@ static void pushnewclassmember(lua_State* L, LuauClass* cls, uint32_t offset, Lu
     info.isfunction = !isfield && !isclassfield;
     info.position = isfield ? positionof(cls, offset) : 0;
     info.offset = offset;
-    if (!isfield)
+    // Luwu Traits (rfcs/classes/traits.md): an expected member has no value in its trait
+    if (flags & LBC_CLASSMEMBER_EXPECTED)
+        info.value = nullptr;
+    else if (!isfield)
         info.value = &cls->staticmembers[offset - cls->numberofinstancemembers];
     else if (object)
     {
@@ -779,12 +859,12 @@ static int class_memberfields(lua_State* L)
     return 1;
 }
 
-// Whether class.members lists the member at static `offset` of `cls`: a named member that isn't an expectation, and
-// public unless `withprivate`. Through an object only the members objects read are listed.
+// Whether class.members lists the member at static `offset` of `cls`: one with a name that's public unless `withprivate`.
+// Through an object only the members objects read are listed.
 static bool listsstaticmember(const LuauClass* cls, uint32_t offset, bool throughobject, bool withprivate)
 {
     uint32_t flags = cls->memberflags[offset];
-    if (!cls->offsettomember[offset] || (flags & LBC_CLASSMEMBER_EXPECTED))
+    if (!cls->offsettomember[offset])
         return false;
 
     if ((flags & LBC_CLASSMEMBER_PRIVATE) && !withprivate)
