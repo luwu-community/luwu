@@ -2676,7 +2676,7 @@ public:
 bool isLValue(const AstExpr*);
 bool isConstantLiteral(const AstExpr*);
 bool isLiteralTable(const AstExpr*);
-AstName getIdentifier(AstExpr*);
+AstName getIdentifier(const AstExpr*);
 Location getLocation(const AstTypeList& typeList);
 
 template<typename T> // AstNode, AstExpr, AstLocal, etc
