@@ -177,8 +177,8 @@ int invokeFastMethod(lua_State* L, Object* object, uint32_t pcpos, int ra, int n
     uint8_t slot = LUAU_INSN_C(*pc);
     uint32_t nameconstant = pc[1];
     // the interpreter's NAMECALL takes only a slot objects read, and a private member makes the call that checks access
-    bool cached = slot < classdef->objectmembercount && classdef->offsettomember[slot] == tsvalue(&proto->k[nameconstant]);
-    if (!cached || !classdef->fastmethods[slot] || (classdef->memberflags[slot] & LBC_CLASSMEMBER_PRIVATE))
+    bool cached = slot < classdef->objectmembercount && classdef->members[slot].name == tsvalue(&proto->k[nameconstant]);
+    if (!cached || !classdef->fastmethods[slot] || (classdef->members[slot].flags & LBC_CLASSMEMBER_PRIVATE))
         return -1;
 
     StkId res = L->base + ra;
@@ -630,7 +630,7 @@ const Instruction* executeGETTABLEKS(lua_State* L, const Instruction* pc, StkId 
 
             VM_PROTECT_PC(); // private-member auth / missing-member checks can raise
 
-            if (slot < inst->lclass->objectmembercount && tsvalue(kv) == inst->lclass->offsettomember[slot])
+            if (slot < inst->lclass->objectmembercount && tsvalue(kv) == inst->lclass->members[slot].name)
             {
                 luaR_checkobjectreadfast(L, kv, inst, cl, slot);
                 setobj2s(L, ra, luaR_lookupmemberatoffset(inst, slot));
@@ -659,7 +659,7 @@ const Instruction* executeGETTABLEKS(lua_State* L, const Instruction* pc, StkId 
 
             VM_PROTECT_PC(); // private-member auth / missing-member checks can raise
 
-            if (slot < lco->membercount && slot >= lco->fieldcount && tsvalue(kv) == lco->offsettomember[slot] &&
+            if (slot < lco->membercount && slot >= lco->fieldcount && tsvalue(kv) == lco->members[slot].name &&
                 !luaR_readsshadowedslot(lco, slot))
             {
                 luaR_checkclassvalueaccessfast(L, kv, lco, cl, slot);
@@ -668,16 +668,15 @@ const Instruction* executeGETTABLEKS(lua_State* L, const Instruction* pc, StkId 
             }
             else
             {
-                const TValue* offset = luaR_classvalueoffset(lco, tsvalue(kv));
+                const uint32_t offsetnum = luaR_classvalueoffset(lco, tsvalue(kv));
                 // Luwu Traits (rfcs/classes/traits.md): a trait's copies of needed traits' members may run code to resolve
-                if (ttisnil(offset) && lco->istrait)
+                if (offsetnum == LUAR_NOMEMBER && lco->istrait)
                 {
                     VM_PROTECT(luaV_gettable(L, rb, kv, ra));
                     return pc;
                 }
-                if (ttisnil(offset))
+                if (offsetnum == LUAR_NOMEMBER)
                     luaG_missingmembererror(L, rb, kv);
-                const uint32_t offsetnum = uint32_t(nvalue(offset));
                 // accessing an instance member (field) through the class object itself is an error
                 if (offsetnum < lco->fieldcount)
                     luaG_instancefieldonclasserror(L, rb, kv);
@@ -769,7 +768,7 @@ const Instruction* executeSETTABLEKS(lua_State* L, const Instruction* pc, StkId 
 
             VM_PROTECT_PC(); // private/const auth and missing/index errors can raise
 
-            if (slot < inst->lclass->fieldcount && tsvalue(kv) == inst->lclass->offsettomember[slot])
+            if (slot < inst->lclass->fieldcount && tsvalue(kv) == inst->lclass->members[slot].name)
             {
                 luaR_checkprivateaccessfast(L, kv, inst->lclass, cl, slot);
                 if (LUAU_UNLIKELY(inst->lclass->hasconstmembers))
@@ -784,7 +783,7 @@ const Instruction* executeSETTABLEKS(lua_State* L, const Instruction* pc, StkId 
                 if (ttisnil(offset) || uint32_t(nvalue(offset)) >= inst->lclass->objectmembercount)
                     luaG_missingmembererror(L, rb, kv);
                 const uint32_t offsetnum = uint32_t(nvalue(offset));
-                if (offsetnum >= inst->lclass->fieldcount && (inst->lclass->memberflags[offsetnum] & LBC_CLASSMEMBER_FIELD))
+                if (offsetnum >= inst->lclass->fieldcount && (inst->lclass->members[offsetnum].flags & LBC_CLASSMEMBER_FIELD))
                     luaR_sharedfieldwriteerror(L, inst, kv);
                 if (offsetnum >= inst->lclass->fieldcount)
                     luaG_indexerror(L, rb, kv);
@@ -843,7 +842,7 @@ const Instruction* executeNAMECALL(lua_State* L, const Instruction* pc, StkId ba
 
         uint32_t offset = slot;
 
-        if (slot >= inst->lclass->objectmembercount || tsvalue(kv) != inst->lclass->offsettomember[slot])
+        if (slot >= inst->lclass->objectmembercount || tsvalue(kv) != inst->lclass->members[slot].name)
         {
             const TValue* found = luaH_getstr(inst->lclass->offsetsbyname, tsvalue(kv));
             if (ttisnil(found) || uint32_t(nvalue(found)) >= inst->lclass->objectmembercount)
@@ -1077,7 +1076,7 @@ const Instruction* executeNEWOBJECT(lua_State* L, const Instruction* pc, StkId b
     // See VM_CASE(LOP_NEWOBJECT): the APPLY form finishes a POD object the ALLOC form started
     if (applyform)
     {
-        LUAU_ASSERT(ttisobject(ra) && objectvalue(ra)->lclass == classdef && !classdef->hascustominit && aux <= 1);
+        LUAU_ASSERT(ttisobject(ra) && objectvalue(ra)->lclass == classdef && !luaR_hasinit(classdef) && aux <= 1);
 
         if (aux == 1)
             VM_PROTECT(luaR_applyobjectargument(L, classdef, objectvalue(ra), ra + 1));
@@ -1085,9 +1084,9 @@ const Instruction* executeNEWOBJECT(lua_State* L, const Instruction* pc, StkId b
         return pc;
     }
 
-    bool onlyprimaryinit = !(classdef->hascustominit && !classdef->hasprimaryinit);
-    LUAU_ASSERT((fieldsform || allocform) ? onlyprimaryinit : classdef->hascustominit == custominit);
-    LUAU_ASSERT(custominit || allocform || !classdef->haspoddefaultsfn);
+    bool onlyprimaryinit = !luaR_hasinit(classdef) || (classdef->members[classdef->initoffset].flags & LBC_CLASSMEMBER_PRIMARYINIT);
+    LUAU_ASSERT((fieldsform || allocform) ? onlyprimaryinit : luaR_hasinit(classdef) == custominit);
+    LUAU_ASSERT(custominit || allocform || classdef->poddefaultsoffset == LUAR_NOMEMBER);
     LUAU_ASSERT(!classdef->istrait);
     LUAU_ASSERT(custominit || allocform || classdef->traitcount == 0);
     LUAU_ASSERT(!fieldsform || classdef->fieldcount == aux);
@@ -1096,7 +1095,7 @@ const Instruction* executeNEWOBJECT(lua_State* L, const Instruction* pc, StkId b
     LUAU_ASSERT(form != LBC_NEWOBJECT_DEFAULT || aux <= 1);
 
     // Luwu Traits (rfcs/classes/traits.md): see VM_CASE(LOP_NEWOBJECT)
-    if (LUAU_UNLIKELY(classdef->traitspending))
+    if (LUAU_UNLIKELY(classdef->stage == ClassStage::AwaitingTraits))
     {
         VM_PROTECT_PC();
         luaR_checktraitsimplemented(L, classdef);
@@ -1196,7 +1195,7 @@ const Instruction* executeNEWCLASSMEMBER(lua_State* L, const Instruction* pc, St
     // Luwu Traits (rfcs/classes/traits.md): the trait's copies of the `inherit(traits)` members of the traits it needs
     if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_RESOLVETRAITCOPIES)
     {
-        VM_PROTECT(luaR_resolvetraitcopies(L, classvalue(ra)));
+        VM_PROTECT(luaR_resolvetraitcopies(L, luaR_astrait(classvalue(ra))));
         return pc;
     }
 
@@ -1231,7 +1230,7 @@ const Instruction* executeNEWCLASSMEMBER(lua_State* L, const Instruction* pc, St
     {
         TValue* name = VM_KV(aux);
         LUAU_ASSERT(ttisstring(name));
-        luaR_addvaluemetamethod(L, classvalue(ra), tsvalue(name), rc, LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_PRIVATEVALUEMETAMETHOD);
+        luaR_addvaluemetamethod(L, classvalue(ra), tsvalue(name), rc, LBC_NEWCLASSMEMBER_VALUEMETAMETHODFLAGS(LUAU_INSN_B(insn)));
         return pc;
     }
 
