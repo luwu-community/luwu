@@ -4,6 +4,7 @@
 #include "Luau/AstQuery.h"
 #include "Luau/Module.h"
 #include "Luau/Type.h"
+#include "Luau/TypeUtils.h"
 
 #include <optional>
 #include <string_view>
@@ -36,39 +37,6 @@ void forEachOption(TypeId ty, F&& f)
     {
         f(ty);
     }
-}
-
-// What `type()` gives for a value of `ty`; nullopt when it can't be told from the type alone. A table type is a shape:
-// a vector, an extern type's value or a class object with those fields fits it too, so it says nothing about `type()`.
-std::optional<std::string_view> typeName(TypeId ty)
-{
-    if (const PrimitiveType* pt = get<PrimitiveType>(ty))
-    {
-        switch (pt->type)
-        {
-        case PrimitiveType::NilType:
-            return "nil";
-        case PrimitiveType::Boolean:
-            return "boolean";
-        case PrimitiveType::Number:
-            return "number";
-        case PrimitiveType::String:
-            return "string";
-        case PrimitiveType::Thread:
-            return "thread";
-        case PrimitiveType::Function:
-            return "function";
-        case PrimitiveType::Buffer:
-            return "buffer";
-        default:
-            return std::nullopt;
-        }
-    }
-    if (const SingletonType* st = get<SingletonType>(ty))
-        return get<BooleanSingleton>(st) ? "boolean" : "string";
-    if (get<FunctionType>(ty))
-        return "function";
-    return std::nullopt;
 }
 
 // Whether a value of `option` is always falsy, or always truthy; neither when it can't be told from the type
@@ -113,7 +81,7 @@ bool isConstant(AstExpr* expr)
 // Whether a value of `option` can equal the constant `constant`; true when it can't be told
 bool optionCanEqual(TypeId option, AstExpr* constant)
 {
-    std::optional<std::string_view> name = typeName(option);
+    std::optional<std::string_view> name = runtimeTypeName(option);
     if (constant->is<AstExprConstantNil>())
         return !name || *name == "nil";
 
@@ -186,7 +154,7 @@ struct Test
             return holds ? optionCanEqual(option, constant) : !optionAlwaysEquals(option, constant);
         case Kind::TypeName:
         {
-            std::optional<std::string_view> name = Luau::typeName(option);
+            std::optional<std::string_view> name = runtimeTypeName(option);
             return !name || (*name == typeName) == holds;
         }
         }
