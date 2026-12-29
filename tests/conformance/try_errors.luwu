@@ -439,6 +439,8 @@ do
     assert(tostring(Error.Unsupported("on wasm")) == "not supported: on wasm")
     assert(tostring(Error.InvalidState("closed")) == "can't be used in this state: closed")
     assert(tostring(Error.TimedOut()) == "timed out")
+    assert(tostring(Error.ContractBroken()) == "the value must meet its requirements, but it doesn't")
+    assert(tostring(Error.ContractBroken("Account", "no 'save'")) == "\"Account\" must meet its requirements, but it doesn't: no 'save'")
     assert(tostring(Error.Interrupt()) == "interrupted")
     assert(tostring(Error.Interrupt("closing")) == "interrupted: closing")
     assert(tostring(Error.Unimplemented()) == "not implemented yet")
@@ -967,6 +969,13 @@ do
         "'load' wasn't given enough time to finish",
         "'load' unexpectedly timed out" .. bug
     )
+    check(
+        Error.ContractBroken("sort", "it changed its answer"),
+        "load: \"sort\" doesn't meet its requirements: it changed its answer",
+        "'load': \"sort\" must meet its requirements, but it doesn't: it changed its answer",
+        "'load' expected \"sort\" to meet its requirements but it unexpectedly doesn't: it changed its answer" .. bug
+    )
+    assert(tostring(Error.ContractBroken():failure()) == "requirements not met")
 
     -- unfinished code, unreachable code, and an interrupt read the same for every blame
     const later = Error.Unimplemented("cats")

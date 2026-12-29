@@ -932,6 +932,16 @@ declare trait Error
         public static function with<U>(context: Error.Context<U>, reason: string?): Error.TimedOut
     end
 
+    -- Raised when something doesn't meet requirements that take more to check than its type or its value: a class without a function
+    -- that a trait needs, or a function that has to give the same answer each time and doesn't.
+    variant class ContractBroken<T = unknown>(public const subject = T, public const reason = string?)
+        public const context: Error.Context<T>?
+        public blame: Error.Blame
+        @nodiscard public function message(self, text: string): Error.ContractBroken<T>
+        public function __tostring(self): string
+        public static function with<U>(context: Error.Context<U>, reason: string?): Error.ContractBroken<U>
+    end
+
     -- Raised to stop a program from outside, like when you press Ctrl+C in the REPL. `catch Error.Interrupt` and `pcall` catch
     -- it, and `catch err` doesn't.
     variant class Interrupt(public const reason = string?)

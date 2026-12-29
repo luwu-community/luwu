@@ -296,6 +296,7 @@ enum LuwuBuiltinClass
     LUWU_BUILTIN_ERR_INVALIDSTATE,
     LUWU_BUILTIN_ERR_INTERRUPT,
     LUWU_BUILTIN_ERR_TIMEDOUT,
+    LUWU_BUILTIN_ERR_CONTRACTBROKEN,
 
     LUWU_BUILTIN__COUNT
 };
@@ -318,7 +319,7 @@ enum LuwuErrorBlame
 static_assert(int(LUWU_BLAME__COUNT) == int(LUA_BLAME_COUNT), "lua_ErrorBlame has every blame");
 
 #define LUWU_BUILTIN_ERR_FIRST LUWU_BUILTIN_ERR_RUNTIME
-#define LUWU_BUILTIN_ERR_LAST LUWU_BUILTIN_ERR_TIMEDOUT
+#define LUWU_BUILTIN_ERR_LAST LUWU_BUILTIN_ERR_CONTRACTBROKEN
 
 // Luwu structured runtime errors: the `kind` of an `Error.Runtime`, the errors that have no variant of their own yet.
 // Their names are kRuntimeKindNames in lresultlib.cpp.

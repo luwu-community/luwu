@@ -1750,6 +1750,11 @@ static bool addmisusemessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const Varian
         addoperation(b, fields, true, " ");
         luaL_addstring(b, "wasn't given enough time to finish");
         break;
+    case LUWU_BUILTIN_ERR_CONTRACTBROKEN:
+        addoperation(b, fields, true, ": ");
+        addcontextthing(b, fields);
+        luaL_addstring(b, " must meet its requirements, but it doesn't");
+        break;
     default:
         return false;
     }
@@ -1823,6 +1828,12 @@ static bool adddefectmessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const Varian
     case LUWU_BUILTIN_ERR_TIMEDOUT:
         addoperation(b, fields, true, " ");
         luaL_addstring(b, "unexpectedly timed out");
+        break;
+    case LUWU_BUILTIN_ERR_CONTRACTBROKEN:
+        addoperation(b, fields, true, " ");
+        luaL_addstring(b, "expected ");
+        addcontextthing(b, fields);
+        luaL_addstring(b, " to meet its requirements but it unexpectedly doesn't");
         break;
     default:
         return false;
@@ -1958,6 +1969,9 @@ static void addvariantmessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const Varia
     case LUWU_BUILTIN_ERR_TIMEDOUT:
         luaL_addstring(b, "timed out");
         addvariantdetail(b, first);
+        break;
+    case LUWU_BUILTIN_ERR_CONTRACTBROKEN:
+        addsubjectmessage(b, fields, "requirements not met", " doesn't meet its requirements");
         break;
     case LUWU_BUILTIN_ERR_INTERRUPT:
         luaL_addstring(b, "interrupted");
@@ -2718,6 +2732,12 @@ static const luaR_NativeMember kInterruptMembers[] = {
     LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_INTERRUPT),
 };
 
+static const luaR_NativeMember kContractBrokenMembers[] = {
+    {"subject", NULL, kPayloadField},
+    {"reason", NULL, kPayloadField},
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_CONTRACTBROKEN),
+};
+
 #undef LUWU_VARIANT_MEMBERS
 
 // The members of `Error.Context`, in LuwuContextField order. Code builds a context by passing the fields in a table:
@@ -2795,6 +2815,7 @@ static constexpr ErrorVariant kErrorVariants[] = {
     LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_INVALIDSTATE, LUA_ERROR_INVALIDSTATE, "InvalidState", kInvalidStateMembers, 1, -1, -1, LUWU_BLAME_MISUSE),
     LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_INTERRUPT, LUA_ERROR_INTERRUPT, "Interrupt", kInterruptMembers, 1, -1, -1, LUWU_BLAME_INTERRUPT),
     LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_TIMEDOUT, LUA_ERROR_TIMEDOUT, "TimedOut", kTimedOutMembers, 1, -1, -1, LUWU_BLAME_FAILURE),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_CONTRACTBROKEN, LUA_ERROR_CONTRACTBROKEN, "ContractBroken", kContractBrokenMembers, 2, -1, 0, LUWU_BLAME_MISUSE),
 };
 
 #undef LUWU_ERROR_VARIANT
