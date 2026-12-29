@@ -720,18 +720,18 @@ l_noret luaG_raiseaboutclass(
     lua_State* L,
     LuwuErrorAt at,
     LuwuBuiltinClass variant,
-    const LuauClass* classdef,
+    const Class* classdef,
     TString* message
 )
 {
     TValue value;
-    setclassvalue(L, &value, const_cast<LuauClass*>(classdef));
+    setclassvalue(L, &value, const_cast<Class*>(classdef));
     luaG_raiseabout(L, at, variant, &value, message);
 }
 
 l_noret luaG_contracterror(
     lua_State* L,
-    const LuauClass* classdef,
+    const Class* classdef,
     TString* message
 )
 {
@@ -810,13 +810,13 @@ l_noret luaG_raiseclassmember(
     lua_State* L,
     LuwuErrorAt at,
     LuwuBuiltinClass variant,
-    const LuauClass* classdef,
+    const Class* classdef,
     TString* name,
     TString* message
 )
 {
     TValue target;
-    setclassvalue(L, &target, const_cast<LuauClass*>(classdef));
+    setclassvalue(L, &target, const_cast<Class*>(classdef));
     luaG_raisemember(L, at, variant, &target, name, message);
 }
 
@@ -854,8 +854,8 @@ void luaG_pushlevelname(lua_State* L, int level)
     }
 
     // a function nested in a class's function has the same owner, so only a name the class has as a member is qualified
-    const LuauClass* owner = p->ownerclass;
-    if (!owner || ttisnil(luaH_getstr(owner->memberstooffset, p->debugname)))
+    const Class* owner = p->ownerclass;
+    if (!owner || ttisnil(luaH_getstr(owner->offsetsbyname, p->debugname)))
     {
         lua_rawcheckstack(L, 1);
         pushoptionalstring(L, p->debugname);
@@ -1202,7 +1202,7 @@ static void pusherrorrecord(lua_State* L, void* ud)
     if (g->errorrecord.onpurpose)
     {
         // no variant can be made when the result library isn't open: the message is pushed instead
-        if (LuauObject* variant = luaR_newerrorvariant(L))
+        if (Object* variant = luaR_newerrorvariant(L))
         {
             luaD_checkstack(L, 1);
             setobjectvalue(L, L->top, variant);
@@ -1403,11 +1403,11 @@ l_noret luaG_missingmembererror(lua_State* L, const TValue* p1, const TValue* p2
     luaG_raiseerror(L, LUWU_BUILTIN_ERR_MISSINGMEMBER, 0, LUWU_ERRORAT_RUNNING, NULL, fields, 2);
 }
 
-l_noret luaG_classmembererror(lua_State* L, const LuauClass* classdef, bool onobject, const TString* key)
+l_noret luaG_classmembererror(lua_State* L, const Class* classdef, bool onobject, const TString* key)
 {
     // the class stands for one of its objects with subkind 1 (luaR_adderrorrecord's MissingMember message)
     TValue fields[2];
-    setclassvalue(L, &fields[0], const_cast<LuauClass*>(classdef));
+    setclassvalue(L, &fields[0], const_cast<Class*>(classdef));
     setsvalue(L, &fields[1], const_cast<TString*>(key));
     luaG_raiseerror(L, LUWU_BUILTIN_ERR_MISSINGMEMBER, uint8_t(onobject ? 1 : 0), LUWU_ERRORAT_RUNNING, NULL, fields, 2);
 }
@@ -1446,11 +1446,11 @@ l_noret luaG_methoderror(lua_State* L, const TValue* p1, const TString* p2)
 }
 
 // Luwu Destructuring (rfcs/destructuring.md): a positional pattern `.(a, b)` on an object without that position
-l_noret luaG_positionalerror(lua_State* L, const LuauClass* classdef, int position, bool onvalue)
+l_noret luaG_positionalerror(lua_State* L, const Class* classdef, int position, bool onvalue)
 {
     const char* className = getstr(classdef->name);
     const char* kind = classdef->istrait ? "trait" : "class";
-    int count = onvalue ? classdef->numberofvaluepositional : classdef->numberofpositional;
+    int count = onvalue ? classdef->numberofvaluepositional : classdef->objectpositioncount;
     const char* plural = count == 1 ? "" : "s";
 
     TString* message = NULL;
@@ -1477,7 +1477,7 @@ l_noret luaG_readonlyerror(lua_State* L, const TValue* target)
     luaG_raiseerror(L, LUWU_BUILTIN_ERR_READONLY, 0, LUWU_ERRORAT_RUNNING, NULL, fields, 1);
 }
 
-l_noret luaG_privateaccesserror(lua_State* L, const TValue* p2, const LuauClass* classdef)
+l_noret luaG_privateaccesserror(lua_State* L, const TValue* p2, const Class* classdef)
 {
     const char* t1 = getstr(classdef->name);
     TString* message =
@@ -1587,7 +1587,7 @@ l_noret luaG_isinstanceerror(lua_State* L, const TValue* classvalue)
     luaG_raiseerror(L, LUWU_BUILTIN_ERR_INVALIDTYPE, 0, LUWU_ERRORAT_RUNNING, context, &expected, 1);
 }
 
-l_noret luaG_blockedinitaccesserror(lua_State* L, const LuauClass* classdef)
+l_noret luaG_blockedinitaccesserror(lua_State* L, const Class* classdef)
 {
     const char* t1 = getstr(classdef->name);
     TString* message =
@@ -1607,7 +1607,7 @@ l_noret luaG_indexerroratlua(lua_State* L, const TValue* p1, const TValue* p2)
 }
 // Luwu Classes (rfcs/classes): raised by construction, which may be running in the class's C
 // constructor (`pcall(C)`), so the location is the Lua code constructing rather than the running frame.
-l_noret luaG_privateconstructorerror(lua_State* L, const LuauClass* classdef)
+l_noret luaG_privateconstructorerror(lua_State* L, const Class* classdef)
 {
     const char* t1 = getstr(classdef->name);
     TString* message =
@@ -1622,7 +1622,7 @@ l_noret luaG_privateconstructorerror(lua_State* L, const LuauClass* classdef)
 // `function push(list: List, v) list:push(v) end`: O0/O1 dispatch to `VecDeque:push`, but O2 inlined
 // `List:push`. Erroring rather than falling back to a dynamic call keeps inline sites small, and tells the
 // user their call site or annotation is wrong and isn't getting the O2 optimization they asked for.
-l_noret luaG_classmethoderror(lua_State* L, const TValue* self, const LuauClass* expected, const TString* methodName)
+l_noret luaG_classmethoderror(lua_State* L, const TValue* self, const Class* expected, const TString* methodName)
 {
     const char* expectedName = getstr(expected->name);
     const char* method = getstr(methodName);
@@ -1648,7 +1648,7 @@ l_noret luaG_classmethoderror(lua_State* L, const TValue* self, const LuauClass*
     luaG_raiseexpected(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDTYPE, "Self", expectedName, self, message);
 }
 
-l_noret luaG_selfclasserror(lua_State* L, const TValue* self, const LuauClass* expected, const TString* methodName, bool selfCall)
+l_noret luaG_selfclasserror(lua_State* L, const TValue* self, const Class* expected, const TString* methodName, bool selfCall)
 {
     const char* expectedName = getstr(expected->name);
     const char* method = getstr(methodName);
@@ -2172,7 +2172,7 @@ static size_t appendsavedframes(
     return offset;
 }
 
-const LuauObject* luaG_errraisedagain(lua_State* L, CallInfo* ci)
+const Object* luaG_errraisedagain(lua_State* L, CallInfo* ci)
 {
     // the error is only known in the frame a coroutine died in
     bool died = L->status == LUA_ERRRUN && ci == L->ci && L->top > L->base;
@@ -2189,7 +2189,7 @@ static bool hassaveddeath(lua_State* L, CallInfo* ci)
     return L->status == LUA_ERRRUN && ci == L->ci && L->deathtrace == LUWU_DEATHTRACE_AGAIN;
 }
 
-int luaG_savelivenotes(lua_State* L, CallInfo* ci, int level, const LuauObject* err, TValue* notes)
+int luaG_savelivenotes(lua_State* L, CallInfo* ci, int level, const Object* err, TValue* notes)
 {
     if (hassaveddeath(L, ci))
         return 0;
@@ -2198,7 +2198,7 @@ int luaG_savelivenotes(lua_State* L, CallInfo* ci, int level, const LuauObject* 
     return luaG_addraisednote(L, err, level + 1, notes, numnotes);
 }
 
-int luaG_firstaddedlevel(lua_State* L, int level, const LuauObject* err)
+int luaG_firstaddedlevel(lua_State* L, int level, const Object* err)
 {
     StackFrame raising;
     bool found = luaG_getframe(L, level, &raising);
@@ -2219,7 +2219,7 @@ int luaG_firstaddedlevel(lua_State* L, int level, const LuauObject* err)
 }
 
 size_t luaG_firstraisetrace(
-    const LuauObject* err,
+    const Object* err,
     const TValue* live,
     int numlive,
     int start,
@@ -2256,7 +2256,7 @@ const char* lua_debugtrace(lua_State* L)
     size_t offset = 0;
     int depth = lua_stackdepth(L);
     int start = 0;
-    const LuauObject* err = NULL;
+    const Object* err = NULL;
 
     // Luwu try expressions: a coroutine that died keeps the frames that its error passed
     TValue notes[LUWU_MAXTRYNOTES];
@@ -2270,7 +2270,7 @@ const char* lua_debugtrace(lua_State* L)
         // Luwu try expressions: the frames of the first raise replace the ones that raise the error again
         StackFrame frame;
         bool found = !err && luaG_getframe(L, level, &frame);
-        const LuauObject* again = found ? luaG_errraisedagain(L, frame.ci) : NULL;
+        const Object* again = found ? luaG_errraisedagain(L, frame.ci) : NULL;
         if (again)
         {
             err = again;
@@ -2412,7 +2412,7 @@ static bool hasline(const TString* traceback, const char* line, size_t length)
     return false;
 }
 
-bool luaG_hassavedframe(lua_State* L, const LuauObject* err, int level)
+bool luaG_hassavedframe(lua_State* L, const Object* err, int level)
 {
     TValue frame;
     luaG_saveframes(L, level, 1, &frame);
@@ -2543,7 +2543,7 @@ int luaG_savepassedtries(
     return count;
 }
 
-int luaG_addraisednote(lua_State* L, const LuauObject* err, int level, TValue* notes, int numnotes)
+int luaG_addraisednote(lua_State* L, const Object* err, int level, TValue* notes, int numnotes)
 {
     LuwuCatcher catcher = luaR_catcher(err);
     if (catcher == LUWU_CATCHER_NONE)

@@ -161,9 +161,9 @@ struct GlobValueReader
 
     // Luwu Traits (rfcs/classes/traits.md): whether an object, or else the class value, reads the member at `offset`. Objects
     // don't have a `static` member, and a class value doesn't have an `inherit(objects)` one.
-    static bool isReadThrough(const LuauClass* cls, uint32_t offset, bool throughObject)
+    static bool isReadThrough(const Class* cls, uint32_t offset, bool throughObject)
     {
-        if (offset < cls->numberofinstancemembers)
+        if (offset < cls->fieldcount)
             return throughObject;
 
         uint32_t flags = cls->memberflags[offset];
@@ -174,14 +174,14 @@ struct GlobValueReader
 
     // Whether code in `accessor` may read the member at `offset`: a public one, one of the accessor's class, or one that the
     // accessor's trait declares private
-    bool isAccessible(const LuauClass* cls, uint32_t offset) const
+    bool isAccessible(const Class* cls, uint32_t offset) const
     {
         bool isPrivate = (cls->memberflags[offset] & LBC_CLASSMEMBER_PRIVATE) != 0;
         return !isPrivate || luaR_closureownsprivateaccess(cls, accessor) || luaR_traitownsprivateaccess(cls, accessor, offset);
     }
 
     // The members code in `accessor` may read. A class itself has only its static ones.
-    void readClass(const LuauClass* cls, uint32_t firstOffset, bool throughObject)
+    void readClass(const Class* cls, uint32_t firstOffset, bool throughObject)
     {
         if (cls->isopaque)
         {
@@ -189,7 +189,7 @@ struct GlobValueReader
             return;
         }
 
-        for (uint32_t offset = firstOffset; offset < cls->numberofallmembers; ++offset)
+        for (uint32_t offset = firstOffset; offset < cls->membercount; ++offset)
         {
             const TString* name = cls->offsettomember[offset];
             if (!name || strncmp(getstr(name), "__", 2) == 0)
@@ -204,11 +204,11 @@ struct GlobValueReader
     }
 
     // The positions code in `accessor` may read. A pattern can't skip one, so they end at the first private one.
-    void readPositions(const LuauClass* cls)
+    void readPositions(const Class* cls)
     {
-        for (int i = 0; i < cls->numberofpositional; ++i)
+        for (int i = 0; i < cls->objectpositioncount; ++i)
         {
-            uint32_t offset = cls->positionalmembers[i];
+            uint32_t offset = cls->objectpositions[i];
             if (!isAccessible(cls, offset))
                 break;
             const TString* name = cls->offsettomember[offset];
@@ -216,7 +216,7 @@ struct GlobValueReader
         }
     }
 
-    void readObject(const LuauObject* object)
+    void readObject(const Object* object)
     {
         // Luwu bundles: the values are what a bundle is for, so its methods aren't listed
         if (luaR_isbundle(object))
@@ -239,7 +239,7 @@ struct GlobValueReader
         }
         else if (ttisclass(value))
         {
-            readClass(classvalue(value), classvalue(value)->numberofinstancemembers, /* throughObject= */ false);
+            readClass(classvalue(value), classvalue(value)->fieldcount, /* throughObject= */ false);
         }
         else if (ttisvector(value))
         {

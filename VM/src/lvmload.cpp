@@ -789,7 +789,7 @@ static int loadsafe(
                 uint32_t numStaticWithInit = hasCustomInit ? numMethods : numMethods + 1;
 
                 // The class owns its shape buffers from here on, so nothing leaks if a later allocation fails.
-                LuauClass* lco = luaR_newclass(L, tsvalue(classname), numProperties, numStaticWithInit, hasConstDefaults);
+                Class* lco = luaR_newclass(L, tsvalue(classname), numProperties, numStaticWithInit, hasConstDefaults);
                 // Luwu Traits (rfcs/classes/traits.md): read by luaR_sealclassshape below
                 lco->istrait = (shapeFlags & LBC_CLASSSHAPE_TRAIT) != 0;
                 lco->traitspending = (shapeFlags & LBC_CLASSSHAPE_IMPLEMENTS) != 0;
@@ -810,7 +810,7 @@ static int loadsafe(
                 {
                     lco->offsettomember[memberOffset] = initName;
                     lco->memberflags[memberOffset] = 0;
-                    TValue* val = luaH_setstr(L, lco->memberstooffset, initName);
+                    TValue* val = luaH_setstr(L, lco->offsetsbyname, initName);
                     setnvalue(val, memberOffset);
                     memberOffset++;
                     initPlaced = true;
@@ -841,10 +841,10 @@ static int loadsafe(
                     if (idx < numProperties && (flags & LBC_CLASSMEMBER_CONSTDEFAULT))
                     {
                         uint32_t did = readVarInt(data, size, offset);
-                        LUAU_ASSERT(lco->memberdefaults && idx < numProperties);
+                        LUAU_ASSERT(lco->fielddefaults && idx < numProperties);
                         // a constant field default; its own constant is written before the shape, so it's
                         // already loaded
-                        setobj(L, &lco->memberdefaults[memberOffset], &p->k[did]);
+                        setobj(L, &lco->fielddefaults[memberOffset], &p->k[did]);
                     }
 
                     if (idx < numProperties && (flags & LBC_CLASSMEMBER_POSITIONAL))
@@ -859,9 +859,9 @@ static int loadsafe(
                     if (!unnamed)
                         luaR_mapmembername(
                             L,
-                            lco->memberstooffset,
+                            lco->offsetsbyname,
                             &lco->staticshadows,
-                            &lco->scopedtooffset,
+                            &lco->scopedoffsetsbyname,
                             tsvalue(memberName),
                             memberOffset,
                             lco->memberflags,
@@ -876,8 +876,8 @@ static int loadsafe(
                 // Luwu Traits (rfcs/classes/traits.md): who may provide the trait's expected members
                 if (shapeFlags & LBC_CLASSSHAPE_EXPECTTARGETS)
                 {
-                    lco->expecttargets = luaM_newarray(L, lco->numberofallmembers, uint8_t, lco->memcat);
-                    memset(lco->expecttargets, 0, lco->numberofallmembers * sizeof(uint8_t));
+                    lco->expecttargets = luaM_newarray(L, lco->membercount, uint8_t, lco->memcat);
+                    memset(lco->expecttargets, 0, lco->membercount * sizeof(uint8_t));
 
                     uint32_t numTargets = readVarInt(data, size, offset);
                     for (uint32_t t = 0; t < numTargets; t++)
@@ -885,7 +885,7 @@ static int loadsafe(
                         uint32_t idx = readVarInt(data, size, offset);
                         uint8_t target = read<uint8_t>(data, size, offset);
                         uint32_t memberOff = idx >= reservedInitIdx ? idx + 1 : idx;
-                        LUAU_ASSERT(memberOff < lco->numberofallmembers);
+                        LUAU_ASSERT(memberOff < lco->membercount);
                         lco->expecttargets[memberOff] = target;
                     }
                 }
@@ -895,15 +895,15 @@ static int loadsafe(
                 if (shapeFlags & LBC_CLASSSHAPE_PARAMETERS)
                 {
                     int numParameters = int(readVarInt(data, size, offset));
-                    lco->numberofparameters = numParameters;
+                    lco->parametercount = numParameters;
                     if (numParameters > 0)
-                        lco->parametermembers = luaM_newarray(L, numParameters, uint32_t, lco->memcat);
+                        lco->parameterfields = luaM_newarray(L, numParameters, uint32_t, lco->memcat);
 
                     for (int i = 0; i < numParameters; i++)
                     {
                         uint32_t idx = readVarInt(data, size, offset);
                         LUAU_ASSERT(idx < numProperties);
-                        lco->parametermembers[i] = idx >= reservedInitIdx ? idx + 1 : idx;
+                        lco->parameterfields[i] = idx >= reservedInitIdx ? idx + 1 : idx;
                     }
                 }
 
@@ -917,7 +917,7 @@ static int loadsafe(
                         uint32_t idx = readVarInt(data, size, offset);
                         uint32_t position = readVarInt(data, size, offset);
                         uint32_t memberOff = idx >= reservedInitIdx ? idx + 1 : idx;
-                        LUAU_ASSERT(memberOff < lco->numberofallmembers && position < 255);
+                        LUAU_ASSERT(memberOff < lco->membercount && position < 255);
                         luaR_setmemberposition(L, lco, memberOff, int(position) + 1);
                     }
                 }
