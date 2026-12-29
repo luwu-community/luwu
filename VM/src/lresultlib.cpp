@@ -58,8 +58,8 @@ static const int kErrArm = 8;
 // The saved frames and notes. With a finished traceback only the last frame is left, or nil when it isn't known.
 static const int kErrFrames = 9;
 
-// The error was recorded as `stringified`, and nothing but a `try` raised it again since
-static const int kRaiseStringified = 1 << 8;
+// `pcall` gets the error's message: the language raised it, and nothing but a `try` raised it again since
+static const int kRaiseAsMessage = 1 << 8;
 // A `try` whose arms didn't take the error raises it again with this `Err`. Code never gets such an `Err`.
 static const int kRaiseByTry = 1 << 9;
 // Where the LuwuCatcher that caught the error is
@@ -96,7 +96,7 @@ LuauObject* luaR_newpayload(lua_State* L, LuwuBuiltinClass kind, const TValue* v
     LuauClass* classdef = builtinclass(L, kind);
     if (!classdef)
         luaG_raiseabout(
-            L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_INVALIDSTATE, NULL,
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDSTATE, NULL,
             luaG_errortext(L, "open the result library (luaopen_result) before building an Ok, Err or Some")
         );
 
@@ -339,10 +339,10 @@ static void saverecord(lua_State* L, TValue* members)
     setnvalue(&members[kErrRaise], 0);
 
     const LuwuErrorRecord& record = L->global->errorrecord;
-    if (!record.active || !record.stringified)
+    if (!record.active || record.onpurpose)
         return;
 
-    setnvalue(&members[kErrRaise], record.subkind | kRaiseStringified);
+    setnvalue(&members[kErrRaise], record.subkind | kRaiseAsMessage);
     if (record.source)
     {
         setsvalue(L, &members[kErrSource], record.source);
@@ -941,7 +941,7 @@ static int noneexpect(lua_State* L)
     const char* message = luaL_optstring(L, 2, NULL);
     if (message)
         raiseunexpected(L, L->base + 1, NULL);
-    luaG_raiseabout(L, LUWU_SITE_LIBRARY, LUWU_BUILTIN_ERR_INVALIDSTATE, NULL, luaG_errortext(L, "expected a value, but got None"));
+    luaG_raiseabout(L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_INVALIDSTATE, NULL, luaG_errortext(L, "expected a value, but got None"));
 }
 
 // `none`'s `__index`: `get` and `expect`, kept as its upvalues, and the usual index error for anything else
@@ -980,9 +980,9 @@ static void setnonemetatable(lua_State* L)
 // Luwu structured runtime errors: the builtin error classes in the global `Error`, such as `Error.NotIndexable`.
 // `Error` is a frozen table until enums and nested classes exist. Each variant's fields are its positions:
 // `Error.Overflow(value, info)` matches `is Error.Overflow(got, mode)`. The VM and the libraries raise them through the
-// error record (luaG_raiseerror). `try` and `pcall` turn it into an object of the variant, except that `pcall` gives the
-// variant's message for an error that Luau raises too (luaG_raiseluauerror). `__tostring` gives that message without the
-// position.
+// error record (luaG_raiseerror). `try` turns it into an object of the variant and `pcall` into the variant's message with its
+// position. `__tostring` gives that message without the position. `pcall` gives the object of an error that code raised on
+// purpose (luaG_raiseonpurpose).
 
 // The `kind` of an `Error.NotIndexable` or an `Error.NotCallable`, by LuwuNameKind; LUWU_NAME_NONE has none
 static const char* const kNameKindNames[] = {
@@ -2405,7 +2405,7 @@ void luaR_recordagain(lua_State* L)
 {
     const LuauObject* err = raisederr(L->ci);
     const int flags = err ? raiseflags(err) : 0;
-    if (!(flags & kRaiseByTry) || !(flags & kRaiseStringified))
+    if (!(flags & kRaiseByTry) || !(flags & kRaiseAsMessage))
         return;
 
     // raising the error can end in another one, like running out of memory
@@ -2420,7 +2420,6 @@ void luaR_recordagain(lua_State* L)
     LuwuErrorRecord& record = L->global->errorrecord;
     record.variant = uint8_t(variant->kind);
     record.subkind = uint8_t(flags);
-    record.stringified = true;
     record.blame = uint8_t(blameof(L, *variant, objectvalue(&members[kPayload])));
     record.count = LUWU_ERROR_MAXFIELDS;
     flattenvariant(L, *variant, objectvalue(&members[kPayload]), record.fields);
@@ -3134,14 +3133,14 @@ static int luaR_unreachable(lua_State* L)
     // the stack keeps the name alive
     luaG_pushlevelname(L, 1);
     setobj(L, &context[LUWU_CONTEXT_OPERATION], L->top - 1);
-    luaG_raiseerror(L, LUWU_BUILTIN_ERR_UNREACHABLE, 0, LUWU_ERRORAT_CALLER, context, L->base, 2);
+    luaG_raiseonpurpose(L, LUWU_BUILTIN_ERR_UNREACHABLE, context, L->base, 2);
 }
 
 // `todo(reason?)` raises `Error.Unimplemented(reason)` at the caller, without a context like `unreachable`
 static int luaR_todo(lua_State* L)
 {
     lua_settop(L, 1);
-    luaG_raiseerror(L, LUWU_BUILTIN_ERR_UNIMPLEMENTED, 0, LUWU_ERRORAT_CALLER, NULL, L->base, 1);
+    luaG_raiseonpurpose(L, LUWU_BUILTIN_ERR_UNIMPLEMENTED, NULL, L->base, 1);
 }
 
 // Builds a class, records it as builtin `kind` and makes it the global `name`. `typeofname` is what `typeof` gives its

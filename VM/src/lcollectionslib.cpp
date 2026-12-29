@@ -788,7 +788,7 @@ int luaR_fieldsinit(lua_State* L)
 static int bundleinit(lua_State* L)
 {
     luaG_raiseabout(
-        L, LUWU_SITE_NEARESTLUA, LUWU_BUILTIN_ERR_UNSUPPORTED, NULL,
+        L, LUWU_ERRORAT_NEARESTLUA, LUWU_BUILTIN_ERR_UNSUPPORTED, NULL,
         luaG_errortext(L, "a bundle's class can't be called; build a bundle with .(...) or bundle.pack")
     );
 }
@@ -2201,7 +2201,7 @@ static l_noret raisenotbytes(lua_State* L, LuauObject* container)
     TValue given;
     setobjectvalue(L, &given, container);
     luaG_raiseexpected(
-        L, LUWU_SITE_LIBRARY, LUWU_BUILTIN_ERR_INVALIDTYPE, "the container", "container of u8 integers", &given, tsvalue(L->top - 1)
+        L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_INVALIDTYPE, "the container", "container of u8 integers", &given, tsvalue(L->top - 1)
     );
 }
 
@@ -4249,7 +4249,7 @@ static int containerunpack(lua_State* L, LuauObject* container)
     if (n <= 0)
         return 0;
     if (!lua_checkstack(L, n))
-        luaG_raisetoolarge(L, LUWU_SITE_LIBRARY, n, luaG_errortext(L, "too many results to unpack"));
+        luaG_raisetoolarge(L, LUWU_ERRORAT_CALLER, n, luaG_errortext(L, "too many results to unpack"));
 
     LuauStorage* storage = luaR_storage(container);
     for (int position = first; position <= last; position++)
@@ -4356,7 +4356,7 @@ static int integersfrom(lua_State* L, LuauClass* containerclass, GivenType type)
             bool whole = n == n && !isinf(n) && n == floor(n);
             if (!whole || luaZ_fromnumber(L, &entry, n, mode) != IntegerConversion_Ok)
                 luaG_raiseexpected(
-                    L, LUWU_SITE_LIBRARY, LUWU_BUILTIN_ERR_INVALIDVALUE, "the item", "a whole number in the type's range", &entry,
+                    L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_INVALIDVALUE, "the item", "a whole number in the type's range", &entry,
                     luaG_errortext(
                         L, "%s.from: item %d, %.14g, isn't a whole number in the %s range", getstr(containerclass->name), i + 1, n, luaZ_modename(mode)
                     )
@@ -4402,7 +4402,7 @@ static int containerfrom(lua_State* L)
     bool givesbytes = !typed || (type.tag == LUAR_STORAGE_INTEGER && type.elementenum == IntegerMode_U8);
     if (!givesbytes)
         luaG_raiseexpected(
-            L, LUWU_SITE_LIBRARY, LUWU_BUILTIN_ERR_INVALIDVALUE, "type", "integer.u8", L->base + 1,
+            L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_INVALIDVALUE, "type", "integer.u8", L->base + 1,
             luaG_errortext(L, "%s.from: a string or buffer gives u8 integers, so its type can only be integer.u8", getstr(containerclass->name))
         );
 
@@ -4449,7 +4449,7 @@ static LuauObject* checkgroups(lua_State* L, const char* method)
 static int groupsinit(lua_State* L)
 {
     luaG_raiseabout(
-        L, LUWU_SITE_NEARESTLUA, LUWU_BUILTIN_ERR_UNSUPPORTED, NULL,
+        L, LUWU_ERRORAT_NEARESTLUA, LUWU_BUILTIN_ERR_UNSUPPORTED, NULL,
         luaG_errortext(L, "Use 'v:groups(n)' to loop over a Vec or VecDeque n entries at a time; this class can't be constructed")
     );
 }

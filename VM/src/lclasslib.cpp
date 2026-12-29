@@ -37,7 +37,7 @@ static int class_implements(lua_State* L)
 
     if (!trait->istrait)
         luaG_raiseexpected(
-            L, LUWU_SITE_LIBRARY, LUWU_BUILTIN_ERR_INVALIDTYPE, "trait", "trait", L->base + 1,
+            L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_INVALIDTYPE, "trait", "trait", L->base + 1,
             luaG_errortext(L, "class.implements expects a trait, but '%s' is a class; use class.isinstance", getstr(trait->name))
         );
 
@@ -82,7 +82,7 @@ static int class_fields(lua_State* L)
     // Luwu opaque values: an opaque class doesn't list its members
     if (lclass->isopaque)
         luaG_raiseabout(
-            L, LUWU_SITE_LIBRARY, LUWU_BUILTIN_ERR_PERMISSIONDENIED, NULL,
+            L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_PERMISSIONDENIED, NULL,
             luaG_errortext(L, "can't list the fields of class '%s': it's opaque", getstr(lclass->name))
         );
 
@@ -165,7 +165,7 @@ static int class_children(lua_State* L)
         bool readsprivate = !caller || luaR_closureownsprivateaccess(lclass, caller);
         if (!readsprivate)
             luaG_raiseabout(
-                L, LUWU_SITE_LIBRARY, LUWU_BUILTIN_ERR_PERMISSIONDENIED, L->base,
+                L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_PERMISSIONDENIED, L->base,
                 luaG_errortext(L, "only code inside '%s' can list its private classes and traits", getstr(lclass->name))
             );
     }

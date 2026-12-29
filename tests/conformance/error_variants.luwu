@@ -84,20 +84,11 @@ const function gives_variant(variant, text: string, f: () -> (), fields: { [stri
     end
 end
 
---- Checks an error that Luau raises too: `pcall` gives `text` after the line of `f`.
-const function raises(variant, text: string, f: () -> (), fields: { [string]: unknown }?)
-    const message = `{CHUNK}:{debug.info(f, "l")}: {text}`
+--- Checks an error through every way to catch it. A string starts with the line of `f`, or of `raiser` (gives_variant).
+const function raises(variant, text: string, f: () -> (), fields: { [string]: unknown }?, raiser)
+    const message = `{CHUNK}:{debug.info(raiser or f, "l")}: {text}`
     for name, err in caught_strings(f) do
         assert(err == message, `{name} gave {err}, not {message}`)
-    end
-    gives_variant(variant, text, f, fields or {})
-end
-
---- Checks an error that only Luwu raises: `pcall` gives the variant.
-const function raises_object(variant, text: string, f: () -> (), fields: { [string]: unknown }?, raiser)
-    for name, err in caught_strings(f) do
-        assert(class.isinstance(err, variant), `{name} gave {err}`)
-        assert(tostring(err) == text, `{name} gave {err}, not {text}`)
     end
     gives_variant(variant, text, f, fields or {}, raiser)
 end
@@ -403,9 +394,9 @@ do
         function() return max % 0int end,
         function() return 100000000000000000000int // 0int end,
     } do
-        raises_object(Error.DivisionByZero, "attempt to divide by zero", divide)
+        raises(Error.DivisionByZero, "attempt to divide by zero", divide)
     end
-    raises_object(
+    raises(
         Error.InvalidOperation,
         "attempt to negate a u8: unsigned integers can't be negative; write 0u8 - x to wrap around zero",
         function() return -small end,
@@ -415,7 +406,7 @@ do
         }
     )
     for _, base in { seven, small, max } do
-        raises_object(
+        raises(
             Error.InvalidOperation,
             "attempt to raise an integer to a negative power",
             function() return base ^ -1int end,
@@ -426,13 +417,13 @@ do
             }
         )
     end
-    raises_object(
+    raises(
         Error.Overflow,
         "the power is too large: an int can hold at most 2^32 bits",
         function() return seven ^ 5000000000int end,
         { value = 10000000000 }
     )
-    raises_object(
+    raises(
         Error.InvalidOperation,
         "attempt to perform arithmetic on integer.dynamic.max with no integer result (NaN for math.huge)",
         function() return max - max end,
@@ -442,7 +433,7 @@ do
             right = max,
         }
     )
-    raises_object(
+    raises(
         Error.InvalidOperation,
         "attempt to perform arithmetic on integer.dynamic.min with no integer result (NaN for math.huge)",
         function() return 0int * min end,
@@ -452,7 +443,7 @@ do
             right = min,
         }
     )
-    raises_object(
+    raises(
         Error.InvalidValue,
         "attempt to write the digits of integer.dynamic.max: an int has no largest value",
         function() string.format("%x", max) end,
@@ -465,25 +456,25 @@ do
     raises(Error.OutOfRange, bounds, function() buffer.writeinteger(bytes, -1, 1u8) end, { value = -1 })
 
     const numbers = collections.Vec(1, 2)
-    raises_object(
+    raises(
         Error.InvalidType,
         "tostring needs a Vec of u8 integers, not one of numbers",
         function() numbers:tostring() end,
         { got = numbers }
     )
-    raises_object(
+    raises(
         Error.InvalidType,
         "extend takes a buffer only on a Vec of u8 integers, not one of numbers",
         function() numbers:extend(bytes) end,
         { got = numbers }
     )
-    raises_object(
+    raises(
         Error.InvalidValue,
         "Vec.from: item 2, 256, isn't a whole number in the u8 range",
         function() collections.Vec.from({ 1, 256 }, integer.u8) end,
         { got = 256 }
     )
-    raises_object(
+    raises(
         Error.InvalidValue,
         "Vec.from: a string or buffer gives u8 integers, so its type can only be integer.u8",
         function() collections.Vec.from("ab", integer.u16) end,
@@ -537,15 +528,15 @@ end
 
 -- classes, options, and results
 do
-    raises_object(
+    raises(
         Error.InvalidType,
         "class.implements expects a trait, but 'Plain' is a class; use class.isinstance",
         function() class.implements(Plain(), Plain) end,
         { got = Plain }
     )
-    raises_object(Error.AssertionFailed, "no cat", function() None:expect("no cat") end, { err = "no cat" })
-    raises_object(Error.InvalidState, "expected a value, but got None", function() None:expect() end)
-    raises_object(
+    raises(Error.AssertionFailed, "no cat", function() None:expect("no cat") end, { err = "no cat" })
+    raises(Error.InvalidState, "expected a value, but got None", function() None:expect() end)
+    raises(
         Error.AssertionFailed,
         "no cat: lost",
         function() Err("lost"):expect("no cat") end,
@@ -554,7 +545,7 @@ do
             reason = "lost",
         }
     )
-    raises_object(
+    raises(
         Error.Unsupported,
         "a bundle's class can't be called; build a bundle with .(...) or bundle.pack",
         function() class.of(bundle.pack(1, 2))(1, 2) end
@@ -568,10 +559,12 @@ do
         const function declare()
             assert(loadstring(source))()
         end
-        const _, caught = pcall(declare)
+        for name, err in caught_strings(declare) do
+            assert(type(err) == "string" and string.sub(err, -#text) == text, `{name} gave {err}, not {text}`)
+        end
         const _, raw = rawpcall(declare)
         const rescued = debug.rescue(declare)
-        for _, err in { caught, raw, rescued.error } do
+        for _, err in { raw, rescued.error } do
             assert(class.isinstance(err, Error.ContractBroken), `{text}: got {typeof(err)}: {err}`)
             assert(tostring(err) == text and err.reason == text, `expected {text}, got {err}`)
             -- allow(or-chain): this branch has no `is`
@@ -634,7 +627,7 @@ end
 -- members of classes and traits
 do
     const sloop = Sloop("Ada")
-    raises_object(
+    raises(
         Error.InvalidValue,
         "the default constructor for constructing a 'Plain' expected zero or one arguments (table mapping field names to values or nothing if class has 0 fields), got an incorrect number of arguments",
         function() Plain({}, {}) end,
@@ -643,8 +636,8 @@ do
             got = 2,
         }
     )
-    raises_object(Error.NotCallable, "trait 'Vessel' can't be called: it has no '__create'", function() Vessel() end, { called = Vessel })
-    raises_object(
+    raises(Error.NotCallable, "trait 'Vessel' can't be called: it has no '__create'", function() Vessel() end, { called = Vessel })
+    raises(
         Error.ReadOnly,
         "'kind' is a final field of 'Sloop' and can't be assigned",
         function() sloop.kind = "x" end,
@@ -653,7 +646,7 @@ do
             name = "kind",
         }
     )
-    raises_object(
+    raises(
         Error.ReadOnly,
         "Sloop.fleet is shared between all objects of its class and cannot be mutated through this object; mutate it through class 'Sloop' instead",
         function() sloop.fleet = 2 end,
@@ -662,7 +655,7 @@ do
             name = "fleet",
         }
     )
-    raises_object(
+    raises(
         Error.ReadOnly,
         "'limit' is a const field of class 'Sloop' and can't be assigned",
         function() Sloop.limit = 2 end,
@@ -671,7 +664,7 @@ do
             name = "limit",
         }
     )
-    raises_object(
+    raises(
         Error.MissingMember,
         "cannot read 'sail' of trait 'Vessel': it is expected, not defined",
         function() return Vessel.sail end,
@@ -681,9 +674,9 @@ do
         }
     )
 
-    raises_object(Error.PermissionDenied, "'Vessel.code' is private to 'Vessel' and the classes implementing it", function() return sloop:Vessel.code end, { subject = Vessel })
-    raises_object(Error.InvalidType, "'Plain' doesn't implement 'Vessel'", function() return Plain():Vessel.flag end, { expected = "Vessel" })
-    raises_object(
+    raises(Error.PermissionDenied, "'Vessel.code' is private to 'Vessel' and the classes implementing it", function() return sloop:Vessel.code end, { subject = Vessel })
+    raises(Error.InvalidType, "'Plain' doesn't implement 'Vessel'", function() return Plain():Vessel.flag end, { expected = "Vessel" })
+    raises(
         Error.InvalidType,
         "attempt to read 'flag' through a number; the name before it must be a trait",
         function() const n = 1; return sloop:n.flag end,
@@ -692,8 +685,8 @@ do
             expected = "trait",
         }
     )
-    raises_object(Error.InvalidType, "attempt to read 'Vessel.flag' of a number; it needs an object or a class", function() const n = 1; return n:Vessel.flag end, { got = 1 })
-    raises_object(
+    raises(Error.InvalidType, "attempt to read 'Vessel.flag' of a number; it needs an object or a class", function() const n = 1; return n:Vessel.flag end, { got = 1 })
+    raises(
         Error.MissingMember,
         "trait 'Vessel' has no function or scoped field 'nope'",
         function() return sloop:Vessel.nope end,
@@ -702,8 +695,8 @@ do
             name = "nope",
         }
     )
-    raises_object(Error.MissingMember, "trait 'Vessel' has no scoped field 'nope' to write", function() sloop:Vessel.nope = 1 end, { name = "nope" })
-    raises_object(
+    raises(Error.MissingMember, "trait 'Vessel' has no scoped field 'nope' to write", function() sloop:Vessel.nope = 1 end, { name = "nope" })
+    raises(
         Error.MissingMember,
         "Sloop:Vessel.flag is a field of each object; read it through an object of class 'Sloop'",
         function() return Sloop:Vessel.flag end,
@@ -712,8 +705,8 @@ do
             name = "flag",
         }
     )
-    raises_object(Error.MissingMember, "Sloop:Vessel.registry is static; read it through class 'Sloop'", function() return sloop:Vessel.registry end, { object = sloop })
-    raises_object(
+    raises(Error.MissingMember, "Sloop:Vessel.registry is static; read it through class 'Sloop'", function() return sloop:Vessel.registry end, { object = sloop })
+    raises(
         Error.ReadOnly,
         "'Vessel.id' is a const field of class 'Sloop' and can't be assigned",
         function() Sloop:Vessel.id = 2 end,
@@ -722,7 +715,7 @@ do
             name = "id",
         }
     )
-    raises_object(
+    raises(
         Error.ReadOnly,
         "Sloop:Vessel.total is shared between all objects of its class and cannot be mutated through this object; mutate it through class 'Sloop' instead",
         function() sloop:Vessel.total = 2 end,
@@ -731,13 +724,13 @@ do
             name = "total",
         }
     )
-    raises_object(Error.MissingMember, "trait 'Vessel' has no scoped function or field 'nope'", function() return Vessel:Self.nope end, { object = Vessel })
+    raises(Error.MissingMember, "trait 'Vessel' has no scoped function or field 'nope'", function() return Vessel:Self.nope end, { object = Vessel })
 end
 
 -- bundles
 do
     const point = bundle.pack(10, 20)
-    raises_object(
+    raises(
         Error.OutOfRange,
         "position 3 is out of range 1 to 2",
         function() return point[3] end,
@@ -747,8 +740,8 @@ do
             max = 2,
         }
     )
-    raises_object(Error.OutOfRange, "position 1.5 is out of range 1 to 2", function() return point[1.5] end, { value = 1.5 })
-    raises_object(
+    raises(Error.OutOfRange, "position 1.5 is out of range 1 to 2", function() return point[1.5] end, { value = 1.5 })
+    raises(
         Error.InvalidType,
         "a bundle is indexed by position, but got boolean",
         function() return point[true] end,
@@ -757,13 +750,13 @@ do
             got = true,
         }
     )
-    raises_object(
+    raises(
         Error.ReadOnly,
         "a bundle can't be changed; b:with(1, value) makes a copy with that position replaced",
         function() point[1] = 5 end,
         { target = point }
     )
-    raises_object(Error.ReadOnly, "a bundle can't be changed", function() point[true] = 5 end, { target = point })
+    raises(Error.ReadOnly, "a bundle can't be changed", function() point[true] = 5 end, { target = point })
 end
 
 -- the operators, loops, and calls that Luau has too
@@ -822,7 +815,7 @@ end
 -- operators and calls on objects
 do
     const sloop, plain, locked, sum = Sloop("Ada"), Plain(), Locked.make(), Sum()
-    raises_object(
+    raises(
         Error.InvalidOperation,
         "'Sum' needs a '__radd' method to be on the right of '+'",
         function() return 1 + sum end,
@@ -831,7 +824,7 @@ do
             right = sum,
         }
     )
-    raises_object(
+    raises(
         Error.InvalidKey,
         "cannot index object with a number",
         function() return sloop[1] end,
@@ -840,7 +833,7 @@ do
             key = 1,
         }
     )
-    raises_object(
+    raises(
         Error.MissingMember,
         "'captain' is a field of objects of class 'Sloop', not a member of the class itself; did you mean to access it on an object of 'Sloop' instead?",
         function() return Sloop.captain end,
@@ -849,25 +842,25 @@ do
             name = "captain",
         }
     )
-    raises_object(Error.MissingMember, "cannot read field 'kind' of trait 'Vessel': fields exist only on objects", function() return Vessel.kind end, { object = Vessel })
-    raises_object(
+    raises(Error.MissingMember, "cannot read field 'kind' of trait 'Vessel': fields exist only on objects", function() return Vessel.kind end, { object = Vessel })
+    raises(
         Error.PermissionDenied,
         "'pin' is a private member of 'Locked', it cannot be accessed outside Locked's class scope",
         function() return locked.pin end,
         { subject = Locked }
     )
-    raises_object(
+    raises(
         Error.PermissionDenied,
         "'__init' of 'Locked' cannot be accessed or called explicitly; construct a new object with Locked(...) instead",
         function() return Locked.__init end
     )
-    raises_object(
+    raises(
         Error.PermissionDenied,
         "the constructor of 'Locked' is private; 'Locked' can only be constructed inside Locked's class scope",
         function() Locked() end,
         { subject = Locked }
     )
-    raises_object(
+    raises(
         Error.InvalidType,
         "attempt to call class method 'Locked.make_two' with 'Self' of class 'Plain'",
         function() Locked.make_two(Plain) end,
@@ -878,7 +871,7 @@ do
         },
         Locked.make_two
     )
-    raises_object(
+    raises(
         Error.InvalidType,
         "attempt to call method 'Locked.crew' with 'self' of class 'Plain'",
         function() Locked.crew(plain) end,

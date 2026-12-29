@@ -126,7 +126,7 @@ l_noret luaZ_limiterror(lua_State* L, const TValue* o, const char* what)
     bool smallest = ((const HeapInteger*)o->value.gc)->isNegative;
     const char* name = smallest ? "min" : "max";
     luaG_raiseexpected(
-        L, LUWU_SITE_NEARESTLUA, LUWU_BUILTIN_ERR_INVALIDVALUE, "the integer", "a finite integer", o,
+        L, LUWU_ERRORAT_NEARESTLUA, LUWU_BUILTIN_ERR_INVALIDVALUE, "the integer", "a finite integer", o,
         luaG_errortext(L, "attempt to %s integer.dynamic.%s: an int has no %s value", what, name, smallest ? "smallest" : "largest")
     );
 }
@@ -214,14 +214,14 @@ static l_noret negatedunsigned(lua_State* L, int64_t value, IntegerMode mode)
     luaZ_setint(&operand, value, mode);
     const char* name = luaZ_modename(mode);
     luaG_raiseoperation(
-        L, LUWU_SITE_NEARESTLUA, TM_UNM, &operand, NULL,
+        L, LUWU_ERRORAT_NEARESTLUA, TM_UNM, &operand, NULL,
         luaG_errortext(L, "attempt to negate a %s: unsigned integers can't be negative; write 0%s - x to wrap around zero", name, name)
     );
 }
 
 static l_noret negativepower(lua_State* L, const TValue* base, const TValue* exponent)
 {
-    luaG_raiseoperation(L, LUWU_SITE_NEARESTLUA, TM_POW, base, exponent, luaG_errortext(L, "attempt to raise an integer to a negative power"));
+    luaG_raiseoperation(L, LUWU_ERRORAT_NEARESTLUA, TM_POW, base, exponent, luaG_errortext(L, "attempt to raise an integer to a negative power"));
 }
 
 // An operator on two sized integers of `mode`
@@ -405,7 +405,7 @@ void luaZ_pow(lua_State* L, StkId ra, const TValue* base, uint64_t exponent)
     uint64_t growth = bits > 1 ? bits - 1 : 0;
     if (growth > 0 && exponent > kMaxDynamicBits / growth)
         luaG_raisetoolarge(
-            L, LUWU_SITE_NEARESTLUA, double(growth) * double(exponent), luaG_errortext(L, "the power is too large: an int can hold at most 2^32 bits")
+            L, LUWU_ERRORAT_NEARESTLUA, double(growth) * double(exponent), luaG_errortext(L, "the power is too large: an int can hold at most 2^32 bits")
         );
 
     // an `int` grows, and every step stays on the stack so the collector sees it. Growing the stack can move `ra`.
@@ -448,7 +448,7 @@ static l_noret limitnan(
 {
     const char* name = luaZ_sign(luaZ_islimit(left) ? left : right) < 0 ? "min" : "max";
     luaG_raiseoperation(
-        L, LUWU_SITE_NEARESTLUA, op, left, right,
+        L, LUWU_ERRORAT_NEARESTLUA, op, left, right,
         luaG_errortext(L, "attempt to perform arithmetic on integer.dynamic.%s with no integer result (NaN for math.huge)", name)
     );
 }
