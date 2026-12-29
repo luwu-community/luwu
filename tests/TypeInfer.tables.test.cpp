@@ -8135,7 +8135,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "a_field_some_members_of_another_modules_unio
     CHECK_EQ(
         "Key 'name' is missing from 'string' in the type 'string | { name: string }'\n\n"
         "Help (telling variants apart):\n"
-        "  • Make sure this is the correct variant by checking 'type(named) == \"table\"' before reading 'name'",
+        "  • Make sure this is the correct variant by checking 'type(named) ~= \"string\"' before reading 'name'",
         toString(result.errors[2])
     );
     // a named union is counted rather than printed, and a string field is always truthy, so the check compares it
@@ -8145,6 +8145,36 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "a_field_some_members_of_another_modules_unio
         "  • Make sure this is the correct variant by checking 'a.is == \"Flag\" or a.is == \"Named\"' before reading 'aliases'",
         toString(result.errors[3])
     );
+}
+
+// Luwu: a vector or an object can fit a table type, and its `type()` isn't "table". The check the message suggests rules out
+// the union's other members instead. `narrowed` makes that check and has no error.
+TEST_CASE_FIXTURE(BuiltinsFixture, "a_field_only_the_tables_of_a_union_have_suggests_ruling_out_the_other_members")
+{
+    DOES_NOT_PASS_OLD_SOLVER_GUARD();
+
+    CheckResult result = check(R"(
+        local function several(value: string | number | { x: number }): number
+            return value.x
+        end
+        local function narrowed(value: string | number | { x: number }): number
+            if type(value) ~= "number" and type(value) ~= "string" then
+                return value.x
+            end
+            return 0
+        end
+        local function method(value: string | { x: number })
+            return value.upper
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    std::string several = toString(result.errors[0]);
+    CHECK_MESSAGE(several.find("'type(value) ~= \"number\" and type(value) ~= \"string\"'") != std::string::npos, several);
+
+    // every value whose `type()` is "string" has the string methods, whichever member of the union it is
+    std::string method = toString(result.errors[1]);
+    CHECK_MESSAGE(method.find("'type(value) == \"string\"'") != std::string::npos, method);
 }
 
 // Luwu: a result type with methods, `(Ok | Err) & { methods }`, is named by its alias, and a singleton field that tells

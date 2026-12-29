@@ -821,6 +821,9 @@ public:
 
 std::string toString(AstExprBinary::Op op);
 
+// Whether `op` is `==`, `~=`, `<`, `<=`, `>`, or `>=`
+bool isComparison(AstExprBinary::Op op);
+
 class AstExprTypeAssertion : public AstExpr
 {
 public:
@@ -1564,8 +1567,8 @@ struct AstClassInheritPattern
     Placement placement;
 };
 
-// Luwu Traits (rfcs/classes/traits.md): `inherit(own & classes)`, the words in the order they're written, without the ones
-// in `removed`. Placement's toString has them in the canonical order instead.
+// Luwu Traits (rfcs/classes/traits.md): `pattern` as source text, like `inherit(own & classes)`. It keeps the order the user wrote and
+// leaves out the words in `removed`.
 std::string classInheritPatternText(const AstClassInheritPattern& pattern, Placement removed = Placement());
 
 // Luwu Traits (rfcs/classes/traits.md): who may provide an expected member. `Any` is a bare `expect`.
@@ -2790,6 +2793,13 @@ bool isLValue(const AstExpr*);
 bool isConstantLiteral(const AstExpr*);
 bool isLiteralTable(const AstExpr*);
 AstName getIdentifier(AstExpr*);
+
+// `expr` without the parentheses around it
+AstExpr* unwrapGroup(AstExpr* expr);
+
+// `expr` as written, for a message to quote: a variable (`x`) or members read from one by name (`t.value`, `obj:method`).
+// Nullopt for any other expression.
+std::optional<std::string> spellMemberChain(const AstExpr* expr);
 Location getLocation(const AstTypeList& typeList);
 
 template<typename T> // AstNode, AstExpr, AstLocal, etc

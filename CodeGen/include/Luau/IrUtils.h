@@ -2,6 +2,7 @@
 #pragma once
 
 #include "Luau/Bytecode.h"
+#include "Luau/BytecodeUtils.h"
 #include "Luau/Common.h"
 #include "Luau/IrData.h"
 
@@ -15,11 +16,6 @@ namespace CodeGen
 struct IrBuilder;
 enum class HostMetamethod;
 
-int getOpLength(LuauOpcode op);
-bool isJumpD(LuauOpcode op);
-bool isSkipC(LuauOpcode op);
-bool isFastCall(LuauOpcode op);
-int getJumpTarget(uint32_t insn, uint32_t pc);
 IrValueKind getCmdValueKind(IrCmd cmd);
 IrValueKind getConstValueKind(const IrConst& constant);
 
