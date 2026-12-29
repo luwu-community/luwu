@@ -68,7 +68,8 @@ assert(tostring(Status.Working) == "Status.Working" and tostring(Status.Unrelate
 assert(Status.Working(21) == 42)
 const meow = Status.Working.meow
 assert(meow(Status.Working) == "Working meows")
-raises(function() meow(Status.Done) end, "meow")
+-- every variant runs the function written in the enum
+assert(meow(Status.Done) == "Done meows")
 raises(function() meow(5) end, "meow")
 raises(function() Status.meow(Status.Unrelated) end, "Status")
 raises(function() return Status.Working.nothing end, "Tag 'Working' has no field 'nothing'")
@@ -362,5 +363,88 @@ tag class Meters(value: number) implements Measured end
 
 assert(#Meters == 7)
 assert(-Meters(3) == Meters(3))
+
+-- A tag runs the functions written in its traits, and the trait that needs the others has the last word
+do
+    const members = loadstring([[
+trait Base
+    public shared limit = 1 + 2
+    public static label = "lbl"
+    public function hi(self) return "base " .. class.name(self) end
+    public function get_limit(self) return self.limit end
+    private function secret(self) return "secret" end
+    public function reveal(self) return self:secret() end
+    public static function make(Self) return Self.label end
+    public function __len(self) return 42 end
+    private function __tostring(self) return "hidden text" end
+end
+trait Over needs Base
+    function hi(self) return "over " .. Base.hi(self) end
+end
+tag A implements Over
+tag Wrap(value: number) implements Over
+tag Plain
+return A, Wrap, Plain, Base, Over]])
+    const A, Wrap, Plain, Base, Over = members()
+    const wrapped = Wrap(3)
+
+    assert(A:hi() == "over base A" and wrapped:hi() == "over base Wrap" and Base.hi(A) == "base A")
+    assert(A.hi == wrapped.hi)
+    raises(function() Base.hi(Plain) end, "'Base.hi' expects an object implementing 'Base'")
+    raises(function() A.hi(Plain) end, "hi")
+    assert(A:reveal() == "secret" and #A == 42)
+    raises(function() return A.secret end, "'secret' is a private member of 'A'")
+    raises(function() return Base.secret(A) end, "'secret' is a private member of 'Base'")
+    assert(tostring(A) == "A" and tostring(wrapped) == "Wrap(3)")
+
+    -- a constructor stands for the class value
+    assert(Wrap.label == "lbl" and Wrap:make() == "lbl" and Base.make(Wrap) == "lbl")
+    raises(function() return A.label end, "Tag 'A' has no field 'label'")
+    raises(function() return A.make end, "Tag 'A' has no field 'make'")
+
+    assert(class.implements(A, Over) and class.implements(A, Base) and class.implements(wrapped, Base))
+    assert(not class.implements(Wrap, Base) and not class.implements(Plain, Base))
+
+    -- a tag keeps the value a trait's field had when the tag was declared
+    Base.limit = 100
+    assert(A.limit == 3 and A:get_limit() == 3)
+end
+
+-- A trait's metamethods work on the values of a tag that implements it
+do
+    const added = loadstring([[
+trait Adds function __add(self, other) return "added" end end
+tag Sum implements Adds
+tag Held(value: number) implements Adds
+return Sum + 1, Held(2) + 1]])
+    const plain, held = added()
+    assert(plain == "added" and held == "added")
+end
+
+-- A trait can expect the field that a tag declares in its parentheses
+do
+    const expecting = loadstring([[
+trait Valued expect const value: number function double(self) return self.value * 2 end end
+tag Number(value: number) implements Valued
+return Number(4):double()]])
+    assert(expecting() == 8)
+    raises(
+        loadstring("trait M shared value = 3 end tag T(value: number) implements M"),
+        "'value' must be shared for 'T' to implement 'M'"
+    )
+    raises(loadstring("trait M expect function need(self): number end tag T implements M"), "missing function 'need'")
+end
+
+-- A trait's `__implemented` hook is given the tag, once
+do
+    const hooked = loadstring([[
+const given = {}
+trait First final function __implemented(declared) table.insert(given, declared) end end
+trait Second needs First final function __implemented(declared) table.insert(given, declared) end end
+tag X, Y implements Second
+return given, X, Y]])
+    const given, X, Y = hooked()
+    assert(#given == 4 and given[1] == X and given[2] == X and given[3] == Y and given[4] == Y)
+end
 
 return "OK"

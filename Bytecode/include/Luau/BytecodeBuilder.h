@@ -64,7 +64,6 @@ public:
         // `implements` list (LBC_CLASSSHAPE_IMPLEMENTS)
         bool isTrait = false;
         bool isTag = false; // Luwu Tags (rfcs/tags.md): LBC_CLASSSHAPE_TAG
-        bool isHiddenTag = false; // LBC_CLASSSHAPE_HIDDENTAG
         bool implementsTraits = false;
         // Luwu Enums (rfcs/nested-declarations.md): LBC_CLASSSHAPE_ENUM and LBC_CLASSSHAPE_VARIANT
         bool isEnum = false;

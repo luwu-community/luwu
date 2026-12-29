@@ -1567,7 +1567,8 @@ static bool showsvalue(lua_State* L, const TValue* value)
         return true;
     if (luaR_bundlesize(value) >= 0 || (ttisobject(value) && (objectvalue(value)->storagekind & LUAR_STORAGE_CONTAINER) != 0))
         return false;
-    if (!(ttistable(value) || ttisuserdata(value) || luaY_instanceclass(L->global, value)) || luaR_hidesprivatetostring(L, value))
+    bool mayhavetostring = ttistable(value) || ttisuserdata(value) || ttisobject(value) || ttistag(value);
+    if (!mayhavetostring || luaR_hidesprivatetostring(L, value))
         return false;
 
     luaA_pushvalue(L, value);
@@ -3237,10 +3238,15 @@ static_assert(sizeof(kBlameNames) / sizeof(kBlameNames[0]) == LUWU_BLAME__COUNT,
 static int blametostring(lua_State* L)
 {
     luaL_checkany(L, 1);
-    const LuauClass* classdef = luaY_instanceclass(L->global, L->base);
-    if (!classdef)
+    // a blame is a tag, or an object without DebugLuwuTags (addblame)
+    const TString* name = NULL;
+    if (ttistag(L->base))
+        name = luaY_info(L->global, tagid(L->base))->name;
+    else if (ttisobject(L->base))
+        name = objectvalue(L->base)->lclass->name;
+    else
         luaL_typeerror(L, 1, "Error.Blame");
-    lua_pushfstring(L, "Error.Blame.%s", getstr(classdef->name));
+    lua_pushfstring(L, "Error.Blame.%s", getstr(name));
     return 1;
 }
 

@@ -39,6 +39,24 @@ do
     assert(kept_local.n[1] == "payload" and tostring(class.of(kept_local)) ~= "nil")
 end
 
+-- The traits a tag implements live as long as the tag, and so do the recorded values of the traits' fields
+do
+    const function make_member()
+        return loadstring([[
+trait Holder
+    shared held = { "kept" }
+    function get_held(self) return self.held end
+end
+tag Holds implements Holder
+return Holds]])()
+    end
+
+    const holds = make_member()
+    collectgarbage()
+    validate_gc()
+    assert(holds:get_held()[1] == "kept")
+end
+
 const function call_repeatedly(fn: (n: number) -> ...unknown, calls: number)
     for i = 1, calls do
         fn(i)

@@ -157,14 +157,10 @@ const TValue* luaT_gettmbyobj(lua_State* L, const TValue* o, TMS event)
     case LUA_TOBJECT:
         mt = objectvalue(o)->lclass->instancemetatable;
         break;
-    // Luwu Tags (rfcs/tags.md): a tag class's values have its objects' metamethods
+    // Luwu Tags (rfcs/tags.md): a tag class's values have its objects' metamethods, and any other tag its traits'
     case LUA_TTAG:
     case LUA_TGCTAG:
-    {
-        LuauClass* lclass = luaY_classof(L->global, o);
-        mt = lclass ? lclass->instancemetatable : NULL;
-        break;
-    }
+        return luaR_tagmetamethod(L, o, L->global->tmname[event]);
     default:
         mt = L->global->mt[ttype(o)];
     }

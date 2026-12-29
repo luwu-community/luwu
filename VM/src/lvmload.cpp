@@ -902,7 +902,6 @@ static int loadsafe(
                 {
                     TString* field = numProperties > 0 ? lco->offsettomember[0] : NULL;
                     lco->tagid = luaY_register(L, lco->name, field, lco, /* pinned= */ false);
-                    L->global->tags[lco->tagid].hidden = (shapeFlags & LBC_CLASSSHAPE_HIDDENTAG) != 0;
                 }
 
                 luaR_sealclassshape(L, lco);

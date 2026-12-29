@@ -344,6 +344,8 @@ void luaC_validate(lua_State* L)
             LUAU_ASSERT(!isdead(g, obj2gco(info.name)));
         if (info.name && info.fielddefault)
             LUAU_ASSERT(!isdead(g, obj2gco(info.fielddefault)));
+        if (info.name && info.traits)
+            LUAU_ASSERT(!isdead(g, obj2gco(info.traits)));
     }
 
     validategraylist(g, g->weak);

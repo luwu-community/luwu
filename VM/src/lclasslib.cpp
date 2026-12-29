@@ -46,11 +46,7 @@ static int class_implements(lua_State* L)
     if (!trait->istrait)
         luaL_error(L, "class.implements expects a trait, but '%s' is a class; use class.isinstance", getstr(trait->name));
 
-    // Luwu Tags (rfcs/tags.md): a tag class's values implement its traits
-    LuauClass* instanceclass = luaY_instanceclass(L->global, value);
-    LuauClass* valueclass = ttisclass(value) ? classvalue(value) : luaY_constructorclass(L->global, value);
-    bool implements = instanceclass ? luaR_implements(instanceclass, trait) : valueclass && luaR_valueimplements(L, valueclass, trait);
-    lua_pushboolean(L, implements || luaR_isnoneof(L, value, trait));
+    lua_pushboolean(L, luaR_anyimplements(L, value, trait));
     return 1;
 }
 

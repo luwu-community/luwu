@@ -8444,7 +8444,7 @@ private:
         for (const AstClassNestedDeclaration& nested : node->nestedDeclarations)
         {
             const AstStatClass* tag = nested.classDecl;
-            bool hasNoBody = tag && (tag->tagKind == AstTagKind::Bodyless || tag->tagKind == AstTagKind::OneValue);
+            bool hasNoBody = tag && tag->isBodylessTag();
             if (!hasNoBody)
                 continue;
 

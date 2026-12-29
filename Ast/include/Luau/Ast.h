@@ -1813,6 +1813,12 @@ public:
     // Luwu Tags (rfcs/tags.md): the field a tag class declares in its body, which its tags hold; nullptr when it
     // declares none there
     const AstClassProperty* tagField() const;
+    // Luwu Tags (rfcs/tags.md): whether this declares a tag without a body (`tag None` or `tag Wins(count: number)`). Such a
+    // tag makes no class at runtime.
+    bool isBodylessTag() const
+    {
+        return tagKind == AstTagKind::Bodyless || tagKind == AstTagKind::OneValue;
+    }
 };
 
 // Luwu Traits (rfcs/classes/traits.md): a class's or trait's members by name, from one pass over its body, for the checks

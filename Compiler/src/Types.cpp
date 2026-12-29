@@ -603,7 +603,7 @@ struct TypeMapper
 
             // Luwu Tags (rfcs/tags.md): the local of a tag without a body holds a tag, not a class
             nominalTypes[decl->name->name] = decl->tagKind == AstTagKind::None ? LBC_TYPE_OBJECT : LBC_TYPE_ANY;
-            if (decl->tagKind == AstTagKind::Bodyless || decl->tagKind == AstTagKind::OneValue)
+            if (decl->isBodylessTag())
                 continue;
 
             // The class value itself (the module-scoped `ClassName` local) is a `class`; typing it lets

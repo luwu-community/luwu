@@ -11,18 +11,24 @@
 // The encoding is in lobject.h (`tagid`, `tagpayloadtt`).
 
 // What a declaration registered: its name for tostring/typeof, the field its values hold, and the class holding a
-// `tag class`'s methods. A freed entry has no name.
+// `tag class`'s methods or the traits another tag implements. A freed entry has no name.
 struct LuwuTagInfo
 {
     TString* name;
     TString* field;           // `count` for `tag Wins(count: number)`, NULL for `tag Continue`
-    // The class of a `tag class`. Any other tag that implements traits also has a class for the traits' functions. That one is
-    // `hidden`: code is always given the tag instead (luaY_declaration). NULL for a tag that has neither.
-    struct LuauClass* lclass;
-    bool hidden;
-    bool pinned;              // declared by the embedder or a builtin library, so the GC never frees it
+    struct LuauClass* lclass; // the class of a `tag class`, else NULL
+    // The traits a tag without a class implements, NULL when it has none. The tag runs the traits' functions themselves.
+    // Every run of a declaration shares the table. Nothing changes a finished table (luaR_implementtagtraits). It holds:
+    // - 1 and up: the traits, the listed ones first and then the ones they need
+    // - 0: how many of them the declaration lists
+    // - -1 and down: the traits with an `__implemented` hook, needed traits first
+    // - a trait: `true`, or a table from the member offsets (plus 1) of its fields on the class value to the values the
+    //   fields had when the tag implemented the trait
+    struct LuaTable* traits;
     int nextfree;             // once freed, the next freed id, or -1
-    TString* readablefield;   // `field` when code anywhere may read it, so a read needn't ask who's reading; else NULL
+    bool pinned;              // declared by the embedder or a builtin library, so the GC never frees it
+    bool privatefield;        // only the tag class's code may read `field`
+    bool hookspending;        // the traits' `__implemented` hooks haven't run for this tag yet
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the class or trait a tag is declared in. NULL at the top
     // level, and for a tag class, whose LuauClass::outerclass says it.
     struct LuauClass* outerclass;
@@ -34,21 +40,20 @@ struct LuwuTagInfo
 // Whether code names the declaration by a tag, not by a class
 inline bool luaY_namedbytag(const LuwuTagInfo* info)
 {
-    return !info->lclass || info->hidden;
+    return !info->lclass;
 }
 
-// The class whose functions and metamethods `sym` has: its tag class, or its hidden class. NULL for a tag that has neither
-// and for a constructor. A constructor isn't one of the values it makes.
+// The tag class `sym` is a value of, or NULL
 inline struct LuauClass* luaY_classof(global_State* g, const TValue* sym)
 {
-    return ttistagconstructor(sym) ? NULL : g->tags[tagid(sym)].lclass;
+    return g->tags[tagid(sym)].lclass;
 }
 
-// The hidden class of the constructor `o`. The constructor stands for it where code expects a class value, as in
-// `Some.make()` for a trait's `function make(Self)`. NULL for a constructor without one and for any other value.
-inline struct LuauClass* luaY_constructorclass(global_State* g, const TValue* o)
+// The traits of the tag `sym` (LuwuTagInfo::traits), or NULL. A constructor (`Some`) isn't one of the values it makes. It
+// stands for the class value where code expects one, as in `Some.make()` for a trait's `function make(Self)`.
+inline const struct LuaTable* luaY_traitsof(global_State* g, const TValue* sym)
 {
-    return ttistagconstructor(o) ? g->tags[tagid(o)].lclass : NULL;
+    return g->tags[tagid(sym)].traits;
 }
 
 // The class of an object or of a tag class's value, NULL for anything else
@@ -76,8 +81,10 @@ LUAI_FUNC void luaY_reserveid(lua_State* L);
 // DECLARETAG. With `like`, declares a new tag that has its name and field and writes the tag to `ra`. Without it, `ra`
 // already holds the tag. `fielddefault` is the function that computes the tag's default. Can run the collector.
 LUAI_FUNC void luaY_declare(lua_State* L, StkId ra, const TValue* like, const TValue* fielddefault);
-// Gives the tag `id` the class holding the functions of the traits it implements (LuwuTagInfo::lclass)
-LUAI_FUNC void luaY_sethiddenclass(lua_State* L, int id, struct LuauClass* lclass);
+// Gives the tag `id` the traits it implements (LuwuTagInfo::traits)
+LUAI_FUNC void luaY_settraits(lua_State* L, int id, struct LuaTable* traits);
+// Whether the tag or constructor `sym` implements `trait`, listed or implied through `needs`
+LUAI_FUNC bool luaY_implements(global_State* g, const TValue* sym, const struct LuauClass* trait);
 // Says that the tag `id` is declared in the body of `outerclass`. The tag isn't a tag class.
 LUAI_FUNC void luaY_setouterclass(lua_State* L, int id, struct LuauClass* outerclass);
 
@@ -131,7 +138,8 @@ inline void luaY_unboxedpayload(const TValue* sym, TValue* out)
 // Returns false for every other read, which luaY_index does.
 LUAU_FORCEINLINE bool luaY_readpublicfield(global_State* g, const TValue* sym, const TString* key, TValue* out)
 {
-    if (tagpayloadtt(sym) >= LUAY_PAYLOAD_BOXED || key != g->tags[tagid(sym)].readablefield)
+    const LuwuTagInfo& info = g->tags[tagid(sym)];
+    if (tagpayloadtt(sym) >= LUAY_PAYLOAD_BOXED || key != info.field || info.privatefield)
         return false;
 
     luaY_unboxedpayload(sym, out);
@@ -146,7 +154,7 @@ LUAI_FUNC void luaY_settag(lua_State* L, TValue* out, int id, const TValue* payl
 LUAI_FUNC int luaY_getpayload(const TValue* sym, TValue* out);
 
 // What a call on the tag `func` runs: the function that builds a tag for a constructor, and otherwise the `__call` of the
-// tag's class. Raises for a tag that holds nothing.
+// tag's class or traits. Raises for a tag that holds nothing.
 LUAI_FUNC const TValue* luaY_gettmcall(lua_State* L, const TValue* func);
 
 // NEWTAG's slow path: writes the tag of `classdef` holding `value` to `out`, which may be `value` itself. A nil value
@@ -158,7 +166,8 @@ LUAI_FUNC void luaY_newtag(lua_State* L, struct LuauClass* classdef, TValue* out
 // default.
 LUAI_FUNC void luaY_newclasstag(lua_State* L, struct LuauClass* classdef, StkId ra, int form, uint32_t aux);
 
-// `sym[key]`: the payload for the field's name, and a tag class's functions and the members its objects could read.
+// `sym[key]`: the payload for the field's name. Any other name reads a member that objects of the tag class, or of a class
+// with the tag's traits, could read.
 // Raises for any other key, and for a private member `accessor` can't read.
 LUAI_FUNC void luaY_index(lua_State* L, const TValue* sym, const TValue* key, StkId val, const Closure* accessor);
 

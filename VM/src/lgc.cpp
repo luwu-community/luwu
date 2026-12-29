@@ -245,7 +245,7 @@ static void removeentry(LuaNode* n)
 
 static void reallymarkobject(global_State* g, GCObject* o);
 
-// Luwu Tags (rfcs/tags.md): keeps declaration `id` with its name and class this cycle
+// Luwu Tags (rfcs/tags.md): keeps declaration `id` with its name, class, and traits this cycle
 static void marktagid(global_State* g, int id)
 {
     LUAU_ASSERT(unsigned(id) < unsigned(g->tagcount));
@@ -262,6 +262,8 @@ static void marktagid(global_State* g, int id)
         markobject(g, info.field);
     if (info.lclass)
         markobject(g, info.lclass);
+    if (info.traits)
+        markobject(g, info.traits);
     if (info.outerclass)
         markobject(g, info.outerclass);
     if (info.fielddefault)
@@ -1026,8 +1028,8 @@ static void marktags(global_State* g)
     }
 }
 
-// Luwu Tags (rfcs/tags.md): frees the declarations marking didn't reach. Their names and classes are white and
-// go in this sweep.
+// Luwu Tags (rfcs/tags.md): frees the declarations marking didn't reach. Their names, classes, and traits are white and
+// go in this sweep unless other code still uses one.
 static void freetags(global_State* g)
 {
     for (int id = 0; id < g->tagcount; id++)
@@ -1038,7 +1040,8 @@ static void freetags(global_State* g)
             continue;
 
         LUAU_ASSERT(!info.pinned);
-        info = {NULL, NULL, NULL, false, false, g->tagfree, NULL, NULL, NULL};
+        info = {};
+        info.nextfree = g->tagfree;
         g->tagfree = id;
     }
 }

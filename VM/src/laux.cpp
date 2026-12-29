@@ -299,16 +299,21 @@ int luaL_getmetafield(lua_State* L, int obj, const char* event)
     // nothing new. That includes a private `__tostring`, since C code can read private members.
     // Luwu Traits (rfcs/classes/traits.md): a class or trait value's own metamethods (`function __tostring(Self)`) are in its
     // metatable, which lua_getmetatable doesn't expose either
-    // Luwu Tags (rfcs/tags.md): a tag class's values have its objects' metamethods too
+    // Luwu Tags (rfcs/tags.md): a tag has the metamethods of its tag class or its traits
     if (lua_isobject(L, obj) || lua_isclass(L, obj) || lua_istag(L, obj))
     {
         const TValue* value = luaA_toobject(L, obj);
-        LuauClass* tagclass = ttistag(value) ? luaY_classof(L->global, value) : NULL;
-        LuaTable* mt = ttisobject(value) ? objectvalue(value)->lclass->instancemetatable
-                       : ttisclass(value) ? classvalue(value)->metatable
-                       : tagclass      ? tagclass->instancemetatable
-                                          : NULL;
-        const TValue* field = mt ? luaH_getstr(mt, luaS_new(L, event)) : luaO_nilobject;
+        TString* name = luaS_new(L, event);
+        const TValue* field;
+        if (ttistag(value))
+        {
+            field = luaR_tagmetamethod(L, value, name);
+        }
+        else
+        {
+            LuaTable* mt = ttisobject(value) ? objectvalue(value)->lclass->instancemetatable : classvalue(value)->metatable;
+            field = mt ? luaH_getstr(mt, name) : luaO_nilobject;
+        }
         if (ttisnil(field))
             return 0;
         luaC_threadbarrier(L);

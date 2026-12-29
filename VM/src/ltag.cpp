@@ -57,7 +57,15 @@ int luaY_register(lua_State* L, TString* name, TString* field, LuauClass* lclass
     global_State* g = L->global;
     // a tag class's field is its first member
     bool privatefield = field && lclass && lclass->memberflags && (lclass->memberflags[0] & LBC_CLASSMEMBER_PRIVATE);
-    g->tags[id] = {name, field, lclass, /* hidden= */ false, pinned, -1, privatefield ? NULL : field, NULL, NULL};
+
+    LuwuTagInfo& info = g->tags[id];
+    info = {};
+    info.name = name;
+    info.field = field;
+    info.lclass = lclass;
+    info.nextfree = -1;
+    info.pinned = pinned;
+    info.privatefield = privatefield;
 
     // marking may have passed the code declaring it already, so this cycle keeps it
     luaC_marktag(g, id);
@@ -78,7 +86,10 @@ static int registerlike(lua_State* L, int source)
     // copied because registering can move the registry
     LuwuTagInfo info = *luaY_info(g, source);
     LUAU_ASSERT(!info.lclass);
-    return luaY_register(L, info.name, info.field, NULL, /* pinned= */ false);
+    int id = luaY_register(L, info.name, info.field, NULL, /* pinned= */ false);
+    if (info.traits)
+        luaY_settraits(L, id, info.traits);
+    return id;
 }
 
 void luaY_reserveid(lua_State* L)
@@ -121,13 +132,22 @@ const LuwuTagInfo* luaY_info(global_State* g, int id)
     return &g->tags[id];
 }
 
-void luaY_sethiddenclass(lua_State* L, int id, LuauClass* lclass)
+void luaY_settraits(lua_State* L, int id, LuaTable* traits)
 {
-    LUAU_ASSERT(!luaY_info(L->global, id)->lclass);
-    lclass->tagid = id;
-    L->global->tags[id].lclass = lclass;
-    L->global->tags[id].hidden = true;
-    luaC_tagbarrier(L->global, id, obj2gco(lclass));
+    LUAU_ASSERT(luaY_namedbytag(luaY_info(L->global, id)));
+    LuwuTagInfo& info = L->global->tags[id];
+    info.traits = traits;
+    info.hookspending = !ttisnil(luaH_getnum(traits, -1));
+    luaC_tagbarrier(L->global, id, obj2gco(traits));
+}
+
+bool luaY_implements(global_State* g, const TValue* sym, const LuauClass* trait)
+{
+    const LuwuTagInfo* info = luaY_info(g, tagid(sym));
+    if (info->lclass)
+        return luaR_implements(info->lclass, trait);
+
+    return info->traits && luaR_tagtraitentry(info->traits, trait);
 }
 
 void luaY_setouterclass(lua_State* L, int id, LuauClass* outerclass)
@@ -265,13 +285,6 @@ void luaY_newclasstag(lua_State* L, LuauClass* classdef, StkId ra, int form, uin
     if (form == LBC_NEWOBJECT_ALLOC)
         luaG_runerror(L, "Tag class '%s' can't implement traits yet", getstr(info->name));
 
-    // the hidden class of a tag gives the tag itself
-    if (info->hidden)
-    {
-        luaY_settag(L, ra, classdef->tagid, NULL);
-        return;
-    }
-
     // the object `__init` filled in
     if (form == LBC_NEWOBJECT_TAG)
     {
@@ -311,20 +324,20 @@ void luaY_index(lua_State* L, const TValue* sym, const TValue* key, StkId val, c
     if (!ttisstring(key))
         luaG_runerror(L, "Can't index tag '%s' with a %s: its field is read by name", name, luaT_objtypename(L, key));
 
+    if (info->traits && luaR_readtagmember(L, sym, tsvalue(key), accessor, val))
+        return;
+
     // A tag class's field is its first member, and the members after the fields are on the class value
     const LuauClass* lclass = info->lclass;
     if (lclass)
     {
-        // a constructor reads what a class value would
-        bool constructor = ttistagconstructor(sym);
-        const TValue* offsettval = constructor ? luaR_classvalueoffset(lclass, tsvalue(key)) : luaH_get(lclass->memberstooffset, key);
+        const TValue* offsettval = luaH_get(lclass->memberstooffset, key);
         uint32_t offset = ttisnil(offsettval) ? UINT32_MAX : uint32_t(nvalue(offsettval));
-        uint32_t readable = constructor ? lclass->numberofallmembers : lclass->numberofobjectmembers;
 
-        if (offset < readable)
+        if (offset < lclass->numberofobjectmembers)
             luaR_checkprivateaccessfast(L, key, lclass, accessor, offset);
 
-        if (offset >= lclass->numberofinstancemembers && offset < readable)
+        if (offset >= lclass->numberofinstancemembers && offset < lclass->numberofobjectmembers)
         {
             setobj2s(L, val, &lclass->staticmembers[offset - lclass->numberofinstancemembers]);
             return;

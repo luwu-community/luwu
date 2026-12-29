@@ -772,7 +772,7 @@ void IrBuilder::translateInst(LuauOpcode op, const Instruction* pc, int i)
         // TRAITCOPY and qualified forms a value and its trait
         int regCount = 1;
         if (LUAU_INSN_B(*pc) == LBC_NEWCLASSMEMBER_IMPLEMENTS)
-            regCount = int(pc[1]) * 2;
+            regCount = int(LBC_IMPLEMENTS_COUNT(pc[1])) * 2;
         else if (LBC_NEWCLASSMEMBER_ISTRAITCOPY(LUAU_INSN_B(*pc)) || LBC_NEWCLASSMEMBER_ISQUALIFIED(LUAU_INSN_B(*pc)))
             regCount = 2;
         inst(IrCmd::FALLBACK_NEWCLASSMEMBER, constUint(i), vmReg(LUAU_INSN_A(*pc)), vmReg(LUAU_INSN_C(*pc)), constInt(regCount));
@@ -914,7 +914,7 @@ void IrBuilder::jumpIfTagValue(IrOp valueTag, IrOp value, IrOp classLoc, IrOp ma
     beginBlock(notPlainTag);
     inst(IrCmd::JUMP_EQ_TAG, valueTag, constTag(LUA_TGCTAG), tagValue, notTag);
 
-    // A constructor's id is never a class value's: its hidden class isn't given to code (luaY_declaration)
+    // a constructor's id is never a class value's: only a tag class has a class value
     beginBlock(tagValue);
     IrOp extra = inst(IrCmd::LOAD_EXTRA, value);
     inst(IrCmd::CHECK_TAG_CLASS, extra, inst(IrCmd::LOAD_POINTER, classLoc), otherClass);

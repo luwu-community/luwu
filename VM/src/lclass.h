@@ -302,10 +302,42 @@ LUAU_FORCEINLINE void luaR_checkobjectreadfast(
 LUAI_FUNC void luaR_resolvetraitcopies(lua_State* L, LuauClass* trait);
 
 /*
- * Luwu Traits (rfcs/classes/traits.md): runs the `__implemented` hooks luaR_implementtraits left pending, given the
- * finished class (LBC_NEWCLASSMEMBER_IMPLEMENTED). May run any code.
+ * Luwu Traits (rfcs/classes/traits.md): runs the `__implemented` hooks that implementing the traits left pending for the
+ * class or tag `target` (LBC_NEWCLASSMEMBER_IMPLEMENTED), which they're given. May run any code.
  */
-LUAI_FUNC void luaR_runimplementedhooks(lua_State* L, LuauClass* classdef);
+LUAI_FUNC void luaR_runimplementedhooks(lua_State* L, const TValue* target);
+
+/**
+ * Luwu Traits (rfcs/classes/traits.md): luaR_implementtraits for the class or tag `target` (LBC_NEWCLASSMEMBER_IMPLEMENTS).
+ * Luwu Tags (rfcs/tags.md): the traits of a tag go in LuwuTagInfo::traits. Nothing is allocated when that table already has
+ * the same traits and field values. `tagvariant` is set for a tag that is a variant of the first trait listed.
+ */
+LUAI_FUNC void luaR_implementlisted(
+    lua_State* L,
+    const TValue* target,
+    StkId listed,
+    uint32_t n,
+    bool tagvariant
+);
+
+/**
+ * Luwu Tags (rfcs/tags.md): the member `name` that a tag with `traits` (LuwuTagInfo::traits) gets from one of them, as an
+ * offset in `*provider`, or nil. `classvalue` is set for a read through a constructor, which reads what a class value would.
+ * When several traits provide the member, it's the one of the trait that needs the others.
+ */
+LUAI_FUNC const TValue* luaR_tagmember(const LuaTable* traits, TString* name, bool classvalue, LuauClass** provider);
+
+/**
+ * Luwu Tags (rfcs/tags.md): sets `val` to the member `name` that the tag or constructor `sym` gets from its traits. Returns
+ * false when it has none, and raises for a private one `accessor` can't read.
+ */
+LUAI_FUNC bool luaR_readtagmember(lua_State* L, const TValue* sym, TString* name, const Closure* accessor, StkId val);
+
+// Luwu Tags (rfcs/tags.md): the metamethod `name` of the tag `sym`, from its tag class or its traits, or nil
+LUAI_FUNC const TValue* luaR_tagmetamethod(lua_State* L, const TValue* sym, TString* name);
+
+// Luwu Tags (rfcs/tags.md): whether `trait` is one of a tag's `traits` (LuwuTagInfo::traits)
+LUAI_FUNC bool luaR_tagtraitentry(const LuaTable* traits, const LuauClass* trait);
 
 /**
  * Luwu Traits (rfcs/classes/traits.md): a read through the trait value `trait` of a name it has no member of: its copy of a
@@ -1062,6 +1094,10 @@ LUAI_FUNC bool luaR_isnoneof(lua_State* L, const TValue* value, const LuauClass*
 LUAI_FUNC void luaR_setneeds(lua_State* L, LuauClass* trait, int n);
 
 LUAI_FUNC bool luaR_valueimplements(lua_State* L, LuauClass* classdef, LuauClass* trait);
+
+// Luwu Traits (rfcs/classes/traits.md): `class.implements(value, trait)`: whether `value` is an object, a tag, or `None` whose
+// declaration implements `trait`. For a class value, trait value, or constructor, see luaR_valueimplements.
+LUAI_FUNC bool luaR_anyimplements(lua_State* L, const TValue* value, LuauClass* trait);
 
 // Luwu bundles: a bundle is a table key by its values. luaR_keyhash gives equal bundles equal hashes, and luaR_keyequal
 // compares their values raw (no `__eq`), nested bundles by their values too.

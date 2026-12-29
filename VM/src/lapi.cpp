@@ -1812,11 +1812,17 @@ static LuauClass* classofvalue(lua_State* L, const TValue* o)
 static const TValue* findclassmember(lua_State* L, int idx, const char* membername, LuauClass** classdef)
 {
     const TValue* o = index2addr(L, idx);
+    TString* name = luaS_new(L, membername);
+
+    // Luwu Tags (rfcs/tags.md): the member is the one of the trait the tag gets it from
+    const LuaTable* tagtraits = ttistag(o) ? luaY_traitsof(L->global, o) : NULL;
+    if (tagtraits)
+        return luaR_tagmember(tagtraits, name, ttistagconstructor(o), classdef);
+
     *classdef = classofvalue(L, o);
     if (!*classdef)
         luaG_runerror(L, "expected a class or object, got %s", luaT_objtypename(L, o));
 
-    TString* name = luaS_new(L, membername);
     if (ttisclass(o))
         return luaR_classvalueoffset(*classdef, name);
 
@@ -2014,14 +2020,7 @@ int lua_classimplements(lua_State* L, int idx, int traitidx)
     if (!ttisclass(trait) || !classvalue(trait)->istrait)
         luaG_runerror(L, "expected a trait, got %s", luaT_objtypename(L, trait));
 
-    const TValue* o = index2addr(L, idx);
-    if (ttisclass(o))
-        return luaR_valueimplements(L, classvalue(o), classvalue(trait));
-    if (luaR_isnoneof(L, o, classvalue(trait)))
-        return 1;
-    // Luwu Tags (rfcs/tags.md): a tag class's values implement its traits
-    LuauClass* lclass = luaY_instanceclass(L->global, o);
-    return lclass && luaR_implements(lclass, classvalue(trait));
+    return luaR_anyimplements(L, index2addr(L, idx), classvalue(trait));
 }
 
 const char* lua_getclassname(lua_State* L, int idx)
@@ -2042,9 +2041,7 @@ int lua_classof(lua_State* L, int idx)
     ensure_stack(L, 1);
     const TValue* o = index2addr(L, idx);
     LuauClass* classdef = luaY_instanceclass(L->global, o);
-    // Luwu Tags (rfcs/tags.md): code can't name the hidden class of a plain tag that implements a trait
-    bool plaintag = ttistag(o) && luaY_namedbytag(luaY_info(L->global, tagid(o)));
-    if (!classdef || plaintag)
+    if (!classdef)
         return 0;
 
     luaC_threadbarrier(L);
@@ -2629,9 +2626,8 @@ static LuauClass* checknotimplemented(lua_State* L, int idx)
     return classdef;
 }
 
-// Luwu Tags (rfcs/tags.md): gives the tag `id` from lua_newtag or lua_newtagtype the hidden class that holds the
-// functions of the traits it implements
-static LuauClass* newhiddenclass(lua_State* L, int id)
+// Luwu Tags (rfcs/tags.md): raises unless the tag `id` is from lua_newtag or lua_newtagtype and can still be given traits
+static void checktagimplementsnone(lua_State* L, int id)
 {
     const LuwuTagInfo* info = luaY_info(L->global, id);
     if (!luaY_namedbytag(info) || !info->pinned)
@@ -2643,20 +2639,25 @@ static LuauClass* newhiddenclass(lua_State* L, int id)
             getstr(info->name)
         );
     }
-    if (info->lclass)
+    if (info->traits)
         luaG_runerror(L, "tag '%s' already implements its traits", getstr(info->name));
-
-    LuauClass* classdef = luaR_newnativewith(L, getstr(info->name), NULL, 0, /* istrait= */ false, /* functions= */ NULL);
-    luaY_sethiddenclass(L, id, classdef);
-    L->top--;
-    return classdef;
 }
 
 void lua_implementtraits(lua_State* L, int idx, int n)
 {
     api_checknelems(L, n);
-    const TValue* target = index2addr(L, idx);
-    LuauClass* classdef = ttistag(target) ? newhiddenclass(L, tagid(target)) : checknotimplemented(L, idx);
+    // copied because the stack can move
+    TValue target = *index2addr(L, idx);
+    LuauClass* classdef = NULL;
+    if (ttistag(&target))
+    {
+        checktagimplementsnone(L, tagid(&target));
+    }
+    else
+    {
+        classdef = checknotimplemented(L, idx);
+        classdef->traitspending = true;
+    }
 
     // the `implements` list as the compiler lays it out: the traits, then how many arguments each takes (none)
     luaD_checkstack(L, n);
@@ -2666,18 +2667,17 @@ void lua_implementtraits(lua_State* L, int idx, int n)
         api_incr_top(L);
     }
 
-    classdef->traitspending = true;
-    luaR_implementtraits(L, classdef, L->top - 2 * n, uint32_t(n));
+    luaR_implementlisted(L, &target, L->top - 2 * n, uint32_t(n), /* tagvariant= */ false);
 
     // Construction runs a trait's computed fields from bytecode (LOP_INITTRAITS), which a native class has none of
-    if (classdef->numtraitinits > 0)
+    if (classdef && classdef->numtraitinits > 0)
         luaG_runerror(L, "class '%s' can only implement traits whose fields have constant defaults", getstr(classdef->name));
 
     L->top -= 2 * n;
 
     // A class statement runs the traits' `__implemented` hooks once its class value's fields have their values
     // (LBC_NEWCLASSMEMBER_IMPLEMENTED); a native class's fields have theirs by now
-    luaR_runimplementedhooks(L, classdef);
+    luaR_runimplementedhooks(L, &target);
 }
 
 void lua_setqualified(lua_State* L, int idx, int traitidx, const char* name)

@@ -3919,7 +3919,7 @@ reentry:
                 // Luwu Traits (rfcs/classes/traits.md): the class's `implements` list
                 if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_IMPLEMENTS)
                 {
-                    VM_PROTECT(luaR_implementtraits(L, classvalue(ra), rc, aux));
+                    VM_PROTECT(luaR_implementlisted(L, ra, rc, LBC_IMPLEMENTS_COUNT(aux), (aux & LBC_IMPLEMENTS_TAGVARIANT) != 0));
                     VM_NEXT();
                 }
 
@@ -3933,7 +3933,7 @@ reentry:
                 // Luwu Traits (rfcs/classes/traits.md): the `__implemented` hooks of the class's traits
                 if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_IMPLEMENTED)
                 {
-                    VM_PROTECT(luaR_runimplementedhooks(L, classvalue(ra)));
+                    VM_PROTECT(luaR_runimplementedhooks(L, ra));
                     VM_NEXT();
                 }
 
@@ -4051,13 +4051,13 @@ reentry:
                 {
                     VM_NEXT();
                 }
-                // Luwu Tags (rfcs/tags.md): a constructor stands for its tag's hidden class
-                else if (classmethod && ttistagconstructor(self) && tagid(self) == classdef->tagid)
+                // Luwu Tags (rfcs/tags.md): a tag class's values are tags
+                else if (!classmethod && ttistag(self) && tagid(self) == classdef->tagid)
                 {
                     VM_NEXT();
                 }
-                // Luwu Tags (rfcs/tags.md): a tag class's values are tags
-                else if (!classmethod && ttistag(self) && tagid(self) == classdef->tagid)
+                // Luwu Tags (rfcs/tags.md): a tag runs the functions written in the trait. A constructor stands for the class value.
+                else if (ttistag(self) && classdef->istrait && ttistagconstructor(self) == classmethod && luaY_implements(L->global, self, classdef))
                 {
                     VM_NEXT();
                 }

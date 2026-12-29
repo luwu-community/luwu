@@ -577,13 +577,37 @@ static bool callerlacksprivateaccess(lua_State* L, const LuauClass* classdef)
     return cl && !luaR_closureownsprivateaccess(classdef, cl);
 }
 
+// Luwu Tags (rfcs/tags.md): whether `cl` may use the private members of the traits in `traits` (LuwuTagInfo::traits): it's
+// native code, or code of one of those traits
+static bool luaR_ownstagtraits(const LuaTable* traits, const Closure* cl)
+{
+    if (!cl || cl->isC)
+        return true;
+
+    const LuauClass* owner = cl->l.p->ownerclass;
+    return owner && luaR_tagtraitentry(traits, owner);
+}
+
+// Luwu Tags (rfcs/tags.md): whether a tag's member `name` is private to its traits and the running code isn't theirs
+static bool luaR_hidestagmember(lua_State* L, const LuaTable* traits, TString* name)
+{
+    LuauClass* provider;
+    const TValue* offset = luaR_tagmember(traits, name, /* classvalue= */ false, &provider);
+    bool isprivate = !ttisnil(offset) && (provider->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_PRIVATE);
+    return isprivate && !luaR_ownstagtraits(traits, luaR_callinglua(L));
+}
+
 bool luaR_hidesprivatetostring(lua_State* L, const TValue* value)
 {
     const LuauClass* classdef = nullptr;
     bool isprivate = false;
 
-    // Luwu Tags (rfcs/tags.md): a tag class's values hide its private `__tostring` like its objects would
+    // Luwu Tags (rfcs/tags.md): a tag hides a private `__tostring` of its traits from other code, and one of its tag class
+    // like the class's objects would
     LuauClass* tagclass = ttistag(value) ? luaY_classof(L->global, value) : NULL;
+    const LuaTable* tagtraits = ttistag(value) ? luaY_traitsof(L->global, value) : NULL;
+    if (tagtraits && !ttistagconstructor(value))
+        return luaR_hidestagmember(L, tagtraits, luaS_newliteral(L, "__tostring"));
 
     if (ttisobject(value) || tagclass)
     {
@@ -827,12 +851,25 @@ static int luaR_traitmethod(lua_State* L)
             );
         return luaR_calltraitmethod(L, &dispatcher->c.upvals[2], nargs);
     }
+
+    // Luwu Tags (rfcs/tags.md): a tag runs the function the trait wrote. A constructor stands for the class value.
+    const LuaTable* tagtraits = receiver && ttistag(receiver) ? luaY_traitsof(L->global, receiver) : NULL;
+    if (tagtraits && ttistagconstructor(receiver) == classmethod && luaR_tagtraitentry(tagtraits, trait))
+    {
+        bool isprivate = (trait->memberflags[traitoffset] & LBC_CLASSMEMBER_PRIVATE) != 0;
+        if (isprivate && !luaR_ownstagtraits(tagtraits, luaR_callinglua(L)))
+        {
+            TValue key;
+            setsvalue(L, &key, name);
+            luaG_privateaccesserror(L, &key, trait->name);
+        }
+        return luaR_calltraitmethod(L, &dispatcher->c.upvals[2], nargs);
+    }
+
     const LuauClass* cls = NULL;
     if (receiver && classmethod && ttisclass(receiver) && !classvalue(receiver)->istrait)
         cls = classvalue(receiver);
-    else if (receiver && classmethod)
-        cls = luaY_constructorclass(L->global, receiver);
-    else if (receiver)
+    else if (receiver && !classmethod)
         cls = luaY_instanceclass(L->global, receiver);
 
     if (!cls || !luaR_implements(cls, trait))
@@ -1049,15 +1086,6 @@ void luaR_addvaluemetamethod(lua_State* L, LuauClass* classdef, TString* name, c
 
 static void luaR_giveclassfield(lua_State* L, const LuauClass* outer, LuauClass* trait, TString* name, const TValue* value);
 
-// Luwu Nested Declarations (rfcs/nested-declarations.md): the class of a declaration given its value: a class, or the
-// hidden class of a tag that implements traits. NULL for any other tag, and for a declaration that hasn't run.
-static LuauClass* luaR_declaredclass(lua_State* L, const TValue* declared)
-{
-    if (ttistag(declared))
-        return luaY_info(L->global, tagid(declared))->lclass;
-    return ttisclass(declared) ? classvalue(declared) : NULL;
-}
-
 void luaR_addclassfield(lua_State* L, LuauClass* classdef, TString* name, const TValue* value, LuauNewMemberLookup lookup)
 {
     const TValue* offset = nullptr;
@@ -1086,12 +1114,12 @@ void luaR_addclassfield(lua_State* L, LuauClass* classdef, TString* name, const 
 
     // Luwu Tags (rfcs/tags.md): or a tag
     if (ttistag(value))
-        luaY_setouterclass(L, tagid(value), classdef);
-
-    // the functions of a tag's traits belong to the hidden class declared with the tag
-    LuauClass* nested = luaR_declaredclass(L, value);
-    if (nested)
     {
+        luaY_setouterclass(L, tagid(value), classdef);
+    }
+    else if (ttisclass(value))
+    {
+        LuauClass* nested = classvalue(value);
         // a class is a constant of the chunk that declares it, so running the chunk again gives it the same outer class
         LUAU_ASSERT(!nested->outerclass || nested->outerclass == classdef);
         nested->outerclass = classdef;
@@ -1120,6 +1148,27 @@ static bool luaR_overridesclassfield(const LuauClass* inner, const LuauClass* tr
     return !ttisnil(offset) && !(inner->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_EXPECTED);
 }
 
+static const TValue* luaR_getbyclass(const LuaTable* t, const LuauClass* key);
+
+// Luwu Tags (rfcs/tags.md): luaR_giveclassfield for a tag. `traits` is its LuwuTagInfo::traits and may be NULL.
+static void luaR_givetagfield(lua_State* L, const LuaTable* traits, LuauClass* trait, TString* name, const TValue* value)
+{
+    if (!traits)
+        return;
+
+    const TValue* values = luaR_getbyclass(traits, trait);
+    const TValue* offset = luaR_classvalueoffset(trait, name);
+    if (!ttistable(values) || ttisnil(offset))
+        return;
+
+    int slot = int(nvalue(offset)) + 1;
+    if (!ttisnil(luaH_getnum(hvalue(values), slot)))
+        return;
+
+    setobj2t(L, luaH_setnum(L, hvalue(values), slot), value);
+    luaC_barriert(L, hvalue(values), value);
+}
+
 // Luwu Nested Declarations (rfcs/nested-declarations.md): a class starts with the value a trait's field has when the class
 // implements the trait, and a class nested in the trait does that before the fields below it have values. This gives
 // `value` to the classes declared in `outer` that are still missing it.
@@ -1131,10 +1180,18 @@ static void luaR_giveclassfield(lua_State* L, const LuauClass* outer, LuauClass*
         if (!(outer->memberflags[off] & LBC_CLASSMEMBER_NESTED))
             continue;
 
-        LuauClass* nested = luaR_declaredclass(L, member);
-        if (!nested)
+        // Luwu Tags (rfcs/tags.md): a tag has no declarations in it
+        if (ttistag(member))
+        {
+            luaR_givetagfield(L, luaY_traitsof(L->global, member), trait, name, value);
+            continue;
+        }
+
+        // nil when the declaration hasn't run
+        if (!ttisclass(member))
             continue;
 
+        LuauClass* nested = classvalue(member);
         luaR_giveclassfield(L, nested, trait, name, value);
 
         bool implements = false;
@@ -2742,7 +2799,7 @@ static l_noret luaR_bodylesstagfielderror(lua_State* L, const LuauClass* classde
     );
 }
 
-// Luwu Tags (rfcs/tags.md): whether `classdef` is the hidden class of a tag without a class
+// Luwu Tags (rfcs/tags.md): whether `classdef` resolves the traits of a tag that holds nothing (luaR_implementtagtraits)
 static bool luaR_isbodylesstag(lua_State* L, const LuauClass* classdef)
 {
     return classdef->tagid >= 0 && !luaY_info(L->global, classdef->tagid)->field;
@@ -4269,16 +4326,37 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
     L->top = restorestack(L, oldtop);
 }
 
-void luaR_runimplementedhooks(lua_State* L, LuauClass* classdef)
+// Luwu Tags (rfcs/tags.md): pushes the pending `__implemented` hooks of the tag `id`, marks them as no longer pending, and
+// returns how many it pushed
+static uint32_t luaR_pushtaghooks(lua_State* L, int id)
+{
+    LuwuTagInfo& info = L->global->tags[id];
+    if (!info.hookspending)
+        return 0;
+
+    info.hookspending = false;
+    uint32_t numhooks = 0;
+    for (;;)
+    {
+        const TValue* trait = luaH_getnum(info.traits, -int(numhooks) - 1);
+        if (ttisnil(trait))
+            return numhooks;
+
+        luaD_checkstack(L, 1);
+        setobj2s(L, L->top, luaR_findstaticmember(L, classvalue(trait), "__implemented"));
+        L->top++;
+        numhooks++;
+    }
+}
+
+// Pushes the pending `__implemented` hooks of `classdef`, marks them as no longer pending, and returns how many it pushed
+static uint32_t luaR_pushclasshooks(lua_State* L, LuauClass* classdef)
 {
     if (!classdef->pendinghooks)
-        return;
+        return 0;
 
-    // Each hook goes on the stack before the array is freed, so the array is gone even when a hook raises. The hooks
-    // run once: a class statement that runs again finds none pending.
     uint32_t numhooks = classdef->numpendinghooks;
-    luaD_checkstack(L, int(numhooks) + 2);
-    StkId first = L->top;
+    luaD_checkstack(L, int(numhooks));
     for (uint32_t i = 0; i < numhooks; i++)
     {
         const TValue* hook = luaR_findstaticmember(L, classdef->pendinghooks[i], "__implemented");
@@ -4290,17 +4368,28 @@ void luaR_runimplementedhooks(lua_State* L, LuauClass* classdef)
     luaM_freearray(L, classdef->pendinghooks, numhooks, LuauClass*, classdef->memcat);
     classdef->pendinghooks = NULL;
     classdef->numpendinghooks = 0;
+    return numhooks;
+}
 
-    // Each hook is given the finished class, or a tag in place of its hidden class. An error in one is raised from the class statement.
-    ptrdiff_t firstslot = savestack(L, first);
+void luaR_runimplementedhooks(lua_State* L, const TValue* target)
+{
+    // copied because the hooks can move the stack
+    TValue given = *target;
+    ptrdiff_t firstslot = savestack(L, L->top);
+
+    // Every hook leaves the pending list before the first one runs because a hook can raise. Each hook runs only once even
+    // when the class statement runs again.
+    uint32_t numhooks = ttistag(&given) ? luaR_pushtaghooks(L, tagid(&given)) : luaR_pushclasshooks(L, classvalue(&given));
+    if (numhooks == 0)
+        return;
+
+    // Each hook is given the finished class or the tag. An error in one is raised from the class statement.
+    luaD_checkstack(L, 2);
     for (uint32_t i = 0; i < numhooks; i++)
     {
         StkId hook = restorestack(L, firstslot) + i;
         setobj2s(L, L->top, hook);
-        if (classdef->tagid >= 0)
-            luaY_declaration(L, classdef->tagid, L->top + 1);
-        else
-            setclassvalue(L, L->top + 1, classdef);
+        setobj2s(L, L->top + 1, &given);
         L->top += 2;
         luaD_call(L, L->top - 2, 0);
     }
@@ -4360,14 +4449,19 @@ bool luaR_nexttraitinit(lua_State* L, StkId state, StkId frame, int nargs)
     return false;
 }
 
+// Whether the class value of a class implementing `trait` has every member the trait and the traits it needs give the class,
+// none of them taking `self`
+static bool luaR_onvaluesof(lua_State* L, LuauClass* trait)
+{
+    luaR_resolvetraitcopies(L, trait);
+    return trait->traitcopies == LUAR_TRAITCOPIES_RESOLVED && !trait->needsobject;
+}
+
 bool luaR_valueimplements(lua_State* L, LuauClass* classdef, LuauClass* trait)
 {
     if (!classdef->istrait)
     {
-        if (!luaR_implements(classdef, trait))
-            return false;
-        luaR_resolvetraitcopies(L, trait);
-        return trait->traitcopies == LUAR_TRAITCOPIES_RESOLVED && !trait->needsobject;
+        return luaR_implements(classdef, trait) && luaR_onvaluesof(L, trait);
     }
 
     luaR_resolvetraitcopies(L, classdef);
@@ -4395,6 +4489,270 @@ bool luaR_implements(const LuauClass* classdef, const LuauClass* trait)
 bool luaR_isnoneof(lua_State* L, const TValue* value, const LuauClass* trait)
 {
     return ttissymnone(value) && trait == L->global->builtinclasses[LUWU_BUILTIN_OPTION];
+}
+
+bool luaR_anyimplements(lua_State* L, const TValue* value, LuauClass* trait)
+{
+    if (ttisclass(value))
+        return luaR_valueimplements(L, classvalue(value), trait);
+    if (ttisobject(value))
+        return luaR_implements(objectvalue(value)->lclass, trait);
+    if (!ttistag(value))
+        return luaR_isnoneof(L, value, trait);
+    if (!luaY_implements(L->global, value, trait))
+        return false;
+
+    // Luwu Tags (rfcs/tags.md): a constructor implements what the class value of a class with its traits would
+    return !ttistagconstructor(value) || luaR_onvaluesof(L, trait);
+}
+
+// What `t`, a table keyed by classes, has for `key`
+static const TValue* luaR_getbyclass(const LuaTable* t, const LuauClass* key)
+{
+    TValue k;
+    k.value.gc = cast_to(GCObject*, const_cast<LuauClass*>(key));
+    k.tt = LUA_TCLASS;
+    return luaH_get(const_cast<LuaTable*>(t), &k);
+}
+
+bool luaR_tagtraitentry(const LuaTable* traits, const LuauClass* trait)
+{
+    return !ttisnil(luaR_getbyclass(traits, trait));
+}
+
+// Luwu Tags (rfcs/tags.md): the trait at `index` (from 1) in `traits` (LuwuTagInfo::traits), or NULL past the last
+static LuauClass* luaR_tagtraitat(const LuaTable* traits, int index)
+{
+    const TValue* trait = luaH_getnum(const_cast<LuaTable*>(traits), index);
+    return ttisclass(trait) ? classvalue(trait) : NULL;
+}
+
+// The provider of the members of one side of a tag: with `isstatic`, the ones only a class value reads (a constructor
+// stands for it), and otherwise the ones the tag reads. See luaR_tagmember.
+static const TValue* luaR_tagmemberon(const LuaTable* traits, TString* name, bool isstatic, LuauClass** provider)
+{
+    const TValue* found = luaO_nilobject;
+    bool foundexpected = false;
+
+    LuauClass* trait;
+    for (int i = 1; (trait = luaR_tagtraitat(traits, i)) != NULL; i++)
+    {
+        const TValue* offset = isstatic ? luaR_classvalueoffset(trait, name) : luaH_getstr(trait->memberstooffset, name);
+        if (ttisnil(offset) || uint32_t(nvalue(offset)) < trait->numberofinstancemembers)
+            continue;
+
+        uint32_t off = uint32_t(nvalue(offset));
+        uint32_t flags = luaR_classsideflags(trait->memberflags[off], /* totags= */ true);
+        Placement placement = luaR_placement(flags);
+        // an optional function that nothing defines reads as nil
+        bool expected = (flags & LBC_CLASSMEMBER_EXPECTED) != 0;
+        bool provided = !luaR_isscoped(trait, off) && !placement.isTraitAlone() && placement.isValueOnly() == isstatic &&
+                        (!expected || (flags & LBC_CLASSMEMBER_OPTIONAL)) && !luaR_istraitinternal(name);
+        if (!provided)
+            continue;
+
+        // of two traits, luaR_implementtraits made sure that one needs the other
+        bool replaces = ttisnil(found) || (foundexpected && !expected) ||
+                        (foundexpected == expected && trait->needed && !ttisnil(luaR_getbyclass(trait->needed, *provider)));
+        if (!replaces)
+            continue;
+
+        found = offset;
+        foundexpected = expected;
+        *provider = trait;
+    }
+
+    return found;
+}
+
+const TValue* luaR_tagmember(const LuaTable* traits, TString* name, bool classvalue, LuauClass** provider)
+{
+    *provider = NULL;
+
+    const TValue* offset = classvalue ? luaR_tagmemberon(traits, name, /* isstatic= */ true, provider) : luaO_nilobject;
+    return ttisnil(offset) ? luaR_tagmemberon(traits, name, /* isstatic= */ false, provider) : offset;
+}
+
+bool luaR_readtagmember(lua_State* L, const TValue* sym, TString* name, const Closure* accessor, StkId val)
+{
+    const LuwuTagInfo* info = luaY_info(L->global, tagid(sym));
+
+    LuauClass* provider;
+    const TValue* offset = luaR_tagmember(info->traits, name, ttistagconstructor(sym), &provider);
+    if (ttisnil(offset))
+        return false;
+
+    uint32_t off = uint32_t(nvalue(offset));
+    uint32_t flags = provider->memberflags[off];
+    if ((flags & LBC_CLASSMEMBER_PRIVATE) && !luaR_ownstagtraits(info->traits, accessor))
+    {
+        TValue key;
+        setsvalue(L, &key, name);
+        luaG_privateaccesserror(L, &key, info->name);
+    }
+
+    if (flags & LBC_CLASSMEMBER_EXPECTED)
+    {
+        setnilvalue(val);
+    }
+    else if (flags & LBC_CLASSMEMBER_FIELD)
+    {
+        const TValue* values = luaR_getbyclass(info->traits, provider);
+        LUAU_ASSERT(ttistable(values));
+        setobj2s(L, val, luaH_getnum(hvalue(values), int(off) + 1));
+    }
+    else
+    {
+        setobj2s(L, val, luaR_traitownfunction(provider, off));
+    }
+
+    return true;
+}
+
+const TValue* luaR_tagmetamethod(lua_State* L, const TValue* sym, TString* name)
+{
+    if (ttistagconstructor(sym))
+        return luaO_nilobject;
+
+    const LuwuTagInfo* info = luaY_info(L->global, tagid(sym));
+    if (info->lclass)
+        return info->lclass->instancemetatable ? luaH_getstr(info->lclass->instancemetatable, name) : luaO_nilobject;
+    if (!info->traits)
+        return luaO_nilobject;
+
+    LuauClass* provider;
+    const TValue* offset = luaR_tagmember(info->traits, name, /* classvalue= */ false, &provider);
+    bool isfunction = !ttisnil(offset) && !(provider->memberflags[uint32_t(nvalue(offset))] & (LBC_CLASSMEMBER_FIELD | LBC_CLASSMEMBER_EXPECTED));
+    return isfunction ? luaR_traitownfunction(provider, uint32_t(nvalue(offset))) : luaO_nilobject;
+}
+
+// Whether the member at `off` of `trait` is a one-value field that tags or their constructors read
+static bool luaR_istagfield(const LuauClass* trait, uint32_t off)
+{
+    uint32_t flags = luaR_classsideflags(trait->memberflags[off], /* totags= */ true);
+    return trait->offsettomember[off] && (flags & LBC_CLASSMEMBER_FIELD) && !(flags & (LBC_CLASSMEMBER_SCOPED | LBC_CLASSMEMBER_EXPECTED)) &&
+           !luaR_placement(flags).isTraitAlone();
+}
+
+// Whether `traits` (LuwuTagInfo::traits, or NULL) is what a tag that lists the `n` traits at `listed` would get: the
+// same traits whose fields still have the recorded values
+static bool luaR_hastagtraits(const LuaTable* traits, const TValue* listed, uint32_t n)
+{
+    if (!traits || nvalue(luaH_getnum(const_cast<LuaTable*>(traits), 0)) != double(n))
+        return false;
+
+    for (uint32_t i = 0; i < n; i++)
+    {
+        if (!ttisclass(listed + i) || classvalue(listed + i) != luaR_tagtraitat(traits, int(i) + 1))
+            return false;
+    }
+
+    LuauClass* trait;
+    for (int i = 1; (trait = luaR_tagtraitat(traits, i)) != NULL; i++)
+    {
+        const TValue* values = luaR_getbyclass(traits, trait);
+        if (!ttistable(values))
+            continue;
+
+        for (uint32_t off = trait->numberofinstancemembers; off < trait->numberofallmembers; off++)
+        {
+            const TValue* current = &trait->staticmembers[off - trait->numberofinstancemembers];
+            if (luaR_istagfield(trait, off) && !luaO_rawequalObj(current, luaH_getnum(hvalue(values), int(off) + 1)))
+                return false;
+        }
+    }
+
+    return true;
+}
+
+// Records in `traits` (LuwuTagInfo::traits) that a tag implements `trait`. Also records the current values of the trait's
+// fields.
+static void luaR_addtagtrait(lua_State* L, LuaTable* traits, LuauClass* trait, int index)
+{
+    TValue key;
+    setclassvalue(L, &key, trait);
+    setobj2t(L, luaH_setnum(L, traits, index), &key);
+
+    LuaTable* values = NULL;
+    for (uint32_t off = trait->numberofinstancemembers; off < trait->numberofallmembers; off++)
+    {
+        if (!luaR_istagfield(trait, off))
+            continue;
+
+        if (!values)
+        {
+            values = luaH_new(L, 0, 1);
+            sethvalue(L, luaH_set(L, traits, &key), values);
+        }
+        setobj2t(L, luaH_setnum(L, values, int(off) + 1), &trait->staticmembers[off - trait->numberofinstancemembers]);
+    }
+
+    if (!values)
+        setbvalue(luaH_set(L, traits, &key), 1);
+}
+
+// Luwu Tags (rfcs/tags.md): gives the tag `id` the `n` traits at `listed` (the layout is luaR_implementtraits's).
+// Implementing them on a class that's dropped afterwards finds every trait they need and raises for whatever a class's
+// `implements` list would.
+static void luaR_implementtagtraits(
+    lua_State* L,
+    int id,
+    StkId listed,
+    uint32_t n,
+    bool isvariant
+)
+{
+    if (luaR_hastagtraits(luaY_info(L->global, id)->traits, listed, n))
+        return;
+
+    ptrdiff_t listedslot = savestack(L, listed);
+    ptrdiff_t oldtop = savestack(L, L->top);
+
+    const LuwuTagInfo* info = luaY_info(L->global, id);
+    // the traits can expect the tag's public const field
+    const luaR_NativeMember field = {
+        info->field ? getstr(info->field) : NULL,
+        NULL,
+        LBC_CLASSMEMBER_FIELD | LBC_CLASSMEMBER_OBJECTS | LBC_CLASSMEMBER_HASDEFAULT | LBC_CLASSMEMBER_CONST,
+    };
+    LuauClass* resolver = luaR_newnativewith(L, getstr(info->name), &field, info->field ? 1 : 0, /* istrait= */ false, /* functions= */ NULL);
+    resolver->tagid = id;
+    resolver->isvariant = isvariant;
+    resolver->traitspending = true;
+    luaR_implementtraits(L, resolver, restorestack(L, listedslot), n);
+
+    // finding which of two traits overrides the other reads LuauClass::needed (luaR_tagmember)
+    for (uint32_t i = 0; i < resolver->numtraits; i++)
+        luaR_resolvetraitcopies(L, resolver->traits[i]);
+
+    luaD_checkstack(L, 1);
+    LuaTable* traits = luaH_new(L, int(resolver->numtraits), int(resolver->numtraits + resolver->numpendinghooks) + 1);
+    sethvalue(L, L->top, traits);
+    L->top++;
+
+    setnvalue(luaH_setnum(L, traits, 0), double(n));
+    for (uint32_t i = 0; i < resolver->numtraits; i++)
+        luaR_addtagtrait(L, traits, resolver->traits[i], int(i) + 1);
+    for (uint32_t i = 0; i < resolver->numpendinghooks; i++)
+        setclassvalue(L, luaH_setnum(L, traits, -int(i) - 1), resolver->pendinghooks[i]);
+
+    luaY_settraits(L, id, traits);
+    L->top = restorestack(L, oldtop);
+    luaC_checkGC(L);
+}
+
+void luaR_implementlisted(
+    lua_State* L,
+    const TValue* target,
+    StkId listed,
+    uint32_t n,
+    bool tagvariant
+)
+{
+    if (ttistag(target))
+        luaR_implementtagtraits(L, tagid(target), listed, n, tagvariant);
+    else
+        luaR_implementtraits(L, classvalue(target), listed, n);
 }
 
 // Luwu bundles: how deep bundles nest inside a key before an inner one counts by identity. It bounds the C stack a table

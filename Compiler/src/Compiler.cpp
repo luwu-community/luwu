@@ -6251,7 +6251,8 @@ struct Compiler
                 continue;
             }
 
-            if (decl->implements.size == 0)
+            // Luwu Tags (rfcs/tags.md): a tag without a body runs the functions written in the trait
+            if (decl->implements.size == 0 || decl->isBodylessTag())
                 continue;
 
             std::vector<TraitFunctionCopy> copies;
@@ -6363,6 +6364,50 @@ struct Compiler
         }
     }
 
+    // Luwu Traits (rfcs/classes/traits.md): implements the traits `decl` lists on the class or tag in `target`. The traits go
+    // in consecutive registers, followed by how many arguments each entry passes (see LBC_NEWCLASSMEMBER_IMPLEMENTS).
+    void emitImplements(AstStatClass* decl, uint8_t target)
+    {
+        size_t count = decl->implements.size;
+        if (count == 0)
+            return;
+
+        // each entry takes two registers (the trait and its argument count), and the parser doesn't limit the list
+        if (count * 2 > kMaxRegisterCount)
+            CompileError::raise(decl->location, "Class '%s' implements more than %d traits", decl->name->name.value, int(kMaxRegisterCount / 2));
+
+        RegScope rs(this);
+        uint8_t traitRegs = allocReg(decl, unsigned(count * 2));
+
+        for (size_t i = 0; i < count; ++i)
+        {
+            AstExpr* trait = decl->implements.data[i].trait;
+            if (const AstStatClass* outer = enclosingClassNamed(trait, decl))
+            {
+                AstExprGlobal binding(trait->location, outer->name->name);
+                compileExprGlobal(&binding, uint8_t(traitRegs + i));
+            }
+            else
+                compileExprTemp(trait, uint8_t(traitRegs + i));
+        }
+
+        for (size_t i = 0; i < count; ++i)
+            bytecode.emitAD(LOP_LOADN, uint8_t(traitRegs + count + i), int16_t(decl->implements.data[i].args.size));
+
+        bytecode.emitABC(LOP_NEWCLASSMEMBER, target, LBC_NEWCLASSMEMBER_IMPLEMENTS, traitRegs);
+        bytecode.emitAux(uint32_t(count) | (decl->isBodylessTag() && decl->variantOf ? LBC_IMPLEMENTS_TAGVARIANT : 0));
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): runs the `__implemented` hooks of the traits emitImplements gave `target`
+    void emitImplementedHooks(AstStatClass* decl, uint8_t target)
+    {
+        if (decl->implements.size == 0)
+            return;
+
+        bytecode.emitABC(LOP_NEWCLASSMEMBER, target, LBC_NEWCLASSMEMBER_IMPLEMENTED, target);
+        bytecode.emitAux(0);
+    }
+
     void compileClassDeclaration(AstStatClass* decl)
     {
         LUAU_ASSERT(FFlag::LuwuClasses);
@@ -6395,29 +6440,22 @@ struct Compiler
         RegScope _(this);
 
         // Luwu Tags (rfcs/tags.md): a tag without a body has no class to build. It's a constant the loader registers.
-        // unless it implements traits
-        bool bodyless = decl->tagKind == AstTagKind::Bodyless || decl->tagKind == AstTagKind::OneValue;
-        if (bodyless && decl->implements.size == 0)
+        if (decl->isBodylessTag())
         {
             emitLoadK(dest, addTagConstant(decl));
+            emitImplements(decl, dest);
             emitDeclareTag(decl, dest, /* declaresNew= */ false);
             classLocalFinalized[*classLocal] = true;
+            emitImplementedHooks(decl, dest);
             return;
         }
-
-        // Luwu Tags (rfcs/tags.md): a tag without a body that implements traits gets a hidden class holding their functions.
-        // It's built in a temporary so that no code sees it: the tag's local goes from nil to the tag.
-        uint8_t tagReg = dest;
-        if (bodyless)
-            dest = allocReg(decl, 1u);
 
         bytecode.emitAD(LOP_LOADKX, dest, 0);
 
         // The class's real write has now been emitted (in program order); any closure compiled
-        // from here on (this class's own methods, or a later class's) can safely capture this
+        // from here on (this class's methods, or a later class's) can safely capture this
         // local immutably. See classLocalFinalized's declaration.
-        // Luwu Tags (rfcs/tags.md): the local of a tag with a hidden class is written once its traits are implemented.
-        classLocalFinalized[*classLocal] = !bodyless;
+        classLocalFinalized[*classLocal] = true;
 
         // We want to load the class constant up front, but in order to load
         // the class constant we need to build it first. To avoid a second
@@ -6434,7 +6472,6 @@ struct Compiler
         checkConstant(shape.className, decl->name->location);
         shape.isTrait = decl->isTrait;
         shape.isTag = decl->tagKind != AstTagKind::None;
-        shape.isHiddenTag = bodyless;
         shape.implementsTraits = decl->implements.size > 0;
         // Luwu Enums (rfcs/nested-declarations.md): the parser put a variant's trait first in its list
         shape.isEnum = decl->isEnum;
@@ -6900,44 +6937,8 @@ struct Compiler
         }
 
         // Luwu Traits (rfcs/classes/traits.md): implementing the listed traits is the last step of creating the class, since
-        // it checks what the class defines. The traits go in consecutive registers, followed by how many arguments
-        // each entry passes (see LBC_NEWCLASSMEMBER_IMPLEMENTS).
-        if (decl->implements.size > 0)
-        {
-            size_t count = decl->implements.size;
-            // each entry takes two registers (the trait and its argument count), and the parser doesn't limit the list
-            if (count * 2 > kMaxRegisterCount)
-                CompileError::raise(decl->location, "Class '%s' implements more than %d traits", decl->name->name.value, int(kMaxRegisterCount / 2));
-
-            uint8_t traitRegs = allocReg(decl, unsigned(count * 2));
-
-            for (size_t i = 0; i < count; ++i)
-            {
-                AstExpr* trait = decl->implements.data[i].trait;
-                if (const AstStatClass* outer = enclosingClassNamed(trait, decl))
-                {
-                    AstExprGlobal binding(trait->location, outer->name->name);
-                    compileExprGlobal(&binding, uint8_t(traitRegs + i));
-                }
-                else
-                    compileExprTemp(trait, uint8_t(traitRegs + i));
-            }
-
-            for (size_t i = 0; i < count; ++i)
-                bytecode.emitAD(LOP_LOADN, uint8_t(traitRegs + count + i), int16_t(decl->implements.data[i].args.size));
-
-            bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, LBC_NEWCLASSMEMBER_IMPLEMENTS, traitRegs);
-            bytecode.emitAux(uint32_t(count));
-
-            // Luwu Tags (rfcs/tags.md): the hidden class's one value is the tag
-            if (bodyless)
-            {
-                bytecode.emitABC(LOP_NEWOBJECT, tagReg, dest, LBC_NEWOBJECT_DEFAULT);
-                bytecode.emitAux(0);
-                emitDeclareTag(decl, tagReg, /* declaresNew= */ false);
-                classLocalFinalized[*classLocal] = true;
-            }
-        }
+        // it checks what the class defines
+        emitImplements(decl, dest);
 
         std::stable_sort(
             staticFieldValues.begin(),
@@ -6994,11 +6995,7 @@ struct Compiler
 
         // Luwu Traits (rfcs/classes/traits.md): the traits' `__implemented` hooks run last, once the fields on the class
         // value have their values
-        if (decl->implements.size > 0)
-        {
-            bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, LBC_NEWCLASSMEMBER_IMPLEMENTED, dest);
-            bytecode.emitAux(0);
-        }
+        emitImplementedHooks(decl, dest);
 
         for (const ExpectTargetAt& at : expectTargets)
         {
@@ -7032,9 +7029,8 @@ struct Compiler
             LUAU_ASSERT(exportReg >= 0);
             uint8_t tableReg = uint8_t(exportReg);
 
-            if (!bodyless)
-                emitLoadK(dest, classConst);
-            bytecode.emitABC(LOP_SETTABLEKS, tagReg, tableReg, uint8_t(BytecodeBuilder::getStringHash(sref(decl->name->name))));
+            emitLoadK(dest, classConst);
+            bytecode.emitABC(LOP_SETTABLEKS, dest, tableReg, uint8_t(BytecodeBuilder::getStringHash(sref(decl->name->name))));
             bytecode.emitAux(shape.className);
         }
     }
@@ -12537,9 +12533,8 @@ struct Compiler
 
         void add(AstStatClass* node)
         {
-            // Luwu Tags (rfcs/tags.md): a tag without a body isn't a class, and its hidden class needs none of the functions
-            // below. Its default becomes a function when calls can't all compile it in place.
-            if (node->tagKind == AstTagKind::Bodyless || node->tagKind == AstTagKind::OneValue)
+            // Luwu Tags (rfcs/tags.md): a tag without a body isn't a class and needs none of the functions below. Its default becomes a function when calls can't all compile it in place.
+            if (node->isBodylessTag())
                 return;
 
             // Luwu Traits (rfcs/classes/traits.md): a trait is never constructed and its members are copied into classes at

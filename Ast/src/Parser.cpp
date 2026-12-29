@@ -913,7 +913,7 @@ bool Parser::reportEndAfterBodylessTag(AstStatBlock* chunk)
         }
 
         AstStatClass* tag = stat->as<AstStatClass>();
-        bool hasNoBody = tag && (tag->tagKind == AstTagKind::Bodyless || tag->tagKind == AstTagKind::OneValue);
+        bool hasNoBody = tag && tag->isBodylessTag();
         if (!hasNoBody)
             return false;
 
