@@ -898,6 +898,10 @@ enum LuauClassExpectTarget
     LBC_EXPECTTARGET_TRAIT = 2,
 };
 
+// Luwu Classes (rfcs/classes): the most members a class can have. The slot for `__init` and
+// the members a trait gives the class count too. The VM keeps some member offsets in 16 bits.
+#define LBC_CLASS_MEMBER_LIMIT 65534
+
 // Luwu Traits (rfcs/classes/traits.md): operand B of LOP_NEWCLASSMEMBER for a class's `implements` list
 #define LBC_NEWCLASSMEMBER_IMPLEMENTS 1
 // Luwu Traits (rfcs/classes/traits.md): operand B of LOP_NEWCLASSMEMBER for a class's compiled copy of a trait's function
@@ -960,6 +964,8 @@ enum LuauClassExpectTarget
 #define LBC_NEWCLASSMEMBER_ISTRAITCOPY(b) \
     ((b) == LBC_NEWCLASSMEMBER_TRAITCOPY || (b) == LBC_NEWCLASSMEMBER_SCOPEDTRAITCOPY || (b) == LBC_NEWCLASSMEMBER_OBJECTSTRAITCOPY)
 #define LBC_NEWCLASSMEMBER_ISVALUEMETAMETHOD(b) ((b) == LBC_NEWCLASSMEMBER_VALUEMETAMETHOD || (b) == LBC_NEWCLASSMEMBER_PRIVATEVALUEMETAMETHOD)
+// Luwu Classes (rfcs/classes): the LBC_CLASSMEMBER_* flags of the metamethod that operand B adds to the class or trait value
+#define LBC_NEWCLASSMEMBER_VALUEMETAMETHODFLAGS(b) ((b) == LBC_NEWCLASSMEMBER_PRIVATEVALUEMETAMETHOD ? LBC_CLASSMEMBER_PRIVATE : 0)
 // Luwu Traits (rfcs/classes/traits.md): whether operand B of LOP_NEWCLASSMEMBER gives a trait's member a value for the class,
 // with the trait in C+1
 #define LBC_NEWCLASSMEMBER_ISQUALIFIED(b) \

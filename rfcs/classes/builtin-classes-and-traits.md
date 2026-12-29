@@ -88,7 +88,7 @@ forever. Making them builtin classes keeps one object model, and we add fast pat
 
 ### What a builtin class is
 
-A builtin class is a `LuauClass` that the VM creates when it opens a library, using the same builder that turns a compiled class into a runtime
+A builtin class is a `Class` that the VM creates when it opens a library, using the same builder that turns a compiled class into a runtime
 one (`luaR_newnativeclass`). It has member names, flags and offsets like any class, and its methods are C functions. The VM stores every builtin
 class in `global_State::builtinclasses`, so C code checks a receiver with one pointer compare.
 

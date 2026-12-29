@@ -155,24 +155,23 @@ void luaV_gettablefor(lua_State* L, const TValue* t, TValue* key, StkId val, con
         else if (LUAU_UNLIKELY(FFlag::LuwuClasses && ttisclass(t)))
         {
             Class* lco = classvalue(t);
-            const TValue* res = luaR_classvalueoffset(lco, key);
+            uint32_t offset = luaR_classvalueoffset(lco, key);
 
             // Luwu Traits (rfcs/classes/traits.md): a trait's copies of the `inherit(traits)` members of the traits it needs.
             // Resolving them may run code, which may move the stack.
-            if (ttisnil(res) && lco->istrait)
+            if (offset == LUAR_NOMEMBER && lco->istrait)
             {
                 ptrdiff_t valslot = savestack(L, val);
-                const TValue* copy = luaR_traitcopy(L, lco, key, accessor);
+                const TValue* copy = luaR_traitcopy(L, luaR_astrait(lco), key, accessor);
                 setobj2s(L, restorestack(L, valslot), copy);
                 return;
             }
 
             // Class objects throw if you try to access a member that is not
             // present.
-            if (ttisnil(res))
+            if (offset == LUAR_NOMEMBER)
                 luaG_missingmembererror(L, t, key);
 
-            const uint32_t offset = uint32_t(nvalue(res));
             LUAU_ASSERT(offset < lco->membercount);
 
             // This is the case where we try to access an instance member on a
@@ -376,7 +375,7 @@ void luaV_settable(lua_State* L, const TValue* t, TValue* key, StkId val)
                 luaG_missingmembererror(L, t, key);
             const uint32_t offsetnum = uint32_t(nvalue(offset));
             LUAU_ASSERT(offsetnum < inst->lclass->membercount);
-            if (offsetnum >= inst->lclass->fieldcount && (inst->lclass->memberflags[offsetnum] & LBC_CLASSMEMBER_FIELD))
+            if (offsetnum >= inst->lclass->fieldcount && (inst->lclass->members[offsetnum].flags & LBC_CLASSMEMBER_FIELD))
                 luaR_sharedfieldwriteerror(L, inst, key);
             if (offsetnum >= inst->lclass->fieldcount)
                 luaG_indexerror(L, t, key);
@@ -399,13 +398,13 @@ void luaV_settable(lua_State* L, const TValue* t, TValue* key, StkId val)
             // Luwu Traits (rfcs/classes/traits.md): `Cat.species = v` writes a field on the class value. Writing any other
             // member, or a name the class doesn't have, raises as it always has.
             Class* lco = classvalue(t);
-            const TValue* offset = luaR_classvalueoffset(lco, key);
-            bool onvalue = !ttisnil(offset) && uint32_t(nvalue(offset)) >= lco->fieldcount;
-            bool classfield = onvalue && (lco->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_FIELD);
+            uint32_t offset = luaR_classvalueoffset(lco, key);
+            bool onvalue = offset != LUAR_NOMEMBER && offset >= lco->fieldcount;
+            bool classfield = onvalue && (lco->members[offset].flags & LBC_CLASSMEMBER_FIELD);
             if (classfield)
             {
                 Closure* cl = isLua(L->ci) ? clvalue(L->ci->func) : nullptr;
-                luaR_setclassfield(L, lco, key, cl, uint32_t(nvalue(offset)), val);
+                luaR_setclassfield(L, lco, key, cl, offset, val);
                 return;
             }
 
@@ -1042,7 +1041,7 @@ static bool valuereadsok(uint32_t flags, uint32_t onvalue)
 
 // Luwu ok operators: a trait's copy of the `__ok` a trait it needs gives the traits needing it (`inherit(traits)`), or nil.
 // Resolving the trait's copies may run its `__needs`.
-static const TValue* findtraitcopyok(lua_State* L, Class* trait, TString* name)
+static const TValue* findtraitcopyok(lua_State* L, Trait* trait, TString* name)
 {
     luaR_resolvetraitcopies(L, trait);
     if (!trait->copiesfromneeded)
@@ -1054,8 +1053,8 @@ static const TValue* findtraitcopyok(lua_State* L, Class* trait, TString* name)
 
     // the copy is the trait's own (`own`), from a member the needed trait gives traits
     Class* needed = classvalue(provider);
-    const TValue* offset = luaR_classvalueoffset(needed, name);
-    bool reads = !ttisnil(offset) && valuereadsok(needed->memberflags[uint32_t(nvalue(offset))], LBC_CLASSMEMBER_TRAITS);
+    uint32_t offset = luaR_classvalueoffset(needed, name);
+    bool reads = offset != LUAR_NOMEMBER && valuereadsok(needed->members[offset].flags, LBC_CLASSMEMBER_TRAITS);
     return reads ? luaH_getstr(trait->copiesfromneeded, name) : luaO_nilobject;
 }
 
@@ -1076,12 +1075,11 @@ static const TValue* findclassok(lua_State* L, const TValue* v)
     // A class or trait value tests the `__ok` its placement puts on it: `own` on a trait, `own` or `classes` on a class, and
     // on a trait a copy from a trait it needs (`inherit(traits)`)
     Class* classdef = classvalue(v);
-    const TValue* offset = luaR_classvalueoffset(classdef, name);
-    if (ttisnil(offset))
-        return classdef->istrait ? findtraitcopyok(L, classdef, name) : luaO_nilobject;
+    uint32_t memberoffset = luaR_classvalueoffset(classdef, name);
+    if (memberoffset == LUAR_NOMEMBER)
+        return classdef->istrait ? findtraitcopyok(L, luaR_astrait(classdef), name) : luaO_nilobject;
 
-    uint32_t memberoffset = uint32_t(nvalue(offset));
-    uint32_t flags = classdef->memberflags[memberoffset];
+    uint32_t flags = classdef->members[memberoffset].flags;
     uint32_t onvalue = classdef->istrait ? LBC_CLASSMEMBER_OWN : LBC_CLASSMEMBER_ONVALUE;
     bool readsvalue = memberoffset >= classdef->fieldcount && valuereadsok(flags, onvalue);
     if (!readsvalue)
