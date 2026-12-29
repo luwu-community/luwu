@@ -251,10 +251,9 @@ void luaR_sealclassshape(lua_State* L, Class* classdef)
     // offset, so it is unaffected. Every class has an `__init` member: a custom or primary one from the
     // shape, or the one the loader reserves.
     //
-    // The ban costs other members nothing. No cached-slot fast path resolves `__init`: they compare the key
-    // against the member's name, which `__init` lacks; a read by name always
-    // takes a hash lookup through `offsetsbyname`, and every such path runs luaR_checkprivateaccessfast,
-    // which raises on LBC_CLASSMEMBER_UNREADABLE.
+    // The ban costs other members nothing. The fast paths with a cached slot compare the key
+    // against the member's name, and `__init` has none. A read by name looks `__init` up in `offsetsbyname`.
+    // luaR_checkprivateaccessfast then raises because the member has LBC_CLASSMEMBER_UNREADABLE.
     uint32_t initslot = luaR_initslot(L, classdef);
     // Its placement is empty: nothing reads it.
     uint32_t& initflags = classdef->members[initslot].flags;
@@ -3239,10 +3238,10 @@ static void luaR_checktraitexpectations(lua_State* L, const TraitImplementer& wh
     {
         Class* trait = classvalue(traits + i);
 
-        // An expected `__init` asks for a constructor, explicit or a primary constructor's, so that the trait's code can
-        // construct the class with the arguments it expects (Analysis checks those). It may be private: the trait's own
-        // code may call a private constructor of a class implementing it. `__init` has no name in `members`
-        // (see luaR_sealclassshape), so it isn't met in the loop below.
+        // An expected `__init` asks for a constructor: an `__init` function or a primary constructor. The trait's code can
+        // then construct the class with the arguments it expects (Analysis checks those). The constructor may be private
+        // because code in a trait may call the private constructor of a class implementing it. The loop below skips
+        // `__init` because the slot has no name in `members` (see luaR_sealclassshape).
         bool expectsinit = (trait->members[luaR_initslot(L, trait)].flags & LBC_CLASSMEMBER_EXPECTED) != 0;
         bool hasinit = who.classdef && luaR_hasinit(who.classdef);
         if (expectsinit && !hasinit)
