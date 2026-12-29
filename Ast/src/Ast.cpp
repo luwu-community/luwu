@@ -612,6 +612,13 @@ std::string toString(AstExprBinary::Op op)
     }
 }
 
+// allow(similar-code): comparison chaining's isRelationalOp leaves out `==` and `~=`
+bool isComparison(AstExprBinary::Op op)
+{
+    return op == AstExprBinary::CompareNe || op == AstExprBinary::CompareEq || op == AstExprBinary::CompareLt || op == AstExprBinary::CompareLe ||
+           op == AstExprBinary::CompareGt || op == AstExprBinary::CompareGe;
+}
+
 AstExprTypeAssertion::AstExprTypeAssertion(const Location& location, AstExpr* expr, AstType* annotation)
     : AstExpr(ClassIndex(), location)
     , expr(expr)
@@ -2323,6 +2330,32 @@ AstName getIdentifier(const AstExpr* node)
         return expr->local->name;
 
     return AstName();
+}
+
+// allow(copied-code): this is the shared version. A branch with a copy deletes the copy when it merges this one.
+AstExpr* unwrapGroup(AstExpr* expr)
+{
+    while (AstExprGroup* group = expr->as<AstExprGroup>())
+        expr = group->expr;
+
+    return expr;
+}
+
+std::optional<std::string> spellMemberChain(const AstExpr* expr)
+{
+    if (const AstExprLocal* local = expr->as<AstExprLocal>())
+        return std::string(local->local->name.value);
+
+    if (const AstExprGlobal* global = expr->as<AstExprGlobal>())
+        return std::string(global->name.value);
+
+    if (const AstExprIndexName* index = expr->as<AstExprIndexName>())
+    {
+        if (std::optional<std::string> base = spellMemberChain(index->expr))
+            return *base + index->op + index->index.value;
+    }
+
+    return std::nullopt;
 }
 
 Location getLocation(const AstTypeList& typeList)

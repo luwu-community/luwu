@@ -5,6 +5,7 @@
 #include "Luau/Config.h"
 #include "Luau/FileUtils.h"
 #include "Luau/LuauConfig.h"
+#include "Luau/StringUtils.h"
 
 #include <array>
 #include <string>
@@ -71,11 +72,6 @@ static ResolvedRealPath getRealPath(std::string modulePath)
     return {NavigationStatus::Success, modulePath + suffix};
 }
 
-static bool hasSuffix(std::string_view str, std::string_view suffix)
-{
-    return str.size() >= suffix.size() && str.substr(str.size() - suffix.size()) == suffix;
-}
-
 static std::string getModulePath(std::string filePath)
 {
     for (char& c : filePath)
@@ -95,7 +91,7 @@ static std::string getModulePath(std::string filePath)
 
     for (std::string_view suffix : kInitSuffixes)
     {
-        if (hasSuffix(pathView, suffix))
+        if (Luau::endsWith(pathView, suffix))
         {
             pathView.remove_suffix(suffix.size());
             return std::string(pathView);
@@ -103,7 +99,7 @@ static std::string getModulePath(std::string filePath)
     }
     for (std::string_view suffix : kSuffixes)
     {
-        if (hasSuffix(pathView, suffix))
+        if (Luau::endsWith(pathView, suffix))
         {
             pathView.remove_suffix(suffix.size());
             return std::string(pathView);
@@ -225,7 +221,7 @@ std::string VfsNavigator::getConfigPath(const std::string& filename) const
 
     for (std::string_view suffix : kInitSuffixes)
     {
-        if (hasSuffix(directory, suffix))
+        if (Luau::endsWith(directory, suffix))
         {
             directory.remove_suffix(suffix.size());
             return std::string(directory) + '/' + filename;
@@ -233,7 +229,7 @@ std::string VfsNavigator::getConfigPath(const std::string& filename) const
     }
     for (std::string_view suffix : kSuffixes)
     {
-        if (hasSuffix(directory, suffix))
+        if (Luau::endsWith(directory, suffix))
         {
             directory.remove_suffix(suffix.size());
             return std::string(directory) + '/' + filename;
