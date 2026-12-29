@@ -653,4 +653,65 @@ end
 tag class Rank(value: number) implements Ordered end
 assert(Rank < Rank and not (Rank(1) < Rank(2)))
 
+--- An enum's functions use its private members on every variant. The variants here are tags and a class.
+enum Priority
+    public variant tag Low
+    public variant tag High
+    public variant class Custom(public const level: number)
+    end
+
+    private function rank(self): number
+        return if self == Priority.High then 10 elseif self == Priority.Low then 1 else self.level
+    end
+    private function __tostring(self): string
+        return `rank {self:rank()}`
+    end
+    public function outranks(self, other: Priority): boolean
+        const mine, theirs = self:rank(), other:rank()
+        return mine > theirs
+    end
+    public function text_of(self, other: Priority): string
+        return tostring(other)
+    end
+end
+
+--- Its functions are the only code that can make an open connection
+enum Connection
+    variant tag Closed
+    variant class Failed(public const reason: string)
+    end
+    variant class Open private (public const host: string)
+    end
+
+    function connect(self, host: string): Connection
+        return Connection.Open(host)
+    end
+end
+
+do
+    const custom = Priority.Custom(5)
+    for _ = 1, 3 do
+        assert(Priority.High:outranks(Priority.Low) and Priority.High:outranks(custom))
+        assert(custom:outranks(Priority.Low) and not custom:outranks(Priority.High))
+        assert(custom:text_of(Priority.High) == "rank 10" and Priority.High:text_of(custom) == "rank 5")
+
+        assert(Connection.Closed:connect("a.com").host == "a.com")
+        assert(Connection.Failed("timeout"):connect("b.com").host == "b.com")
+    end
+
+    raises(function()
+        const rank = Priority.High:rank()
+        print(rank)
+    end, "'rank' is a private member")
+    raises(function()
+        const rank = custom:rank()
+        print(rank)
+    end, "'rank' is a private member")
+    assert(not string.find(tostring(Priority.High), "rank", 1, true))
+    raises(function()
+        const forged = Connection.Open("c.com")
+        print(forged)
+    end, "the constructor of 'Open' is private")
+end
+
 return "OK"

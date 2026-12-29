@@ -19,6 +19,7 @@
 #include "CostModel.h"
 #include "Facts.h"
 #include "FunctionFacts.h"
+#include "IntegerProofs.h"
 #include "LocalFacts.h"
 #include "TableShape.h"
 #include "Types.h"
@@ -1077,7 +1078,7 @@ struct Compiler
             return false;
 
         // Luwu Integers (rfcs/integers.md): a bit method of an integer returns one value
-        if (FFlag::DebugLuwuIntegers && integerBitMethod(expr))
+        if (FFlag::DebugLuwuIntegers && integerProofs.bitMethod(expr))
             return false;
 
         // handles builtin calls that can't be constant-folded but are known to return one value
@@ -2291,6 +2292,40 @@ struct Compiler
         return owner ? *owner : nullptr;
     }
 
+    // Luwu Traits (rfcs/classes/traits.md): the trait whose code `func` is, or null. A class's copy of a trait's function is
+    // the trait's code, and so are the functions nested in it. The VM keeps the same trait in Proto::trait.
+    AstStatClass* traitWrittenIn(AstExprFunction* func)
+    {
+        if (!func)
+            return nullptr;
+
+        AstExprFunction** original = copiedFunctionOriginal.find(func);
+        AstStatClass* owner = lexicalClassOf(original ? *original : func);
+        return owner && owner->isTrait ? owner : nullptr;
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): might a call of `callee` construct a class whose constructor is private? A trait's
+    // code may do that for the classes implementing the trait. Those can come from another module, and any value the compiler
+    // can't identify might be one.
+    bool mayCallPrivateConstructor(AstExpr* callee)
+    {
+        callee = unwrapGroup(callee);
+
+        if (AstStatClass* constructed = classBindingOf(callee))
+            return classConstructorIsPrivate(constructed);
+
+        if (getFunctionExpr(callee))
+            return false;
+
+        // a global the module never writes is the environment's, and so are the functions in it (`math.max`)
+        while (AstExprIndexName* idx = callee->as<AstExprIndexName>())
+            callee = unwrapGroup(idx->expr);
+
+        AstExprGlobal* global = callee->as<AstExprGlobal>();
+        bool isEnvironment = global && getGlobalState(globals, global->name) == Global::Default && !classByName.contains(global->name);
+        return !isEnvironment;
+    }
+
     // Luwu Traits (rfcs/classes/traits.md): the class or trait member `func` is when it's a class method, a function whose
     // first parameter is `Self`. A class's copy of a trait's function is the trait's member.
     const AstClassMethod* classMethodOf(AstExprFunction* func)
@@ -2485,12 +2520,6 @@ struct Compiler
             return false;
         }
 
-        static bool isComparison(AstExprBinary::Op op)
-        {
-            return op == AstExprBinary::CompareEq || op == AstExprBinary::CompareNe || op == AstExprBinary::CompareLt ||
-                   op == AstExprBinary::CompareLe || op == AstExprBinary::CompareGt || op == AstExprBinary::CompareGe;
-        }
-
         bool isKnownNonObject(AstExpr* expr, int depth = 0)
         {
             for (;;)
@@ -2613,25 +2642,30 @@ struct Compiler
     //    It can never make the body succeed where the call would raise. That is why declarations are not trusted
     //    when checking the caller's class.
     //  - nested functions. tryCompileInlinedCall already refuses those across classes.
+    //
+    // Luwu Traits (rfcs/classes/traits.md): `accessClass` may also be a trait. Then either the method or the caller is that
+    // trait's code, but not both. A trait's code may use the trait's private members on any value implementing it, and call the private
+    // constructors of the classes implementing it. If both functions run as `cls`, it may use every member of `self` either way.
     struct InlinedPrivateAccessCheck : PodConstructionCheck
     {
         AstStatClass* cls;
         AstStatClass* accessClass;
         AstLocal* selfLocal;
+        bool sameClass;
         bool keeps = true;
 
-        InlinedPrivateAccessCheck(Compiler* self, AstStatClass* cls, AstStatClass* accessClass, AstExprFunction* method)
+        InlinedPrivateAccessCheck(Compiler* self, AstStatClass* cls, AstStatClass* accessClass, AstExprFunction* method, bool sameClass)
             : PodConstructionCheck(self)
             , cls(cls)
             , accessClass(accessClass)
             , selfLocal(method->args.size > 0 && self->classMethodSelfChecks.contains(method) ? method->args.data[0] : nullptr)
+            , sameClass(sameClass)
         {
         }
 
         bool isProvenSelf(AstExpr* expr)
         {
-            while (AstExprGroup* g = expr->as<AstExprGroup>())
-                expr = g->expr;
+            expr = unwrapGroup(expr);
 
             AstExprLocal* le = expr->as<AstExprLocal>();
             return selfLocal && le && !le->upvalue && le->local == selfLocal;
@@ -2648,7 +2682,7 @@ struct Compiler
                 return;
 
             // a trait's function is only inlined for a tag, and a tag has no fields at offsets
-            if (isProvenSelf(object) && !cls->isTrait && self->classInstanceMemberOffset(cls, name, isWrite) >= 0)
+            if (isProvenSelf(object) && !cls->isTrait && (sameClass || self->classInstanceMemberOffset(cls, name, isWrite) >= 0))
                 return;
 
             keeps = false;
@@ -2688,8 +2722,7 @@ struct Compiler
         {
             AstExpr* callee = call->func;
 
-            while (AstExprGroup* g = callee->as<AstExprGroup>())
-                callee = g->expr;
+            callee = unwrapGroup(callee);
 
             AstName name;
 
@@ -2736,10 +2769,18 @@ struct Compiler
                 if (!call->self && isPrivatelyConstructed(call))
                     keeps = false;
 
+                if (!call->self && accessClass->isTrait && self->mayCallPrivateConstructor(call->func))
+                    keeps = false;
+
                 checkCall(call);
             }
             else if (AstExprGlobal* global = node->as<AstExprGlobal>())
             {
+                // a class used as a value can be constructed too (`pcall(Vault, 1)`)
+                AstStatClass* named = accessClass->isTrait ? self->classBindingOf(global) : nullptr;
+                if (named && self->classConstructorIsPrivate(named))
+                    keeps = false;
+
                 checkGlobal(global);
             }
             else if (node->is<AstExprFunction>())
@@ -2752,19 +2793,20 @@ struct Compiler
         }
     };
 
-    bool classInlinedBodyKeepsPrivateAccess(AstStatClass* cls, AstStatClass* accessClass, AstExprFunction* method)
+    // `sameClass` is whether the caller runs as `cls` too
+    bool classInlinedBodyKeepsPrivateAccess(AstStatClass* cls, AstStatClass* accessClass, AstExprFunction* method, bool sameClass)
     {
         // Luwu Tags (rfcs/tags.md): any variable holding the tag can call its private constructor
         const AstStatClass* bodyOf = accessClass->tagStatement.bodyOf;
         if (bodyOf && bodyOf->hasPrivateTagConstructor())
             return false;
 
-        InlineAccessKey key{method, accessClass};
+        InlineAccessKey key{method, accessClass, sameClass};
 
         if (bool* cached = classInlineKeepsPrivateAccess.find(key))
             return *cached;
 
-        InlinedPrivateAccessCheck access(this, cls, accessClass, method);
+        InlinedPrivateAccessCheck access(this, cls, accessClass, method, sameClass);
         auto check = [&](AstNode* node, bool isWriteTarget)
         {
             return access.check(node, isWriteTarget);
@@ -2776,7 +2818,9 @@ struct Compiler
             if (argDefault)
                 moduleIndex.forEachNodeIn(argDefault, check);
 
-        bool keeps = access.keeps && !access.mayConstructPod;
+        // a POD constructor reads fields. A trait's access only matters there when the trait has private members.
+        bool podReadChangesAccess = access.mayConstructPod && (!accessClass->isTrait || classesWithPrivateMembers.contains(accessClass));
+        bool keeps = access.keeps && !podReadChangesAccess;
         classInlineKeepsPrivateAccess[key] = keeps;
         return keeps;
     }
@@ -3341,7 +3385,7 @@ struct Compiler
     // told apart by the local each one binds. The binding can still be nil at `expr` (isDeclaredAt).
     AstStatClass* declarationOf(AstExpr* expr)
     {
-        expr = unwrapGroups(expr);
+        expr = unwrapGroup(expr);
 
         AstLocal* binding = nullptr;
         if (AstExprLocal* local = expr->as<AstExprLocal>())
@@ -3400,7 +3444,7 @@ struct Compiler
     // Only tags without a body.
     AstStatClass* knownTagOf(AstExpr* value)
     {
-        value = unwrapGroups(value);
+        value = unwrapGroup(value);
 
         AstExprCall* call = value->as<AstExprCall>();
         AstStatClass* decl = call && call->self ? nullptr : declarationOf(call ? call->func : value);
@@ -3743,9 +3787,9 @@ struct Compiler
             return false;
         }
 
-        bool bodyLosesAccess = !sameClass && classesWithPrivateMembers.contains(cls) && !classInlinedBodyKeepsPrivateAccess(cls, cls, func);
+        bool bodyLosesAccess = !sameClass && classesWithPrivateMembers.contains(cls) && !classInlinedBodyKeepsPrivateAccess(cls, cls, func, sameClass);
         for (AstStatClass* trait : traits)
-            bodyLosesAccess = bodyLosesAccess || (!sameClass && grantsPrivateAccess(trait) && !classInlinedBodyKeepsPrivateAccess(cls, trait, func));
+            bodyLosesAccess = bodyLosesAccess || (!sameClass && grantsPrivateAccess(trait) && !classInlinedBodyKeepsPrivateAccess(cls, trait, func, sameClass));
 
         if (bodyLosesAccess)
         {
@@ -3757,11 +3801,27 @@ struct Compiler
         // A free function inlined into a method does gain its class's private access; that is accepted (a class
         // answers for the functions its own methods call). Another class's method is not the class's own logic.
         bool callerHasPrivateMembers = callerClass && grantsPrivateAccess(callerClass);
-        bool bodyGainsAccess = !sameClass && callerHasPrivateMembers && !classInlinedBodyKeepsPrivateAccess(cls, callerClass, func);
+        bool bodyGainsAccess = !sameClass && callerHasPrivateMembers && !classInlinedBodyKeepsPrivateAccess(cls, callerClass, func, sameClass);
 
         if (bodyGainsAccess)
         {
             bytecode.addDebugRemark("inlining failed: body would gain %s's private access", callerClass->name->name.value);
+            refuseEncouragedInline(call, func, "it would leak private access");
+            return false;
+        }
+
+        // Luwu Traits (rfcs/classes/traits.md): the same for the trait each function was written in
+        AstStatClass* bodyTrait = traitWrittenIn(func);
+        AstStatClass* callerTrait = traitWrittenIn(currentFunction);
+        if (bodyTrait == callerTrait)
+            return true;
+
+        for (AstStatClass* trait : {bodyTrait, callerTrait})
+        {
+            if (!trait || classInlinedBodyKeepsPrivateAccess(cls, trait, func, sameClass))
+                continue;
+
+            bytecode.addDebugRemark("inlining failed: body would run with different access to %s's private members", trait->name->name.value);
             refuseEncouragedInline(call, func, "it would leak private access");
             return false;
         }
@@ -3917,8 +3977,7 @@ struct Compiler
 
         AstExpr* callee = expr->func;
 
-        while (AstExprGroup* group = callee->as<AstExprGroup>())
-            callee = group->expr;
+        callee = unwrapGroup(callee);
 
         uint8_t classReg = compileClassOperand(callee, rs);
 
@@ -3974,11 +4033,15 @@ struct Compiler
     //      - index with a runtime key, which could name such a member,
     //      - construct either class through a private constructor,
     //      - construct a POD class from something that might be an object (PodConstructionCheck).
+    //    Luwu Traits (rfcs/classes/traits.md): a trait's initializers are its code, and the site may be a trait's code too. When
+    //    those traits differ, the same holds for both, and an initializer may not call any private constructor.
     struct PrimaryInitInlineCheck : PodConstructionCheck
     {
         const DenseHashSet<AstLocal*>& params;
         AstStatClass* decl;
         AstStatClass* siteClass;
+        AstStatClass* siteTrait;
+        bool changesTrait;
         bool checksPrivacy;
         bool inlinable = true;
 
@@ -3987,13 +4050,19 @@ struct Compiler
             , params(params)
             , decl(decl)
             , siteClass(siteClass)
-            , checksPrivacy(siteClass != decl)
+            , siteTrait(self->traitWrittenIn(self->currentFunction))
+            , changesTrait(siteTrait != (decl->isTrait ? decl : nullptr))
+            , checksPrivacy(siteClass != decl || changesTrait)
         {
         }
 
         bool isPrivateToEither(AstName name)
         {
-            return self->classMemberIsPrivate(decl, name) || (siteClass && self->classMemberIsPrivate(siteClass, name));
+            for (AstStatClass* cls : {decl, siteClass, siteTrait})
+                if (cls && self->classMemberIsPrivate(cls, name))
+                    return true;
+
+            return false;
         }
 
         // True when the initializers mean the same at the site as they do in `__init`. A possible POD
@@ -4001,8 +4070,10 @@ struct Compiler
         // members, because a POD constructor can only read private fields of a class that declares some.
         bool movable() const
         {
-            bool eitherHasPrivateMembers =
-                self->classesWithPrivateMembers.contains(decl) || (siteClass && self->classesWithPrivateMembers.contains(siteClass));
+            bool eitherHasPrivateMembers = false;
+            for (AstStatClass* cls : {decl, siteClass, siteTrait})
+                eitherHasPrivateMembers |= cls && self->classesWithPrivateMembers.contains(cls);
+
             bool podReadChangesAccess = checksPrivacy && mayConstructPod && eitherHasPrivateMembers;
 
             return inlinable && !podReadChangesAccess;
@@ -4059,6 +4130,9 @@ struct Compiler
                 if (checksPrivacy && privatelyConstructed)
                     inlinable = false;
 
+                if (changesTrait && !call->self && self->mayCallPrivateConstructor(call->func))
+                    inlinable = false;
+
                 // at the construction site the call would describe the caller of the constructor
                 if (self->isCallStackRead(call))
                     inlinable = false;
@@ -4067,6 +4141,10 @@ struct Compiler
             }
             else if (AstExprGlobal* global = node->as<AstExprGlobal>())
             {
+                AstStatClass* named = changesTrait ? self->classBindingOf(global) : nullptr;
+                if (named && self->classConstructorIsPrivate(named))
+                    inlinable = false;
+
                 checkGlobal(global);
             }
 
@@ -4234,8 +4312,7 @@ struct Compiler
 
         AstExpr* callee = expr->func;
 
-        while (AstExprGroup* group = callee->as<AstExprGroup>())
-            callee = group->expr;
+        callee = unwrapGroup(callee);
 
         // Which parameters are read by an initializer other than their own field's?
         // A parameter that isn't used in evaluating a different field can be
@@ -4561,8 +4638,7 @@ struct Compiler
 
         AstExpr* callee = expr->func;
 
-        while (AstExprGroup* group = callee->as<AstExprGroup>())
-            callee = group->expr;
+        callee = unwrapGroup(callee);
 
         AstExprGlobal* global = callee->as<AstExprGlobal>();
         if (!global)
@@ -4660,7 +4736,7 @@ struct Compiler
 
         RegScope rs(this);
         uint8_t payload = compileExprAuto(expr->args.data[0], rs);
-        uint8_t classReg = compileClassOperand(unwrapGroups(expr->func), rs);
+        uint8_t classReg = compileClassOperand(unwrapGroup(expr->func), rs);
 
         setDebugLine(expr);
         bytecode.emitABC(LOP_NEWTAG, target, classReg, payload);
@@ -4672,7 +4748,7 @@ struct Compiler
     // this call's scope has. Extra arguments are evaluated, then dropped, as in any call.
     void compileTagCall(AstExprCall* expr, uint8_t target, uint8_t targetCount)
     {
-        AstExpr* callee = unwrapGroups(expr->func);
+        AstExpr* callee = unwrapGroup(expr->func);
         AstExprLocal* local = callee->as<AstExprLocal>();
         AstStatClass* decl = local ? valueTags.byLocal[local->local] : valueTags.byName[callee->as<AstExprGlobal>()->name];
         AstExpr* fielddefault = ValueTags::defaultOf(decl);
@@ -4746,7 +4822,7 @@ struct Compiler
         if (AstExpr* fielddefault = ValueTags::defaultOf(decl))
             compileDefaultIfNil(fielddefault, payload);
 
-        uint8_t constructor = compileExprAuto(unwrapGroups(expr->func), rs);
+        uint8_t constructor = compileExprAuto(unwrapGroup(expr->func), rs);
         setDebugLine(expr);
         bytecode.emitABC(LOP_MAKETAG, target, constructor, payload);
         for (unsigned i = 1; i < targetCount; ++i)
@@ -4769,7 +4845,7 @@ struct Compiler
         // field
         uint8_t base = allocReg(expr, unsigned(2 + argCount));
 
-        AstExpr* callee = unwrapGroups(expr->func);
+        AstExpr* callee = unwrapGroup(expr->func);
         AstExprFunction* wrap = decl->tagWrap();
         Function* wrapInfo = functions.find(wrap);
 
@@ -4841,7 +4917,7 @@ struct Compiler
         for (size_t i = 0; i < fixedCount; ++i)
             compileExprTemp(expr->args.data[i], uint8_t(base + 3 + i));
 
-        uint8_t classReg = compileClassOperand(unwrapGroups(expr->func), rs);
+        uint8_t classReg = compileClassOperand(unwrapGroup(expr->func), rs);
 
         setDebugLine(expr);
         bytecode.emitABC(LOP_NEWOBJECT, base, classReg, LBC_NEWOBJECT_INIT);
@@ -4858,21 +4934,13 @@ struct Compiler
         AstStatClass* decl = classBindingOf(expr->func);
         if (decl && decl->tagKind == AstTagKind::Class)
         {
-            uint8_t tagClassReg = compileClassOperand(unwrapGroups(expr->func), rs);
+            uint8_t tagClassReg = compileClassOperand(unwrapGroup(expr->func), rs);
             bytecode.emitABC(LOP_NEWOBJECT, base, tagClassReg, LBC_NEWOBJECT_TAG);
             bytecode.emitAux(0);
         }
 
         if (base != target)
             bytecode.emitABC(LOP_MOVE, target, base, 0);
-    }
-
-    static AstExpr* unwrapGroups(AstExpr* expr)
-    {
-        while (AstExprGroup* group = expr->as<AstExprGroup>())
-            expr = group->expr;
-
-        return expr;
     }
 
     // Luwu Classes (rfcs/classes): whether `expr`, an initializer, field default or `implements` argument of `decl`, can
@@ -4892,7 +4960,7 @@ struct Compiler
     {
         LUAU_ASSERT(expr->args.size <= 1);
 
-        AstExpr* callee = unwrapGroups(expr->func);
+        AstExpr* callee = unwrapGroup(expr->func);
         bool computedDefaults = classPodDefaultsFn.contains(decl);
         bool hasTraits = decl->implements.size > 0 && decl->tagKind == AstTagKind::None;
 
@@ -7474,7 +7542,7 @@ struct Compiler
     // The class a known class expression names (see isKnownClassExpr), or null.
     AstStatClass* classBindingOf(AstExpr* node)
     {
-        node = unwrapGroups(node);
+        node = unwrapGroup(node);
 
         AstStatClass* decl = node->is<AstExprGlobal>() ? declarationOf(node) : nullptr;
         return decl && !decl->isTrait && !decl->isBodylessTag() ? decl : nullptr;
@@ -7543,8 +7611,7 @@ struct Compiler
             return nullptr;
 
         AstExpr* condition = call->args.data[0];
-        while (AstExprGroup* group = condition->as<AstExprGroup>())
-            condition = group->expr;
+        condition = unwrapGroup(condition);
 
         AstExprCall* isinstance = condition->as<AstExprCall>();
         if (!isinstance || isinstance->args.size != 2 || isTryResultCall(isinstance))
@@ -7552,8 +7619,7 @@ struct Compiler
 
         auto isRereadable = [&](AstExpr* arg)
         {
-            while (AstExprGroup* group = arg->as<AstExprGroup>())
-                arg = group->expr;
+            arg = unwrapGroup(arg);
 
             return arg->is<AstExprLocal>() || isConstant(arg) || isKnownClassExpr(arg);
         };
@@ -7674,10 +7740,10 @@ struct Compiler
             proofs.push_back({local, existing ? *existing : nullptr});
             isinstanceProvenLocals[local] = decl;
         }
-        else if (matchAssertIntegerProof(stat, body, index, local))
+        else if (AstLocal* integerLocal = usesIntegerProofs() ? integerProofs.provenByAssert(stat, body, index) : nullptr;
+                 integerLocal && getLocalReg(integerLocal) >= 0)
         {
-            proofs.push_back({local, nullptr, true, isIntegerProvenLocal(local)});
-            integerProvenLocals[local] = true;
+            proofs.push_back({integerLocal, nullptr, true, integerProofs.setProven(integerLocal, true)});
         }
     }
 
@@ -7688,7 +7754,7 @@ struct Compiler
         {
             const AssertProof& proof = proofs[i - 1];
             if (proof.integer)
-                integerProvenLocals[proof.local] = proof.previousInteger;
+                integerProofs.setProven(proof.local, proof.previousInteger);
             else
                 isinstanceProvenLocals[proof.local] = proof.previous;
         }
@@ -7710,8 +7776,7 @@ struct Compiler
         if (!FFlag::LuwuClasses || !currentFunction)
             return nullptr;
 
-        while (AstExprGroup* group = expr->as<AstExprGroup>())
-            expr = group->expr;
+        expr = unwrapGroup(expr);
 
         AstExprCall* call = expr->as<AstExprCall>();
         if (!call || call->args.size != 2)
@@ -7722,8 +7787,7 @@ struct Compiler
             return nullptr;
 
         AstExpr* value = call->args.data[0];
-        while (AstExprGroup* group = value->as<AstExprGroup>())
-            value = group->expr;
+        value = unwrapGroup(value);
 
         AstExprLocal* le = value->as<AstExprLocal>();
         if (!isFrameLocal(le))
@@ -7742,8 +7806,7 @@ struct Compiler
             return nullptr;
 
         AstExpr* classExpr = call->args.data[1];
-        while (AstExprGroup* group = classExpr->as<AstExprGroup>())
-            classExpr = group->expr;
+        classExpr = unwrapGroup(classExpr);
 
         AstStatClass** decl = classByName.find(classExpr->as<AstExprGlobal>()->name);
         if (!decl)
@@ -7800,310 +7863,10 @@ struct Compiler
         return decl;
     }
 
-    bool isIntegerProvenLocal(AstLocal* local)
+    // Luwu Integers (rfcs/integers.md): whether `type(x) == "integer"` proves anything in the code being compiled
+    bool usesIntegerProofs() const
     {
-        const bool* proven = integerProvenLocals.find(local);
-        return proven && *proven;
-    }
-
-    static bool isIntegerArithmetic(AstExprBinary::Op op)
-    {
-        switch (op)
-        {
-        case AstExprBinary::Add:
-        case AstExprBinary::Sub:
-        case AstExprBinary::Mul:
-        case AstExprBinary::Div:
-        case AstExprBinary::FloorDiv:
-        case AstExprBinary::Mod:
-        case AstExprBinary::Pow:
-            return true;
-        default:
-            return false;
-        }
-    }
-
-    // Luwu Integers (rfcs/integers.md): whether `node` gives one integer whenever it gives a value. Integer constants do,
-    // and so do locals that hold integers, arithmetic on two integers, `integer.cast` and every bit function of `integer`
-    // but `btest`. Arithmetic that mixes an integer with anything else raises. Like builtin folding, this assumes the
-    // libraries aren't replaced, so only O2 uses it.
-    bool isIntegerExpr(AstExpr* node)
-    {
-        while (AstExprGroup* group = node->as<AstExprGroup>())
-            node = group->expr;
-
-        if (isConstantInteger(node))
-            return true;
-
-        if (AstExprLocal* le = node->as<AstExprLocal>())
-        {
-            const bool* holds = integerLocals.find(le->local);
-            return (holds && *holds) || (!le->upvalue && isIntegerProvenLocal(le->local));
-        }
-
-        if (AstExprUnary* unary = node->as<AstExprUnary>())
-            return unary->op == AstExprUnary::Op::Minus && isIntegerExpr(unary->expr);
-
-        if (AstExprBinary* binary = node->as<AstExprBinary>())
-            return isIntegerArithmetic(binary->op) && isIntegerExpr(binary->left) && isIntegerExpr(binary->right);
-
-        AstExprCall* call = node->as<AstExprCall>();
-        if (!call)
-            return false;
-
-        if (call->self)
-        {
-            const IntegerBitBuiltin* bits = integerBitMethod(call);
-            return bits && bits->bfid != LBF_INTEGER_BTEST;
-        }
-
-        const int* bfid = builtins.find(call);
-        if (!bfid)
-            return false;
-
-        bool bitFunction = *bfid >= LBF_INTEGER_BAND && *bfid <= LBF_INTEGER_BSWAP && *bfid != LBF_INTEGER_BTEST;
-        return bitFunction || *bfid == LBF_INTEGER_CAST;
-    }
-
-    // Luwu Integers (rfcs/integers.md): the bit method `call` runs when its receiver is an integer, or null. An integer's
-    // methods are the `integer` library's functions, which return one value.
-    const IntegerBitBuiltin* integerBitMethod(AstExprCall* call)
-    {
-        AstExprIndexName* method = call->func->as<AstExprIndexName>();
-        if (!call->self || !method || method->qualifiedTrait || method->selfQualified)
-            return nullptr;
-
-        const IntegerBitBuiltin* bits = findIntegerBitBuiltin(method->index.value);
-        return bits && isIntegerExpr(method->expr) ? bits : nullptr;
-    }
-
-    // Luwu Integers (rfcs/integers.md): a write to a local. `value` is null for a write this analysis can't follow: a target
-    // past the last value, `function x() end`, or a local inside a target that isn't a plain local or an index.
-    struct IntegerWrite
-    {
-        AstLocal* local = nullptr;
-        AstExpr* value = nullptr;
-        // the operator of `x op= value`
-        AstExprBinary::Op op = AstExprBinary::Add;
-        bool compound = false;
-    };
-
-    // Luwu Integers (rfcs/integers.md): the writes to locals in `root`, from the module's numbering: the targets of
-    // assignments, compound assignments and `function x()` names (isWriteTarget). A target that isn't a plain local or an
-    // index writes every local in it, with a value this analysis can't follow.
-    void gatherIntegerWrites(AstNode* root, std::vector<IntegerWrite>& writes)
-    {
-        auto writeTarget = [&](AstExpr* var)
-        {
-            if (AstExprLocal* le = var->as<AstExprLocal>())
-            {
-                writes.push_back({le->local});
-                return;
-            }
-
-            if (var->is<AstExprIndexName>() || var->is<AstExprIndexExpr>() || var->is<AstExprGlobal>())
-                return;
-
-            moduleIndex.forEachIn<AstExprLocal>(
-                var,
-                [&](AstExprLocal* local)
-                {
-                    writes.push_back({local->local});
-                }
-            );
-        };
-
-        moduleIndex.forEachNodeIn(
-            root,
-            [&](AstNode* node, bool isWriteTarget)
-            {
-                if (AstStatAssign* assign = node->as<AstStatAssign>())
-                {
-                    for (size_t i = 0; i < assign->vars.size; ++i)
-                    {
-                        AstExprLocal* le = assign->vars.data[i]->as<AstExprLocal>();
-                        if (le && i < assign->values.size)
-                            writes.push_back({le->local, assign->values.data[i]});
-                        else
-                            writeTarget(assign->vars.data[i]);
-                    }
-                }
-                else if (AstStatCompoundAssign* compound = node->as<AstStatCompoundAssign>())
-                {
-                    if (AstExprLocal* le = compound->var->as<AstExprLocal>())
-                        writes.push_back({le->local, compound->value, compound->op, true});
-                    else
-                        writeTarget(compound->var);
-                }
-                else if (AstStatFunction* function = node->as<AstStatFunction>())
-                {
-                    writeTarget(function->name);
-                }
-
-                return true;
-            }
-        );
-    }
-
-    bool isIntegerWrite(const IntegerWrite& write)
-    {
-        bool arithmetic = !write.compound || isIntegerArithmetic(write.op);
-        return write.value && arithmetic && isIntegerExpr(write.value);
-    }
-
-    // Luwu Integers (rfcs/integers.md): finds the locals that hold an integer from their declaration on. Every local
-    // declared with a value starts out as one. Then a local drops out when its initial value or a write to it might not
-    // be an integer, until a pass drops none. Each local left only ever gets integers computed from integers.
-    void findIntegerLocals(AstNode* root)
-    {
-        std::vector<IntegerWrite> writes;
-        gatherIntegerWrites(root, writes);
-
-        for (auto& [local, variable] : variables)
-        {
-            if (variable.init)
-                integerLocals[local] = true;
-        }
-
-        for (const IntegerWrite& write : writes)
-        {
-            if (!write.value)
-                integerLocals[write.local] = false;
-        }
-
-        // A chain of locals each set from the previous one takes a pass per link, so a long one gives up instead
-        const int kMaxPasses = 16;
-        bool dropped = true;
-        for (int pass = 0; dropped; ++pass)
-        {
-            if (pass == kMaxPasses)
-            {
-                integerLocals.clear();
-                return;
-            }
-
-            dropped = false;
-            for (auto& [local, holds] : integerLocals)
-            {
-                if (holds && !isIntegerExpr(variables.find(local)->init))
-                {
-                    holds = false;
-                    dropped = true;
-                }
-            }
-
-            for (const IntegerWrite& write : writes)
-            {
-                bool* holds = integerLocals.find(write.local);
-                if (holds && *holds && !isIntegerWrite(write))
-                {
-                    *holds = false;
-                    dropped = true;
-                }
-            }
-        }
-    }
-
-    // Luwu Integers (rfcs/integers.md): the value `expr` checks is an integer when `expr` is `type(value) == "integer"` with
-    // the builtin `type`, or null
-    AstExpr* integerTestedValue(AstExpr* expr)
-    {
-        AstExprBinary* compare = expr->as<AstExprBinary>();
-        if (!compare || compare->op != AstExprBinary::CompareEq)
-            return nullptr;
-
-        AstExprCall* call = compare->left->as<AstExprCall>();
-        AstExprConstantString* name = compare->right->as<AstExprConstantString>();
-        if (!call)
-        {
-            call = compare->right->as<AstExprCall>();
-            name = compare->left->as<AstExprConstantString>();
-        }
-
-        const int* bfid = call ? builtins.find(call) : nullptr;
-        if (!bfid || *bfid != LBF_TYPE || call->args.size != 1 || !name)
-            return nullptr;
-
-        if (std::string_view(name->value.data, name->value.size) != "integer")
-            return nullptr;
-
-        return call->args.data[0];
-    }
-
-    // Luwu Integers (rfcs/integers.md): the local `expr` proves holds an integer (integerTestedValue) when it's a local of
-    // this frame, or null
-    AstLocal* matchIntegerTypeTest(AstExpr* expr)
-    {
-        if (!FFlag::DebugLuwuIntegers || options.optimizationLevel < 2 || !currentFunction)
-            return nullptr;
-
-        while (AstExprGroup* group = expr->as<AstExprGroup>())
-            expr = group->expr;
-
-        AstExpr* value = integerTestedValue(expr);
-        if (!value)
-            return nullptr;
-
-        while (AstExprGroup* group = value->as<AstExprGroup>())
-            value = group->expr;
-
-        // a write from a nested function can run at any point, so no region proves anything about the local
-        AstExprLocal* le = value->as<AstExprLocal>();
-        if (!isFrameLocal(le))
-            return nullptr;
-
-        if (Variable* v = variables.find(le->local); v && v->writtenByNestedFunction)
-            return nullptr;
-
-        return le->local;
-    }
-
-    // Luwu Integers (rfcs/integers.md): whether every write to `local` in `statements` gives an integer when `local` holds
-    // one as they start. Unlike a class proof, a write that keeps the local an integer leaves the proof standing, so
-    // `x = x:bxor(x:lshift(13))` in a loop doesn't end it.
-    bool writesKeepInteger(AstStat* const* statements, size_t count, AstLocal* local)
-    {
-        std::vector<IntegerWrite> writes;
-        for (size_t i = 0; i < count; ++i)
-            gatherIntegerWrites(statements[i], writes);
-
-        bool previous = isIntegerProvenLocal(local);
-        integerProvenLocals[local] = true;
-
-        bool keeps = true;
-        for (const IntegerWrite& write : writes)
-        {
-            if (write.local == local && !isIntegerWrite(write))
-            {
-                keeps = false;
-                break;
-            }
-        }
-
-        integerProvenLocals[local] = previous;
-        return keeps;
-    }
-
-    // Luwu Integers (rfcs/integers.md): `if type(x) == "integer" then` proves `x` for its then-branch
-    AstLocal* matchIntegerProvenLocal(AstExpr* condition, AstStat* thenBody)
-    {
-        AstLocal* local = matchIntegerTypeTest(condition);
-        return local && writesKeepInteger(&thenBody, 1, local) ? local : nullptr;
-    }
-
-    // Luwu Integers (rfcs/integers.md): `assert(type(x) == "integer")` with the builtin `assert` proves `x` for the rest of
-    // the block
-    bool matchAssertIntegerProof(AstStat* stat, const AstArray<AstStat*>& body, size_t index, AstLocal*& local)
-    {
-        AstStatExpr* statExpr = stat->as<AstStatExpr>();
-        AstExprCall* call = statExpr ? statExpr->expr->as<AstExprCall>() : nullptr;
-        const int* bfid = call ? builtins.find(call) : nullptr;
-        if (!bfid || *bfid != LBF_ASSERT || call->args.size == 0)
-            return false;
-
-        // a write in the assert's later arguments has to keep the integer too
-        local = matchIntegerTypeTest(call->args.data[0]);
-        return local && writesKeepInteger(body.data + index, body.size - index, local);
+        return FFlag::DebugLuwuIntegers && options.optimizationLevel >= 2 && currentFunction;
     }
 
     size_t compileCompareJump(AstExprBinary* expr, bool not_ = false)
@@ -8217,8 +7980,7 @@ struct Compiler
     // doesn't run at -O0 -- a class must get the same defaults at every optimization level.
     int32_t addClassDefaultConstant(AstExpr* expr, bool negate = false)
     {
-        while (AstExprGroup* group = expr->as<AstExprGroup>())
-            expr = group->expr;
+        expr = unwrapGroup(expr);
 
         if (AstExprUnary* unary = expr->as<AstExprUnary>(); unary && unary->op == AstExprUnary::Op::Minus)
             return addClassDefaultConstant(unary->expr, !negate);
@@ -10465,10 +10227,11 @@ struct Compiler
 
         // Luwu Integers (rfcs/integers.md): the then-branch of `if type(x) == "integer"` knows `x` holds an integer, so
         // bit methods called on it return one value (isExprMultRet)
-        AstLocal* integerLocal = matchIntegerProvenLocal(stat->condition, stat->thenbody);
-        bool previousInteger = integerLocal && isIntegerProvenLocal(integerLocal);
-        if (integerLocal)
-            integerProvenLocals[integerLocal] = true;
+        AstLocal* integerLocal = usesIntegerProofs() ? integerProofs.provenByCondition(stat->condition, stat->thenbody) : nullptr;
+        if (integerLocal && getLocalReg(integerLocal) < 0)
+            integerLocal = nullptr;
+
+        bool previousInteger = integerLocal && integerProofs.setProven(integerLocal, true);
 
         compileStat(stat->thenbody);
 
@@ -10477,7 +10240,7 @@ struct Compiler
             isinstanceProvenLocals[provenLocal] = previousProvenClass;
 
         if (integerLocal)
-            integerProvenLocals[integerLocal] = previousInteger;
+            integerProofs.setProven(integerLocal, previousInteger);
 
         if (stat->elsebody && elseJump.size() > 0)
         {
@@ -13329,10 +13092,11 @@ struct Compiler
     {
         AstExprFunction* method;
         AstStatClass* accessClass;
+        bool sameClass;
 
         bool operator==(const InlineAccessKey& other) const
         {
-            return method == other.method && accessClass == other.accessClass;
+            return method == other.method && accessClass == other.accessClass && sameClass == other.sameClass;
         }
     };
 
@@ -13340,11 +13104,11 @@ struct Compiler
     {
         size_t operator()(const InlineAccessKey& key) const
         {
-            return std::hash<AstExprFunction*>()(key.method) ^ (std::hash<AstStatClass*>()(key.accessClass) * 31);
+            return std::hash<AstExprFunction*>()(key.method) ^ (std::hash<AstStatClass*>()(key.accessClass) * 31) ^ size_t(key.sameClass);
         }
     };
 
-    DenseHashMap<InlineAccessKey, bool, InlineAccessKeyHash> classInlineKeepsPrivateAccess{InlineAccessKey{nullptr, nullptr}};
+    DenseHashMap<InlineAccessKey, bool, InlineAccessKeyHash> classInlineKeepsPrivateAccess{InlineAccessKey{nullptr, nullptr, false}};
     // Populated by ClassMemberSynthesis: class name -> declaration, so a type annotation naming a
     // class (`p: Particle`, a field `velocity: Vector2`) can be resolved to its AstStatClass for
     // typed-receiver method inlining (see tryResolveMethodCall).
@@ -13354,11 +13118,8 @@ struct Compiler
     // Luwu Classes (rfcs/classes): locals proven to be exact instances of a class by the enclosing
     // `class.isinstance` branch being compiled (see compileStatIf / provenIsinstanceClass)
     DenseHashMap<AstLocal*, AstStatClass*> isinstanceProvenLocals{nullptr};
-    // Luwu Integers (rfcs/integers.md): locals that the enclosing `if type(x) == "integer"` branch or a preceding `assert`
-    // proves to hold integers (see matchIntegerTypeTest). False means "not proven".
-    DenseHashMap<AstLocal*, bool> integerProvenLocals{nullptr};
-    // Luwu Integers (rfcs/integers.md): locals that hold an integer from their declaration on (findIntegerLocals)
-    DenseHashMap<AstLocal*, bool> integerLocals{nullptr};
+    // Luwu Integers (rfcs/integers.md): which expressions give integers, in the code being compiled
+    IntegerProofs integerProofs{moduleIndex, variables, builtins, constants};
     // Classes that declare at least one private member. Their methods inline into outside code only when
     // classInlinedBodyKeepsPrivateAccess holds (see tryResolveMethodCall).
     DenseHashSet<AstStatClass*> classesWithPrivateMembers{nullptr};
@@ -13851,7 +13612,7 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
 
         // Luwu Integers (rfcs/integers.md): needs `variables`, `builtins` and `constants`
         if (FFlag::DebugLuwuIntegers)
-            compiler.findIntegerLocals(root);
+            compiler.integerProofs.findLocals(root);
     }
 
     if (const char* const* ptr = options.userdataTypes)

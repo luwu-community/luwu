@@ -17,6 +17,8 @@
 #include "lbytecode.h"
 #include "lapi.h"
 
+#include "Luau/BytecodeWire.h"
+
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -98,47 +100,25 @@ void luaV_getimport(lua_State* L, LuaTable* env, TValue* k, StkId res, uint32_t 
         luaV_gettable(L, res, &k[id2], res);
 }
 
+// Luau::read, readVarInt, and readVarInt64 with an assert that valid bytecode never reads past the end of the data
 template<typename T>
 static T read(const char* data, size_t size, size_t& offset)
 {
-    T result;
-    memcpy(&result, data + offset, sizeof(T));
-    offset += sizeof(T);
-
-    return result;
+    LUAU_ASSERT(sizeof(T) <= size - offset);
+    return Luau::read<T>(data, offset);
 }
 
 static unsigned int readVarInt(const char* data, size_t size, size_t& offset)
 {
-    unsigned int result = 0;
-    unsigned int shift = 0;
-
-    uint8_t byte;
-
-    do
-    {
-        byte = read<uint8_t>(data, size, offset);
-        result |= (byte & 127) << shift;
-        shift += 7;
-    } while (byte & 128);
-
+    unsigned int result = Luau::readVarInt(data, offset);
+    LUAU_ASSERT(offset <= size);
     return result;
 }
 
 static uint64_t readVarInt64(const char* data, size_t size, size_t& offset)
 {
-    uint64_t result = 0;
-    unsigned int shift = 0;
-
-    uint8_t byte;
-
-    do
-    {
-        byte = read<uint8_t>(data, size, offset);
-        result |= ((uint64_t)(byte & 127)) << shift;
-        shift += 7;
-    } while (byte & 128);
-
+    uint64_t result = Luau::readVarInt64(data, offset);
+    LUAU_ASSERT(offset <= size);
     return result;
 }
 

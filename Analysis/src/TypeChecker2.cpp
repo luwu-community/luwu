@@ -1470,11 +1470,6 @@ static std::optional<LoopVariableMistake::Fix> removePlaceholders(
     return LoopVariableMistake::Fix{std::move(title), range, between};
 }
 
-static bool endsWith(std::string_view text, std::string_view suffix)
-{
-    return text.size() >= suffix.size() && text.substr(text.size() - suffix.size()) == suffix;
-}
-
 static std::string lowercase(std::string_view text)
 {
     std::string lower(text);
@@ -3501,17 +3496,21 @@ void TypeChecker2::visit(AstStatClass* stat)
         struct ConstructorCallFinder : AstVisitor
         {
             AstLocal* classLocal = nullptr;
+            const char* memberName = nullptr;
             bool found = false;
 
             bool visit(AstExprCall* call) override
             {
                 AstExpr* callee = call->func;
-                while (AstExprGroup* group = callee->as<AstExprGroup>())
-                    callee = group->expr;
+                callee = unwrapGroup(callee);
 
                 if (AstExprGlobal* global = callee->as<AstExprGlobal>(); global && global->name == classLocal->name)
                     found = true;
                 else if (AstExprLocal* local = callee->as<AstExprLocal>(); local && local->local == classLocal)
+                    found = true;
+                // Luwu Nested Declarations (rfcs/nested-declarations.md): `Outer.Inner(...)`. The name is enough here: a wrong
+                // match only leaves out the error.
+                else if (AstExprIndexName* idx = callee->as<AstExprIndexName>(); idx && idx->index == memberName)
                     found = true;
 
                 return !found;
@@ -3520,6 +3519,7 @@ void TypeChecker2::visit(AstStatClass* stat)
 
         ConstructorCallFinder finder;
         finder.classLocal = stat->name;
+        finder.memberName = stat->memberName();
 
         for (const AstClassMember& member : stat->members)
         {
@@ -3544,8 +3544,7 @@ void TypeChecker2::visit(AstStatClass* stat)
             }
         }
 
-        // Luwu Traits (rfcs/classes/traits.md): a trait the class implements may construct it from its own code -- its
-        // `__create` and its statics, the functions that run as the trait's rather than as a class's copy
+        // Luwu Traits (rfcs/classes/traits.md): a trait the class implements may construct it from any of its functions
         if (!finder.found && stat->implements.size > 0 && sourceModule->root)
         {
             auto isImplemented = [&](AstName name)
@@ -3566,12 +3565,16 @@ void TypeChecker2::visit(AstStatClass* stat)
                 for (const AstClassMember& member : trait->members)
                 {
                     const AstClassMethod* method = member.get_if<AstClassMethod>();
-                    bool runsAsTrait = method && !method->expectLocation && !hasSelfParameter(*method->function);
-                    if (runsAsTrait)
+                    if (method && !method->expectLocation)
                         method->function->visit(&finder);
                 }
             }
         }
+
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): so may the declarations it is nested in, like an enum's
+        // functions for a variant
+        for (AstStatClass* outer = stat->outerClass; outer && !finder.found; outer = outer->outerClass)
+            outer->visit(&finder);
 
         if (!finder.found)
         {
@@ -4819,6 +4822,37 @@ TypeId TypeChecker2::stripFromNilAndReport(TypeId ty, const Location& location)
     return ty;
 }
 
+// The member `name` that `cls` declares. It doesn't look at the parents of `cls`. An object's metamethods are in its metatable, and a private
+// one (`__tostring`) can't be read by name outside the class either.
+static const Property* findOwnMember(const ExternType* cls, const std::string& name)
+{
+    if (auto it = cls->props().find(name); it != cls->props().end())
+        return &it->second;
+
+    const TableType* metatable = cls->metatable ? get<TableType>(follow(*cls->metatable)) : nullptr;
+    if (!metatable)
+        return nullptr;
+
+    auto it = metatable->props.find(name);
+    return it != metatable->props.end() ? &it->second : nullptr;
+}
+
+bool TypeChecker2::isInsideImplementedTrait(const ExternType* cls, const Location& location, const std::string* prop) const
+{
+    for (TypeId trait : cls->implementedTraits)
+    {
+        const ExternType* traitCls = get<ExternType>(follow(trait));
+        if (!traitCls || !isInsideClassDeclaration(traitCls, module->name, location))
+            continue;
+
+        const Property* declared = prop ? findOwnMember(traitCls, *prop) : nullptr;
+        if (!prop || (declared && declared->isPrivate))
+            return true;
+    }
+
+    return false;
+}
+
 void TypeChecker2::checkPrivatePropertyAccess(TypeId tableTy, const std::string& prop, const Location& location)
 {
     if (!FFlag::LuwuClasses)
@@ -4827,24 +4861,13 @@ void TypeChecker2::checkPrivatePropertyAccess(TypeId tableTy, const std::string&
     const ExternType* cls = get<ExternType>(follow(tableTy));
     while (cls)
     {
-        const Property* found = nullptr;
-        if (auto it = cls->props().find(prop); it != cls->props().end())
-            found = &it->second;
-
-        // Luwu Classes (rfcs/classes): an object's metamethods are in its metatable, and a private one (`__tostring`) can't be
-        // read by name outside the class either
-        const TableType* metatable = cls->metatable ? get<TableType>(follow(*cls->metatable)) : nullptr;
-        if (!found && metatable)
-        {
-            if (auto it = metatable->props.find(prop); it != metatable->props.end())
-                found = &it->second;
-        }
-
+        const Property* found = findOwnMember(cls, prop);
         if (found)
         {
             // a class's functions are its only read-only members; its fields are always read-write,
             // even `const` ones (see ConstraintGenerator)
-            if (found->isPrivate && !canReadPrivateMember(cls, *found, module->name, location))
+            bool mayRead = canReadPrivateMember(cls, *found, module->name, location) || isInsideImplementedTrait(cls, location, &prop);
+            if (found->isPrivate && !mayRead)
             {
                 PrivatePropertyAccess error{tableTy, prop, found->isReadOnly(), cls->name};
                 // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class or trait is a read-only member too
@@ -5229,19 +5252,9 @@ void TypeChecker2::checkPrivateConstructorAccess(TypeId classTy, const Location&
     if (it == instanceCls->props().end())
         return;
 
-    // Luwu Traits (rfcs/classes/traits.md): the code of a trait the class implements may construct it too, which is what
-    // lets a factory trait's `__create` be the only way to make its classes
-    bool insideImplementedTrait = std::any_of(
-        instanceCls->implementedTraits.begin(),
-        instanceCls->implementedTraits.end(),
-        [&](TypeId trait)
-        {
-            const ExternType* traitCls = get<ExternType>(follow(trait));
-            return traitCls && isInsideClassDeclaration(traitCls, module->name, location);
-        }
-    );
-
-    bool mayConstruct = isInsideClassDeclaration(instanceCls, module->name, location) || insideImplementedTrait;
+    // Luwu Traits (rfcs/classes/traits.md): the code of a trait the class implements may construct it too. A trait can be the
+    // only way to make its classes.
+    bool mayConstruct = isInsideClassDeclaration(instanceCls, module->name, location) || isInsideImplementedTrait(instanceCls, location);
     if (it->second.isPrivate && !mayConstruct)
         reportError(PrivateConstructorAccess{classTy}, location);
 }
@@ -5794,12 +5807,6 @@ static bool isOkToCompare(
     return false;
 };
 
-static bool isComparisonOp(AstExprBinary::Op op)
-{
-    return op == AstExprBinary::CompareNe || op == AstExprBinary::CompareEq || op == AstExprBinary::CompareGe || op == AstExprBinary::CompareGt ||
-           op == AstExprBinary::CompareLe || op == AstExprBinary::CompareLt;
-}
-
 struct TypeQuery
 {
     std::string_view function; // "type" or "typeof"
@@ -5938,7 +5945,7 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
     NotNull<Scope> scope = stack.back();
 
     bool isEquality = expr->op == AstExprBinary::Op::CompareEq || expr->op == AstExprBinary::Op::CompareNe;
-    bool isComparison = isComparisonOp(expr->op);
+    bool isComparison = Luau::isComparison(expr->op);
     bool isLogical = expr->op == AstExprBinary::Op::And || expr->op == AstExprBinary::Op::Or;
 
     if (isEquality)
@@ -6341,8 +6348,7 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
 void TypeChecker2::visit(AstExprTypeAssertion* expr)
 {
     AstExpr* operand = expr->expr;
-    while (AstExprGroup* group = operand->as<AstExprGroup>())
-        operand = group->expr;
+    operand = unwrapGroup(operand);
     if (AstExprLocal* local = operand->as<AstExprLocal>())
         noTypeUsesCast.insert(local);
 
@@ -6714,24 +6720,6 @@ void TypeChecker2::visit(AstTypeFunction* ty)
         visit(ty->errorHint);
 }
 
-// The source spelling of a name or a chain of field reads (`Cat`, `a.Node`).
-static std::optional<std::string> spellNameExpr(const AstExpr* expr)
-{
-    if (const AstExprLocal* local = expr->as<AstExprLocal>())
-        return std::string(local->local->name.value);
-
-    if (const AstExprGlobal* global = expr->as<AstExprGlobal>())
-        return std::string(global->name.value);
-
-    if (const AstExprIndexName* index = expr->as<AstExprIndexName>())
-    {
-        if (std::optional<std::string> prefix = spellNameExpr(index->expr))
-            return *prefix + "." + index->index.value;
-    }
-
-    return std::nullopt;
-}
-
 void TypeChecker2::reportClassTypeofSpelling(AstTypeTypeof* ty, const std::string& className, TypeId objectTy, bool isTrait)
 {
     // The suggestion names the class's type only where that name resolves to it: an imported class
@@ -6740,7 +6728,7 @@ void TypeChecker2::reportClassTypeofSpelling(AstTypeTypeof* ty, const std::strin
     std::optional<TypeFun> named = scope ? scope->lookupType(className) : std::nullopt;
     const bool nameable = named && follow(named->type) == follow(objectTy);
 
-    std::string written = "typeof(" + spellNameExpr(ty->expr).value_or("...") + ")";
+    std::string written = "typeof(" + spellMemberChain(ty->expr).value_or("...") + ")";
     reportError(ClassTypeofSpelling{className, isTrait, std::move(written), nameable}, ty->location);
 }
 

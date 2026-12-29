@@ -510,8 +510,7 @@ static std::optional<AstExpr*> forwardedRequirePath(AstStatBlock* block)
         return std::nullopt;
 
     AstExpr* value = ret->list.data[0];
-    while (const AstExprGroup* group = value->as<AstExprGroup>())
-        value = group->expr;
+    value = unwrapGroup(value);
 
     if (const AstExprCall* call = value->as<AstExprCall>())
         return TypeChecker::matchRequire(*call);
