@@ -121,8 +121,10 @@ do
     end)
 end
 
---- A trait whose methods call its classes' methods, and the other way round. -O2 may inline those calls. The inlined code
---- keeps the access it had before.
+--[=[
+    A trait whose methods call its classes' methods, and the other way round. -O2 may inline those calls. The inlined
+    code keeps the access it had before.
+]=]
 trait Guarded
     private function code(self): number
         return 7
@@ -150,7 +152,7 @@ trait Guarded
 end
 class Vault private (public const id: number) implements Guarded
 end
---- Its field reads another object's private member with the class's access, which isn't enough
+--- The class can't read another object's private member, even when a trait's method constructs it
 class Peeker(const from: unknown)
     const seen: number = from:code()
 end
