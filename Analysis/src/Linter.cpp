@@ -6,6 +6,7 @@
 #include "Luau/BuiltinDefinitions.h"
 #include "Luau/Helpifier.h"
 #include "Luau/IntegerBuiltins.h"
+#include "Luau/IntegerCalls.h"
 #include "Luau/IntegerModes.h"
 #include "Luau/LinterConfig.h"
 #include "Luau/LuwuOnlyApi.h"
@@ -7931,113 +7932,37 @@ private:
 // Luwu Integers (rfcs/integers.md): `UnprovenInteger` reports a bit method call passed as the last argument of another
 // bit function when the compiler can't prove the inner call's receiver is an integer. Then the inner call might return
 // several values, and the outer call can't run as a builtin. Code that calls these functions wants every bit of speed, so
-// the hint asks for locals and asserts even where writing them is tedious. The rules for what's proven follow
-// Compiler.cpp's isIntegerExpr, findIntegerLocals and matchIntegerTypeTest.
+// the hint asks for locals and asserts even where writing them is tedious. The compiler's findIntegerCalls says what's
+// proven.
 class LintUnprovenInteger : AstVisitor
 {
 public:
-    LUAU_NOINLINE static void process(LintContext& context)
+    LUAU_NOINLINE static void process(LintContext& context, AstNameTable& names)
     {
         LintUnprovenInteger pass;
         pass.context = &context;
-        pass.findIntegerLocals();
         context.root->visit(&pass);
+
+        // the compiler's analysis only runs for a module that has such a call, and most don't
+        AstStatBlock* module = context.root->as<AstStatBlock>();
+        if (pass.nestedCalls.empty() || !module)
+            return;
+
+        IntegerCalls calls = findIntegerCalls(module, names);
+        for (const NestedCall& nested : pass.nestedCalls)
+            pass.report(nested, calls);
     }
 
 private:
+    // A bit method call passed as the last argument of `outer`
+    struct NestedCall
+    {
+        AstExprCall* outer;
+        AstExprCall* inner;
+    };
+
     LintContext* context;
-
-    // a write to a local, as Compiler.cpp's IntegerWrite: `value` is null for a write that gives no value to follow
-    struct Write
-    {
-        AstLocal* local = nullptr;
-        AstExpr* value = nullptr;
-        AstExprBinary::Op op = AstExprBinary::Add;
-        bool compound = false;
-    };
-
-    struct WriteCollector : AstVisitor
-    {
-        std::vector<Write> writes;
-        // locals a nested function writes, which no region of the declaring function rules out
-        DenseHashSet<AstLocal*> upvalueWrites{nullptr};
-        DenseHashMap<AstLocal*, AstExpr*> inits{nullptr};
-
-        void add(AstExprLocal* target, AstExpr* value, AstExprBinary::Op op = AstExprBinary::Add, bool compound = false)
-        {
-            writes.push_back({target->local, value, op, compound});
-            if (target->upvalue)
-                upvalueWrites.insert(target->local);
-        }
-
-        bool visit(AstStatLocal* node) override
-        {
-            for (size_t i = 0; i < node->vars.size && i < node->values.size; ++i)
-                inits[node->vars.data[i]] = node->values.data[i];
-            return true;
-        }
-
-        bool visit(AstStatAssign* node) override
-        {
-            for (size_t i = 0; i < node->vars.size; ++i)
-            {
-                if (AstExprLocal* target = node->vars.data[i]->as<AstExprLocal>())
-                    add(target, i < node->values.size ? node->values.data[i] : nullptr);
-            }
-            return true;
-        }
-
-        bool visit(AstStatCompoundAssign* node) override
-        {
-            if (AstExprLocal* target = node->var->as<AstExprLocal>())
-                add(target, node->value, node->op, true);
-            return true;
-        }
-
-        bool visit(AstStatFunction* node) override
-        {
-            if (AstExprLocal* target = node->name->as<AstExprLocal>())
-                add(target, nullptr);
-            return true;
-        }
-    };
-
-    WriteCollector collected;
-    // locals that hold an integer from their declaration on
-    DenseHashMap<AstLocal*, bool> integerLocals{nullptr};
-    // locals an enclosing `if type(x) == "integer"` or a preceding `assert` proves. False means "not proven".
-    DenseHashMap<AstLocal*, bool> provenLocals{nullptr};
-
-    bool isProven(AstLocal* local)
-    {
-        const bool* proven = provenLocals.find(local);
-        return proven && *proven;
-    }
-
-    static bool isIntegerArithmetic(AstExprBinary::Op op)
-    {
-        switch (op)
-        {
-        case AstExprBinary::Add:
-        case AstExprBinary::Sub:
-        case AstExprBinary::Mul:
-        case AstExprBinary::Div:
-        case AstExprBinary::FloorDiv:
-        case AstExprBinary::Mod:
-        case AstExprBinary::Pow:
-            return true;
-        default:
-            return false;
-        }
-    }
-
-    // the bit function `integer.name(...)` calls, or null
-    static const IntegerBitBuiltin* integerLibraryBits(AstExprCall* call)
-    {
-        AstExprIndexName* function = call->self ? nullptr : call->func->as<AstExprIndexName>();
-        AstExprGlobal* library = function ? function->expr->as<AstExprGlobal>() : nullptr;
-        return library && library->name == "integer" ? findIntegerBitBuiltin(function->index.value) : nullptr;
-    }
+    std::vector<NestedCall> nestedCalls;
 
     // the bit method `call` names, whatever its receiver, or null
     static const IntegerBitBuiltin* methodBits(AstExprCall* call)
@@ -8047,202 +7972,6 @@ private:
             return nullptr;
 
         return findIntegerBitBuiltin(method->index.value);
-    }
-
-    bool isIntegerExpr(AstExpr* node)
-    {
-        node = unwrapGroup(node);
-
-        if (node->is<AstExprConstantInteger>())
-            return true;
-
-        if (AstExprLocal* le = node->as<AstExprLocal>())
-        {
-            const bool* holds = integerLocals.find(le->local);
-            return (holds && *holds) || (!le->upvalue && isProven(le->local));
-        }
-
-        if (AstExprUnary* unary = node->as<AstExprUnary>())
-            return unary->op == AstExprUnary::Op::Minus && isIntegerExpr(unary->expr);
-
-        if (AstExprBinary* binary = node->as<AstExprBinary>())
-            return isIntegerArithmetic(binary->op) && isIntegerExpr(binary->left) && isIntegerExpr(binary->right);
-
-        AstExprCall* call = node->as<AstExprCall>();
-        if (!call)
-            return false;
-
-        if (const IntegerBitBuiltin* bits = methodBits(call))
-            return bits->bfid != LBF_INTEGER_BTEST && isIntegerExpr(call->func->as<AstExprIndexName>()->expr);
-
-        if (const IntegerBitBuiltin* bits = integerLibraryBits(call))
-            return bits->bfid != LBF_INTEGER_BTEST;
-
-        AstExprIndexName* function = call->func->as<AstExprIndexName>();
-        AstExprGlobal* library = function ? function->expr->as<AstExprGlobal>() : nullptr;
-        return !call->self && library && library->name == "integer" && function->index == "cast";
-    }
-
-    bool isIntegerWrite(const Write& write)
-    {
-        bool arithmetic = !write.compound || isIntegerArithmetic(write.op);
-        return write.value && arithmetic && isIntegerExpr(write.value);
-    }
-
-    void findIntegerLocals()
-    {
-        context->root->visit(&collected);
-
-        for (auto& [local, init] : collected.inits)
-            integerLocals[local] = true;
-
-        for (const Write& write : collected.writes)
-        {
-            if (!write.value)
-                integerLocals[write.local] = false;
-        }
-
-        const int kMaxPasses = 16;
-        bool dropped = true;
-        for (int pass = 0; dropped; ++pass)
-        {
-            if (pass == kMaxPasses)
-            {
-                integerLocals.clear();
-                return;
-            }
-
-            dropped = false;
-            for (auto& [local, holds] : integerLocals)
-            {
-                AstExpr** init = collected.inits.find(local);
-                if (holds && (!init || !isIntegerExpr(*init)))
-                {
-                    holds = false;
-                    dropped = true;
-                }
-            }
-
-            for (const Write& write : collected.writes)
-            {
-                bool* holds = integerLocals.find(write.local);
-                if (holds && *holds && !isIntegerWrite(write))
-                {
-                    *holds = false;
-                    dropped = true;
-                }
-            }
-        }
-    }
-
-    // the value `expr` checks is an integer when it's `type(value) == "integer"`, or null
-    static AstExpr* integerTestedValue(AstExpr* expr)
-    {
-        AstExprBinary* compare = expr->as<AstExprBinary>();
-        if (!compare || compare->op != AstExprBinary::CompareEq)
-            return nullptr;
-
-        AstExprCall* call = compare->left->as<AstExprCall>();
-        AstExprConstantString* name = compare->right->as<AstExprConstantString>();
-        if (!call)
-        {
-            call = compare->right->as<AstExprCall>();
-            name = compare->left->as<AstExprConstantString>();
-        }
-
-        AstExprGlobal* callee = call ? call->func->as<AstExprGlobal>() : nullptr;
-        if (!callee || callee->name != "type" || call->args.size != 1 || !name)
-            return nullptr;
-
-        if (std::string_view(name->value.data, name->value.size) != "integer")
-            return nullptr;
-
-        return call->args.data[0];
-    }
-
-    // the local `expr` proves holds an integer (integerTestedValue), or null
-    AstLocal* integerTypeTest(AstExpr* expr)
-    {
-        AstExpr* value = integerTestedValue(unwrapGroup(expr));
-        AstExprLocal* le = value ? unwrapGroup(value)->as<AstExprLocal>() : nullptr;
-        if (!le || le->upvalue || collected.upvalueWrites.contains(le->local))
-            return nullptr;
-
-        return le->local;
-    }
-
-    // whether every write to `local` in `statements` gives an integer, given that `local` holds one as they start
-    bool writesKeepInteger(AstStat* const* statements, size_t count, AstLocal* local)
-    {
-        WriteCollector region;
-        for (size_t i = 0; i < count; ++i)
-            statements[i]->visit(&region);
-
-        bool wasProven = isProven(local);
-        provenLocals[local] = true;
-
-        bool keeps = true;
-        for (const Write& write : region.writes)
-        {
-            if (write.local == local && !isIntegerWrite(write))
-            {
-                keeps = false;
-                break;
-            }
-        }
-
-        if (!wasProven)
-            provenLocals[local] = false;
-        return keeps;
-    }
-
-    bool visit(AstStatIf* node) override
-    {
-        node->condition->visit(this);
-
-        AstLocal* local = integerTypeTest(node->condition);
-        AstStat* thenbody = node->thenbody;
-        bool proves = local && !isProven(local) && writesKeepInteger(&thenbody, 1, local);
-        if (proves)
-            provenLocals[local] = true;
-
-        node->thenbody->visit(this);
-
-        if (proves)
-            provenLocals[local] = false;
-
-        if (node->elsebody)
-            node->elsebody->visit(this);
-        return false;
-    }
-
-    bool visit(AstStatBlock* node) override
-    {
-        std::vector<AstLocal*> proofs;
-        for (size_t i = 0; i < node->body.size; ++i)
-        {
-            AstStat* stat = node->body.data[i];
-            stat->visit(this);
-
-            AstStatExpr* statement = stat->as<AstStatExpr>();
-            AstExprCall* call = statement ? statement->expr->as<AstExprCall>() : nullptr;
-            AstExprGlobal* callee = call ? call->func->as<AstExprGlobal>() : nullptr;
-            if (!callee || callee->name != "assert" || call->args.size == 0)
-                continue;
-
-            AstLocal* local = integerTypeTest(call->args.data[0]);
-            bool proves = local && !isProven(local) &&
-                          writesKeepInteger(node->body.data + i + 1, node->body.size - i - 1, local);
-            if (!proves)
-                continue;
-
-            provenLocals[local] = true;
-            proofs.push_back(local);
-        }
-
-        for (AstLocal* local : proofs)
-            provenLocals[local] = false;
-        return false;
     }
 
     // Whether a value of type `ty` could be an integer that `method` is called on. Only a type that's known not to be one
@@ -8277,34 +8006,36 @@ private:
         return !notInteger;
     }
 
-    // whether `call`, a bit function or method, runs as a builtin when its last argument gives one value
-    static bool canRunAsBuiltin(AstExprCall* call)
-    {
-        const IntegerBitBuiltin* bits = methodBits(call);
-        if (bits)
-            return int(call->args.size) >= bits->minArgs && int(call->args.size) <= bits->maxArgs;
-
-        return integerLibraryBits(call) && call->args.size >= 1 && call->args.size <= 3;
-    }
-
     bool visit(AstExprCall* node) override
     {
-        if (node->args.size == 0 || !canRunAsBuiltin(node))
-            return true;
+        AstExprCall* inner = node->args.size > 0 ? node->args.data[node->args.size - 1]->as<AstExprCall>() : nullptr;
+        if (inner && methodBits(inner))
+            nestedCalls.push_back({node, inner});
 
-        AstExprCall* inner = node->args.data[node->args.size - 1]->as<AstExprCall>();
-        if (!inner || !methodBits(inner))
-            return true;
+        return true;
+    }
+
+    void report(const NestedCall& nested, const IntegerCalls& calls)
+    {
+        AstExprCall* inner = nested.inner;
+        if (calls.methods.contains(inner))
+            return;
+
+        // whether the outer call runs as a builtin when its last argument gives one value
+        const IntegerBitBuiltin* method = methodBits(nested.outer);
+        const IntegerBitBuiltin* const* function = calls.functions.find(nested.outer);
+        int argCount = int(nested.outer->args.size);
+        bool canRunAsBuiltin = method ? argCount >= method->minArgs && argCount <= method->maxArgs : function && argCount <= 3;
+        if (!canRunAsBuiltin)
+            return;
 
         AstExprIndexName* innerMethod = inner->func->as<AstExprIndexName>();
         AstExpr* receiver = unwrapGroup(innerMethod->expr);
-        const char* method = innerMethod->index.value;
         std::optional<TypeId> receiverType = context->getType(receiver);
-        if (isIntegerExpr(receiver) || (receiverType && !mayBeInteger(*receiverType, method)))
-            return true;
+        if (receiverType && !mayBeInteger(*receiverType, innerMethod->index.value))
+            return;
 
-        AstExprIndexName* outerMethod = node->self ? node->func->as<AstExprIndexName>() : nullptr;
-        std::string outer = outerMethod ? outerMethod->index.value : std::string("integer.") + node->func->as<AstExprIndexName>()->index.value;
+        std::string outer = method ? method->name : std::string("integer.") + (*function)->name;
 
         // the assert that proves `name` is an integer
         auto proof = [](const char* name)
@@ -8358,8 +8089,6 @@ private:
                 outer.c_str()
             );
         }
-
-        return true;
     }
 };
 
@@ -10264,7 +9993,7 @@ static void filterByLintScopes(std::vector<LintWarning>& warnings, std::vector<L
 
 std::vector<LintWarning> lint(
     AstStat* root,
-    const AstNameTable& names,
+    AstNameTable& names,
     const ScopePtr& env,
     const Module* module,
     const std::vector<HotComment>& hotcomments,
@@ -10404,7 +10133,7 @@ std::vector<LintWarning> lint(
         LintLuaIntegerUse::process(context);
 
     if (FFlag::DebugLuwuIntegers && context.warningEnabled(LintWarning::Code_UnprovenInteger))
-        LintUnprovenInteger::process(context);
+        LintUnprovenInteger::process(context, names);
 
     if (context.warningEnabled(LintWarning::Code_Pairs) || context.warningEnabled(LintWarning::Code_Ipairs))
         LintLuaIterators::process(context);

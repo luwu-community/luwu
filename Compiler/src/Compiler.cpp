@@ -18,6 +18,7 @@
 #include "CostModel.h"
 #include "Facts.h"
 #include "FunctionFacts.h"
+#include "IntegerProofs.h"
 #include "LocalFacts.h"
 #include "TableShape.h"
 #include "Types.h"
@@ -1032,7 +1033,7 @@ struct Compiler
             return false;
 
         // Luwu Integers (rfcs/integers.md): a bit method of an integer returns one value
-        if (FFlag::DebugLuwuIntegers && integerBitMethod(expr))
+        if (FFlag::DebugLuwuIntegers && integerProofs.bitMethod(expr))
             return false;
 
         // handles builtin calls that can't be constant-folded but are known to return one value
@@ -7047,10 +7048,10 @@ struct Compiler
             proofs.push_back({local, existing ? *existing : nullptr});
             isinstanceProvenLocals[local] = decl;
         }
-        else if (matchAssertIntegerProof(stat, body, index, local))
+        else if (AstLocal* integerLocal = usesIntegerProofs() ? integerProofs.provenByAssert(stat, body, index) : nullptr;
+                 integerLocal && getLocalReg(integerLocal) >= 0)
         {
-            proofs.push_back({local, nullptr, true, isIntegerProvenLocal(local)});
-            integerProvenLocals[local] = true;
+            proofs.push_back({integerLocal, nullptr, true, integerProofs.setProven(integerLocal, true)});
         }
     }
 
@@ -7061,7 +7062,7 @@ struct Compiler
         {
             const AssertProof& proof = proofs[i - 1];
             if (proof.integer)
-                integerProvenLocals[proof.local] = proof.previousInteger;
+                integerProofs.setProven(proof.local, proof.previousInteger);
             else
                 isinstanceProvenLocals[proof.local] = proof.previous;
         }
@@ -7173,310 +7174,10 @@ struct Compiler
         return decl;
     }
 
-    bool isIntegerProvenLocal(AstLocal* local)
+    // Luwu Integers (rfcs/integers.md): whether `type(x) == "integer"` proves anything in the code being compiled
+    bool usesIntegerProofs() const
     {
-        const bool* proven = integerProvenLocals.find(local);
-        return proven && *proven;
-    }
-
-    static bool isIntegerArithmetic(AstExprBinary::Op op)
-    {
-        switch (op)
-        {
-        case AstExprBinary::Add:
-        case AstExprBinary::Sub:
-        case AstExprBinary::Mul:
-        case AstExprBinary::Div:
-        case AstExprBinary::FloorDiv:
-        case AstExprBinary::Mod:
-        case AstExprBinary::Pow:
-            return true;
-        default:
-            return false;
-        }
-    }
-
-    // Luwu Integers (rfcs/integers.md): whether `node` gives one integer whenever it gives a value. Integer constants do,
-    // and so do locals that hold integers, arithmetic on two integers, `integer.cast` and every bit function of `integer`
-    // but `btest`. Arithmetic that mixes an integer with anything else raises. Like builtin folding, this assumes the
-    // libraries aren't replaced, so only O2 uses it.
-    bool isIntegerExpr(AstExpr* node)
-    {
-        while (AstExprGroup* group = node->as<AstExprGroup>())
-            node = group->expr;
-
-        if (isConstantInteger(node))
-            return true;
-
-        if (AstExprLocal* le = node->as<AstExprLocal>())
-        {
-            const bool* holds = integerLocals.find(le->local);
-            return (holds && *holds) || (!le->upvalue && isIntegerProvenLocal(le->local));
-        }
-
-        if (AstExprUnary* unary = node->as<AstExprUnary>())
-            return unary->op == AstExprUnary::Op::Minus && isIntegerExpr(unary->expr);
-
-        if (AstExprBinary* binary = node->as<AstExprBinary>())
-            return isIntegerArithmetic(binary->op) && isIntegerExpr(binary->left) && isIntegerExpr(binary->right);
-
-        AstExprCall* call = node->as<AstExprCall>();
-        if (!call)
-            return false;
-
-        if (call->self)
-        {
-            const IntegerBitBuiltin* bits = integerBitMethod(call);
-            return bits && bits->bfid != LBF_INTEGER_BTEST;
-        }
-
-        const int* bfid = builtins.find(call);
-        if (!bfid)
-            return false;
-
-        bool bitFunction = *bfid >= LBF_INTEGER_BAND && *bfid <= LBF_INTEGER_BSWAP && *bfid != LBF_INTEGER_BTEST;
-        return bitFunction || *bfid == LBF_INTEGER_CAST;
-    }
-
-    // Luwu Integers (rfcs/integers.md): the bit method `call` runs when its receiver is an integer, or null. An integer's
-    // methods are the `integer` library's functions, which return one value.
-    const IntegerBitBuiltin* integerBitMethod(AstExprCall* call)
-    {
-        AstExprIndexName* method = call->func->as<AstExprIndexName>();
-        if (!call->self || !method || method->qualifiedTrait || method->selfQualified)
-            return nullptr;
-
-        const IntegerBitBuiltin* bits = findIntegerBitBuiltin(method->index.value);
-        return bits && isIntegerExpr(method->expr) ? bits : nullptr;
-    }
-
-    // Luwu Integers (rfcs/integers.md): a write to a local. `value` is null for a write this analysis can't follow: a target
-    // past the last value, `function x() end`, or a local inside a target that isn't a plain local or an index.
-    struct IntegerWrite
-    {
-        AstLocal* local = nullptr;
-        AstExpr* value = nullptr;
-        // the operator of `x op= value`
-        AstExprBinary::Op op = AstExprBinary::Add;
-        bool compound = false;
-    };
-
-    // Luwu Integers (rfcs/integers.md): the writes to locals in `root`, from the module's numbering: the targets of
-    // assignments, compound assignments and `function x()` names (isWriteTarget). A target that isn't a plain local or an
-    // index writes every local in it, with a value this analysis can't follow.
-    void gatherIntegerWrites(AstNode* root, std::vector<IntegerWrite>& writes)
-    {
-        auto writeTarget = [&](AstExpr* var)
-        {
-            if (AstExprLocal* le = var->as<AstExprLocal>())
-            {
-                writes.push_back({le->local});
-                return;
-            }
-
-            if (var->is<AstExprIndexName>() || var->is<AstExprIndexExpr>() || var->is<AstExprGlobal>())
-                return;
-
-            moduleIndex.forEachIn<AstExprLocal>(
-                var,
-                [&](AstExprLocal* local)
-                {
-                    writes.push_back({local->local});
-                }
-            );
-        };
-
-        moduleIndex.forEachNodeIn(
-            root,
-            [&](AstNode* node, bool isWriteTarget)
-            {
-                if (AstStatAssign* assign = node->as<AstStatAssign>())
-                {
-                    for (size_t i = 0; i < assign->vars.size; ++i)
-                    {
-                        AstExprLocal* le = assign->vars.data[i]->as<AstExprLocal>();
-                        if (le && i < assign->values.size)
-                            writes.push_back({le->local, assign->values.data[i]});
-                        else
-                            writeTarget(assign->vars.data[i]);
-                    }
-                }
-                else if (AstStatCompoundAssign* compound = node->as<AstStatCompoundAssign>())
-                {
-                    if (AstExprLocal* le = compound->var->as<AstExprLocal>())
-                        writes.push_back({le->local, compound->value, compound->op, true});
-                    else
-                        writeTarget(compound->var);
-                }
-                else if (AstStatFunction* function = node->as<AstStatFunction>())
-                {
-                    writeTarget(function->name);
-                }
-
-                return true;
-            }
-        );
-    }
-
-    bool isIntegerWrite(const IntegerWrite& write)
-    {
-        bool arithmetic = !write.compound || isIntegerArithmetic(write.op);
-        return write.value && arithmetic && isIntegerExpr(write.value);
-    }
-
-    // Luwu Integers (rfcs/integers.md): finds the locals that hold an integer from their declaration on. Every local
-    // declared with a value starts out as one. Then a local drops out when its initial value or a write to it might not
-    // be an integer, until a pass drops none. Each local left only ever gets integers computed from integers.
-    void findIntegerLocals(AstNode* root)
-    {
-        std::vector<IntegerWrite> writes;
-        gatherIntegerWrites(root, writes);
-
-        for (auto& [local, variable] : variables)
-        {
-            if (variable.init)
-                integerLocals[local] = true;
-        }
-
-        for (const IntegerWrite& write : writes)
-        {
-            if (!write.value)
-                integerLocals[write.local] = false;
-        }
-
-        // A chain of locals each set from the previous one takes a pass per link, so a long one gives up instead
-        const int kMaxPasses = 16;
-        bool dropped = true;
-        for (int pass = 0; dropped; ++pass)
-        {
-            if (pass == kMaxPasses)
-            {
-                integerLocals.clear();
-                return;
-            }
-
-            dropped = false;
-            for (auto& [local, holds] : integerLocals)
-            {
-                if (holds && !isIntegerExpr(variables.find(local)->init))
-                {
-                    holds = false;
-                    dropped = true;
-                }
-            }
-
-            for (const IntegerWrite& write : writes)
-            {
-                bool* holds = integerLocals.find(write.local);
-                if (holds && *holds && !isIntegerWrite(write))
-                {
-                    *holds = false;
-                    dropped = true;
-                }
-            }
-        }
-    }
-
-    // Luwu Integers (rfcs/integers.md): the value `expr` checks is an integer when `expr` is `type(value) == "integer"` with
-    // the builtin `type`, or null
-    AstExpr* integerTestedValue(AstExpr* expr)
-    {
-        AstExprBinary* compare = expr->as<AstExprBinary>();
-        if (!compare || compare->op != AstExprBinary::CompareEq)
-            return nullptr;
-
-        AstExprCall* call = compare->left->as<AstExprCall>();
-        AstExprConstantString* name = compare->right->as<AstExprConstantString>();
-        if (!call)
-        {
-            call = compare->right->as<AstExprCall>();
-            name = compare->left->as<AstExprConstantString>();
-        }
-
-        const int* bfid = call ? builtins.find(call) : nullptr;
-        if (!bfid || *bfid != LBF_TYPE || call->args.size != 1 || !name)
-            return nullptr;
-
-        if (std::string_view(name->value.data, name->value.size) != "integer")
-            return nullptr;
-
-        return call->args.data[0];
-    }
-
-    // Luwu Integers (rfcs/integers.md): the local `expr` proves holds an integer (integerTestedValue) when it's a local of
-    // this frame, or null
-    AstLocal* matchIntegerTypeTest(AstExpr* expr)
-    {
-        if (!FFlag::DebugLuwuIntegers || options.optimizationLevel < 2 || !currentFunction)
-            return nullptr;
-
-        while (AstExprGroup* group = expr->as<AstExprGroup>())
-            expr = group->expr;
-
-        AstExpr* value = integerTestedValue(expr);
-        if (!value)
-            return nullptr;
-
-        while (AstExprGroup* group = value->as<AstExprGroup>())
-            value = group->expr;
-
-        // a write from a nested function can run at any point, so no region proves anything about the local
-        AstExprLocal* le = value->as<AstExprLocal>();
-        if (!isFrameLocal(le))
-            return nullptr;
-
-        if (Variable* v = variables.find(le->local); v && v->writtenByNestedFunction)
-            return nullptr;
-
-        return le->local;
-    }
-
-    // Luwu Integers (rfcs/integers.md): whether every write to `local` in `statements` gives an integer when `local` holds
-    // one as they start. Unlike a class proof, a write that keeps the local an integer leaves the proof standing, so
-    // `x = x:bxor(x:lshift(13))` in a loop doesn't end it.
-    bool writesKeepInteger(AstStat* const* statements, size_t count, AstLocal* local)
-    {
-        std::vector<IntegerWrite> writes;
-        for (size_t i = 0; i < count; ++i)
-            gatherIntegerWrites(statements[i], writes);
-
-        bool previous = isIntegerProvenLocal(local);
-        integerProvenLocals[local] = true;
-
-        bool keeps = true;
-        for (const IntegerWrite& write : writes)
-        {
-            if (write.local == local && !isIntegerWrite(write))
-            {
-                keeps = false;
-                break;
-            }
-        }
-
-        integerProvenLocals[local] = previous;
-        return keeps;
-    }
-
-    // Luwu Integers (rfcs/integers.md): `if type(x) == "integer" then` proves `x` for its then-branch
-    AstLocal* matchIntegerProvenLocal(AstExpr* condition, AstStat* thenBody)
-    {
-        AstLocal* local = matchIntegerTypeTest(condition);
-        return local && writesKeepInteger(&thenBody, 1, local) ? local : nullptr;
-    }
-
-    // Luwu Integers (rfcs/integers.md): `assert(type(x) == "integer")` with the builtin `assert` proves `x` for the rest of
-    // the block
-    bool matchAssertIntegerProof(AstStat* stat, const AstArray<AstStat*>& body, size_t index, AstLocal*& local)
-    {
-        AstStatExpr* statExpr = stat->as<AstStatExpr>();
-        AstExprCall* call = statExpr ? statExpr->expr->as<AstExprCall>() : nullptr;
-        const int* bfid = call ? builtins.find(call) : nullptr;
-        if (!bfid || *bfid != LBF_ASSERT || call->args.size == 0)
-            return false;
-
-        // a write in the assert's later arguments has to keep the integer too
-        local = matchIntegerTypeTest(call->args.data[0]);
-        return local && writesKeepInteger(body.data + index, body.size - index, local);
+        return FFlag::DebugLuwuIntegers && options.optimizationLevel >= 2 && currentFunction;
     }
 
     size_t compileCompareJump(AstExprBinary* expr, bool not_ = false)
@@ -9838,10 +9539,11 @@ struct Compiler
 
         // Luwu Integers (rfcs/integers.md): the then-branch of `if type(x) == "integer"` knows `x` holds an integer, so
         // bit methods called on it return one value (isExprMultRet)
-        AstLocal* integerLocal = matchIntegerProvenLocal(stat->condition, stat->thenbody);
-        bool previousInteger = integerLocal && isIntegerProvenLocal(integerLocal);
-        if (integerLocal)
-            integerProvenLocals[integerLocal] = true;
+        AstLocal* integerLocal = usesIntegerProofs() ? integerProofs.provenByCondition(stat->condition, stat->thenbody) : nullptr;
+        if (integerLocal && getLocalReg(integerLocal) < 0)
+            integerLocal = nullptr;
+
+        bool previousInteger = integerLocal && integerProofs.setProven(integerLocal, true);
 
         compileStat(stat->thenbody);
 
@@ -9850,7 +9552,7 @@ struct Compiler
             isinstanceProvenLocals[provenLocal] = previousProvenClass;
 
         if (integerLocal)
-            integerProvenLocals[integerLocal] = previousInteger;
+            integerProofs.setProven(integerLocal, previousInteger);
 
         if (stat->elsebody && elseJump.size() > 0)
         {
@@ -12688,11 +12390,8 @@ struct Compiler
     // Luwu Classes (rfcs/classes): locals proven to be exact instances of a class by the enclosing
     // `class.isinstance` branch being compiled (see compileStatIf / provenIsinstanceClass)
     DenseHashMap<AstLocal*, AstStatClass*> isinstanceProvenLocals{nullptr};
-    // Luwu Integers (rfcs/integers.md): locals that the enclosing `if type(x) == "integer"` branch or a preceding `assert`
-    // proves to hold integers (see matchIntegerTypeTest). False means "not proven".
-    DenseHashMap<AstLocal*, bool> integerProvenLocals{nullptr};
-    // Luwu Integers (rfcs/integers.md): locals that hold an integer from their declaration on (findIntegerLocals)
-    DenseHashMap<AstLocal*, bool> integerLocals{nullptr};
+    // Luwu Integers (rfcs/integers.md): which expressions give integers, in the code being compiled
+    IntegerProofs integerProofs{moduleIndex, variables, builtins, constants};
     // Classes that declare at least one private member. Their methods inline into outside code only when
     // classInlinedBodyKeepsPrivateAccess holds (see tryResolveMethodCall).
     DenseHashSet<AstStatClass*> classesWithPrivateMembers{nullptr};
@@ -13167,7 +12866,7 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
 
         // Luwu Integers (rfcs/integers.md): needs `variables`, `builtins` and `constants`
         if (FFlag::DebugLuwuIntegers)
-            compiler.findIntegerLocals(root);
+            compiler.integerProofs.findLocals(root);
     }
 
     if (const char* const* ptr = options.userdataTypes)

@@ -86,6 +86,7 @@ target_sources(Luwu.Inliner PRIVATE
 # Luwu.Compiler Sources
 target_sources(Luwu.Compiler PRIVATE
     Compiler/include/Luau/Compiler.h
+    Compiler/include/Luau/IntegerCalls.h
     Compiler/include/luacode.h
 
     Compiler/src/Compiler.cpp
@@ -96,6 +97,7 @@ target_sources(Luwu.Compiler PRIVATE
     Compiler/src/CostModel.cpp
     Compiler/src/Facts.cpp
     Compiler/src/FunctionFacts.cpp
+    Compiler/src/IntegerProofs.cpp
     Compiler/src/LocalFacts.cpp
     Compiler/src/TableShape.cpp
     Compiler/src/Types.cpp
@@ -108,6 +110,7 @@ target_sources(Luwu.Compiler PRIVATE
     Compiler/src/CostModel.h
     Compiler/src/Facts.h
     Compiler/src/FunctionFacts.h
+    Compiler/src/IntegerProofs.h
     Compiler/src/LocalFacts.h
     Compiler/src/TableShape.h
     Compiler/src/Types.h
