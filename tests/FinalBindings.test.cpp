@@ -50,7 +50,7 @@ struct FinalBindingsFixture
         return Parser::parse(source.data(), source.size(), names, allocator, options);
     }
 
-    // Each error as "line: message", with lines counted from 1
+    // Each error as "line: message". Lines count from 1.
     std::vector<std::string> errors(const std::string& source, Language language = Language::Luwu)
     {
         std::vector<std::string> found;

@@ -726,8 +726,8 @@ bool Parser::reportEndAfterBodylessTag(AstStatBlock* chunk)
     return false;
 }
 
-// Luwu Traits (rfcs/classes/traits.md): a class reads its traits when its statement runs, so a trait declared further down
-// the block is nil there. The same goes for the traits those traits need: implementing the class resolves their
+// Luwu Traits (rfcs/classes/traits.md): a class statement reads the traits it implements when it runs. A trait declared
+// further down the block is nil there. The same goes for the traits those traits need: implementing the class resolves their
 // `needs`.
 void Parser::checkTraitsDeclaredBeforeUse(AstStatBlock* block)
 {
@@ -2690,7 +2690,7 @@ AstStat* Parser::parseLocal(
         // Both error as there's probably user error (`foo` and `baz` can
         // only ever be `nil`). We report an error but return the
         // declaration as-is, as it's still reasonable syntactically.
-        // Luwu: a name that's still being typed (`const` alone) already reported that, so the missing value isn't
+        // Luwu: a name that's still being typed (`const` alone) already reported that. The missing value isn't
         // reported too. Upstream reports both.
         // A final declaration doesn't report it for a value that failed to parse either.
         bool valueReportedError = isFinal && values.size() > 0 && values.back()->is<AstExprError>();

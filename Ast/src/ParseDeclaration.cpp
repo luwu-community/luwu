@@ -1929,8 +1929,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         for (size_t i = 0; tagKind != AstTagKind::None && primaryConstructor && i < primaryConstructor->argsQualifiers.size; i++)
             primaryConstructor->argsQualifiers.data[i].isConst = true;
 
-        // A declared class has no value, so its name is not a class name for assignment and lookup; a clash with a
-        // class's type name is reported by the type checker.
+        // A declared class has no value and can't be assigned to or looked up as a class. The type checker reports a clash
+        // with a class's type name.
         if (declared)
             return cls;
 

@@ -13697,7 +13697,8 @@ struct Compiler
     // Luwu Traits (rfcs/classes/traits.md): populated by ClassMemberSynthesis. The targets of the stores a primary
     // constructor's `__init` makes of the class's per-object scoped values, each with its object slot (classScopedValueSlots).
     DenseHashMap<AstExprIndexName*, uint32_t> scopedValueTargets{nullptr};
-    // Seeded false for every hoisted (top-level) class by preallocateHoistedBindings, flipped to
+    // allow(crowded-struct): compiling a class changes this for one class at a time, and no other field changes with it.
+    // Seeded false for every hoisted class by preallocateHoistedBindings, flipped to
     // true by compileClassDeclaration right after that class's real LOADKX write is emitted, ahead
     // of compiling its methods. A class local is only safe to capture immutably once this is true:
     // methods compiled before it (an earlier class forward-referencing this one) would otherwise
