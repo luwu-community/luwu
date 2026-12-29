@@ -26,29 +26,29 @@ static int newid(lua_State* L)
 {
     global_State* g = L->global;
 
-    if (g->tagfree >= 0)
+    if (g->tags.firstfree >= 0)
     {
-        int id = g->tagfree;
-        g->tagfree = g->tags[id].nextfree;
+        int id = g->tags.firstfree;
+        g->tags.firstfree = g->tags.infos[id].nextfree;
         return id;
     }
 
-    if (g->tagcount >= LUAY_MAX_ID)
+    if (g->tags.count >= LUAY_MAX_ID)
         luaG_runerror(L, "Too many tag declarations; the limit is %d", LUAY_MAX_ID);
 
-    if (g->tagcount == g->tagcapacity)
+    if (g->tags.count == g->tags.capacity)
     {
-        int newcapacity = g->tagcapacity ? g->tagcapacity * 2 : 16;
-        int oldwords = markwords(g->tagcapacity);
+        int newcapacity = g->tags.capacity ? g->tags.capacity * 2 : 16;
+        int oldwords = markwords(g->tags.capacity);
         int newwords = markwords(newcapacity);
 
-        luaM_reallocarray(L, g->tags, g->tagcapacity, newcapacity, LuwuTagInfo, 0);
-        luaM_reallocarray(L, g->tagmarks, oldwords, newwords, uint32_t, 0);
-        memset(g->tagmarks + oldwords, 0, (newwords - oldwords) * sizeof(uint32_t));
-        g->tagcapacity = newcapacity;
+        luaM_reallocarray(L, g->tags.infos, g->tags.capacity, newcapacity, LuwuTagInfo, 0);
+        luaM_reallocarray(L, g->tags.marks, oldwords, newwords, uint32_t, 0);
+        memset(g->tags.marks + oldwords, 0, (newwords - oldwords) * sizeof(uint32_t));
+        g->tags.capacity = newcapacity;
     }
 
-    return g->tagcount++;
+    return g->tags.count++;
 }
 
 int luaY_register(lua_State* L, TString* name, TString* field, LuauClass* lclass, bool pinned)
@@ -58,7 +58,7 @@ int luaY_register(lua_State* L, TString* name, TString* field, LuauClass* lclass
     // a tag class's field is its first member
     bool privatefield = field && lclass && lclass->memberflags && (lclass->memberflags[0] & LBC_CLASSMEMBER_PRIVATE);
 
-    LuwuTagInfo& info = g->tags[id];
+    LuwuTagInfo& info = g->tags.infos[id];
     info = {};
     info.name = name;
     info.field = field;
@@ -95,7 +95,7 @@ static int registerlike(lua_State* L, int source)
 void luaY_reserveid(lua_State* L)
 {
     global_State* g = L->global;
-    bool outofids = g->tagfree < 0 && g->tagcount >= LUAY_MAX_ID;
+    bool outofids = g->tags.firstfree < 0 && g->tags.count >= LUAY_MAX_ID;
     if (outofids && g->GCthreshold != SIZE_MAX)
         luaC_fullgc(L);
 }
@@ -118,8 +118,8 @@ void luaY_declare(lua_State* L, StkId ra, const TValue* like, const TValue* fiel
     if (fielddefault)
     {
         int id = tagid(ra);
-        LUAU_ASSERT(g->tags[id].field && luaY_namedbytag(luaY_info(g, id)));
-        g->tags[id].fielddefault = clvalue(fielddefault);
+        LUAU_ASSERT(g->tags.infos[id].field && luaY_namedbytag(luaY_info(g, id)));
+        g->tags.infos[id].fielddefault = clvalue(fielddefault);
         luaC_tagbarrier(g, id, obj2gco(clvalue(fielddefault)));
     }
 
@@ -128,14 +128,14 @@ void luaY_declare(lua_State* L, StkId ra, const TValue* like, const TValue* fiel
 
 const LuwuTagInfo* luaY_info(global_State* g, int id)
 {
-    LUAU_ASSERT(unsigned(id) < unsigned(g->tagcount) && g->tags[id].name);
-    return &g->tags[id];
+    LUAU_ASSERT(unsigned(id) < unsigned(g->tags.count) && g->tags.infos[id].name);
+    return &g->tags.infos[id];
 }
 
 void luaY_settraits(lua_State* L, int id, LuaTable* traits)
 {
     LUAU_ASSERT(luaY_namedbytag(luaY_info(L->global, id)));
-    LuwuTagInfo& info = L->global->tags[id];
+    LuwuTagInfo& info = L->global->tags.infos[id];
     info.traits = traits;
     info.hookspending = !ttisnil(luaH_getnum(traits, -1));
     luaC_tagbarrier(L->global, id, obj2gco(traits));
@@ -153,19 +153,19 @@ bool luaY_implements(global_State* g, const TValue* sym, const LuauClass* trait)
 void luaY_setouterclass(lua_State* L, int id, LuauClass* outerclass)
 {
     LUAU_ASSERT(luaY_namedbytag(luaY_info(L->global, id)));
-    L->global->tags[id].outerclass = outerclass;
+    L->global->tags.infos[id].outerclass = outerclass;
     luaC_tagbarrier(L->global, id, obj2gco(outerclass));
 }
 
 void luaY_settag(lua_State* L, TValue* out, int id, const TValue* payload)
 {
-    LUAU_ASSERT(unsigned(id) < unsigned(L->global->tagcount));
+    LUAU_ASSERT(unsigned(id) < unsigned(L->global->tags.count));
     int header = id << LUAY_ID_SHIFT;
 
     if (!payload)
     {
         out->value.gc = NULL;
-        out->extra[0] = header | (L->global->tags[id].field ? LUAY_PAYLOAD_CONSTRUCTOR : LUAY_PAYLOAD_ABSENT);
+        out->extra[0] = header | (L->global->tags.infos[id].field ? LUAY_PAYLOAD_CONSTRUCTOR : LUAY_PAYLOAD_ABSENT);
         out->tt = LUA_TTAG;
         return;
     }
@@ -268,7 +268,7 @@ static int construct(lua_State* L)
 
 static const TValue* constructfunction(lua_State* L)
 {
-    TValue* fn = &L->global->tagconstruct;
+    TValue* fn = &L->global->tags.construct;
     if (ttisnil(fn))
     {
         Closure* cl = luaF_newCclosure(L, 0, L->global->mainthread->gt);
@@ -371,29 +371,16 @@ void luaY_index(lua_State* L, const TValue* sym, const TValue* key, StkId val, c
         return;
     }
 
-    if (tsvalue(key) == info->field && ttistagconstructor(sym))
-    {
-        // TODO: replace with Error.MissingMember in try-expressions
-        luaG_runerror(L, "Can't read '%s' of '%s' itself: call '%s(...)' to make a tag that holds one", svalue(key), name, name);
-    }
-
-    // a tag class's value misses a member as its objects would
-    if (!luaY_namedbytag(info))
-        luaG_missingmembererror(L, sym, key);
-
-    luaG_runerror(L, "Tag '%s' has no field '%s'", name, svalue(key));
+    luaG_missingmembererror(L, sym, key);
 }
 
 l_noret luaY_assignerror(lua_State* L, const TValue* sym, const TValue* key)
 {
     const LuwuTagInfo* info = luaY_info(L->global, tagid(sym));
 
-    if (ttisstring(key) && tsvalue(key) == info->field && !luaY_namedbytag(info))
-        luaG_constassignerror(L, sym, key);
-
     const LuauClass* lclass = info->lclass;
-    if (luaY_namedbytag(info) || !ttisstring(key))
-        luaG_runerror(L, "Can't assign to tag '%s': tags can't be changed", getstr(info->name));
+    if (luaY_namedbytag(info) || !ttisstring(key) || tsvalue(key) == info->field)
+        luaG_constassignerror(L, sym, key);
 
     const TValue* offset = luaH_get(lclass->memberstooffset, key);
     if (ttisnil(offset) || uint32_t(nvalue(offset)) >= lclass->numberofobjectmembers)
@@ -510,6 +497,6 @@ unsigned luaY_hash(const TValue* sym)
 void luaY_free(lua_State* L)
 {
     global_State* g = L->global;
-    luaM_freearray(L, g->tags, g->tagcapacity, LuwuTagInfo, 0);
-    luaM_freearray(L, g->tagmarks, markwords(g->tagcapacity), uint32_t, 0);
+    luaM_freearray(L, g->tags.infos, g->tags.capacity, LuwuTagInfo, 0);
+    luaM_freearray(L, g->tags.marks, markwords(g->tags.capacity), uint32_t, 0);
 }

@@ -992,18 +992,24 @@ static BuiltinImplResult translateBuiltinClassIsinstance(IrBuilder& build, int n
     if (nparams < 2 || nresults > 1 || !loadable)
         return {BuiltinImplType::None, -1};
 
-    // the second argument must be a class; deopt to the interpreter (which raises the argument error) otherwise
-    build.loadAndCheckTag(args, LUA_TCLASS, build.vmExit(pcpos));
-
-    IrOp valueTag = build.inst(IrCmd::LOAD_TAG, build.vmReg(arg));
-
-    // Luwu Tags (rfcs/tags.md): CLASS_ISINSTANCE only reads an object's class. The blocks below store the answer for a tag.
+    // Luwu Tags (rfcs/tags.md): the blocks below store the answer for a tag
     IrOp matched, unmatched, done;
     if (FFlag::DebugLuwuTags)
     {
         matched = build.block(IrBlockKind::Internal);
         unmatched = build.block(IrBlockKind::Internal);
         done = build.block(IrBlockKind::Internal);
+        build.jumpIfTagOfType(build.vmReg(arg), args, matched, unmatched, build.vmExit(pcpos));
+    }
+
+    // any other second argument must be a class; deopt to the interpreter (which raises the argument error) otherwise
+    build.loadAndCheckTag(args, LUA_TCLASS, build.vmExit(pcpos));
+
+    IrOp valueTag = build.inst(IrCmd::LOAD_TAG, build.vmReg(arg));
+
+    // CLASS_ISINSTANCE only reads an object's class
+    if (FFlag::DebugLuwuTags)
+    {
         build.jumpIfTagValue(valueTag, build.vmReg(arg), args, matched, unmatched, pcpos);
     }
 

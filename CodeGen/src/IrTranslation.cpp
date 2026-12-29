@@ -3253,13 +3253,20 @@ void translateInstJumpXIsa(IrBuilder& build, const Instruction* pc, int pcpos)
     IrOp target = build.blockAtInst(pcpos + 1 + LUAU_INSN_D(*pc));
     IrOp next = build.blockAtInst(pcpos + 2);
 
+    IrOp matched = jumpIfInstance ? target : next;
+    IrOp unmatched = jumpIfInstance ? next : target;
+
     if (aux & LBC_JUMPXISA_CHECKCLASS)
+    {
+        // Luwu Tags (rfcs/tags.md): a tag can be the type too
+        build.jumpIfTagOfType(build.vmReg(ra), build.vmReg(classReg), matched, unmatched, build.vmExit(pcpos));
         build.loadAndCheckTag(build.vmReg(classReg), LUA_TCLASS, build.vmExit(pcpos));
+    }
 
     IrOp valueTag = build.inst(IrCmd::LOAD_TAG, build.vmReg(ra));
 
     // Luwu Tags (rfcs/tags.md): CLASS_ISINSTANCE only reads an object's class
-    build.jumpIfTagValue(valueTag, build.vmReg(ra), build.vmReg(classReg), jumpIfInstance ? target : next, jumpIfInstance ? next : target, pcpos);
+    build.jumpIfTagValue(valueTag, build.vmReg(ra), build.vmReg(classReg), matched, unmatched, pcpos);
 
     IrOp valuePtr = build.inst(IrCmd::LOAD_POINTER, build.vmReg(ra));
     IrOp classPtr = build.inst(IrCmd::LOAD_POINTER, build.vmReg(classReg));

@@ -49,14 +49,14 @@ inline bool luaY_namedbytag(const LuwuTagInfo* info)
 // The tag class `sym` is a value of, or NULL
 inline struct LuauClass* luaY_classof(global_State* g, const TValue* sym)
 {
-    return g->tags[tagid(sym)].lclass;
+    return g->tags.infos[tagid(sym)].lclass;
 }
 
 // The traits of the tag `sym` (LuwuTagInfo::traits), or NULL. A constructor (`Some`) isn't one of the values it makes. It
 // stands for the class value where code expects one, as in `Some.make()` for a trait's `function make(Self)`.
 inline const struct LuaTable* luaY_traitsof(global_State* g, const TValue* sym)
 {
-    return g->tags[tagid(sym)].traits;
+    return g->tags.infos[tagid(sym)].traits;
 }
 
 // The class of an object or of a tag class's value, NULL for anything else
@@ -66,6 +66,21 @@ inline struct LuauClass* luaY_instanceclass(global_State* g, const TValue* o)
         return objectvalue(o)->lclass;
 
     return ttistag(o) ? luaY_classof(g, o) : NULL;
+}
+
+// The id of the builtin `kind` when it's a tag, and otherwise -1. Only `Some` and `Ok` can be tags.
+inline int luaY_builtinid(const global_State* g, LuwuBuiltinClass kind)
+{
+    return kind == LUWU_BUILTIN_SOME ? g->tags.some : kind == LUWU_BUILTIN_OK ? g->tags.ok : -1;
+}
+
+// Whether `Some(...)`, `Ok(...)`, or the builtin class `kind` made `value`. A constructor isn't one of the tags it makes.
+LUAU_FORCEINLINE bool luaY_isbuiltin(const global_State* g, const TValue* value, LuwuBuiltinClass kind)
+{
+    if (ttistag(value))
+        return !ttistagconstructor(value) && tagid(value) == luaY_builtinid(g, kind);
+
+    return ttisobject(value) && objectvalue(value)->lclass == g->builtinclasses[kind];
 }
 
 // Whether `value` is a tag of the tag class `classdef`. A constructor (`Some`) isn't one of the tags it makes.
@@ -141,7 +156,7 @@ inline void luaY_unboxedpayload(const TValue* sym, TValue* out)
 // Returns false for every other read, which luaY_index does.
 LUAU_FORCEINLINE bool luaY_readpublicfield(global_State* g, const TValue* sym, const TString* key, TValue* out)
 {
-    const LuwuTagInfo& info = g->tags[tagid(sym)];
+    const LuwuTagInfo& info = g->tags.infos[tagid(sym)];
     if (tagpayloadtt(sym) >= LUAY_PAYLOAD_BOXED || key != info.field || info.privatefield)
         return false;
 

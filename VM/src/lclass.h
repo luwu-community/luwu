@@ -643,8 +643,8 @@ LUAI_FUNC TValue* luaR_scopedobjectfield(lua_State* L, LuauObject* object, const
 LUAI_FUNC int luaR_fieldsinit(lua_State* L);
 
 // Luwu try expressions: writes a new `Some`, `Ok` or `Err` (`kind`) holding `value` to `out`, which may be `value`, for
-// the C API and `try`. Luwu Tags (rfcs/tags.md): a `Some` or `Ok` is a tag once the library made them tag
-// classes. Raises if the library isn't open.
+// the C API and `try`. Luwu Tags (rfcs/tags.md): a `Some` or `Ok` is a tag when the library made them tags. Raises if the
+// library isn't open.
 LUAI_FUNC void luaR_setpayload(lua_State* L, TValue* out, LuwuBuiltinClass kind, const TValue* value);
 
 // Luwu try expressions: makes the `Err` for `error` while the top `levels` frames are raising it. The `Err` keeps the

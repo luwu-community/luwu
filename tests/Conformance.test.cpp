@@ -6316,6 +6316,56 @@ TEST_CASE("OptionAndResultTags")
     runConformance("try_errors.luwu", setup);
 }
 
+// Luwu Tags (rfcs/tags.md): the C API on `Some` and `Ok` as tags
+TEST_CASE("OptionAndResultTagsCApi")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuTags, true},
+    };
+
+    StateRef state(luaL_newstate(), lua_close);
+    lua_State* L = state.get();
+    luaL_openlibs(L);
+
+    lua_getglobal(L, "Some");
+    CHECK(lua_istag(L, 1));
+    CHECK(std::string(lua_gettagname(L, 1)) == "Some");
+    CHECK(std::string(lua_gettagfield(L, 1)) == "value");
+    // the tag itself isn't an option
+    CHECK_FALSE(lua_issome(L, 1));
+    CHECK(lua_getpayload(L, 1) == LUA_TNONE);
+
+    lua_pushvalue(L, 1);
+    lua_pushnumber(L, 5);
+    lua_newobject(L, 2);
+    REQUIRE(lua_gettop(L) == 2);
+    CHECK(lua_issome(L, 2));
+    CHECK_FALSE(lua_isresultok(L, 2));
+    CHECK(lua_tagid(L, 2) == lua_tagid(L, 1));
+    CHECK(std::string(luaL_typename(L, 2)) == "some");
+    CHECK(lua_getpayload(L, 2) == LUA_TNUMBER);
+    lua_pop(L, 1);
+
+    lua_pushtag(L, lua_tagid(L, 1), 2);
+    CHECK(lua_issome(L, 3));
+    lua_pop(L, 1);
+
+    // a tag has no class
+    CHECK(lua_classof(L, 2) == 0);
+    CHECK(lua_getclassname(L, 2) == nullptr);
+
+    lua_getglobal(L, "Option");
+    CHECK(lua_classimplements(L, 2, 3));
+    lua_getglobal(L, "Result");
+    CHECK_FALSE(lua_classimplements(L, 2, 4));
+}
+
 TEST_CASE("CollectionsFastPaths")
 {
     ScopedFastFlag sffs[] = {

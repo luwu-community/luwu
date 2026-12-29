@@ -83,7 +83,7 @@ typedef struct lua_TValue
 // Luwu Tags (rfcs/tags.md): a tag's `extra[0]`, from the lowest bit:
 // - bits 0-4: the payload's type tag, or one of the LUAY_PAYLOAD_* codes
 // - bits 5-8: the payload's integer mode, when the payload is an integer
-// - bits 9-31: the declaration's id, an index into global_State::tags
+// - bits 9-31: the declaration's id, an index into LuwuTagRegistry::infos
 //
 // A payload that needs `extra` itself (a float vector, a light userdata, another tag) is boxed: the tag is a
 // LUA_TGCTAG pointing at a one-slot table that holds the payload. Whether a payload is boxed depends only on its

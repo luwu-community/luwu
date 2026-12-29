@@ -248,14 +248,14 @@ static void reallymarkobject(global_State* g, GCObject* o);
 // Luwu Tags (rfcs/tags.md): keeps declaration `id` with its name, class, and traits this cycle
 static void marktagid(global_State* g, int id)
 {
-    LUAU_ASSERT(unsigned(id) < unsigned(g->tagcount));
-    uint32_t& word = g->tagmarks[id >> 5];
+    LUAU_ASSERT(unsigned(id) < unsigned(g->tags.count));
+    uint32_t& word = g->tags.marks[id >> 5];
     uint32_t bit = 1u << (id & 31);
     if (word & bit)
         return;
 
     word |= bit;
-    const LuwuTagInfo& info = g->tags[id];
+    const LuwuTagInfo& info = g->tags.infos[id];
     LUAU_ASSERT(info.name);
     markobject(g, info.name);
     if (info.field)
@@ -407,7 +407,7 @@ static int traversetable(global_State* g, LuaTable* h)
 
     // Luwu Tags (rfcs/tags.md): a weak table keeps its tags as it keeps strings, since they're values. A table
     // with weak keys and values only needs a look when the state has tags.
-    if (weakkey && weakvalue && g->tagcount == 0)
+    if (weakkey && weakvalue && g->tags.count == 0)
         return 1;
 
     i = h->sizearray;
@@ -1021,12 +1021,12 @@ static void marktaggetmt(global_State* g)
 // Luwu Tags (rfcs/tags.md): starts the cycle's marks, keeping the declarations the embedder and builtins made
 static void marktags(global_State* g)
 {
-    if (g->tagmarks)
-        memset(g->tagmarks, 0, (g->tagcapacity + 31) / 32 * sizeof(uint32_t));
+    if (g->tags.marks)
+        memset(g->tags.marks, 0, (g->tags.capacity + 31) / 32 * sizeof(uint32_t));
 
-    for (int id = 0; id < g->tagcount; id++)
+    for (int id = 0; id < g->tags.count; id++)
     {
-        if (g->tags[id].pinned)
+        if (g->tags.infos[id].pinned)
             marktagid(g, id);
     }
 }
@@ -1035,17 +1035,17 @@ static void marktags(global_State* g)
 // go in this sweep unless other code still uses one.
 static void freetags(global_State* g)
 {
-    for (int id = 0; id < g->tagcount; id++)
+    for (int id = 0; id < g->tags.count; id++)
     {
-        LuwuTagInfo& info = g->tags[id];
-        bool marked = (g->tagmarks[id >> 5] >> (id & 31)) & 1;
+        LuwuTagInfo& info = g->tags.infos[id];
+        bool marked = (g->tags.marks[id >> 5] >> (id & 31)) & 1;
         if (!info.name || marked)
             continue;
 
         LUAU_ASSERT(!info.pinned);
         info = {};
-        info.nextfree = g->tagfree;
-        g->tagfree = id;
+        info.nextfree = g->tags.firstfree;
+        g->tags.firstfree = id;
     }
 }
 
@@ -1209,7 +1209,7 @@ static size_t atomic(lua_State* L)
 
     markobject(g, L); // mark running thread
     markmt(g);        // mark basic metatables (again)
-    markvalue(g, &g->tagconstruct); // Luwu Tags (rfcs/tags.md): so can the function that a call on a constructor runs
+    markvalue(g, &g->tags.construct); // Luwu Tags (rfcs/tags.md): so can the function that a call on a constructor runs
     markerrorrecord(g); // Luwu structured runtime errors: an error can be recorded after markroot
 
     // Luwu Integers (rfcs/integers.md): an integer library opened after markroot stores its mode objects only in global_State
@@ -1706,7 +1706,7 @@ void luaC_marktag(global_State* g, int id)
 
 void luaC_tagbarrier(global_State* g, int id, GCObject* v)
 {
-    bool marked = (g->tagmarks[id >> 5] >> (id & 31)) & 1;
+    bool marked = (g->tags.marks[id >> 5] >> (id & 31)) & 1;
     if (keepinvariant(g) && marked && iswhite(v))
         reallymarkobject(g, v);
 }

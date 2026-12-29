@@ -206,8 +206,14 @@ const TString* luaT_objtypenamestr(lua_State* L, const TValue* o)
     if (ttisclass(o) && classvalue(o)->istrait)
         return L->global->traittypename;
 
-    // Luwu builtin classes: an object of one is named after what it is ("bundle", "vec"), not "object". Luwu Tags
-    // (rfcs/tags.md): so is a tag of one, `Some(1)` being "some".
+    // Luwu Tags (rfcs/tags.md): `Some(1)` is a "some" and `Ok(1)` an "ok"
+    for (LuwuBuiltinClass kind : {LUWU_BUILTIN_SOME, LUWU_BUILTIN_OK})
+    {
+        if (ttistag(o) && luaY_isbuiltin(L->global, o, kind))
+            return L->global->builtinclasses[kind]->typeofname;
+    }
+
+    // Luwu builtin classes: an object of one is named after what it is ("bundle", "vec"), not "object"
     LuauClass* lclass = luaY_instanceclass(L->global, o);
     if (lclass && lclass->typeofname)
         return lclass->typeofname;

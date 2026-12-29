@@ -336,14 +336,9 @@ static BuiltinEnum enumof(lua_State* L, const TValue* value)
     if (ttissymnone(value))
         return ENUM_OPTION;
 
-    // Luwu Tags (rfcs/tags.md): a `Some` or `Ok` may be a tag
-    const LuauClass* classdef = luaY_instanceclass(L->global, value);
-    if (!classdef)
-        return NOT_AN_ENUM;
-
-    if (classdef == builtinclass(L, LUWU_BUILTIN_SOME))
+    if (luaY_isbuiltin(L->global, value, LUWU_BUILTIN_SOME))
         return ENUM_OPTION;
-    if (classdef == builtinclass(L, LUWU_BUILTIN_OK) || classdef == builtinclass(L, LUWU_BUILTIN_ERR))
+    if (luaY_isbuiltin(L->global, value, LUWU_BUILTIN_OK) || luaY_isbuiltin(L->global, value, LUWU_BUILTIN_ERR))
         return ENUM_RESULT;
     return NOT_AN_ENUM;
 }

@@ -2083,26 +2083,19 @@ void lua_pushresulterr(lua_State* L, int idx)
     pushpayload(L, LUWU_BUILTIN_ERR, idx);
 }
 
-// Luwu Tags (rfcs/tags.md): a `Some` or `Ok` may be a tag
-static bool isbuiltinobject(lua_State* L, int idx, LuwuBuiltinClass kind)
-{
-    LuauClass* lclass = luaY_instanceclass(L->global, index2addr(L, idx));
-    return lclass && lclass == L->global->builtinclasses[kind];
-}
-
 int lua_issome(lua_State* L, int idx)
 {
-    return isbuiltinobject(L, idx, LUWU_BUILTIN_SOME);
+    return luaY_isbuiltin(L->global, index2addr(L, idx), LUWU_BUILTIN_SOME);
 }
 
 int lua_isresultok(lua_State* L, int idx)
 {
-    return isbuiltinobject(L, idx, LUWU_BUILTIN_OK);
+    return luaY_isbuiltin(L->global, index2addr(L, idx), LUWU_BUILTIN_OK);
 }
 
 int lua_isresulterr(lua_State* L, int idx)
 {
-    return isbuiltinobject(L, idx, LUWU_BUILTIN_ERR);
+    return luaY_isbuiltin(L->global, index2addr(L, idx), LUWU_BUILTIN_ERR);
 }
 
 int lua_getpayload(lua_State* L, int idx)
@@ -2146,7 +2139,7 @@ int lua_newtagtype(lua_State* L, const char* name, const char* field)
 
 void lua_pushtag(lua_State* L, int id, int idx)
 {
-    api_check(L, unsigned(id) < unsigned(L->global->tagcount) && L->global->tags[id].name);
+    api_check(L, unsigned(id) < unsigned(L->global->tags.count) && L->global->tags.infos[id].name);
     api_check(L, index2addr(L, idx) != luaO_nilobject);
 
     const LuwuTagInfo* info = luaY_info(L->global, id);

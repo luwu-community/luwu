@@ -4454,7 +4454,7 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
 // returns how many it pushed
 static uint32_t luaR_pushtaghooks(lua_State* L, int id)
 {
-    LuwuTagInfo& info = L->global->tags[id];
+    LuwuTagInfo& info = L->global->tags.infos[id];
     if (!info.hookspending)
         return 0;
 
@@ -4647,48 +4647,81 @@ bool luaR_tagtraitentry(const LuaTable* traits, const LuauClass* trait)
 // Luwu Tags (rfcs/tags.md): the trait at `index` (from 1) in `traits` (LuwuTagInfo::traits), or NULL past the last
 static LuauClass* luaR_tagtraitat(const LuaTable* traits, int index)
 {
-    const TValue* trait = luaH_getnum(const_cast<LuaTable*>(traits), index);
-    return ttisclass(trait) ? classvalue(trait) : NULL;
+    LUAU_ASSERT(index >= 1);
+    // luaR_implementtagtraits makes room for every trait in the array
+    if (index > traits->sizearray || !ttisclass(&traits->array[index - 1]))
+        return NULL;
+    return classvalue(&traits->array[index - 1]);
 }
 
-// The provider of the members of one side of a tag: with `isstatic`, the ones only a class value reads (a constructor
-// stands for it), and otherwise the ones the tag reads. See luaR_tagmember.
+// What a trait gives a tag for a name
+struct TagMember
+{
+    int offset;    // of the member in the trait, or -1 when the trait doesn't provide the name
+    bool expected; // an optional function that nothing defines, which reads as nil
+};
+
+// What `trait` gives one side of a tag for `name`: with `isstatic`, what only a class value reads (a constructor stands for
+// it), and otherwise what the tag reads
+static TagMember luaR_tagmemberof(const LuauClass* trait, TString* name, bool isstatic)
+{
+    const TagMember missing = {-1, false};
+    // luaR_traitmemberoffset needs the trait to have the name
+    if (isstatic && ttisnil(luaH_getstr(trait->memberstooffset, name)))
+        return missing;
+
+    int offset = isstatic ? int(luaR_traitmemberoffset(trait, name, /* classvalue= */ true, PlacementWord::Tags))
+                          : luaR_instanceoffset(trait, name, PlacementWord::Tags);
+    if (offset < int(trait->numberofinstancemembers))
+        return missing;
+
+    uint32_t off = uint32_t(offset);
+
+    uint32_t flags = luaR_classsideflags(trait, off, PlacementWord::Tags);
+    Placement placement = luaR_placement(flags);
+    bool expected = (flags & LBC_CLASSMEMBER_EXPECTED) != 0;
+    bool provided = !luaR_isscoped(trait, off) && !placement.isTraitAlone() && placement.isValueOnly() == isstatic &&
+                    (!expected || (flags & LBC_CLASSMEMBER_OPTIONAL)) && !luaR_istraitinternal(name);
+    return provided ? TagMember{offset, expected} : missing;
+}
+
+// The provider of the members of one side of a tag (luaR_tagmemberof). See luaR_tagmember.
 static int luaR_tagmemberon(const LuaTable* traits, TString* name, bool isstatic, LuauClass** provider)
 {
-    int found = -1;
-    bool foundexpected = false;
-
     LuauClass* trait;
+
+    // What a `with` body defines replaces what the tag's other traits define: the body needs every one of those traits
     for (int i = 1; (trait = luaR_tagtraitat(traits, i)) != NULL; i++)
     {
-        if (ttisnil(luaH_getstr(trait->memberstooffset, name)))
+        if (trait->traitkind != LUAR_TRAIT_TAGBODY)
             continue;
 
-        uint32_t off = luaR_traitmemberoffset(trait, name, /* classvalue= */ isstatic, PlacementWord::Tags);
-        if (off < trait->numberofinstancemembers)
-            continue;
+        TagMember member = luaR_tagmemberof(trait, name, isstatic);
+        if (member.offset >= 0 && !member.expected)
+        {
+            *provider = trait;
+            return member.offset;
+        }
+    }
 
-        uint32_t flags = luaR_classsideflags(trait, off, PlacementWord::Tags);
-        Placement placement = luaR_placement(flags);
-        // an optional function that nothing defines reads as nil
-        bool expected = (flags & LBC_CLASSMEMBER_EXPECTED) != 0;
-        bool provided = !luaR_isscoped(trait, off) && !placement.isTraitAlone() && placement.isValueOnly() == isstatic &&
-                        (!expected || (flags & LBC_CLASSMEMBER_OPTIONAL)) && !luaR_istraitinternal(name);
-        if (!provided)
+    TagMember found = {-1, false};
+    for (int i = 1; (trait = luaR_tagtraitat(traits, i)) != NULL; i++)
+    {
+        TagMember member = luaR_tagmemberof(trait, name, isstatic);
+        if (member.offset < 0)
             continue;
 
         // of two traits, luaR_implementtraits made sure that one needs the other
-        bool replaces = found < 0 || (foundexpected && !expected) ||
-                        (foundexpected == expected && trait->needed && !ttisnil(luaR_getbyclass(trait->needed, *provider)));
+        bool replaces = found.offset < 0 || (found.expected && !member.expected) ||
+                        (found.expected == member.expected && trait->needed && !ttisnil(luaR_getbyclass(trait->needed, *provider)));
         if (!replaces)
             continue;
 
-        found = int(off);
-        foundexpected = expected;
+        found = member;
         *provider = trait;
     }
 
-    return found;
+    return found.offset;
 }
 
 int luaR_tagmember(const LuaTable* traits, TString* name, bool classvalue, LuauClass** provider)

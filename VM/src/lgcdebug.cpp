@@ -33,7 +33,7 @@ static void validateref(global_State* g, GCObject* f, TValue* v)
 {
     // Luwu Tags (rfcs/tags.md): a live object's tags keep their declarations registered
     if (ttistag(v) && !isdead(g, f))
-        LUAU_ASSERT(unsigned(tagid(v)) < unsigned(g->tagcount) && g->tags[tagid(v)].name);
+        LUAU_ASSERT(unsigned(tagid(v)) < unsigned(g->tags.count) && g->tags.infos[tagid(v)].name);
 
     if (iscollectable(v))
     {
@@ -339,10 +339,10 @@ void luaC_validate(lua_State* L)
     }
 
     // Luwu Tags (rfcs/tags.md): what the declarations hold, and the function that runs a call on a constructor
-    checkliveness(g, &g->tagconstruct);
-    for (int i = 0; i < g->tagcount; i++)
+    checkliveness(g, &g->tags.construct);
+    for (int i = 0; i < g->tags.count; i++)
     {
-        const LuwuTagInfo& info = g->tags[i];
+        const LuwuTagInfo& info = g->tags.infos[i];
         if (info.name)
             LUAU_ASSERT(!isdead(g, obj2gco(info.name)));
         if (info.name && info.fielddefault)

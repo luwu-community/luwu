@@ -411,6 +411,23 @@ struct LuwuErrorRecord
     TString* prefix;
 };
 
+// Luwu Tags (rfcs/tags.md): the tag declarations of a state
+struct LuwuTagRegistry
+{
+    // Indexed by the id in a tag's `extra`. A tag value doesn't reference its declaration. The GC marks the tag's id
+    // instead (luaC_marktag), and the atomic phase frees the ids it didn't reach.
+    struct LuwuTagInfo* infos;
+    uint32_t* marks; // one bit per id, set once this cycle's marking reached it
+    int count;
+    int capacity;
+    int firstfree; // the first freed id, or -1
+    // The ids of the builtin tags `Some` and `Ok`, -1 while they're classes. The traits with their methods are in
+    // global_State::builtinclasses.
+    int some;
+    int ok;
+    TValue construct; // the function a call on any constructor (`Some` of `tag Some(value: T)`) runs, nil until the first
+};
+
 typedef struct global_State
 {
     stringtable strt; // hash table for strings
@@ -452,15 +469,7 @@ typedef struct global_State
     // Luwu Integers (rfcs/integers.md): the `integer.Mode` object of each mode once the integer library has built them,
     // NULL until then. A GC root, like builtinclasses.
     struct LuauObject* integermodes[IntegerMode_U64 + 1];
-    // Luwu Tags (rfcs/tags.md): the tag declarations, indexed by the id in a tag's `extra`. A tag value
-    // doesn't reference its declaration, so the GC marks an id when it reaches a value, class or constant of it
-    // (luaC_marktag), and the atomic phase frees the ids it didn't reach.
-    struct LuwuTagInfo* tags;
-    uint32_t* tagmarks; // one bit per id, set once this cycle's marking reached it
-    int tagcount;
-    int tagcapacity;
-    int tagfree; // the first freed id, or -1
-    TValue tagconstruct; // the function a call on any constructor (`Some` of `tag Some(value: T)`) runs, nil until the first
+    LuwuTagRegistry tags; // Luwu Tags (rfcs/tags.md)
     LuwuErrorRecord errorrecord; // Luwu structured runtime errors: the error in flight, see LuwuErrorRecord
     // Luwu structured runtime errors: the value of each `Error.Blame`, nil until the result library is open. GC roots.
     TValue errorblames[LUWU_BLAME__COUNT];

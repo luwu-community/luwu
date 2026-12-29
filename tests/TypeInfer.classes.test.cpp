@@ -12927,11 +12927,15 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "some_and_ok_are_tags")
         local err: tag = Err("no")
         local option: Option<number> = Some(3)
         local throughAlias: tag? = if option ~= none then option else nil
+        local maker: tag = Some
+        local value: number = Some.get(Some(1))
+        local notAClass: class = Ok
     )");
 
-    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
     CHECK(get<TypeMismatch>(result.errors[0]));
     CHECK_EQ(result.errors[0].location.begin.line, 3);
+    CHECK_EQ(result.errors[1].location.begin.line, 8);
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "some_or_none_prints_as_option")

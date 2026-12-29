@@ -662,7 +662,7 @@ end
 
 -- a missing argument is an error, not whatever the stack held past the last one
 do
-    assert(not pcall(Some(1).__eq))
+    assert(not pcall(function() return Some(1).__eq() end))
     assert(not pcall(getmetatable(none).__index, none))
 end
 

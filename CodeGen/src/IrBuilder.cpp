@@ -926,6 +926,42 @@ void IrBuilder::jumpIfTagValue(IrOp valueTag, IrOp value, IrOp classLoc, IrOp ma
     beginBlock(notTag);
 }
 
+// allow(similar-code): the integer translations compare the modes of two integers, not the ids of two tags
+void IrBuilder::jumpIfTagOfType(IrOp value, IrOp type, IrOp matched, IrOp unmatched, IrOp fail)
+{
+    if (!FFlag::DebugLuwuTags)
+        return;
+
+    IrOp typeIsTag = block(IrBlockKind::Internal);
+    IrOp typeIsNotTag = block(IrBlockKind::Internal);
+    IrOp notPlainTag = block(IrBlockKind::Internal);
+    IrOp tagValue = block(IrBlockKind::Internal);
+    IrOp sameId = block(IrBlockKind::Internal);
+
+    inst(IrCmd::JUMP_EQ_TAG, inst(IrCmd::LOAD_TAG, type), constTag(LUA_TTAG), typeIsTag, typeIsNotTag);
+
+    // the codes from LUAY_PAYLOAD_CONSTRUCTOR up are a constructor and a tag that holds nothing
+    beginBlock(typeIsTag);
+    IrOp typeCode = inst(IrCmd::BITAND_UINT, inst(IrCmd::LOAD_EXTRA, type), constInt((1 << LUAY_TAG_BITS) - 1));
+    inst(IrCmd::CHECK_CMP_INT, typeCode, constInt(LUAY_PAYLOAD_CONSTRUCTOR), cond(IrCondition::GreaterEqual), fail);
+    inst(IrCmd::JUMP_EQ_TAG, inst(IrCmd::LOAD_TAG, value), constTag(LUA_TTAG), tagValue, notPlainTag);
+
+    beginBlock(notPlainTag);
+    inst(IrCmd::JUMP_EQ_TAG, inst(IrCmd::LOAD_TAG, value), constTag(LUA_TGCTAG), tagValue, unmatched);
+
+    beginBlock(tagValue);
+    IrOp difference = inst(IrCmd::BITXOR_UINT, inst(IrCmd::LOAD_EXTRA, value), inst(IrCmd::LOAD_EXTRA, type));
+    IrOp idDifference = inst(IrCmd::BITRSHIFT_UINT, difference, constInt(LUAY_ID_SHIFT));
+    inst(IrCmd::JUMP_CMP_INT, idDifference, constInt(0), cond(IrCondition::Equal), sameId, unmatched);
+
+    // a constructor isn't one of the tags it makes
+    beginBlock(sameId);
+    IrOp valueCode = inst(IrCmd::BITAND_UINT, inst(IrCmd::LOAD_EXTRA, value), constInt((1 << LUAY_TAG_BITS) - 1));
+    inst(IrCmd::JUMP_CMP_INT, valueCode, constInt(LUAY_PAYLOAD_CONSTRUCTOR), cond(IrCondition::Equal), unmatched, matched);
+
+    beginBlock(typeIsNotTag);
+}
+
 void IrBuilder::checkSafeEnv(int pcpos)
 {
     IrBlock& active = function.blocks[activeBlockIdx];

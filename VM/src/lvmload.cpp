@@ -931,8 +931,8 @@ static int loadsafe(
 
                 TString* field = fieldid ? strings.data[fieldid - 1] : NULL;
                 int id = luaY_register(L, strings.data[nameid - 1], field, NULL, /* pinned= */ false);
-                L->global->tags[id].privatefield = (flags & LBC_TAG_PRIVATEFIELD) != 0;
-                L->global->tags[id].privateconstructor = (flags & LBC_TAG_PRIVATECONSTRUCTOR) != 0;
+                L->global->tags.infos[id].privatefield = (flags & LBC_TAG_PRIVATEFIELD) != 0;
+                L->global->tags.infos[id].privateconstructor = (flags & LBC_TAG_PRIVATECONSTRUCTOR) != 0;
                 luaY_settag(L, &p->k[j], id, NULL);
                 break;
             }
