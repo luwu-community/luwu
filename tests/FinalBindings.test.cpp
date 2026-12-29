@@ -238,7 +238,7 @@ TEST_CASE_FIXTURE(FinalBindingsFixture, "one_block_cannot_declare_a_final_name_t
     auto checkPair = [&](const std::string& first, const std::string& second, bool topLevelOnly)
     {
         // see a_local_that_forward_declares_an_export
-        if (first == "local x" && second.rfind("export", 0) == 0)
+        if (first == "local x" && second.rfind("export function", 0) == 0)
             return;
 
         checkError(first + "\n" + second, 2, "('x' is also declared on line 1)");
@@ -441,7 +441,7 @@ TEST_CASE_FIXTURE(FinalBindingsFixture, "a_local_that_forward_declares_an_export
 {
     const std::string message = "Remove 'local f' on line 1. Functions above an export can already read the export";
     checkError("local f\nlocal function g() return f() end\nexport function f() return g() end", 3, message);
-    checkError("local f\nexport const f = 1", 2, message);
+    checkError("local f\nexport const f = 1", 2, "('f' is also declared on line 1)");
     checkError("local e, f\nexport function f() end\ne = f", 2, message);
 
     // a local with a value isn't a forward declaration
@@ -841,6 +841,15 @@ TEST_CASE_FIXTURE(FinalBindingTypesFixture, "autocomplete_offers_final_bindings"
 
     AutocompleteEntryMap atTopLevel = entries("local a = 1\n@\nfinal limit = 10\n");
     CHECK(!atTopLevel.count("limit"));
+}
+
+TEST_CASE_FIXTURE(FinalBindingTypesFixture, "typing_a_name_that_starts_with_another")
+{
+    ScopedFastFlag exportValues{FFlag::LuauExportValueSyntax, true};
+    const char* after = "\nlocal unrelated = 1\nprint(unrelated + 1)\n";
+    checkTypewriting(*this, "local a = 1\n", "final answer = a + 1", after);
+    checkTypewriting(*this, "local a = 1\n", "final function answer(): number\n    return a\nend", after);
+    checkTypewriting(*this, "local a = 1\n", "export const answer = a + 1", after);
 }
 
 TEST_CASE_FIXTURE(FinalBindingTypesFixture, "typing_final_bindings")

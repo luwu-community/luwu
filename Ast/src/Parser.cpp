@@ -1762,7 +1762,11 @@ AstStat* Parser::parseLocal(
         }
 
         for (size_t i = 0; i < names.size(); ++i)
-            vars.push_back(pushLocal(names[i], isFinal));
+        {
+            // A declaration that's still being typed only reports its missing value
+            vars.push_back(pushLocal(names[i], isFinal && equalsSignLocation));
+            vars.back()->isFinal = isFinal;
+        }
 
         Location end = values.empty() ? lexer.previousLocation() : values.back()->location;
 
@@ -3224,8 +3228,7 @@ AstStat* Parser::parseExportValue(
         nextLexeme();
     }
 
-    // `export local x` can be reassigned and isn't final
-    if (isFinal && lexer.current().type != Lexeme::ReservedLocal)
+    if (isFinal && lexer.current().type == Lexeme::ReservedFunction)
         replaceForwardDeclaration(lexer.lookahead());
 
     auto checkDuplicateExport = [&](AstName name, const Location& location) -> bool
@@ -3470,7 +3473,9 @@ std::pair<AstExprFunction*, AstLocal*> Parser::parseFunctionBody(
 
     if (localName)
     {
-        funLocal = pushLocal(Binding(*localName, nullptr, {0, 0}, isConst), isFinal);
+        // A function that's still being typed only reports its missing parameters
+        funLocal = pushLocal(Binding(*localName, nullptr, {0, 0}, isConst), isFinal && matchParen.type == '(');
+        funLocal->isFinal = isFinal;
 
         // The body never reads nil because it only runs once the binding holds the function
         if (isFinal)
