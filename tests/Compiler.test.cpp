@@ -16738,6 +16738,60 @@ TEST_CASE("ComparingWithAnotherCallsTagIsACompileError")
     }
 }
 
+/// The compiler refuses `function Point()` above `class Point` with the error it gives for `Point = nil`.
+TEST_CASE("DefiningAFunctionNamedLikeALaterClassIsAnError")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}};
+
+    for (const char* source : {"function Point() end\nclass Point end", "function Point() end\ntag Point", "do function Point() end end\nclass Point end"})
+    {
+        CAPTURE(source);
+        try
+        {
+            compileFunction(source, 0, 1);
+            FAIL("Expected compile error");
+        }
+        catch (const Luau::CompileError& e)
+        {
+            CHECK_EQ(std::string(e.what()), "'Point' refers to a class and cannot be used as a variable name (defined on line 2)");
+        }
+    }
+}
+
+// Luwu Tags (rfcs/tags.md): a `continue` that jumps over a tag leaves its local without a value, as it does for `local`
+TEST_CASE("LoopContinueUntilCantReadASkippedTag")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}};
+
+    auto errorOf = [](const char* source, int level) -> std::string
+    {
+        try
+        {
+            Luau::BytecodeBuilder bcb;
+            Luau::CompileOptions options;
+            options.optimizationLevel = level;
+            Luau::compileOrThrow(bcb, source, options);
+        }
+        catch (Luau::CompileError& e)
+        {
+            return e.what();
+        }
+        return "";
+    };
+
+    const std::string message =
+        "Local Stop used in the repeat..until condition is undefined because continue statement on line 2 jumps over it";
+    for (int level = 0; level <= 2; ++level)
+    {
+        CHECK_EQ(errorOf("repeat\nif skip() then continue end\ntag Stop\nuntil check(Stop)", level), message);
+        CHECK_EQ(errorOf("repeat\nif skip() then continue end\ntag Go, Stop\nuntil check(Stop)", level), message);
+        CHECK_EQ(errorOf("repeat\nif skip() then continue end\ntag Stop(value: number)\nuntil check(Stop(1))", level), message);
+        CHECK_EQ(errorOf("repeat\nif skip() then continue end\ntag Stop\nuntil check(function() return Stop end)", level), message);
+        CHECK_EQ(errorOf("repeat\ntag Stop\nif skip() then continue end\nuntil check(Stop)", level), "");
+        CHECK_EQ(errorOf("repeat\nif skip() then continue end\ntag Stop\nuntil check()", level), "");
+    }
+}
+
 TEST_CASE("CompileBudgetCountsEveryNodeTheFactsWalkReaches")
 {
     // a single statement, so only the facts walk's nodes can spend 2000 units
