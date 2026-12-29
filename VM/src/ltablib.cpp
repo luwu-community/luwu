@@ -239,7 +239,7 @@ static int tinsert(lua_State* L)
     }
     default:
     {
-        luaG_wrongargumentcounterror(L, LUWU_SITE_LUAULIBRARY, lua_gettop(L), "two or three", luaG_errortext(L, "wrong number of arguments to 'insert'"));
+        luaG_wrongargumentcounterror(L, LUWU_ERRORAT_CALLER, lua_gettop(L), "two or three", luaG_errortext(L, "wrong number of arguments to 'insert'"));
     }
     }
     lua_rawseti(L, 1, pos); // t[pos] = v
@@ -314,7 +314,7 @@ static void addfield(lua_State* L, luaL_Strbuf* b, int i, LuaTable* t)
         int tt = lua_rawgeti(L, 1, i);
         if (tt != LUA_TSTRING && tt != LUA_TNUMBER)
             luaG_raiseexpected(
-                L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_INVALIDTYPE, "the table's value", "string or number", L->top - 1,
+                L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_INVALIDTYPE, "the table's value", "string or number", L->top - 1,
                 luaG_errortext(L, "invalid value (%s) at index %d in table for 'concat'", luaL_typename(L, -1), i)
             );
         luaL_addvalue(b);
@@ -376,7 +376,7 @@ static int tunpack(lua_State* L)
         return 0;                 // empty range
     unsigned n = (unsigned)e - i; // number of elements minus 1 (avoid overflows)
     if (n >= (unsigned int)INT_MAX || !lua_checkstack(L, (int)(++n)))
-        luaG_raisetoolarge(L, LUWU_SITE_LUAULIBRARY, double(e) - i + 1, luaG_errortext(L, "too many results to unpack"));
+        luaG_raisetoolarge(L, LUWU_ERRORAT_CALLER, double(e) - i + 1, luaG_errortext(L, "too many results to unpack"));
 
     // fast-path: direct array-to-stack copy
     if (i == 1 && int(n) <= t->sizearray)
@@ -434,7 +434,7 @@ inline int sort_less(lua_State* L, LuaTable* t, int i, int j, SortPredicate pred
 
     // predicate call may resize the table, which is invalid
     if (t->sizearray != n)
-        luaG_raiseabout(L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_INVALIDSTATE, NULL, luaG_errortext(L, "table modified during sorting"));
+        luaG_raiseabout(L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_INVALIDSTATE, NULL, luaG_errortext(L, "table modified during sorting"));
 
     return res;
 }
@@ -485,7 +485,7 @@ static void sort_heap(lua_State* L, LuaTable* t, int l, int u, SortPredicate pre
 static l_noret raiseinvalidorder(lua_State* L)
 {
     const TValue* order = lua_isnoneornil(L, 2) ? L->base : L->base + 1;
-    luaG_raiseabout(L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_CONTRACTBROKEN, order, luaG_errortext(L, "invalid order function for sorting"));
+    luaG_raiseabout(L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_CONTRACTBROKEN, order, luaG_errortext(L, "invalid order function for sorting"));
 }
 
 static void sort_rec(lua_State* L, LuaTable* t, int l, int u, int limit, SortPredicate pred)

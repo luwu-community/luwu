@@ -144,7 +144,7 @@ do
     local ok, err = pcall(function()
         local _ = id(1int) // 0int
     end)
-    assert(not ok and class.isinstance(err, Error.DivisionByZero) and tostring(err) == "attempt to divide by zero")
+    assert(not ok and string.find(err, "^[^:]*:%d+: attempt to divide by zero$"))
 end
 
 -- unary minus wraps signed modes, grows `int` and raises on unsigned ones

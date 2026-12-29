@@ -84,37 +84,21 @@ LUAI_FUNC l_noret luaG_raiseerror(
     const TValue* own,
     int count
 );
-// Luwu structured runtime errors: luaG_raiseerror for an error that Luau raises too, which `pcall` returns as a string
-LUAI_FUNC l_noret luaG_raiseluauerror(
+// Luwu structured runtime errors: raises `variant` at the caller, from a C function that code calls to raise an error, like
+// `unreachable`. `pcall` gets the variant instead of the message.
+LUAI_FUNC l_noret luaG_raiseonpurpose(
     lua_State* L,
     LuwuBuiltinClass variant,
-    uint8_t subkind,
-    LuwuErrorAt at,
     const TValue* context,
     const TValue* own,
     int count
 );
-// Luwu structured runtime errors: what raises an error whose message is written at the raise. The site decides the position
-// in front of the message. `pcall` gets a string for the errors that Luau raises too. It gets an object for the others.
-enum LuwuRaiseSite
-{
-    // the VM, for an error that Luau raises too: at the running function (LUWU_ERRORAT_RUNNING)
-    LUWU_SITE_LUAUVM,
-    // a C function, for an error that Luau raises too: at its caller (LUWU_ERRORAT_CALLER)
-    LUWU_SITE_LUAULIBRARY,
-    // the VM, for an error that only Luwu raises
-    LUWU_SITE_VM,
-    // a C function, for an error that only Luwu raises
-    LUWU_SITE_LIBRARY,
-    // a C function that runs on behalf of Luwu code, for an error that only Luwu raises (LUWU_ERRORAT_NEARESTLUA)
-    LUWU_SITE_NEARESTLUA,
-};
 
 // Luwu structured runtime errors: a function or a class doesn't take `count` arguments. `expected` describes the numbers it
 // takes.
 LUAI_FUNC l_noret luaG_wrongargumentcounterror(
     lua_State* L,
-    LuwuRaiseSite site,
+    LuwuErrorAt at,
     int count,
     const char* expected,
     TString* message
@@ -129,7 +113,7 @@ LUAI_FUNC LUA_PRINTF_ATTR(2, 3) TString* luaG_errortext(lua_State* L, const char
 // Raises `variant` about `value`. NULL is no value.
 LUAI_FUNC l_noret luaG_raiseabout(
     lua_State* L,
-    LuwuRaiseSite site,
+    LuwuErrorAt at,
     LuwuBuiltinClass variant,
     const TValue* value,
     TString* message
@@ -137,7 +121,7 @@ LUAI_FUNC l_noret luaG_raiseabout(
 // Raises `variant` about a class or trait
 LUAI_FUNC l_noret luaG_raiseaboutclass(
     lua_State* L,
-    LuwuRaiseSite site,
+    LuwuErrorAt at,
     LuwuBuiltinClass variant,
     const LuauClass* classdef,
     TString* message
@@ -151,7 +135,7 @@ LUAI_FUNC l_noret luaG_contracterror(
 // Raises an InvalidValue or an InvalidType: `subject` had to be `expected` and is `value`. NULL is no value.
 LUAI_FUNC l_noret luaG_raiseexpected(
     lua_State* L,
-    LuwuRaiseSite site,
+    LuwuErrorAt at,
     LuwuBuiltinClass variant,
     const char* subject,
     const char* expected,
@@ -161,7 +145,7 @@ LUAI_FUNC l_noret luaG_raiseexpected(
 // Raises an OutOfRange: `value` isn't from `min` to `max`
 LUAI_FUNC l_noret luaG_raiseoutofrange(
     lua_State* L,
-    LuwuRaiseSite site,
+    LuwuErrorAt at,
     double value,
     double min,
     double max,
@@ -170,14 +154,14 @@ LUAI_FUNC l_noret luaG_raiseoutofrange(
 // Raises an Overflow: `size` is over a limit
 LUAI_FUNC l_noret luaG_raisetoolarge(
     lua_State* L,
-    LuwuRaiseSite site,
+    LuwuErrorAt at,
     double size,
     TString* message
 );
 // Raises a MissingMember or a ReadOnly about the member `name` of `target`. A NULL `name` is no name.
 LUAI_FUNC l_noret luaG_raisemember(
     lua_State* L,
-    LuwuRaiseSite site,
+    LuwuErrorAt at,
     LuwuBuiltinClass variant,
     const TValue* target,
     TString* name,
@@ -186,7 +170,7 @@ LUAI_FUNC l_noret luaG_raisemember(
 // Raises a MissingMember or a ReadOnly about the member `name` of a class or trait. A NULL `name` is no name.
 LUAI_FUNC l_noret luaG_raiseclassmember(
     lua_State* L,
-    LuwuRaiseSite site,
+    LuwuErrorAt at,
     LuwuBuiltinClass variant,
     const LuauClass* classdef,
     TString* name,
@@ -196,7 +180,7 @@ LUAI_FUNC l_noret luaG_raiseclassmember(
 // `subkind` is the one in LuwuErrorRecord.
 LUAI_FUNC l_noret luaG_raisewithvalues(
     lua_State* L,
-    LuwuRaiseSite site,
+    LuwuErrorAt at,
     LuwuBuiltinClass variant,
     uint8_t subkind,
     const TValue* own,
@@ -206,7 +190,7 @@ LUAI_FUNC l_noret luaG_raisewithvalues(
 // Raises an InvalidOperation: `left op right` doesn't work. A unary operator has a NULL `right`.
 LUAI_FUNC l_noret luaG_raiseoperation(
     lua_State* L,
-    LuwuRaiseSite site,
+    LuwuErrorAt at,
     TMS op,
     const TValue* left,
     const TValue* right,
@@ -216,14 +200,15 @@ LUAI_FUNC l_noret luaG_raiseoperation(
 // nil when it has none. A class's function has the class in front: `Account:withdraw` for a method, `Account.open` for a
 // static function, and `Account` for `__init`.
 LUAI_FUNC void luaG_pushlevelname(lua_State* L, int level);
-// Luwu structured runtime errors: whether `value` is the sentinel thrown for the recorded error
 // Raises the value on top of the stack for call level `level`: an `Err` made from it has the line of that level's
 // function. Level 1 is the function that called the running C function. Return its result from the C function.
 LUAI_FUNC int luaG_raiseatlevel(lua_State* L, int level);
+// Luwu structured runtime errors: whether `value` is the sentinel thrown for the recorded error
 LUAI_FUNC bool luaG_iserrorrecord(lua_State* L, const TValue* value);
-// Luwu structured runtime errors: replaces the recorded error's sentinel at `slot`, the top of the stack, with its
-// variant, or with its message when the record is `stringified`, and clears the record. Returns LUA_ERRRUN, or the
-// status of an error raised while making either one (LUA_ERRMEM or LUA_ERRERR), whose message then takes the slot.
+// Luwu structured runtime errors: replaces the recorded error's sentinel at `slot` and clears the record. The slot is the
+// top of the stack. It gets the variant of an error that code raised `onpurpose` and the message of any other error.
+// Returns LUA_ERRRUN, or the status of an error raised while making either one (LUA_ERRMEM or LUA_ERRERR), whose message
+// then takes the slot.
 LUAI_FUNC int luaG_replaceerrorrecord(lua_State* L, StkId slot);
 LUAI_FUNC void luaG_clearerrorrecord(global_State* g);
 // Luwu structured runtime errors: adds the calling Luwu code's position (luaL_where(L, 1)) in front of the recorded

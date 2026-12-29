@@ -216,7 +216,7 @@ static l_noret invalidnextkey(lua_State* L, LuaTable* t, const TValue* key)
     TValue fields[2];
     sethvalue(L, &fields[0], t);
     setobj(L, &fields[1], key);
-    luaG_raisewithvalues(L, LUWU_SITE_LUAUVM, LUWU_BUILTIN_ERR_INVALIDKEY, 0, fields, 2, luaG_errortext(L, "invalid key to 'next'"));
+    luaG_raisewithvalues(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDKEY, 0, fields, 2, luaG_errortext(L, "invalid key to 'next'"));
 }
 
 /*
@@ -383,7 +383,7 @@ static int numusehash(const LuaTable* t, int* nums, int* pnasize)
 // that only C code can reach, like the registry.
 static l_noret tableoverflow(lua_State* L)
 {
-    luaG_raiseabout(L, LUWU_SITE_LUAUVM, LUWU_BUILTIN_ERR_OVERFLOW, NULL, luaG_errortext(L, "table overflow"));
+    luaG_raiseabout(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_OVERFLOW, NULL, luaG_errortext(L, "table overflow"));
 }
 
 static void setarrayvector(lua_State* L, LuaTable* t, int size)

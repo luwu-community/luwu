@@ -104,7 +104,7 @@ static int getfield(lua_State* L, const char* key, int d)
     {
         if (d < 0)
             luaG_raiseexpected(
-                L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_INVALIDTYPE, key, "number", L->top - 1,
+                L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_INVALIDTYPE, key, "number", L->top - 1,
                 luaG_errortext(L, "field '%s' missing in date table", key)
             );
         res = d;
