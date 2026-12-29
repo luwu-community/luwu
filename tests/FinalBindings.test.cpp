@@ -465,7 +465,7 @@ TEST_CASE_FIXTURE(FinalBindingsFixture, "a_local_that_forward_declares_an_export
 
 TEST_CASE_FIXTURE(FinalBindingsFixture, "exporting_a_local_under_its_name")
 {
-    const std::string message = "Write 'export' where 'f' gets its value and remove this line. 'f' is already declared on line 1";
+    const std::string message = "Put 'export' on the line that sets 'f' and remove this one. 'f' is already declared on line 1";
     checkError("local f = 1\nexport f = f", 2, message);
     checkError("local f\nfunction f() end\nexport f = f", 3, message);
     checkError("local function f() end\nexport e, f = 1, f", 2, message);

@@ -3144,7 +3144,7 @@ void Parser::reportExportedAgain(const Name& name, const AstExpr* value)
 
     report(
         name.location,
-        "Write 'export' where '%s' gets its value and remove this line. '%s' is already declared on line %d",
+        "Put 'export' on the line that sets '%s' and remove this one. '%s' is already declared on line %d",
         name.name.value,
         name.name.value,
         read->local->location.begin.line + 1
