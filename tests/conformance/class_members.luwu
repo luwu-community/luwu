@@ -706,6 +706,7 @@ trait Helping
     private scoped function helper(self) end
     public static function scoped_names(): string
         local list = {}
+        -- allow(loop-when): `when` clauses aren't on the class-members branch
         for _, member in class.members(Helping, true) do
             if member:is("scoped") then
                 table.insert(list, tostring(member))

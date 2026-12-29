@@ -328,8 +328,8 @@ static bool memberis(lua_State* L, const LuauObject* member, int arg, const char
     luaL_argerror(L, arg, lua_tostring(L, -1));
 }
 
-// Argument `arg` as a word of member:is or member:on. A word with a zero byte raises, because comparing it with the known
-// words would stop at that byte.
+// Argument `arg` as a word of member:is or member:on. Raises for a word with a zero byte: comparing it with a known word
+// would stop at that byte.
 static const char* checkmemberword(lua_State* L, int arg)
 {
     size_t length = 0;
