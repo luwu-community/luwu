@@ -10986,8 +10986,10 @@ struct Compiler
                 Variable* lv = variables.find(stat->vars.data[0]);
                 Variable* rv = variables.find(re->local);
 
-                if (int reg = getExprLocalReg(re);
-                    reg >= 0 && (!lv || !lv->written) && (!rv || !rv->written) && !stat->vars.data[0]->isExported && !re->local->isExported)
+                // Luwu Classes (rfcs/classes): the register of a class or tag still changes when its declaration runs
+                bool neverMutated = applyClassFinalizationGate(re->local, (!lv || !lv->written) && (!rv || !rv->written));
+
+                if (int reg = getExprLocalReg(re); reg >= 0 && neverMutated && !stat->vars.data[0]->isExported && !re->local->isExported)
                 {
                     pushLocal(stat->vars.data[0], uint8_t(reg), kDefaultAllocPc);
                     return;

@@ -61,6 +61,13 @@ end
 assert(Out(4):other():twice() == 8)
 assert(Out.make(5).n == 5)
 
+-- a local initialized above the class keeps the nil it read
+do
+    const seen = Late
+    class Late end
+    assert(seen == nil and Late ~= nil)
+end
+
 -- a method that reads a local of the block can't be inlined outside the block. The same goes for a method that calls it
 local Reader
 do
