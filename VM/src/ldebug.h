@@ -15,7 +15,7 @@
 // Luwu structured runtime errors: which code a raised error's position names
 enum LuwuErrorAt
 {
-    // the running function, when it's Luwu code, as luaG_runerror does
+    // the running function, when it's Luwu code
     LUWU_ERRORAT_RUNNING,
     // the nearest Luwu code, for a C function that raises on behalf of the code that called it
     LUWU_ERRORAT_NEARESTLUA,
@@ -32,9 +32,6 @@ LUAI_FUNC l_noret luaG_noreflectederror(lua_State* L, const TValue* p1, const TV
 LUAI_FUNC l_noret luaG_ordererror(lua_State* L, const TValue* p1, const TValue* p2, TMS op);
 LUAI_FUNC l_noret luaG_indexerror(lua_State* L, const TValue* p1, const TValue* p2);
 LUAI_FUNC l_noret luaG_indexerroratlua(lua_State* L, const TValue* p1, const TValue* p2);
-// Luwu Classes (rfcs/classes): raises `msg` at the nearest Lua frame, for an error a C function raises on behalf of the
-// Lua code that called it
-LUAI_FUNC l_noret luaG_runerroratlua(lua_State* L, LuwuRuntimeKind kind, const char* msg);
 LUAI_FUNC l_noret luaG_methoderror(lua_State* L, const TValue* p1, const TString* p2);
 LUAI_FUNC l_noret luaG_missingmembererror(lua_State* L, const TValue* p1, const TValue* p2);
 // Luwu Classes (rfcs/classes): luaG_missingmembererror for a missing `key` of `classdef`, read on one of its objects
@@ -43,9 +40,11 @@ LUAI_FUNC l_noret luaG_classmembererror(lua_State* L, const LuauClass* classdef,
 LUAI_FUNC l_noret luaG_instancefieldonclasserror(lua_State* L, const TValue* p1, const TValue* p2);
 // Luwu structured runtime errors: `target` is the readonly table, when the raise site has it
 LUAI_FUNC l_noret luaG_readonlyerror(lua_State* L, const TValue* target = NULL);
-LUAI_FUNC l_noret luaG_privateaccesserror(lua_State* L, const TValue* p2, const TString* className);
+LUAI_FUNC l_noret luaG_privateaccesserror(lua_State* L, const TValue* p2, const LuauClass* classdef);
 LUAI_FUNC l_noret luaG_constassignerror(lua_State* L, const TValue* object, const TValue* key);
-LUAI_FUNC l_noret luaG_blockedinitaccesserror(lua_State* L, const TString* className);
+LUAI_FUNC l_noret luaG_blockedinitaccesserror(lua_State* L, const LuauClass* classdef);
+// Luwu Classes (rfcs/classes): what `class.isinstance` raises for a second argument that isn't a class
+LUAI_FUNC l_noret luaG_isinstanceerror(lua_State* L, const TValue* classvalue);
 LUAI_FUNC l_noret luaG_constassignnotselferror(lua_State* L, const TValue* object, const TValue* key);
 // Luwu structured runtime errors: the errors the VM and the base libraries raise as variants of `Error`
 LUAI_FUNC l_noret luaG_invalidkeyerror(lua_State* L, const TValue* indexed, const TValue* key);
@@ -60,7 +59,7 @@ LUAI_FUNC l_noret luaG_wrongargumentcounterror(lua_State* L, const char* message
 // Luwu structured runtime errors: `width` bits from bit `field` on aren't all in a number that has `bits` bits
 LUAI_FUNC l_noret luaG_bitfielderror(lua_State* L, double field, double width, int bits);
 LUAI_FUNC l_noret luaG_assertionerror(lua_State* L, const TValue* message);
-LUAI_FUNC l_noret luaG_privateconstructorerror(lua_State* L, const TString* className);
+LUAI_FUNC l_noret luaG_privateconstructorerror(lua_State* L, const LuauClass* classdef);
 // Luwu Traits (rfcs/classes/traits.md): a class method (`function f(Self)`) called with something other than its class as `Self`
 LUAI_FUNC l_noret luaG_classmethoderror(lua_State* L, const TValue* self, const LuauClass* expected, const TString* methodName);
 LUAI_FUNC l_noret luaG_selfclasserror(lua_State* L, const TValue* self, const LuauClass* expected, const TString* methodName, bool selfCall);

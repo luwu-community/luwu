@@ -1213,8 +1213,7 @@ static void addmissingmembermessage(luaL_Strbuf* b, lua_State* L, const VariantF
     luaL_addstring(b, text);
 }
 
-// The message of a write to something read-only (ReadOnly). A record's subkind says which: 0 a readonly table, 1 a const
-// field written outside its class's `__init`, 2 one written by `__init` on another object.
+// The message of a write to a readonly table, or to a const field from outside its class's `__init` (ReadOnly)
 static void addreadonlymessage(luaL_Strbuf* b, const VariantFields& fields)
 {
     const TValue* target = fields.own(0);
@@ -1229,17 +1228,7 @@ static void addreadonlymessage(luaL_Strbuf* b, const VariantFields& fields)
     const char* member = svalue(name);
     const char* owner = getstr(classdef->name);
     char text[LUA_BUFFERSIZE];
-    if (fields.subkind == 2)
-        snprintf(
-            text,
-            sizeof(text),
-            "'%s' is a const member of '%s'; %s's '__init' can only assign it on the object it is constructing",
-            member,
-            owner,
-            owner
-        );
-    else
-        snprintf(text, sizeof(text), "'%s' is a const member of '%s' and cannot be assigned outside %s's '__init' constructor", member, owner, owner);
+    snprintf(text, sizeof(text), "'%s' is a const member of '%s' and cannot be assigned outside %s's '__init' constructor", member, owner, owner);
     luaL_addstring(b, text);
 }
 

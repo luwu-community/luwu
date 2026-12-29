@@ -3615,7 +3615,7 @@ TEST_CASE("ErrorRecordSurvivesDiscardedOutOfMemory")
     {
         Pfunc raise = [](lua_State* L, void*)
         {
-            luaG_runerror(L, "recorded");
+            luaG_notyieldableerror(L);
         };
         REQUIRE(luaD_rawrunprotectedrecorded(L, raise, nullptr) == LUA_ERRRUN);
         REQUIRE(luaG_iserrorrecord(L, L->top - 1));
@@ -5679,6 +5679,129 @@ TEST_CASE("ErrorVariants")
     optimizationLevel = previouslevel;
 }
 
+// Hands everything on the stack, the results of a protected call, to the function in the first upvalue
+static int variantpcallcont(lua_State* L, int status)
+{
+    lua_pushvalue(L, lua_upvalueindex(1));
+    lua_insert(L, 1);
+    lua_call(L, lua_gettop(L) - 1, LUA_MULTRET);
+    return lua_gettop(L);
+}
+
+// A `pcall` whose results go through variantpcallcont. It's a C function because code reads private members and call levels
+// through `pcall`, and a Luwu function in between would change both.
+static int variantpcall(lua_State* L)
+{
+    // a call that may yield goes through `rawpcall`, the second upvalue. That adds a call level.
+    if (lua_isyieldable(L))
+    {
+        lua_pushvalue(L, lua_upvalueindex(2));
+        lua_insert(L, 1);
+        return luaL_callyieldable(L, lua_gettop(L) - 1, LUA_MULTRET);
+    }
+
+    bool ok = lua_pcall(L, lua_gettop(L) - 1, LUA_MULTRET, 0) == LUA_OK;
+    lua_pushboolean(L, ok);
+    lua_insert(L, 1);
+    return variantpcallcont(L, LUA_OK);
+}
+
+// The C functions that classes.luwu calls
+static void setupclassestest(lua_State* L)
+{
+    // yielding C functions (via lua_yield with continuations) so classes.luwu can verify that
+    // a class method calling a yielding C function still suspends/resumes correctly, including
+    // when that method is inlined -- see rfcs/classes
+    lua_pushcclosurek(L, singleYield, "singleYield", 0, singleYieldContinuation);
+    lua_setglobal(L, "singleYield");
+
+    lua_pushcclosurek(L, multipleYields, "multipleYields", 0, multipleYieldsContinuation);
+    lua_setglobal(L, "multipleYields");
+
+    // stand-ins for a native plugin trying to read a private member through the C API
+    lua_pushcfunction(L, pluginReadMember, "pluginReadMember");
+    lua_setglobal(L, "pluginReadMember");
+
+    lua_pushcfunction(L, pluginReadMemberOnNewThread, "pluginReadMemberOnNewThread");
+    lua_setglobal(L, "pluginReadMemberOnNewThread");
+
+    lua_pushcfunction(L, pluginWriteMember, "pluginWriteMember");
+    lua_setglobal(L, "pluginWriteMember");
+
+    lua_pushcfunction(L, pluginSetMetatable, "pluginSetMetatable");
+    lua_setglobal(L, "pluginSetMetatable");
+
+    lua_pushcfunction(L, pluginGetMetatable, "pluginGetMetatable");
+    lua_setglobal(L, "pluginGetMetatable");
+
+    lua_pushcfunction(L, pluginNewObject, "pluginNewObject");
+    lua_setglobal(L, "pluginNewObject");
+
+    lua_pushcfunction(L, pluginMemberAccess, "pluginMemberAccess");
+    lua_setglobal(L, "pluginMemberAccess");
+
+    lua_pushcfunction(L, pluginIsMemberConst, "pluginIsMemberConst");
+    lua_setglobal(L, "pluginIsMemberConst");
+
+    lua_pushcfunction(L, pluginClassName, "pluginClassName");
+    lua_setglobal(L, "pluginClassName");
+}
+
+// Replaces `pcall` with one that gives the text and the position of an error that is an object, and raises for an
+// Error.Runtime. A test that compares the text of errors then runs with the result library open.
+static void setvariantpcall(lua_State* L)
+{
+    static const char kSource[] = R"(
+        const Error = Error
+        return function(ok, ...)
+            const err = ...
+            if ok or not class.implements(err, Error) then
+                return ok, ...
+            end
+            assert(not class.isinstance(err, Error.Runtime), `an Error.Runtime: {err}`)
+            const line = err:Error.line
+            const position = if line then `{err:Error.module}:{line}: ` else ""
+            return ok, position .. tostring(err)
+        end
+    )";
+
+    luwu_CompileOptions copts = defaultOptions();
+    size_t size = 0;
+    char* bytecode = luwu_compile(kSource, sizeof(kSource) - 1, &copts, &size);
+    REQUIRE(luau_load(L, "=variantpcall", bytecode, size, 0) == 0);
+    free(bytecode);
+    lua_call(L, 0, 1);
+    lua_getglobal(L, "rawpcall");
+    lua_pushcclosurek(L, variantpcall, "pcall", 2, variantpcallcont);
+    lua_setglobal(L, "pcall");
+}
+
+// The errors about classes and traits have the same text when they are objects
+TEST_CASE("ClassErrorVariants")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDefaultArguments, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+    };
+
+    for (const char* name :
+         {"traits.luwu", "traits_private.luwu", "traits_private_inlining.luwu", "nested_declarations.luwu", "enums.luwu", "cursed_classes.luwu",
+          "classes_fixes_vm.luwu", "classes_fixes_compiler.luwu"})
+    {
+        CAPTURE(name);
+        runConformance(name, setvariantpcall);
+    }
+}
+
 TEST_CASE("ProtectedCallErrorObjects")
 {
     ScopedFastFlag sffs[] = {
@@ -5830,48 +5953,7 @@ TEST_CASE("Classes")
         {FFlag::LuwuTraits, true},
     };
 
-    runConformance(
-        "classes.luwu",
-        [](lua_State* L)
-        {
-            // yielding C functions (via lua_yield with continuations) so classes.luwu can verify that
-            // a class method calling a yielding C function still suspends/resumes correctly, including
-            // when that method is inlined -- see rfcs/classes
-            lua_pushcclosurek(L, singleYield, "singleYield", 0, singleYieldContinuation);
-            lua_setglobal(L, "singleYield");
-
-            lua_pushcclosurek(L, multipleYields, "multipleYields", 0, multipleYieldsContinuation);
-            lua_setglobal(L, "multipleYields");
-
-            // stand-ins for a native plugin trying to read a private member through the C API
-            lua_pushcfunction(L, pluginReadMember, "pluginReadMember");
-            lua_setglobal(L, "pluginReadMember");
-
-            lua_pushcfunction(L, pluginReadMemberOnNewThread, "pluginReadMemberOnNewThread");
-            lua_setglobal(L, "pluginReadMemberOnNewThread");
-
-            lua_pushcfunction(L, pluginWriteMember, "pluginWriteMember");
-            lua_setglobal(L, "pluginWriteMember");
-
-            lua_pushcfunction(L, pluginSetMetatable, "pluginSetMetatable");
-            lua_setglobal(L, "pluginSetMetatable");
-
-            lua_pushcfunction(L, pluginGetMetatable, "pluginGetMetatable");
-            lua_setglobal(L, "pluginGetMetatable");
-
-            lua_pushcfunction(L, pluginNewObject, "pluginNewObject");
-            lua_setglobal(L, "pluginNewObject");
-
-            lua_pushcfunction(L, pluginMemberAccess, "pluginMemberAccess");
-            lua_setglobal(L, "pluginMemberAccess");
-
-            lua_pushcfunction(L, pluginIsMemberConst, "pluginIsMemberConst");
-            lua_setglobal(L, "pluginIsMemberConst");
-
-            lua_pushcfunction(L, pluginClassName, "pluginClassName");
-            lua_setglobal(L, "pluginClassName");
-        }
-    );
+    runConformance("classes.luwu", setupclassestest);
 }
 
 TEST_CASE("ClassesInlining")

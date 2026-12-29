@@ -4331,7 +4331,7 @@ reentry:
                     if (LUAU_UNLIKELY(!ttisclass(classReg)))
                     {
                         VM_PROTECT_PC();
-                        luaG_runerror(L, "invalid argument #2 to 'isinstance' (class expected, got %s)", luaT_objtypename(L, classReg));
+                        luaG_isinstanceerror(L, classReg);
                     }
                 }
                 else

@@ -369,7 +369,7 @@ void luaV_settable(lua_State* L, const TValue* t, TValue* key, StkId val)
             LuauObject* inst = objectvalue(t);
             // Luwu bundles: `b[n] = v` names `with`; a string is a missing field like on any object
             if (luaR_isbundle(inst) && !ttisstring(key))
-                luaR_bundleassignerror(L, key);
+                luaR_bundleassignerror(L, inst, key);
 
             const TValue* offset = luaH_get(inst->lclass->memberstooffset, key);
             if (ttisnil(offset) || uint32_t(nvalue(offset)) >= inst->lclass->numberofobjectmembers)

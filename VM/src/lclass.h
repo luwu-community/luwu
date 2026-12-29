@@ -1058,7 +1058,7 @@ LUAI_FUNC int luaR_bundlesize(const TValue* value);
 // Luwu bundles: `bundle[key]` into `val`, a position by number. Raises for any other key or a position out of range.
 LUAI_FUNC void luaR_getbundleposition(lua_State* L, const LuauObject* bundle, const TValue* key, StkId val);
 // Luwu bundles: raises for an assignment to a bundle, naming `with` for a position
-LUAI_FUNC l_noret luaR_bundleassignerror(lua_State* L, const TValue* key);
+LUAI_FUNC l_noret luaR_bundleassignerror(lua_State* L, const LuauObject* bundle, const TValue* key);
 
 // A member's offset is cached in its instruction's 8-bit C operand (the slot the fast paths check). A
 // larger offset doesn't fit: it is never cached, and that member is looked up by name every time.

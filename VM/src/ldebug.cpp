@@ -582,17 +582,6 @@ static l_noret raiseruntime(lua_State* L, CallInfo* ci, LuwuRuntimeKind kind, TS
     throwerrorrecord(L);
 }
 
-static LUA_PRINTF_ATTR(3, 4) l_noret runtimeerror(lua_State* L, LuwuRuntimeKind kind, const char* fmt, ...)
-{
-    va_list argp;
-    va_start(argp, fmt);
-    char result[LUA_BUFFERSIZE];
-    vsnprintf(result, sizeof(result), fmt, argp);
-    va_end(argp);
-
-    raiseruntime(L, L->ci, kind, luaS_new(L, result));
-}
-
 // The frame whose position a raise reports (LuwuErrorAt), or NULL for none
 static CallInfo* errorframe(lua_State* L, LuwuErrorAt at)
 {
@@ -1334,16 +1323,19 @@ l_noret luaG_typeerrorL(lua_State* L, const TValue* o, const char* op)
     if (strcmp(op, "get length of") == 0)
         operationerror(L, TM_LEN, o, NULL);
 
-    const char* t = luaT_objtypename(L, o);
-
-    runtimeerror(L, LUWU_RUNTIME_TYPE, "attempt to %s a %s value", op, t);
+    LUAU_ASSERT(strcmp(op, "iterate over") == 0);
+    // the operator is written from the subkind at the catch
+    TValue fields[2];
+    setnilvalue(&fields[0]);
+    setobj(L, &fields[1], o);
+    TString* message = luaG_errortext(L, "attempt to %s a %s value", op, luaT_objtypename(L, o));
+    luaG_raisewithvalues(L, LUWU_SITE_LUAUVM, LUWU_BUILTIN_ERR_INVALIDOPERATION, TM_ITER, fields, 2, message);
 }
 
 l_noret luaG_forerrorL(lua_State* L, const TValue* o, const char* what)
 {
-    const char* t = luaT_objtypename(L, o);
-
-    runtimeerror(L, LUWU_RUNTIME_TYPE, "invalid 'for' %s (number expected, got %s)", what, t);
+    TString* message = luaG_errortext(L, "invalid 'for' %s (number expected, got %s)", what, luaT_objtypename(L, o));
+    luaG_raiseexpected(L, LUWU_SITE_LUAUVM, LUWU_BUILTIN_ERR_INVALIDTYPE, what, "number", o, message);
 }
 
 l_noret luaG_concaterror(lua_State* L, StkId p1, StkId p2)
@@ -1373,7 +1365,12 @@ l_noret luaG_noreflectederror(lua_State* L, const TValue* p1, const TValue* p2, 
     const char* symbol = op == TM_CONCAT ? ".." : symbols[op - TM_ADD];
 
     const char* t2 = operandname(L, p2);
-    luaG_runerror(L, "'%s' needs a '__r%s' method to be on the right of '%s'", t2, luaT_eventname[op] + 2, symbol);
+    TValue fields[3];
+    setnilvalue(&fields[0]);
+    setobj(L, &fields[1], p1);
+    setobj(L, &fields[2], p2);
+    TString* message = luaG_errortext(L, "'%s' needs a '__r%s' method to be on the right of '%s'", t2, luaT_eventname[op] + 2, symbol);
+    luaG_raisewithvalues(L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_INVALIDOPERATION, uint8_t(op), fields, 3, message);
 }
 
 l_noret luaG_ordererror(lua_State* L, const TValue* p1, const TValue* p2, TMS op)
@@ -1402,7 +1399,13 @@ l_noret luaG_invalidkeyerror(lua_State* L, const TValue* indexed, const TValue* 
 l_noret luaG_missingmembererror(lua_State* L, const TValue* p1, const TValue* p2)
 {
     if (!ttisstring(p2))
-        runtimeerror(L, LUWU_RUNTIME_MEMBER, "cannot index %s with a %s", luaT_objtypename(L, p1), luaT_objtypename(L, p2));
+    {
+        TValue fields[2];
+        setobj(L, &fields[0], p1);
+        setobj(L, &fields[1], p2);
+        TString* message = luaG_errortext(L, "cannot index %s with a %s", luaT_objtypename(L, p1), luaT_objtypename(L, p2));
+        luaG_raisewithvalues(L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_INVALIDKEY, 0, fields, 2, message);
+    }
 
     // Luwu opaque values: an opaque class's objects stay out of the error, which names their class instead. A private
     // member of one raises the same error (luaR_checkprivateaccess).
@@ -1429,33 +1432,32 @@ l_noret luaG_classmembererror(lua_State* L, const LuauClass* classdef, bool onob
 // the class has never heard of it.
 l_noret luaG_instancefieldonclasserror(lua_State* L, const TValue* p1, const TValue* p2)
 {
+    TString* name = tsvalue(p2);
     const char* className = getstr(classvalue(p1)->name);
 
     // Luwu Traits (rfcs/classes/traits.md): a trait's fields only exist in the objects of implementing classes
     if (classvalue(p1)->istrait)
-        runtimeerror(
-            L,
-            LUWU_RUNTIME_MEMBER,
-            "cannot read field '%s' of trait '%s': fields exist only on objects",
-            getstr(tsvalue(p2)),
-            className
+        luaG_raisemember(
+            L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_MISSINGMEMBER, p1, name,
+            luaG_errortext(L, "cannot read field '%s' of trait '%s': fields exist only on objects", getstr(name), className)
         );
 
-    runtimeerror(
-        L,
-        LUWU_RUNTIME_MEMBER,
-        "'%s' is a field of objects of class '%s', not a member of the class itself; did you mean to access it on an object of '%s' instead?",
-        getstr(tsvalue(p2)),
-        className,
-        className
+    luaG_raisemember(
+        L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_MISSINGMEMBER, p1, name,
+        luaG_errortext(
+            L,
+            "'%s' is a field of objects of class '%s', not a member of the class itself; did you mean to access it on an object of '%s' instead?",
+            getstr(name),
+            className,
+            className
+        )
     );
 }
 
 l_noret luaG_methoderror(lua_State* L, const TValue* p1, const TString* p2)
 {
-    const char* t1 = luaT_objtypename(L, p1);
-
-    runtimeerror(L, LUWU_RUNTIME_MEMBER, "attempt to call missing method '%s' of %s", getstr(p2), t1);
+    TString* message = luaG_errortext(L, "attempt to call missing method '%s' of %s", getstr(p2), luaT_objtypename(L, p1));
+    luaG_raisemember(L, LUWU_SITE_LUAUVM, LUWU_BUILTIN_ERR_MISSINGMEMBER, p1, const_cast<TString*>(p2), message);
 }
 
 l_noret luaG_readonlyerror(lua_State* L, const TValue* target)
@@ -1465,30 +1467,30 @@ l_noret luaG_readonlyerror(lua_State* L, const TValue* target)
     luaG_raiseluauerror(L, LUWU_BUILTIN_ERR_READONLY, 0, LUWU_ERRORAT_RUNNING, NULL, fields, 1);
 }
 
-l_noret luaG_privateaccesserror(lua_State* L, const TValue* p2, const TString* className)
+l_noret luaG_privateaccesserror(lua_State* L, const TValue* p2, const LuauClass* classdef)
 {
-    const char* t1 = getstr(className);
-    runtimeerror(L, LUWU_RUNTIME_MEMBER, "'%s' is a private member of '%s', it cannot be accessed outside %s's class scope", getstr(tsvalue(p2)), t1, t1);
-}
-
-// Raises a ReadOnly error for a write to const field `key` of `object`. Subkind 1 is a write from outside the class's
-// `__init`, 2 one from `__init` to another object (luaR_adderrorrecord's ReadOnly message).
-static l_noret constassignerror(lua_State* L, const TValue* object, const TValue* key, uint8_t subkind)
-{
-    TValue fields[2];
-    setobj(L, &fields[0], object);
-    setobj(L, &fields[1], key);
-    luaG_raiseerror(L, LUWU_BUILTIN_ERR_READONLY, subkind, LUWU_ERRORAT_RUNNING, NULL, fields, 2);
+    const char* t1 = getstr(classdef->name);
+    TString* message =
+        luaG_errortext(L, "'%s' is a private member of '%s', it cannot be accessed outside %s's class scope", getstr(tsvalue(p2)), t1, t1);
+    luaG_raiseaboutclass(L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_PERMISSIONDENIED, classdef, message);
 }
 
 l_noret luaG_constassignerror(lua_State* L, const TValue* object, const TValue* key)
 {
-    constassignerror(L, object, key, 1);
+    TValue fields[2];
+    setobj(L, &fields[0], object);
+    setobj(L, &fields[1], key);
+    luaG_raiseerror(L, LUWU_BUILTIN_ERR_READONLY, 0, LUWU_ERRORAT_RUNNING, NULL, fields, 2);
 }
 
 l_noret luaG_constassignnotselferror(lua_State* L, const TValue* object, const TValue* key)
 {
-    constassignerror(L, object, key, 2);
+    const char* name = getstr(tsvalue(key));
+    const char* owner = getstr(objectvalue(object)->lclass->name);
+    TString* message = luaG_errortext(
+        L, "'%s' is a const member of '%s'; %s's '__init' can only assign it on the object it is constructing", name, owner, owner
+    );
+    luaG_raisemember(L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_READONLY, object, tsvalue(key), message);
 }
 
 l_noret luaG_stackoverflowerror(lua_State* L, bool cstack)
@@ -1566,15 +1568,23 @@ l_noret luaG_assertionerror(lua_State* L, const TValue* message)
     luaG_raiseluauerror(L, LUWU_BUILTIN_ERR_ASSERTIONFAILED, 0, LUWU_ERRORAT_CALLER, NULL, message, 1);
 }
 
-l_noret luaG_blockedinitaccesserror(lua_State* L, const TString* className)
+l_noret luaG_isinstanceerror(lua_State* L, const TValue* classvalue)
 {
-    const char* t1 = getstr(className);
-    runtimeerror(L, LUWU_RUNTIME_MEMBER, "'__init' of '%s' cannot be accessed or called explicitly; construct a new object with %s(...) instead", t1, t1);
+    TValue context[LUWU_CONTEXT__COUNT];
+    setvaluecontext(L, context, classvalue);
+    setsvalue(L, &context[LUWU_CONTEXT_OPERATION], luaS_newliteral(L, "isinstance"));
+    setnvalue(&context[LUWU_CONTEXT_SUBJECT], 2);
+    TValue expected;
+    setsvalue(L, &expected, luaS_newliteral(L, "class"));
+    luaG_raiseluauerror(L, LUWU_BUILTIN_ERR_INVALIDTYPE, 0, LUWU_ERRORAT_RUNNING, context, &expected, 1);
 }
 
-l_noret luaG_runerroratlua(lua_State* L, LuwuRuntimeKind kind, const char* msg)
+l_noret luaG_blockedinitaccesserror(lua_State* L, const LuauClass* classdef)
 {
-    raiseruntime(L, nearestluaframe(L), kind, luaS_new(L, msg));
+    const char* t1 = getstr(classdef->name);
+    TString* message =
+        luaG_errortext(L, "'__init' of '%s' cannot be accessed or called explicitly; construct a new object with %s(...) instead", t1, t1);
+    luaG_raiseaboutclass(L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_PERMISSIONDENIED, classdef, message);
 }
 
 // Luwu builtin classes: luaG_indexerror for an `__index` written in C (`none`'s), at the Lua code that indexed
@@ -1589,12 +1599,12 @@ l_noret luaG_indexerroratlua(lua_State* L, const TValue* p1, const TValue* p2)
 }
 // Luwu Classes (rfcs/classes): raised by construction, which may be running in the class's C
 // constructor (`pcall(C)`), so the location is the Lua code constructing rather than the running frame.
-l_noret luaG_privateconstructorerror(lua_State* L, const TString* className)
+l_noret luaG_privateconstructorerror(lua_State* L, const LuauClass* classdef)
 {
-    const char* t1 = getstr(className);
-    char result[LUA_BUFFERSIZE];
-    snprintf(result, sizeof(result), "the constructor of '%s' is private; '%s' can only be constructed inside %s's class scope", t1, t1, t1);
-    luaG_runerroratlua(L, LUWU_RUNTIME_MEMBER, result);
+    const char* t1 = getstr(classdef->name);
+    TString* message =
+        luaG_errortext(L, "the constructor of '%s' is private; '%s' can only be constructed inside %s's class scope", t1, t1, t1);
+    luaG_raiseaboutclass(L, LUWU_SITE_NEARESTLUA, LUWU_BUILTIN_ERR_PERMISSIONDENIED, classdef, message);
 }
 
 // Luwu Classes (rfcs/classes): raised by CHECKSELFCLASS when `self` isn't an object of the method's class.
@@ -1609,20 +1619,25 @@ l_noret luaG_classmethoderror(lua_State* L, const TValue* self, const LuauClass*
     const char* expectedName = getstr(expected->name);
     const char* method = getstr(methodName);
 
+    TString* message = NULL;
     if (ttisclass(self))
-        luaG_runerrorL(
-            L, "attempt to call class method '%s.%s' with 'Self' of class '%s'", expectedName, method, getstr(classvalue(self)->name)
+    {
+        const char* actualName = getstr(classvalue(self)->name);
+        message = luaG_errortext(L, "attempt to call class method '%s.%s' with 'Self' of class '%s'", expectedName, method, actualName);
+    }
+    else
+    {
+        message = luaG_errortext(
+            L,
+            "attempt to call class method '%s.%s' with 'Self' of type '%s'; call it on the class: '%s:%s()'",
+            expectedName,
+            method,
+            luaT_objtypename(L, self),
+            expectedName,
+            method
         );
-
-    luaG_runerrorL(
-        L,
-        "attempt to call class method '%s.%s' with 'Self' of type '%s'; call it on the class: '%s:%s()'",
-        expectedName,
-        method,
-        luaT_objtypename(L, self),
-        expectedName,
-        method
-    );
+    }
+    luaG_raiseexpected(L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_INVALIDTYPE, "Self", expectedName, self, message);
 }
 
 l_noret luaG_selfclasserror(lua_State* L, const TValue* self, const LuauClass* expected, const TString* methodName, bool selfCall)
@@ -1665,7 +1680,7 @@ l_noret luaG_selfclasserror(lua_State* L, const TValue* self, const LuauClass* e
     }
 
     // A builtin class's C method checks `self` itself (luaR_checknativeself), so the location is the Lua code calling it
-    luaG_runerroratlua(L, LUWU_RUNTIME_MEMBER, result);
+    luaG_raiseexpected(L, LUWU_SITE_NEARESTLUA, LUWU_BUILTIN_ERR_INVALIDTYPE, "self", expectedName, self, luaS_new(L, result));
 }
 
 static void pusherrorat(lua_State* L, CallInfo* ci, const char* msg)
