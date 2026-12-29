@@ -2167,17 +2167,6 @@ void BytecodeBuilder::validateVariadic() const
 }
 #endif
 
-static bool printableStringConstant(const char* str, size_t len)
-{
-    for (size_t i = 0; i < len; ++i)
-    {
-        if (unsigned(str[i]) < ' ')
-            return false;
-    }
-
-    return true;
-}
-
 void BytecodeBuilder::dumpConstant(std::string& result, int k, bool detailed) const
 {
     LUAU_ASSERT(unsigned(k) < constants.size());
@@ -2217,7 +2206,7 @@ void BytecodeBuilder::dumpConstant(std::string& result, int k, bool detailed) co
     {
         const StringRef& str = debugStrings[data.valueString - 1];
 
-        if (printableStringConstant(str.data, str.length))
+        if (isPrintable({str.data, str.length}))
         {
             if (str.length < 32)
                 formatAppend(result, "'%.*s'", int(str.length), str.data);
@@ -2351,7 +2340,7 @@ void BytecodeBuilder::dumpConstant(std::string& result, int k, bool detailed) co
         const StringRef& str = debugStrings[className.valueString - 1];
         // This should always be printable, in fact this should always be a
         // valid Luau identifier!
-        LUAU_ASSERT(printableStringConstant(str.data, str.length));
+        LUAU_ASSERT(isPrintable({str.data, str.length}));
         formatAppend(result, "class %.*s (props: %zu, methods: %zu)", int(str.length), str.data, cs.propertyNames.size(), cs.methodNames.size());
     }
     }

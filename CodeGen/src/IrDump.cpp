@@ -2,6 +2,7 @@
 #include "Luau/IrDump.h"
 
 #include "Luau/IrUtils.h"
+#include "Luau/StringUtils.h"
 
 #include "lua.h"
 #include "lobject.h"
@@ -38,17 +39,6 @@ static void padToDetailColumn(std::string& result, size_t lineStart)
 
     if (pad > 0)
         result.append(pad, ' ');
-}
-
-static bool isPrintableStringConstant(const char* str, size_t len)
-{
-    for (size_t i = 0; i < len; ++i)
-    {
-        if (unsigned(str[i]) < ' ')
-            return false;
-    }
-
-    return true;
 }
 
 const char* getTagName(uint8_t tag)
@@ -732,7 +722,7 @@ static void appendVmConstant(std::string& result, Proto* proto, int index)
         TString* str = gco2ts(constant.value.gc);
         const char* data = getstr(str);
 
-        if (isPrintableStringConstant(data, str->len))
+        if (isPrintable({data, str->len}))
         {
             if (str->len < kMaxStringConstantPrintLength)
                 append(result, "'%.*s'", int(str->len), data);
@@ -848,7 +838,6 @@ void toString(std::string& result, Proto* proto, IrConst constant)
 
             if (id2 != -1)
             {
-// allow(similar-code): findNonLegacyTypeTag checks types while loading and names none
                 append(result, ".");
                 appendVmConstant(result, proto, id2);
             }
@@ -859,6 +848,7 @@ void toString(std::string& result, Proto* proto, IrConst constant)
     }
 }
 
+// allow(similar-code): findNonLegacyTypeTag checks types while loading and names none
 const char* getBytecodeTypeName(uint8_t type, const char* const* userdataTypes)
 {
     // Optional bit should be handled externally

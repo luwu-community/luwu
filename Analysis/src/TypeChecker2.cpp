@@ -1438,11 +1438,6 @@ static std::optional<LoopVariableMistake::Fix> removePlaceholders(
     return LoopVariableMistake::Fix{std::move(title), range, between};
 }
 
-static bool endsWith(std::string_view text, std::string_view suffix)
-{
-    return text.size() >= suffix.size() && text.substr(text.size() - suffix.size()) == suffix;
-}
-
 static std::string lowercase(std::string_view text)
 {
     std::string lower(text);
