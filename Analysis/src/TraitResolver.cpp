@@ -764,14 +764,14 @@ static void addClassValueMembers(ExternType& tagType, const ExternType& classVal
 
 // The checks mirror luaR_implementtraits's, which raise at runtime; each error underlines the `implements` entry of the
 // trait it is about (for a trait implied through `needs`, the entry that implied it).
-std::map<Name, TypeId> TraitResolver::implementTraits(
+TraitFieldTypes TraitResolver::implementTraits(
     const ScopePtr& scope,
     AstStatClass* cls,
     ClassDeclRecord* record,
     const std::vector<std::optional<TypeFun>>& implemented
 )
 {
-    std::map<Name, TypeId> expectedFieldTypes;
+    TraitFieldTypes expectedFieldTypes;
 
     ExternType* classType = getMutable<ExternType>(follow(record->ty));
     if (!classType)
@@ -1010,7 +1010,7 @@ std::map<Name, TypeId> TraitResolver::implementTraits(
             );
 
         if (traitProp.readTy)
-            expectedFieldTypes.try_emplace(name, instantiateMember(trait, *traitProp.readTy, location));
+            expectedFieldTypes.onObjects.try_emplace(name, instantiateMember(trait, *traitProp.readTy, location));
     };
 
     // Whether the trait gives the class the member under its name: a trait's constructor and hooks belong to the trait alone
@@ -1379,6 +1379,14 @@ std::map<Name, TypeId> TraitResolver::implementTraits(
                 continue;
             }
 
+            // The checker infers an unannotated field's default against the trait's type: `const kind = "Bolt"` fits
+            // `expect const kind: "Las" | "Bolt"`. TypeChecker2 compares the two types once both are known.
+            if (member.isField() && member.prop.readTy)
+            {
+                std::map<Name, TypeId>& fieldTypes = onObjects ? expectedFieldTypes.onObjects : expectedFieldTypes.onClassValue;
+                fieldTypes.try_emplace(name, instantiateMember(trait, *member.prop.readTy, location));
+            }
+
             // TypeChecker2 checks a static one
             if (!onObjects)
                 continue;
@@ -1410,10 +1418,6 @@ std::map<Name, TypeId> TraitResolver::implementTraits(
                 reportRequirement(name, expectedProp->isPrivate ? "private" : "public", traitType, location);
             else if (found->second.isConst != expectedProp->isConst)
                 reportRequirement(name, expectedProp->isConst ? "const" : "non-const", traitType, location);
-            // A field's type is compared with the trait's by TypeChecker2, once both are known. An unannotated field's
-            // default is inferred against it, so `const kind = "Bolt"` fits `expect const kind: "Las" | "Bolt"`.
-            if (member.isObjectField() && expectedProp->readTy)
-                expectedFieldTypes.try_emplace(name, instantiateMember(trait, *expectedProp->readTy, location));
         }
     }
 

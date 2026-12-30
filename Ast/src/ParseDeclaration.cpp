@@ -1729,8 +1729,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     const char* kind = isEnum ? "enum" : tagBody ? "tag" : isTrait ? "trait" : tagKind == AstTagKind::None ? "class" : "tag";
     bool bodyless = tagKind == AstTagKind::Bodyless;
 
-    // Upstream Luau has classes too, so with class compat they aren't a Luwu-only feature in a Luau module
-    if (!isTrait && !luauClassModule())
+    if (!isTrait)
         checkLuwuFeature(classKeywordLocation, kClassesFeature, /* enabled= */ true);
     else if (isEnum)
         checkLuwuFeature(classKeywordLocation, kEnumsFeature, FFlag::DebugLuwuNestedDeclarations);
@@ -4075,12 +4074,9 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     // These checks wait until the class parses. While a class is half-typed, a word on its way to
     // being `end` or a member parses as an unqualified field, and reporting it as one only buries the
     // syntax error.
-    //
-    // Luwu: upstream Luau's classes mix `public` fields with unqualified methods, which are public, so a Luau module with
-    // class compat (luauClassModule) doesn't ask for the specifiers to agree
     bool classParsed = parseErrors.size() == errorsBeforeClass;
-    bool specifiersMustAgree = sawPrivateMember || sawQualifiedParam || !explicitPublicQualifierLocations.empty();
-    if (classParsed && specifiersMustAgree && !luauClassModule())
+    bool needsQualifiers = sawPrivateMember || sawQualifiedParam || !explicitPublicQualifierLocations.empty();
+    if (classParsed && needsQualifiers)
     {
         if (sawPrivateMember || sawQualifiedParam)
         {

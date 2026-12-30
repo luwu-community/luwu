@@ -15402,6 +15402,38 @@ TEST_CASE_FIXTURE(ClassesFixture, "enum_method_calls_a_variants_private_construc
     CHECK(get<PrivateConstructorAccess>(result.errors[1]));
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a field without an annotation takes the type its trait gives it, on objects and on
+// the class's value
+TEST_CASE_FIXTURE(ClassesFixture, "unannotated_shared_and_static_fields_take_the_type_of_the_trait")
+{
+    ScopedFastFlag sff{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+        type Mode = "Light" | "Dark"
+        trait Theme
+            expect const onobjects: Mode
+            expect shared const onboth: Mode
+            expect static const onclass: Mode
+        end
+        class Day implements Theme
+            const onobjects = "Light"
+            shared const onboth = "Light"
+            static const onclass = "Light"
+        end
+        class Paint implements Theme
+            const onobjects = "Blue"
+            shared const onboth = "Blue"
+            static const onclass = "Blue"
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    std::set<unsigned int> lines;
+    for (const TypeError& error : result.errors)
+        lines.insert(error.location.begin.line);
+    CHECK(lines == std::set<unsigned int>{13, 14, 15});
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "a_declared_type_named_after_a_builtin_is_told_apart_from_it")
 {
     ScopedFastFlag sff{FFlag::LuwuClasses, true};
