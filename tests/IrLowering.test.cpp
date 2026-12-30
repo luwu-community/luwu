@@ -23,6 +23,7 @@
 LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
@@ -8908,6 +8909,40 @@ bb_fallback_2:
   JUMP bb_1
 )"
     );
+}
+
+// Luwu Tags (rfcs/tags.md): native code tests a value for a class without leaving for the interpreter, tags included
+TEST_CASE_FIXTURE(LoweringFixture, "ClassIsinstanceOfTagStaysNative")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::DebugLuwuTags, true},
+    };
+
+    const std::string branch = getCodegenAssembly(R"(
+class Point
+    public x: number = 1
+end
+local function f(value: any)
+    if class.isinstance(value, Point) then
+        return 1
+    end
+    return 2
+end
+)");
+    CHECK(branch.find("CLASS_ISINSTANCE") != std::string::npos);
+    CHECK(branch.find("JUMP exit") == std::string::npos);
+
+    const std::string stored = getCodegenAssembly(R"(
+class Point
+    public x: number = 1
+end
+local function f(value: any)
+    return class.isinstance(value, Point)
+end
+)");
+    CHECK(stored.find("CLASS_ISINSTANCE") != std::string::npos);
+    CHECK(stored.find("JUMP exit") == std::string::npos);
 }
 
 TEST_CASE_FIXTURE(LoweringFixture, "ClassIsinstanceKnownTag")
