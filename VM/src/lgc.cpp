@@ -610,7 +610,8 @@ static void shrinkstackprotected(lua_State* L)
     } ctx = {};
 
     // the resize call can fail on exception, in which case we will continue with original size
-    int status = luaD_rawrunprotected(L, &CallContext::run, &ctx);
+    // Luwu structured runtime errors: a discarded error mustn't end an error that's still recorded
+    int status = luaD_rawrunprotectedrecorded(L, &CallContext::run, &ctx);
     LUAU_ASSERT(status == LUA_OK || status == LUA_ERRMEM);
 }
 
@@ -678,7 +679,8 @@ static size_t propagatemark(global_State* g)
 
         return sizeof(Proto) + sizeof(Instruction) * p->sizecode + sizeof(Proto*) * p->sizep + sizeof(TValue) * p->sizek + p->sizelineinfo +
                sizeof(LocVar) * p->sizelocvars + sizeof(TString*) * p->sizeupvalues + p->sizetypeinfo +
-               sizeof(InlineSite) * p->sizeinlinesites + sizeof(InlineRange) * p->sizeinlineranges;
+               sizeof(LuauTryRange) * p->sizetryranges + sizeof(InlineSite) * p->sizeinlinesites +
+               sizeof(InlineRange) * p->sizeinlineranges;
     }
     case LUA_TCLASS:
     {
@@ -758,7 +760,8 @@ static void tableresizeprotected(lua_State* L, LuaTable* t, int nhsize)
     } ctx = {t, nhsize};
 
     // the resize call can fail on exception, in which case we will continue with original size
-    int status = luaD_rawrunprotected(L, &CallContext::run, &ctx);
+    // Luwu structured runtime errors: a discarded error mustn't end an error that's still recorded
+    int status = luaD_rawrunprotectedrecorded(L, &CallContext::run, &ctx);
     LUAU_ASSERT(status == LUA_OK || status == LUA_ERRMEM);
 }
 
@@ -904,7 +907,8 @@ static void stringresizeprotected(lua_State* L, int newsize)
     } ctx = {newsize};
 
     // the resize call can fail on exception, in which case we will continue with original size
-    int status = luaD_rawrunprotected(L, &CallContext::run, &ctx);
+    // Luwu structured runtime errors: a discarded error mustn't end an error that's still recorded
+    int status = luaD_rawrunprotectedrecorded(L, &CallContext::run, &ctx);
     LUAU_ASSERT(status == LUA_OK || status == LUA_ERRMEM);
 }
 
@@ -985,6 +989,36 @@ static void marktaggetmt(global_State* g)
     }
 }
 
+// Luwu structured runtime errors: the recorded error's values, which nothing else may hold until it's caught
+static void markerrorblames(global_State* g)
+{
+    if (g->errortrait)
+        markobject(g, g->errortrait);
+    if (g->uncatchabletrait)
+        markobject(g, g->uncatchabletrait);
+    for (int i = 0; i < LUWU_BLAME__COUNT; i++)
+        markvalue(g, &g->errorblames[i]);
+}
+
+static void markerrorrecord(global_State* g)
+{
+    LuwuErrorRecord& record = g->errorrecord;
+    for (int i = 0; i < LUWU_ERROR_MAXFIELDS; i++)
+    {
+        markvalue(g, &record.fields[i]);
+        if (record.opaquetypes[i])
+            markobject(g, record.opaquetypes[i]);
+    }
+    if (record.source)
+        markobject(g, record.source);
+    if (record.prefix)
+        markobject(g, record.prefix);
+    if (record.message)
+        markobject(g, record.message);
+    if (g->opaqueplaceholder)
+        markobject(g, g->opaqueplaceholder);
+}
+
 // mark root set
 static void markroot(lua_State* L)
 {
@@ -1001,6 +1035,8 @@ static void markroot(lua_State* L)
         if (g->builtinclasses[i])
             markobject(g, g->builtinclasses[i]);
     }
+    markerrorblames(g);
+    markerrorrecord(g);
     if (g->nativeclassids)
         markobject(g, g->nativeclassids);
     g->gc_ref_gray = 0;
@@ -1109,6 +1145,7 @@ static size_t atomic(lua_State* L)
 
     markobject(g, L); // mark running thread
     markmt(g);        // mark basic metatables (again)
+    markerrorrecord(g); // Luwu structured runtime errors: an error can be recorded after markroot
 
     if (FFlag::LuauUdataMetatablePinned)
         marktaggetmt(g); // mark tagged userdata metatables (again)
@@ -1129,6 +1166,7 @@ static size_t atomic(lua_State* L)
         if (g->builtinclasses[i])
             markobject(g, g->builtinclasses[i]);
     }
+    markerrorblames(g);
 
     work += propagateall(g);
 
