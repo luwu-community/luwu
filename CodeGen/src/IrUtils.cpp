@@ -178,6 +178,10 @@ IrValueKind getCmdValueKind(IrCmd cmd)
     case IrCmd::NEW_OBJECT:
     case IrCmd::NEW_OBJECT_DEFAULTS:
         return IrValueKind::Pointer;
+    case IrCmd::MAKE_TAG_EXTRA:
+        return IrValueKind::Int;
+    case IrCmd::TAG_TVALUE:
+        return IrValueKind::Tvalue;
     case IrCmd::TRY_NUM_TO_INDEX:
         return IrValueKind::Int;
     case IrCmd::TRY_CALL_FASTGETTM:
@@ -287,6 +291,7 @@ IrValueKind getCmdValueKind(IrCmd cmd)
     case IrCmd::FALLBACK_WRAPRESULT:
     case IrCmd::FALLBACK_GETQUALIFIED:
     case IrCmd::FALLBACK_SETPOSITIONAL:
+    case IrCmd::FALLBACK_DECLARETAG:
         return IrValueKind::None;
     case IrCmd::SUBSTITUTE:
         return IrValueKind::Unknown;
@@ -486,6 +491,16 @@ bool isGCO(uint8_t tag)
 
     // mirrors iscollectable(o) from VM/lobject.h
     return tag >= LUA_TSTRING;
+}
+
+bool needsBarrier(uint8_t tag)
+{
+    return isGCO(tag) || tag == LUA_TTAG;
+}
+
+bool maybeTag(int tag)
+{
+    return tag == -1 || tag == LUA_TTAG || tag == LUA_TGCTAG;
 }
 
 bool isUserdataBytecodeType(uint8_t ty)

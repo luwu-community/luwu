@@ -2427,6 +2427,24 @@ void translateInstNewObject(IrBuilder& build, const Instruction* pc, int pcpos)
     build.inst(IrCmd::JUMP, next);
 }
 
+// Luwu Tags (rfcs/tags.md): LOP_MAKETAG. The tag is the payload's value. Its `extra` holds the constructor's id and the
+// payload's tag (luaY_settag). It's built in a vector register and stored whole. Only a payload that's boxed exits to the VM.
+void translateInstMakeTag(IrBuilder& build, const Instruction* pc, int pcpos)
+{
+    int ra = LUAU_INSN_A(*pc);
+    int rb = LUAU_INSN_B(*pc);
+    int rc = LUAU_INSN_C(*pc);
+
+    IrOp constructorExtra = build.inst(IrCmd::LOAD_EXTRA, build.vmReg(rb));
+    IrOp payloadTag = build.inst(IrCmd::LOAD_TAG, build.vmReg(rc));
+    IrOp payloadExtra = build.inst(IrCmd::LOAD_EXTRA, build.vmReg(rc));
+    IrOp extra = build.inst(IrCmd::MAKE_TAG_EXTRA, constructorExtra, payloadTag, payloadExtra, build.vmExit(pcpos));
+
+    IrOp payload = build.inst(IrCmd::LOAD_TVALUE, build.vmReg(rc));
+    IrOp tagValue = build.inst(IrCmd::TAG_TVALUE, payload, extra, payloadTag);
+    build.inst(IrCmd::STORE_TVALUE, build.vmReg(ra), tagValue);
+}
+
 // The write counterpart. It writes a `const` member only to initialize an object the code just allocated (see
 // LOP_SETOBJECTMEMBER), so there is no authorization here either.
 void translateInstSetObjectMember(IrBuilder& build, const Instruction* pc, int pcpos)
@@ -3532,10 +3550,18 @@ void translateInstJumpXIsa(IrBuilder& build, const Instruction* pc, int pcpos)
     IrOp target = build.blockAtInst(pcpos + 1 + LUAU_INSN_D(*pc));
     IrOp next = build.blockAtInst(pcpos + 2);
 
+    IrOp matched = jumpIfInstance ? target : next;
+    IrOp unmatched = jumpIfInstance ? next : target;
+
     if (aux & LBC_JUMPXISA_CHECKCLASS)
+    {
+        // Luwu Tags (rfcs/tags.md): a tag can be the type too
+        build.jumpIfTagOfType(build.vmReg(ra), build.vmReg(classReg), matched, unmatched, build.vmExit(pcpos));
         build.loadAndCheckTag(build.vmReg(classReg), LUA_TCLASS, build.vmExit(pcpos));
+    }
 
     IrOp valueTag = build.inst(IrCmd::LOAD_TAG, build.vmReg(ra));
+
     IrOp valuePtr = build.inst(IrCmd::LOAD_POINTER, build.vmReg(ra));
     IrOp classPtr = build.inst(IrCmd::LOAD_POINTER, build.vmReg(classReg));
 

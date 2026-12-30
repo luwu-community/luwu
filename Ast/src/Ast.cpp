@@ -9,6 +9,7 @@
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(LuwuVisitPatternClauses)
+LUAU_FASTFLAG(DebugLuwuTags)
 
 namespace Luau
 {
@@ -1779,7 +1780,7 @@ void AstStatClass::visit(AstVisitor* visitor)
             {
                 ref.trait->visit(visitor);
 
-                for (const AstTypeOrPack& param : ref.typeArguments)
+                for (const AstTypeOrPack& param : ref.isCopy ? AstArray<AstTypeOrPack>{nullptr, 0} : ref.typeArguments)
                 {
                     if (param.type)
                         param.type->visit(visitor);
@@ -1844,10 +1845,45 @@ const char* AstStatClass::memberName() const
     return dot ? dot + 1 : name->name.value;
 }
 
+AstExprFunction* AstStatClass::tagWrap() const
+{
+    const AstStatClass* body = tagKind == AstTagKind::OneValue ? tagStatement.body : nullptr;
+    if (!body)
+        return nullptr;
+
+    for (const AstClassMember& member : body->members)
+    {
+        if (const AstClassMethod* method = member.get_if<AstClassMethod>(); method && method->functionName == "__wrap")
+            return method->function;
+    }
+
+    return nullptr;
+}
+
+// allow(similar-code): Compiler::classInstanceMemberIsPrivate looks a member of a class up by name, and the parser and Analysis need this
+bool AstStatClass::hasPrivateTagField() const
+{
+    return tagKind == AstTagKind::OneValue && primaryConstructor && primaryConstructor->argsQualifiers.size > 0 &&
+           primaryConstructor->argsQualifiers.data[0].visibility == AstClassMemberVisibility::Private;
+}
+
+bool AstStatClass::hasPrivateTagConstructor() const
+{
+    return tagKind == AstTagKind::OneValue && primaryConstructor && primaryConstructor->visibility == AstClassMemberVisibility::Private;
+}
+
+PlacementWord AstStatClass::instanceWord() const
+{
+    return isTag() ? PlacementWord::Tags : PlacementWord::Objects;
+}
+
 const char* AstStatClass::kindName() const
 {
     if (isEnum)
         return "enum";
+    // Luwu Tags (rfcs/tags.md)
+    if (isTag())
+        return "tag";
     return isTrait ? "trait" : "class";
 }
 
@@ -1875,6 +1911,45 @@ std::string toString(AstClassMemberVisibility visibility)
     default:
         return "unknown";
     }
+}
+
+bool isPlacementWordEnabled(PlacementWord word)
+{
+    return word != PlacementWord::Tags || FFlag::DebugLuwuTags;
+}
+
+bool isInlineIntegerConstant(const AstExprConstantInteger* literal, bool negated)
+{
+    bool negatedUnsigned = negated && isUnsignedIntegerMode(IntegerMode(literal->mode));
+    return literal->parseResult != ConstantNumberParseResult::HeapInteger && !negatedUnsigned;
+}
+
+bool isConstantClassDefault(AstExpr* expr)
+{
+    while (AstExprGroup* group = expr->as<AstExprGroup>())
+        expr = group->expr;
+
+    if (expr->is<AstExprConstantNil>() || expr->is<AstExprConstantBool>() || expr->is<AstExprConstantNumber>() ||
+        expr->is<AstExprConstantString>())
+        return true;
+
+    if (AstExprConstantInteger* literal = expr->as<AstExprConstantInteger>())
+        return isInlineIntegerConstant(literal, /* negated= */ false);
+
+    // `-1` parses as a unary op over a literal. Numeric literals only: `-"5"` is coerced and `-true`
+    // raises when the code runs. Neither is a constant the class can hold.
+    if (AstExprUnary* unary = expr->as<AstExprUnary>(); unary && unary->op == AstExprUnary::Op::Minus)
+    {
+        AstExpr* operand = unary->expr;
+
+        while (AstExprGroup* group = operand->as<AstExprGroup>())
+            operand = group->expr;
+
+        AstExprConstantInteger* literal = operand->as<AstExprConstantInteger>();
+        return operand->is<AstExprConstantNumber>() || (literal && isInlineIntegerConstant(literal, /* negated= */ true));
+    }
+
+    return false;
 }
 
 bool hasSelfParameter(const AstExprFunction& fn)
@@ -1942,7 +2017,7 @@ std::string classInheritPatternText(const AstClassInheritPattern& pattern, Place
 bool isValueMetamethod(const AstClassMethod& method, bool inTrait)
 {
     Placement values = valueMetamethodPlacement(method);
-    if (values.empty() || method.placement.isPlacedOn(PlacementWord::Objects | PlacementWord::Traits))
+    if (values.empty() || method.placement.isPlacedOn(PlacementWord::Objects | PlacementWord::Traits | PlacementWord::Tags))
         return false;
 
     return !inTrait || values == PlacementWord::Own;
