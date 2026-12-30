@@ -1,0 +1,297 @@
+// This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+
+// Luwu Destructuring (rfcs/destructuring.md): the error `const .{ * } = value` raises. It writes the pattern that binds what
+// `value` holds. Nothing here may run a script or metamethod: the value has to stay as it is while its names are read.
+#include "ldebug.h"
+
+#include "lapi.h"
+#include "lclass.h"
+#include "ldo.h"
+#include "lgc.h"
+#include "lobject.h"
+#include "lstate.h"
+#include "lstring.h"
+#include "ltable.h"
+#include "ltm.h"
+
+#include "Luau/Bytecode.h"
+#include "Luau/GlobDestructure.h"
+
+#include <string.h>
+
+// How far a chain of `__index` tables is followed
+static const int kMaxIndexChain = 10;
+
+namespace
+{
+
+struct GlobValueReader
+{
+    lua_State* L;
+    // The running function, whose private access decides which members are listed
+    const Closure* accessor;
+
+    Luau::GlobKeys keys;
+    Luau::GlobForm form;
+
+    // Why the names of a value are unknown, when they can't all be read
+    const char* hidden = nullptr;
+
+    LuaTable* visited[kMaxIndexChain];
+    int visitedCount = 0;
+
+    GlobValueReader(lua_State* L, const Closure* accessor, const Luau::GlobSource& source)
+        : L(L)
+        , accessor(accessor)
+        , keys(Luau::kGlobNameLimit, source)
+        , form(source.form)
+    {
+    }
+
+    bool alreadyRead(const TValue* key) const
+    {
+        for (int i = 0; i < visitedCount; ++i)
+        {
+            if (!ttisnil(luaH_get(visited[i], key)))
+                return true;
+        }
+        return false;
+    }
+
+    void addKey(const TValue* key)
+    {
+        if (alreadyRead(key))
+            return;
+
+        // A metatable holds metamethods for the VM next to the names meant to be read
+        bool isInherited = visitedCount > 0;
+        if (isInherited && ttisstring(key) && strncmp(svalue(key), "__", 2) == 0)
+            return;
+
+        if (ttisstring(key))
+            keys.add(svalue(key), tsvalue(key)->len);
+        else if (ttisnumber(key))
+            keys.add(nvalue(key));
+        else
+            keys.addUnlisted();
+    }
+
+    void readTable(LuaTable* table)
+    {
+        for (int i = 0; i < table->sizearray; ++i)
+        {
+            if (ttisnil(&table->array[i]))
+                continue;
+            TValue key;
+            setnvalue(&key, double(i + 1));
+            addKey(&key);
+        }
+
+        for (int i = 0; i < sizenode(table); ++i)
+        {
+            LuaNode* node = gnode(table, i);
+            if (ttisnil(gval(node)))
+                continue;
+            TValue key;
+            getnodekey(L, &key, node);
+            addKey(&key);
+        }
+    }
+
+    // Reads `value` and the tables behind its `__index`
+    void readIndexable(const TValue* value)
+    {
+        while (visitedCount < kMaxIndexChain)
+        {
+            LuaTable* metatable = nullptr;
+            if (ttistable(value))
+            {
+                LuaTable* table = hvalue(value);
+                readTable(table);
+                visited[visitedCount++] = table;
+                metatable = table->metatable;
+            }
+            else if (ttisuserdata(value))
+            {
+                metatable = uvalue(value)->metatable;
+            }
+            else
+            {
+                metatable = L->global->mt[ttype(value)];
+            }
+
+            if (!metatable)
+                return;
+
+            const TValue* index = luaH_getstr(metatable, L->global->tmname[TM_INDEX]);
+            if (ttisnil(index))
+                return;
+
+            // A locked metatable hides what it holds from scripts. The error would reveal it.
+            if (!ttisnil(luaH_getstr(metatable, L->global->tmname[TM_METATABLE])))
+            {
+                hidden = "its metatable is locked";
+                return;
+            }
+
+            if (ttisfunction(index))
+            {
+                hidden = "its '__index' is a function";
+                return;
+            }
+
+            value = index;
+            bool isLoop = false;
+            for (int i = 0; i < visitedCount; ++i)
+                isLoop = isLoop || (ttistable(value) && hvalue(value) == visited[i]);
+            if (isLoop)
+                return;
+        }
+    }
+
+    // The members code in `accessor` may read. A class itself has only its static ones.
+    void readClass(const Class* cls, uint32_t firstOffset)
+    {
+        bool ownsPrivateAccess = luaR_closureownsprivateaccess(cls, accessor);
+        for (uint32_t offset = firstOffset; offset < cls->membercount; ++offset)
+        {
+            const TString* name = cls->members[offset].name;
+            if (!name || strncmp(getstr(name), "__", 2) == 0)
+                continue;
+
+            bool isPrivate = (cls->members[offset].flags & LBC_CLASSMEMBER_PRIVATE) != 0;
+            if (isPrivate && !ownsPrivateAccess)
+                continue;
+            keys.add(getstr(name), name->len);
+        }
+    }
+
+    // The positions code in `accessor` may read. A pattern can't skip one, so they end at the first private one.
+    void readPositions(const Class* cls)
+    {
+        bool ownsPrivateAccess = luaR_closureownsprivateaccess(cls, accessor);
+        for (int i = 0; i < cls->objectpositioncount; ++i)
+        {
+            uint32_t offset = cls->objectpositions[i];
+            bool isPrivate = (cls->members[offset].flags & LBC_CLASSMEMBER_PRIVATE) != 0;
+            if (isPrivate && !ownsPrivateAccess)
+                break;
+            const TString* name = cls->members[offset].name;
+            keys.addPosition(std::string(getstr(name), name->len));
+        }
+    }
+
+    void read(const TValue* value)
+    {
+        if (ttisobject(value))
+        {
+            readClass(objectvalue(value)->lclass, 0);
+            if (form != Luau::GlobForm::Fields)
+                readPositions(objectvalue(value)->lclass);
+        }
+        else if (ttisclass(value))
+        {
+            readClass(classvalue(value), classvalue(value)->fieldcount);
+        }
+        else if (ttisvector(value))
+        {
+            for (const char* component : {"x", "y", "z"})
+                keys.add(component, 1);
+#if LUA_VECTOR_SIZE == 4
+            keys.add("w", 1);
+#endif
+        }
+        else if (!ttisnil(value))
+        {
+            readIndexable(value);
+        }
+    }
+};
+
+} // namespace
+
+// The table of globals every script starts with. In a sandboxed thread, that is the last table behind `__index`: the ones
+// before it hold what the script assigns.
+static LuaTable* builtinGlobals(lua_State* L)
+{
+    LuaTable* globals = L->global->mainthread->gt;
+    for (int i = 0; i < kMaxIndexChain && globals->metatable; ++i)
+    {
+        const TValue* index = luaH_getstr(globals->metatable, L->global->tmname[TM_INDEX]);
+        if (!ttistable(index))
+            break;
+        globals = hvalue(index);
+    }
+    return globals;
+}
+
+static bool isBuiltinGlobal(lua_State* L, const std::string& name)
+{
+    // compared by content: making a Lua string to look `name` up with could run the garbage collector
+    LuaTable* globals = builtinGlobals(L);
+    for (int i = 0; i < sizenode(globals); ++i)
+    {
+        const LuaNode* node = gnode(globals, i);
+        if (ttisnil(gval(node)) || ttype(gkey(node)) != LUA_TSTRING)
+            continue;
+        const TString* key = &gkey(node)->value.gc->ts;
+        if (key->len == name.size() && memcmp(getstr(key), name.data(), name.size()) == 0)
+            return true;
+    }
+    return false;
+}
+
+static std::string describeValue(lua_State* L, const TValue* value)
+{
+    if (ttisnil(value))
+        return "nil";
+    if (ttistable(value))
+        return "an empty table";
+    if (ttisobject(value))
+        return std::string("a '") + getstr(objectvalue(value)->lclass->name) + "' with no members this code can read";
+    if (ttisclass(value))
+        return "a class with no static members this code can read";
+
+    std::string type = luaT_objtypename(L, value);
+    return (type == "integer" ? "an " : "a ") + type;
+}
+
+static std::string globMessage(lua_State* L, const TValue* value, const TString* encoded)
+{
+    Luau::GlobSource source = Luau::decodeGlobSource(getstr(encoded), encoded->len);
+
+    LUAU_ASSERT(isLua(L->ci));
+    GlobValueReader reader(L, clvalue(L->ci->func), source);
+    reader.read(value);
+
+    if (!reader.keys.empty())
+    {
+        auto isBuiltin = [L](const std::string& name)
+        {
+            return isBuiltinGlobal(L, name);
+        };
+        return Luau::globPatternMessage(source, reader.keys.pattern(isBuiltin), Luau::GlobReader::Runtime);
+    }
+
+    if (reader.hidden)
+        return Luau::globUnlistableMessage(source, reader.hidden, Luau::GlobReader::Runtime);
+    return Luau::globNothingMessage(source, describeValue(L, value), Luau::GlobReader::Runtime);
+}
+
+// Leaves the error on the stack. Raising it is up to the caller, once the C++ strings used here are freed.
+static void pushGlobError(lua_State* L, const TValue* value, const TString* encoded)
+{
+    std::string message = globMessage(L, value, encoded);
+
+    // luaG_pusherror cuts a long message short. It only makes the `file:line: ` before this one.
+    luaG_pusherror(L, "");
+    message.insert(0, svalue(L->top - 1), tsvalue(L->top - 1)->len);
+    L->top--;
+    lua_pushlstring(L, message.data(), message.size());
+}
+
+l_noret luaG_globdestructureerror(lua_State* L, const TValue* value, const TString* source)
+{
+    pushGlobError(L, value, source);
+    luaD_throw(L, LUA_ERRRUN);
+}
