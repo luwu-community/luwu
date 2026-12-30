@@ -309,7 +309,7 @@ public:
     void append();
 
     // The library's class or trait `id`
-    LuauClass* classof(ClassId id);
+    Class* classof(ClassId id);
     // Records the object on top of the stack as the one built for `key`
     void remember(const void* key);
     // Records `value` as the value field or entry `index` of `owner`, an object or NodeList built from the parse, started
@@ -392,7 +392,7 @@ struct WriteSite
 typedef WriteSite (*FindSite)(const DocumentState& state, const void* subject);
 // A speller a field names with `spell = "@name"`: the text for the field's current value. Raises through `printer` when
 // the value can't be written.
-typedef std::string (*SpellField)(Printer& printer, LuauObject* node, const std::string& path);
+typedef std::string (*SpellField)(Printer& printer, Object* node, const std::string& path);
 
 // How printing writes field `slot` of class `id` built from source `source` (-1: from any source)
 struct FieldWrite
@@ -450,7 +450,7 @@ void Builder::list(const AstArray<T>& array, ClassId element, bool optional)
 
 // The `self` of the node method `method`: an object of the library's node class `id`, or of one of its node classes that
 // implements trait `id`. Raises for anything else, because the methods read the C++ node from the private slots.
-LuauObject* checknodeself(lua_State* L, ClassId id, const char* method);
+Object* checknodeself(lua_State* L, ClassId id, const char* method);
 
 // The C++ origin of the node method `method`'s `self`, a node of class or trait `id`, when its Document built `self`
 // from it. Pushes its Parse for a Builder. NULL, pushing nothing, for a node Luwu code made, whatever its private

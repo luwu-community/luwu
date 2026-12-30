@@ -416,6 +416,86 @@ LUA_API l_noret lua_error(lua_State* L);
 // `return lua_raise(L);`. Builds with LUA_USE_RAISE_BY_RETURN raise it without a C++ exception.
 LUA_API int lua_raise(lua_State* L) LUA_NODISCARD;
 
+// Luwu structured runtime errors: the variants of `Error` that lua_pusherror builds. `LUA_ERROR_OUTOFRANGE` is
+// `Error.OutOfRange`. The numbers don't change between versions: a new variant goes last.
+typedef enum lua_ErrorVariant
+{
+    LUA_ERROR_NOTINDEXABLE = 0,
+    LUA_ERROR_INVALIDKEY,
+    LUA_ERROR_NOTCALLABLE,
+    LUA_ERROR_INVALIDOPERATION,
+    LUA_ERROR_MISSINGMEMBER,
+    LUA_ERROR_READONLY,
+    LUA_ERROR_DIVISIONBYZERO,
+    LUA_ERROR_NOTYIELDABLE,
+    LUA_ERROR_STACKOVERFLOW,
+    LUA_ERROR_INVALIDVALUE,
+    LUA_ERROR_INVALIDTYPE,
+    LUA_ERROR_ASSERTIONFAILED,
+    LUA_ERROR_OVERFLOW,
+    LUA_ERROR_UNDERFLOW,
+    LUA_ERROR_CANNOTBEPARSED,
+    LUA_ERROR_FRACTIONAL,
+    LUA_ERROR_NAN,
+    LUA_ERROR_INFINITE,
+    LUA_ERROR_NEGATIVE,
+    LUA_ERROR_POSITIVE,
+    LUA_ERROR_UNREACHABLE,
+    LUA_ERROR_UNIMPLEMENTED,
+    LUA_ERROR_UNSUPPORTED,
+    LUA_ERROR_NOTFOUND,
+    LUA_ERROR_ALREADYEXISTS,
+    LUA_ERROR_PERMISSIONDENIED,
+    LUA_ERROR_OUTOFRANGE,
+    LUA_ERROR_INVALIDSTATE,
+    LUA_ERROR_INTERRUPT,
+    LUA_ERROR_TIMEDOUT,
+    LUA_ERROR_CONTRACTBROKEN,
+    LUA_ERROR_DISCONNECTED,
+    LUA_ERROR_FULL,
+    LUA_ERROR_EMPTY,
+    LUA_ERROR_UNAVAILABLE,
+
+    LUA_ERROR_COUNT, // the number of variants
+} lua_ErrorVariant;
+
+// Luwu structured runtime errors: the fields of an `Error.Context`, for lua_seterrorcontext. A new field goes last.
+typedef enum lua_ErrorContext
+{
+    LUA_ERRORCONTEXT_OPERATION = 0, // what failed, usually a function's name: a string
+    LUA_ERRORCONTEXT_SUBJECT,       // the part that was wrong: a name, a position, or a bundle of both (lua_packbundle)
+    LUA_ERRORCONTEXT_KIND,          // what the subject is: "argument", "field", or "value"
+    LUA_ERRORCONTEXT_VALUE,         // the value that caused the error: any value
+    LUA_ERRORCONTEXT_LABEL,         // text printed after the value, like "bytes"
+
+    LUA_ERRORCONTEXT_COUNT, // the number of fields
+} lua_ErrorContext;
+
+// Luwu structured runtime errors: whose fault an error is, `Error.Blame`, for lua_seterrorblame. A new blame goes last.
+typedef enum lua_ErrorBlame
+{
+    LUA_BLAME_FAILURE = 0, // nobody's: an expected failure
+    LUA_BLAME_MISUSE,      // the caller's bug
+    LUA_BLAME_DEFECT,      // a bug in the code that raises the error
+    LUA_BLAME_INTERRUPT,   // nobody's: something outside the program asked it to stop
+
+    LUA_BLAME_COUNT, // the number of blames
+} lua_ErrorBlame;
+
+// Luwu structured runtime errors: pops the `nargs` arguments of the variant's constructor and pushes the error that it
+// builds. LUA_ERROR_OUTOFRANGE with 4 arguments pushes `Error.OutOfRange(value, min, max, reason)`. An argument left out at
+// the end is nil. To raise the error, `return lua_raise(L);`.
+LUA_API void lua_pusherror(lua_State* L, lua_ErrorVariant variant, int nargs);
+// Luwu structured runtime errors: pops a value into `field` of the context of the error at `idx`. The error has to be an
+// object of a builtin variant like `Error.NotFound`. Nil clears the field. For LUA_ERRORCONTEXT_VALUE, pass the plain
+// value: the function wraps it in `Some`. The wrong value of an InvalidValue or InvalidType can be nil, and those two
+// store `Some(nil)`. When the variant's constructor also takes the subject or the value, the function writes that field
+// of the error too: the value of an InvalidValue is also its `got`.
+LUA_API void lua_seterrorcontext(lua_State* L, int idx, lua_ErrorContext field);
+// Luwu structured runtime errors: sets the blame of the error at `idx`, as `err:failure()`, `err:misuse()`, `err:defect()`,
+// and `err:interrupt()` do. The error can be an object of any class that implements `Error`.
+LUA_API void lua_seterrorblame(lua_State* L, int idx, lua_ErrorBlame blame);
+
 LUA_API int lua_next(lua_State* L, int idx);
 LUA_API int lua_rawiter(lua_State* L, int idx, int iter);
 // Luwu: a value read from a table without pushing it, for walking big tables without a stack push per entry. `type` is its
@@ -649,8 +729,8 @@ LUA_API const char* lua_getclassname(lua_State* L, int idx);
 // at `idx`, when it isn't the class's name: a builtin class's (`vec`) or a native class's (`seal.FileSize`). NULL for
 // a class written in Luwu, whose objects' `typeof` is `object`, and for any other value.
 LUA_API const char* lua_getclasstypeof(lua_State* L, int idx);
-// Luwu Classes (rfcs/classes): `class.of` for embedders. Pushes the class of the object at `idx`, or of the tag at
-// `idx` when a tag class made it, and returns 1. Returns 0 and pushes nothing for any other value, a class included.
+// Luwu Classes (rfcs/classes): `class.of` for embedders. Pushes the class of the object at `idx` and returns 1.
+// Returns 0 and pushes nothing for any other value, including a class or a tag.
 LUA_API int lua_classof(lua_State* L, int idx);
 // Luwu Classes (rfcs/classes): `class.is` for embedders. Returns 1 if the value at `idx` is an object of exactly the class
 // at `classidx`, 0 otherwise. Raises if the value at `classidx` isn't a class.
@@ -704,14 +784,14 @@ LUA_API int lua_newtagtype(lua_State* L, const char* name, const char* field);
 LUA_API void lua_pushtag(lua_State* L, int id, int idx);
 LUA_API int lua_istag(lua_State* L, int idx);
 // The declaration id of the tag at `idx`, or -1 for any other value. The GC frees a script's declaration once no
-// value, class or constant of it is left, and a later declaration can then get the same id.
+// value or constant of it is left, and a later declaration can then get the same id.
 LUA_API int lua_tagid(lua_State* L, int idx);
 // Pushes the value the tag at `idx` holds and returns its type. Pushes nothing and returns LUA_TNONE for a tag
 // without one (`Continue`, or the constructor `Some`) and for any other value.
 LUA_API int lua_gettagpayload(lua_State* L, int idx);
 // The name of the tag's declaration, or NULL for any other value
 LUA_API const char* lua_gettagname(lua_State* L, int idx);
-// The name of the field that tags of the declaration at `idx` hold. `idx` is a tag, a constructor, or a tag class. NULL for a
+// The name of the field that tags of the declaration at `idx` hold. `idx` is a tag or a constructor. NULL for a
 // declaration without a field and for any other value.
 LUA_API const char* lua_gettagfield(lua_State* L, int idx);
 // Declares a tag like lua_newtag, or like lua_newtagtype when `field` isn't NULL, and pushes the same value. The GC

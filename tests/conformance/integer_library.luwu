@@ -171,7 +171,7 @@ do
         function() return 2u8 ^ id(max) end,
     } do
         local ok, message = pcall(nan)
-        assert(not ok and string.find(message, "no integer result", 1, true))
+        assert(not ok and string.find(tostring(message), "no integer result", 1, true))
     end
     assert(not pcall(function()
         return id(max) + 1u8
@@ -206,12 +206,12 @@ do
     end)
     assert(class.isinstance(err, Error.Overflow) and err.context.value == Some(300int) and err.info == integer.u8)
     assert(tostring(err) == "300 is too large for u8")
-    -- `pcall` gets the same variant, raised at the code that called the library
+    -- `pcall` gets the message with the position of the code that called the library
     local ok, caught = pcall(function()
         integer.cast(300int, integer.u8)
     end)
-    assert(not ok and class.isinstance(caught, Error.Overflow) and tostring(caught) == "300 is too large for u8")
-    assert(string.find(caught:Error.module, "integer_library", 1, true))
+    assert(not ok and string.find(caught, "^integer_library[^:]*:%d+: 300 is too large for u8$"))
+    assert(string.find(err:Error.module, "integer_library", 1, true))
     err = raised(function()
         integer.cast(-1int, integer.u64)
     end)
@@ -302,7 +302,7 @@ class Seven
 end
 
 trait Eight
-    own function __tointeger(trait, mode: integer.Mode): integer
+    own function __tointeger(Self, mode: integer.Mode): integer
         return 8int
     end
 end

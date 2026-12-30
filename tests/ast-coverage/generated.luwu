@@ -9977,219 +9977,219 @@ do
     end
 end
 
--- AstStatClass::members.ty: AstTypeFunction
-class K991
-    x: (number) -> number
-end
-
--- AstStatClass::members.ty: AstTypeGroup
-class K992
-    x: (number)
-end
-
--- AstStatClass::members.ty: AstTypeIntersection
-class K993
-    x: A & B
-end
-
--- AstStatClass::members.ty: AstTypeNegation
-class K994
-    x: ~number
-end
-
--- AstStatClass::members.ty: AstTypeOptional
-class K995
-    x: number?
-end
-
--- AstStatClass::members.ty: AstTypeReference
-class K996
-    x: number
-end
-
--- AstStatClass::members.ty: AstTypeSingletonBool
-class K997
-    x: true
-end
-
--- AstStatClass::members.ty: AstTypeSingletonString
-class K998
-    x: "s"
-end
-
--- AstStatClass::members.ty: AstTypeTable
-class K999
-    x: { x: number }
-end
-
--- AstStatClass::members.ty: AstTypeTypeof
-class K1000
-    x: typeof(a)
-end
-
--- AstStatClass::members.ty: AstTypeUnion
-class K1001
-    x: A | B
-end
-
--- AstStatClass::members.defaultValue: AstExprBinary
-class K1002
-    x = a + b
-end
-
--- AstStatClass::members.defaultValue: AstExprCall
-class K1003
-    x = f(a)
-end
-
--- AstStatClass::members.defaultValue: AstExprCompareChain
-class K1004
-    x = a < b <= c
-end
-
--- AstStatClass::members.defaultValue: AstExprConstantBool
-class K1005
-    x = true
-end
-
--- AstStatClass::members.defaultValue: AstExprConstantInteger
-class K1006
-    x = 7int
-end
-
--- AstStatClass::members.defaultValue: AstExprConstantNil
-class K1007
-    x = nil
-end
-
--- AstStatClass::members.defaultValue: AstExprConstantNumber
-class K1008
-    x = 1
-end
-
--- AstStatClass::members.defaultValue: AstExprConstantString
-class K1009
-    x = "s"
-end
-
--- AstStatClass::members.defaultValue: AstExprDo
-class K1010
-    x = do give a
-end
-
--- AstStatClass::members.defaultValue: AstExprFunction
-class K1011
-    x = function() end
-end
-
--- AstStatClass::members.defaultValue: AstExprGlobal
-class K1012
-    x = a
-end
-
--- AstStatClass::members.defaultValue: AstExprGroup
-class K1013
-    x = (a)
-end
-
--- AstStatClass::members.defaultValue: AstExprIfElse
-class K1014
-    x = if a then b else c
-end
-
--- AstStatClass::members.defaultValue: AstExprIndexExpr
-class K1015
-    x = t[a]
-end
-
--- AstStatClass::members.defaultValue: AstExprIndexName
-class K1016
-    x = t.x
-end
-
--- AstStatClass::members.defaultValue: AstExprInstantiate
-class K1017
-    x = f<<number>>
-end
-
--- AstStatClass::members.defaultValue: AstExprInterpString
-class K1018
-    x = `x{a}`
-end
-
--- AstStatClass::members.defaultValue: AstExprLocal
-class K1019
-    x = l
-end
-
--- AstStatClass::members.defaultValue: AstExprMatch
-class K1020
-    x = match a case is 1 then b else c
-end
-
--- AstStatClass::members.defaultValue: AstExprMatchPattern
-class K1021
-    x = a is number
-end
-
--- AstStatClass::members.defaultValue: AstExprOkChain
-class K1022
-    x = a?.b
-end
-
--- AstStatClass::members.defaultValue: AstExprOkCoalesce
-class K1023
-    x = a ? b
-end
-
--- AstStatClass::members.defaultValue: AstExprOkTest
-class K1024
-    x = a?
-end
-
--- AstStatClass::members.defaultValue: AstExprPop
-class K1025
-    x = <-t
-end
-
--- AstStatClass::members.defaultValue: AstExprTable
-class K1026
-    x = { a }
-end
-
--- AstStatClass::members.defaultValue: AstExprTableComprehension
-class K1027
-    x = { for i = 1, 2 give i }
-end
-
--- AstStatClass::members.defaultValue: AstExprTry
-class K1028
-    x = try f()
-end
-
--- AstStatClass::members.defaultValue: AstExprTypeAssertion
-class K1029
-    x = a :: number
-end
-
--- AstStatClass::members.defaultValue: AstExprUnary
-class K1030
-    x = -a
-end
-
 -- AstStatClass::members.qualifiedTrait: AstExprGlobal
-class K1031 implements Tr
+class K991 implements Tr
     function a.name(self) end
 end
 
 -- AstStatClass::members.qualifiedTrait: AstExprIndexName
-class K1032 implements Tr
+class K992 implements Tr
     function t.x.name(self) end
 end
 
 -- AstStatClass::members.qualifiedTrait: AstExprLocal
-class K1033 implements Tr
+class K993 implements Tr
     function l.name(self) end
+end
+
+-- AstStatClass::members.ty: AstTypeFunction
+class K994
+    x: (number) -> number
+end
+
+-- AstStatClass::members.ty: AstTypeGroup
+class K995
+    x: (number)
+end
+
+-- AstStatClass::members.ty: AstTypeIntersection
+class K996
+    x: A & B
+end
+
+-- AstStatClass::members.ty: AstTypeNegation
+class K997
+    x: ~number
+end
+
+-- AstStatClass::members.ty: AstTypeOptional
+class K998
+    x: number?
+end
+
+-- AstStatClass::members.ty: AstTypeReference
+class K999
+    x: number
+end
+
+-- AstStatClass::members.ty: AstTypeSingletonBool
+class K1000
+    x: true
+end
+
+-- AstStatClass::members.ty: AstTypeSingletonString
+class K1001
+    x: "s"
+end
+
+-- AstStatClass::members.ty: AstTypeTable
+class K1002
+    x: { x: number }
+end
+
+-- AstStatClass::members.ty: AstTypeTypeof
+class K1003
+    x: typeof(a)
+end
+
+-- AstStatClass::members.ty: AstTypeUnion
+class K1004
+    x: A | B
+end
+
+-- AstStatClass::members.defaultValue: AstExprBinary
+class K1005
+    x = a + b
+end
+
+-- AstStatClass::members.defaultValue: AstExprCall
+class K1006
+    x = f(a)
+end
+
+-- AstStatClass::members.defaultValue: AstExprCompareChain
+class K1007
+    x = a < b <= c
+end
+
+-- AstStatClass::members.defaultValue: AstExprConstantBool
+class K1008
+    x = true
+end
+
+-- AstStatClass::members.defaultValue: AstExprConstantInteger
+class K1009
+    x = 7int
+end
+
+-- AstStatClass::members.defaultValue: AstExprConstantNil
+class K1010
+    x = nil
+end
+
+-- AstStatClass::members.defaultValue: AstExprConstantNumber
+class K1011
+    x = 1
+end
+
+-- AstStatClass::members.defaultValue: AstExprConstantString
+class K1012
+    x = "s"
+end
+
+-- AstStatClass::members.defaultValue: AstExprDo
+class K1013
+    x = do give a
+end
+
+-- AstStatClass::members.defaultValue: AstExprFunction
+class K1014
+    x = function() end
+end
+
+-- AstStatClass::members.defaultValue: AstExprGlobal
+class K1015
+    x = a
+end
+
+-- AstStatClass::members.defaultValue: AstExprGroup
+class K1016
+    x = (a)
+end
+
+-- AstStatClass::members.defaultValue: AstExprIfElse
+class K1017
+    x = if a then b else c
+end
+
+-- AstStatClass::members.defaultValue: AstExprIndexExpr
+class K1018
+    x = t[a]
+end
+
+-- AstStatClass::members.defaultValue: AstExprIndexName
+class K1019
+    x = t.x
+end
+
+-- AstStatClass::members.defaultValue: AstExprInstantiate
+class K1020
+    x = f<<number>>
+end
+
+-- AstStatClass::members.defaultValue: AstExprInterpString
+class K1021
+    x = `x{a}`
+end
+
+-- AstStatClass::members.defaultValue: AstExprLocal
+class K1022
+    x = l
+end
+
+-- AstStatClass::members.defaultValue: AstExprMatch
+class K1023
+    x = match a case is 1 then b else c
+end
+
+-- AstStatClass::members.defaultValue: AstExprMatchPattern
+class K1024
+    x = a is number
+end
+
+-- AstStatClass::members.defaultValue: AstExprOkChain
+class K1025
+    x = a?.b
+end
+
+-- AstStatClass::members.defaultValue: AstExprOkCoalesce
+class K1026
+    x = a ? b
+end
+
+-- AstStatClass::members.defaultValue: AstExprOkTest
+class K1027
+    x = a?
+end
+
+-- AstStatClass::members.defaultValue: AstExprPop
+class K1028
+    x = <-t
+end
+
+-- AstStatClass::members.defaultValue: AstExprTable
+class K1029
+    x = { a }
+end
+
+-- AstStatClass::members.defaultValue: AstExprTableComprehension
+class K1030
+    x = { for i = 1, 2 give i }
+end
+
+-- AstStatClass::members.defaultValue: AstExprTry
+class K1031
+    x = try f()
+end
+
+-- AstStatClass::members.defaultValue: AstExprTypeAssertion
+class K1032
+    x = a :: number
+end
+
+-- AstStatClass::members.defaultValue: AstExprUnary
+class K1033
+    x = -a
 end
 
 -- AstStatClass::primaryConstructor.args.annotation: AstTypeFunction

@@ -815,10 +815,7 @@ private:
             if (current().type != Lexeme::Name)
                 fail(where, format("Expected a tag's name, got %s", current().toString().c_str()));
             if (isName("class") && lexer.lookahead().type == Lexeme::Name)
-                fail(
-                    start,
-                    "Data files can't define tag classes: define the tag class in a module and pass the tag class to Luwon.decode in 'options.classes'"
-                );
+                fail(where, format("Remove 'class': write 'tag %s'", lexer.lookahead().name));
 
             std::string name = current().name;
             if (consts.count(current().name))
@@ -837,6 +834,14 @@ private:
                     here(),
                     format(
                         "Data files can't implement traits: declare '%s' in a module and pass the tag to Luwon.decode in 'options.classes'", name.c_str()
+                    )
+                );
+            if (isName("with"))
+                fail(
+                    here(),
+                    format(
+                        "Data files can't give a tag a 'with' body: declare '%s' in a module and pass the tag to Luwon.decode in 'options.classes'",
+                        name.c_str()
                     )
                 );
             check(handler.declareTag(name, field, where));
@@ -925,8 +930,10 @@ private:
             if (current().type == Lexeme::Eof)
                 fail(here(), "Expected 'end' to close the class declaration");
 
-            bool opensBody = (isName("class") || isName("trait") || isName("enum")) && lexer.lookahead().type == Lexeme::Name;
-            if (opensBody)
+            bool opensDeclaration = (isName("class") || isName("trait") || isName("enum")) && lexer.lookahead().type == Lexeme::Name;
+            // Luwu Tags (rfcs/tags.md): the body of `tag Meters(value: number) with`. A member can be named `with` too.
+            bool opensTagBody = isName("with") && lexer.lookahead().type != ':' && lexer.lookahead().type != '(';
+            if (opensDeclaration || opensTagBody)
                 nested++;
             else if (current().type == Lexeme::ReservedEnd)
                 nested--;

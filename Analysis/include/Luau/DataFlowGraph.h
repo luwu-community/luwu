@@ -16,6 +16,45 @@
 namespace Luau
 {
 
+template<typename F>
+void forEachClassLocal(AstStatClass* cls, F callback)
+{
+    if (cls->bindsLocal())
+        callback(cls->name);
+
+    for (const AstClassNestedDeclaration& nested : cls->nestedDeclarations)
+    {
+        if (nested.classDecl)
+            forEachClassLocal(nested.classDecl, callback);
+    }
+}
+
+// Luwu Final Bindings (rfcs/final-bindings.md): calls `callback` with every final binding that `block` declares, and with the
+// local of every class, trait, enum, and tag declared in it
+template<typename F>
+void forEachFinalLocal(AstStatBlock* block, F callback)
+{
+    for (AstStat* stat : block->body)
+    {
+        if (AstStatLocal* declaration = stat->as<AstStatLocal>())
+        {
+            for (AstLocal* local : declaration->vars)
+            {
+                if (local->isFinal)
+                    callback(local);
+            }
+        }
+        else if (AstStatLocalFunction* function = stat->as<AstStatLocalFunction>(); function && function->name->isFinal)
+        {
+            callback(function->name);
+        }
+        else if (AstStatClass* cls = stat->as<AstStatClass>())
+        {
+            forEachClassLocal(cls, callback);
+        }
+    }
+}
+
 struct RefinementKey
 {
     const RefinementKey* parent = nullptr;
@@ -198,6 +237,18 @@ private:
 
     /// A stack of scopes used by the visitor to see where we are.
     ScopeStack scopeStack;
+
+    // The scopes of an if-else expression's `then` and `else`
+    struct ConditionScopes
+    {
+        DfgScope* thenScope = nullptr;
+        DfgScope* elseScope = nullptr;
+    };
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the scopes of each AstExprIfElse::conditionOwner. The
+    // if-else expressions that repeat its condition read their values in them.
+    DenseHashMap<const AstExprIfElse*, ConditionScopes> conditionOwnerScopes{nullptr};
+    // The scope of each AstExprDo::declarationOwner, which holds the hidden local that the later `do`s read
+    DenseHashMap<const AstExprDo*, DfgScope*> declarationOwnerScopes{nullptr};
     NotNull<DfgScope> currentScope();
 
     struct FunctionCapture
@@ -268,6 +319,7 @@ private:
     ControlFlow visit(AstStatContinue* c);
     ControlFlow visit(AstStatReturn* r);
     ControlFlow visit(AstStatExpr* e);
+    std::optional<DefId> getHoistedDef(AstLocal* local);
     ControlFlow visit(AstStatLocal* l);
     void visitIfClauses(const AstArray<AstIfClause>& clauses);
     ControlFlow visit(AstStatGive* g);
@@ -288,6 +340,8 @@ private:
     ControlFlow visit(AstStatClass* d);
     ControlFlow visit(AstStatDeclareClass* d);
     void visitClassShape(AstStatClass* d);
+    // Gives the name of a class, trait or tag its def
+    void bindClassName(AstStatClass* d);
     ControlFlow visit(AstStatError* error);
 
     DataFlowResult visitExpr(AstExpr* e);

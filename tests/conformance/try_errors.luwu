@@ -393,6 +393,11 @@ do
     assert(e.left == plain)
 end
 
+--- A trait for errors to print by name.
+trait Seaworthy end
+--- A class for errors to print by name.
+class Sloop end
+
 -- the variants user code raises
 do
     -- variants about an argument say what they expected of it and what they got
@@ -439,6 +444,24 @@ do
     assert(tostring(Error.Unsupported("on wasm")) == "not supported: on wasm")
     assert(tostring(Error.InvalidState("closed")) == "can't be used in this state: closed")
     assert(tostring(Error.TimedOut()) == "timed out")
+    assert(tostring(Error.Disconnected()) == "disconnected")
+    assert(tostring(Error.Full()) == "full")
+    assert(tostring(Error.Empty()) == "empty")
+    assert(tostring(Error.Unavailable()) == "temporarily unavailable")
+    -- the subject can be any value, and the error is a failure
+    const player = { name = "Meow" }
+    const left = (try error(Error.Disconnected(player, "left during the trade"))).error
+    assert(class.isinstance(left, Error.Disconnected) and left.subject == player and left.context.value == Some(player))
+    assert(class.isinstance(left.blame, Error.Blame.Failure))
+    assert(tostring(Error.Disconnected("example.com", "connection reset")) == "\"example.com\" disconnected: connection reset")
+    assert(tostring(Error.ContractBroken()) == "the value must meet its requirements, but it doesn't")
+    assert(tostring(Error.ContractBroken("Account", "no 'save'")) == "\"Account\" must meet its requirements, but it doesn't: no 'save'")
+    -- a class or a trait prints by name
+    assert(tostring(Error.ContractBroken(Sloop, "no 'sail'")) == "class 'Sloop' must meet its requirements, but it doesn't: no 'sail'")
+    assert(tostring(Error.ContractBroken(Seaworthy):failure()) == "trait 'Seaworthy' doesn't meet its requirements")
+    assert(tostring(Error.NotFound(Sloop)) == "class 'Sloop' was not found")
+    assert(tostring(Error.AlreadyExists(Sloop)) == "class 'Sloop' already exists")
+    assert(tostring(Error.InvalidValue("hull", "a class with a deck", Sloop)) == "argument 'hull' must be a class with a deck, got class 'Sloop'")
     assert(tostring(Error.Interrupt()) == "interrupted")
     assert(tostring(Error.Interrupt("closing")) == "interrupted: closing")
     assert(tostring(Error.Unimplemented()) == "not implemented yet")
@@ -662,7 +685,7 @@ end
 
 -- a missing argument is an error, not whatever the stack held past the last one
 do
-    assert(not pcall(Some(1).__eq))
+    assert(not pcall(function() return Some(1).__eq() end))
     assert(not pcall(getmetatable(none).__index, none))
 end
 
@@ -971,6 +994,37 @@ do
         "'load' wasn't given enough time to finish",
         "'load' unexpectedly timed out" .. bug
     )
+    check(
+        Error.ContractBroken("sort", "it changed its answer"),
+        "load: \"sort\" doesn't meet its requirements: it changed its answer",
+        "'load': \"sort\" must meet its requirements, but it doesn't: it changed its answer",
+        "'load' expected \"sort\" to meet its requirements but it unexpectedly doesn't: it changed its answer" .. bug
+    )
+    check(
+        Error.Disconnected("example.com", "connection reset"),
+        "load: \"example.com\" disconnected: connection reset",
+        "'load': \"example.com\" must stay connected, but it disconnected: connection reset",
+        "'load' expected \"example.com\" to stay connected but it unexpectedly disconnected: connection reset" .. bug
+    )
+    check(
+        Error.Full("cats", "try tomorrow"),
+        "load: \"cats\" is full: try tomorrow",
+        "'load': \"cats\" must have room, but it's full: try tomorrow",
+        "'load' expected \"cats\" to have room but it's unexpectedly full: try tomorrow" .. bug
+    )
+    check(
+        Error.Empty("cats", "try tomorrow"),
+        "load: \"cats\" is empty: try tomorrow",
+        "'load': \"cats\" must not be empty, but it is: try tomorrow",
+        "'load' expected \"cats\" not to be empty but it unexpectedly is: try tomorrow" .. bug
+    )
+    check(
+        Error.Unavailable("cats", "try tomorrow"),
+        "load: \"cats\" is temporarily unavailable: try tomorrow",
+        "'load': \"cats\" must be available, but it's temporarily unavailable: try tomorrow",
+        "'load' expected \"cats\" to be available but it's unexpectedly unavailable: try tomorrow" .. bug
+    )
+    assert(tostring(Error.ContractBroken():failure()) == "requirements not met")
 
     -- unfinished code, unreachable code, and an interrupt read the same for every blame
     const later = Error.Unimplemented("cats")

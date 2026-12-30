@@ -131,7 +131,7 @@ void luaV_gettablefor(lua_State* L, const TValue* t, TValue* key, StkId val, con
         }
         else if (LUAU_UNLIKELY(FFlag::LuwuClasses && ttisobject(t)))
         {
-            LuauObject* inst = objectvalue(t);
+            Object* inst = objectvalue(t);
 
             // Luwu bundles: `b[n]` reads a position; a string still finds a method
             if (luaR_isbundle(inst) && !ttisstring(key))
@@ -140,11 +140,11 @@ void luaV_gettablefor(lua_State* L, const TValue* t, TValue* key, StkId val, con
                 return;
             }
 
-            const TValue* offsettval = luaH_get(inst->lclass->memberstooffset, key);
+            const TValue* offsettval = luaH_get(inst->lclass->offsetsbyname, key);
 
             // Objects throw if you try to access a member that is not
             // present. Luwu Traits (rfcs/classes/traits.md): a member only the class value reads is missing too.
-            if (ttisnil(offsettval) || uint32_t(nvalue(offsettval)) >= inst->lclass->numberofobjectmembers)
+            if (ttisnil(offsettval) || uint32_t(nvalue(offsettval)) >= inst->lclass->objectmembercount)
             {
                 setobj2s(L, val, luaR_objectmiss(L, t, key, accessor));
                 return;
@@ -163,26 +163,25 @@ void luaV_gettablefor(lua_State* L, const TValue* t, TValue* key, StkId val, con
         }
         else if (LUAU_UNLIKELY(FFlag::LuwuClasses && ttisclass(t)))
         {
-            LuauClass* lco = classvalue(t);
-            const TValue* res = luaR_classvalueoffset(lco, key);
+            Class* lco = classvalue(t);
+            uint32_t offset = luaR_classvalueoffset(lco, key);
 
             // Luwu Traits (rfcs/classes/traits.md): a trait's copies of the `inherit(traits)` members of the traits it needs.
             // Resolving them may run code, which may move the stack.
-            if (ttisnil(res) && lco->istrait)
+            if (offset == LUAR_NOMEMBER && lco->istrait)
             {
                 ptrdiff_t valslot = savestack(L, val);
-                const TValue* copy = luaR_traitcopy(L, lco, key, accessor);
+                const TValue* copy = luaR_traitcopy(L, luaR_astrait(lco), key, accessor);
                 setobj2s(L, restorestack(L, valslot), copy);
                 return;
             }
 
             // Class objects throw if you try to access a member that is not
             // present.
-            if (ttisnil(res))
+            if (offset == LUAR_NOMEMBER)
                 luaG_missingmembererror(L, t, key);
 
-            const uint32_t offset = uint32_t(nvalue(res));
-            LUAU_ASSERT(offset < lco->numberofallmembers);
+            LUAU_ASSERT(offset < lco->membercount);
 
             // This is the case where we try to access an instance member on a
             // class object, for example:
@@ -194,12 +193,12 @@ void luaV_gettablefor(lua_State* L, const TValue* t, TValue* key, StkId val, con
             //
             //  local _ = Box.item
             //
-            if (offset < lco->numberofinstancemembers)
+            if (offset < lco->fieldcount)
                 luaG_instancefieldonclasserror(L, t, key);
 
             luaR_checkclassvalueaccessfast(L, key, lco, accessor, offset);
 
-            setobj2s(L, val, &lco->staticmembers[offset - lco->numberofinstancemembers]);
+            setobj2s(L, val, &lco->slots[offset - lco->fieldcount]);
             return;
         }
         else if (ttisnil(tm = luaT_gettmbyobj(L, t, TM_INDEX)))
@@ -211,54 +210,128 @@ void luaV_gettablefor(lua_State* L, const TValue* t, TValue* key, StkId val, con
         }
         t = tm; // else repeat with `tm'
     }
-    luaG_runerror(L, "'__index' chain too long; possible loop");
+    luaG_raiseabout(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_OVERFLOW, t, luaG_errortext(L, "'__index' chain too long; possible loop"));
+}
+
+// Writes the member at `offsetnum` of the object `t`. `key` is the member's name.
+static LUAU_FORCEINLINE void setobjectmember(lua_State* L, const TValue* t, const TValue* key, uint32_t offsetnum, StkId val)
+{
+    Object* inst = objectvalue(t);
+    LUAU_ASSERT(offsetnum < inst->lclass->membercount);
+    if (offsetnum >= inst->lclass->fieldcount && (inst->lclass->members[offsetnum].flags & LBC_CLASSMEMBER_FIELD))
+        luaR_sharedfieldwriteerror(L, inst, key);
+    if (offsetnum >= inst->lclass->fieldcount)
+        luaG_indexerror(L, t, key);
+    if (LUAU_UNLIKELY((inst->lclass->hasprivatemembers || inst->lclass->hasconstmembers)))
+    {
+        // Only `__init` running in L->ci writes its object's const fields, so a builtin writing one fails
+        const Closure* running = isLua(L->ci) ? clvalue(L->ci->func) : nullptr;
+        if (inst->lclass->hasprivatemembers)
+            luaR_checkprivateaccessfast(L, key, inst->lclass, running ? running : luaR_accessor(L), offsetnum);
+        if (inst->lclass->hasconstmembers)
+            luaR_checkconstassignfast(L, key, inst, running, offsetnum);
+    }
+    setobj2class(L, &luaR_members(inst)[offsetnum], val);
+    luaC_barrier(L, inst, val);
+}
+
+// Luwu Destructuring (rfcs/destructuring.md): raises a NotIndexable about the value `t`, which has no position `written`
+static l_noret notpositional(lua_State* L, const TValue* t, int written, TString* message)
+{
+    // a NotIndexable has the name of what was indexed, the kind of name, the value and the key
+    TValue fields[4];
+    setnilvalue(&fields[0]);
+    setnilvalue(&fields[1]);
+    setobj(L, &fields[2], t);
+    setnvalue(&fields[3], written);
+    luaG_raisewithvalues(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_NOTINDEXABLE, LUWU_NAME_NONE, fields, 4, message);
+}
+
+// Luwu Destructuring (rfcs/destructuring.md): raises that `t` isn't a kind of value that has positions
+static l_noret nopositions(lua_State* L, const TValue* t, int position)
+{
+    TString* message = luaG_errortext(
+        L,
+        "value of type %s does not have a constant positional member at offset %d; did you mean to use runtime indexing syntax [%d] instead?",
+        luaT_objtypename(L, t),
+        position + 1,
+        position + 1
+    );
+    notpositional(L, t, position + 1, message);
+}
+
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): reads the member at `offset` of a
+// trait value by its name. A trait can have two members with one name. The lookup by name picks the right one.
+static LUAU_NOINLINE void gettraitpositional(lua_State* L, const TValue* t, uint32_t offset, StkId val)
+{
+    TValue key;
+    setsvalue(L, &key, classvalue(t)->members[offset].name);
+    luaV_gettable(L, t, &key, val);
 }
 
 void luaV_getpositional(lua_State* L, const TValue* t, int position, StkId val)
 {
-    // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a class or trait value's
-    // positions are read like its members, by name
+    // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): reading a position of a
+    // class or trait value runs the same access checks as reading that member by name
     if (LUAU_UNLIKELY(FFlag::LuwuClasses && ttisclass(t)))
     {
-        LuauClass* lco = classvalue(t);
+        Class* lco = classvalue(t);
         // a gap the class's traits fill once it implements them
-        bool missing = position >= lco->numberofvaluepositional || lco->valuepositionalmembers[position] == UINT32_MAX;
+        bool missing = position >= lco->valuepositioncount || lco->valuepositions[position] == UINT32_MAX;
         if (missing)
             luaG_positionalerror(L, lco, position, /* onvalue= */ true);
 
-        TValue key;
-        setsvalue(L, &key, lco->offsettomember[lco->valuepositionalmembers[position]]);
-        luaV_gettable(L, t, &key, val);
+        uint32_t offset = lco->valuepositions[position];
+        if (lco->istrait)
+        {
+            gettraitpositional(L, t, offset, val);
+            return;
+        }
+
+        // the class value reads every member in `valuepositions`. Only private access is left to check.
+        LUAU_ASSERT(luaR_classvalueoffset(lco, lco->members[offset].name) == offset);
+        if (LUAU_UNLIKELY(luaR_needsaccesscheck(lco, offset)))
+            luaR_checkprivateaccessat(L, lco, offset);
+        setobj2s(L, val, &lco->slots[offset - lco->fieldcount]);
         return;
     }
+
+    int written = position == LBC_POSITION_ZERO ? 0 : position + 1;
 
     // Luwu Tags (rfcs/tags.md): `.0` and the first position read a tag's field, privacy included
     if (ttistag(t))
     {
-        const LuwuTagInfo* info = luaY_info(L->global, tagid(t));
-        if ((position == 0 || position == LBC_POSITION_ZERO) && info->field)
+        TString* field = luaY_field(L->global, tagid(t));
+        if (!field)
         {
-            TValue key;
-            setsvalue(L, &key, info->field);
-            luaY_index(L, t, &key, val, isLua(L->ci) ? clvalue(L->ci->func) : nullptr);
-            return;
+            const char* name = getstr(luaY_name(L->global, tagid(t)));
+            notpositional(L, t, written, luaG_errortext(L, "Tag '%s' has no positions: it has no field", name));
         }
 
-        if (!info->field)
-            luaG_runerror(L, "Tag '%s' has no positions: it has no field", getstr(info->name));
+        if (written > 1)
+            luaG_raisemember(
+                L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_MISSINGMEMBER, t, luaG_errortext(L, "%d", written),
+                luaG_errortext(L, "Tags only have position '.0'; did you mean '.0' instead?")
+            );
 
-        luaG_runerror(L, "Tags only have position '.0'; did you mean '.0' instead?");
+        TValue key;
+        setsvalue(L, &key, field);
+        luaV_gettable(L, t, &key, val);
+        return;
     }
 
-    if (position == LBC_POSITION_ZERO && ttisobject(t))
-        luaG_runerror(L, "Attempt to access a tag-only field on an object; did you mean position '.1' instead?");
-    if (position == LBC_POSITION_ZERO)
-        luaG_runerror(L, "Can't read '.0' of a %s; only a tag has a '.0'", luaT_objtypename(L, t));
+    if (written == 0 && ttisobject(t))
+        luaG_raiseclassmember(
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_MISSINGMEMBER, objectvalue(t)->lclass, luaS_newliteral(L, "0"),
+            luaG_errortext(L, "Attempt to access a tag-only field on an object; did you mean position '.1' instead?")
+        );
+    if (written == 0)
+        notpositional(L, t, written, luaG_errortext(L, "Can't read '.0' of a %s; only a tag has a '.0'", luaT_objtypename(L, t)));
 
     if (LUAU_UNLIKELY(FFlag::LuwuClasses && ttisobject(t)))
     {
-        LuauObject* inst = objectvalue(t);
-        LuauClass* lco = inst->lclass;
+        Object* inst = objectvalue(t);
+        Class* lco = inst->lclass;
 
         // Luwu bundles: a bundle's positions are its values
         if (luaR_isbundle(inst))
@@ -270,27 +343,24 @@ void luaV_getpositional(lua_State* L, const TValue* t, int position, StkId val)
         }
 
         // a class without a primary constructor or positions has -1
-        if (position >= lco->numberofpositional)
+        if (position >= lco->objectpositioncount)
             luaG_positionalerror(L, lco, position, /* onvalue= */ false);
 
         // every object's class has implemented its traits, which fill the gaps a class's positions can have before then
-        uint32_t offset = lco->positionalmembers[position];
+        uint32_t offset = lco->objectpositions[position];
         LUAU_ASSERT(offset != UINT32_MAX);
-        TValue key;
-        setsvalue(L, &key, lco->offsettomember[offset]);
-        luaR_checkobjectreadfast(L, &key, inst, isLua(L->ci) ? clvalue(L->ci->func) : nullptr, offset);
+        if (LUAU_UNLIKELY(luaR_needsaccesscheck(lco, offset)))
+        {
+            TValue key;
+            setsvalue(L, &key, lco->members[offset].name);
+            luaR_checkobjectread(L, &key, inst, isLua(L->ci) ? clvalue(L->ci->func) : luaR_accessor(L), offset);
+        }
         setobj2s(L, val, luaR_lookupmemberatoffset(inst, offset));
         return;
     }
 
     // only objects have positions: a table's numbers are keys
-    luaG_runerror(
-        L,
-        "value of type %s does not have a constant positional member at offset %d; did you mean to use runtime indexing syntax [%d] instead?",
-        luaT_objtypename(L, t),
-        position + 1,
-        position + 1
-    );
+    nopositions(L, t, position);
 }
 
 void luaV_setpositional(lua_State* L, const TValue* t, int position, StkId val)
@@ -298,26 +368,31 @@ void luaV_setpositional(lua_State* L, const TValue* t, int position, StkId val)
     bool onvalue = ttisclass(t);
     if (LUAU_UNLIKELY(FFlag::LuwuClasses && (onvalue || ttisobject(t))))
     {
-        LuauClass* lco = onvalue ? classvalue(t) : objectvalue(t)->lclass;
-        int count = onvalue ? lco->numberofvaluepositional : lco->numberofpositional;
-        uint32_t offset = position < count ? (onvalue ? lco->valuepositionalmembers[position] : lco->positionalmembers[position]) : UINT32_MAX;
+        Class* lco = onvalue ? classvalue(t) : objectvalue(t)->lclass;
+        int count = onvalue ? lco->valuepositioncount : lco->objectpositioncount;
+        uint32_t offset = position < count ? (onvalue ? lco->valuepositions[position] : lco->objectpositions[position]) : UINT32_MAX;
         if (offset == UINT32_MAX)
             luaG_positionalerror(L, lco, position, onvalue);
 
-        // a write by name checks constness and privacy; the class holds the name, so it stays alive
+        // the class holds the name, so it stays alive
         TValue key;
-        setsvalue(L, &key, lco->offsettomember[offset]);
-        luaV_settable(L, t, &key, val);
+        setsvalue(L, &key, lco->members[offset].name);
+        // a trait can have two members with one name. The lookup by name picks the right one.
+        if (lco->istrait)
+        {
+            luaV_settable(L, t, &key, val);
+            return;
+        }
+
+        LUAU_ASSERT((onvalue ? luaR_classvalueoffset(lco, &key) : luaR_memberoffset(lco, &key)) == offset);
+        if (onvalue)
+            luaR_setclassfield(L, lco, &key, isLua(L->ci) ? clvalue(L->ci->func) : nullptr, offset, val);
+        else
+            setobjectmember(L, t, &key, offset, val);
         return;
     }
 
-    luaG_runerror(
-        L,
-        "value of type %s does not have a constant positional member at offset %d; did you mean to use runtime indexing syntax [%d] instead?",
-        luaT_objtypename(L, t),
-        position + 1,
-        position + 1
-    );
+    nopositions(L, t, position);
 }
 
 // Luwu bundles: whether `.(...)` can build a bundle; when it can't, building one raises
@@ -378,7 +453,7 @@ static void withbundlekey(lua_State* L, StkId values, int n, Op op)
     }
 
     // a new object is white, so filling it needs no barrier
-    LuauObject* bundle = luaR_newbundleuninit(L, n, "bundle.pack");
+    Object* bundle = luaR_newbundleuninit(L, n, "bundle.pack");
     for (int i = 0; i < n; i++)
         setobj(L, &luaR_members(bundle)[i], values + i);
     luaR_sealbundle(bundle);
@@ -482,49 +557,34 @@ void luaV_settable(lua_State* L, const TValue* t, TValue* key, StkId val)
         // Luwu Tags (rfcs/tags.md): a tag can't be changed
         else if (LUAU_UNLIKELY(ttistag(t)))
         {
-            luaY_assignerror(L, t, key);
+            luaG_constassignerror(L, t, key);
         }
         else if (LUAU_UNLIKELY(FFlag::LuwuClasses && ttisobject(t)))
         {
-            LuauObject* inst = objectvalue(t);
+            Object* inst = objectvalue(t);
             // Luwu bundles: `b[n] = v` names `with`; a string is a missing field like on any object
             if (luaR_isbundle(inst) && !ttisstring(key))
-                luaR_bundleassignerror(L, key);
+                luaR_bundleassignerror(L, inst, key);
 
-            const TValue* offset = luaH_get(inst->lclass->memberstooffset, key);
-            if (ttisnil(offset) || uint32_t(nvalue(offset)) >= inst->lclass->numberofobjectmembers)
+            const TValue* offset = luaH_get(inst->lclass->offsetsbyname, key);
+            if (ttisnil(offset) || uint32_t(nvalue(offset)) >= inst->lclass->objectmembercount)
                 luaG_missingmembererror(L, t, key);
             const uint32_t offsetnum = uint32_t(nvalue(offset));
-            LUAU_ASSERT(offsetnum < inst->lclass->numberofallmembers);
-            if (offsetnum >= inst->lclass->numberofinstancemembers && (inst->lclass->memberflags[offsetnum] & LBC_CLASSMEMBER_FIELD))
-                luaR_sharedfieldwriteerror(L, inst, key);
-            if (offsetnum >= inst->lclass->numberofinstancemembers)
-                luaG_indexerror(L, t, key);
-            if (LUAU_UNLIKELY((inst->lclass->hasprivatemembers || inst->lclass->hasconstmembers)))
-            {
-                // Only `__init` running in L->ci writes its object's const fields, so a builtin writing one fails
-                const Closure* running = isLua(L->ci) ? clvalue(L->ci->func) : nullptr;
-                if (inst->lclass->hasprivatemembers)
-                    luaR_checkprivateaccessfast(L, key, inst->lclass, running ? running : luaR_accessor(L), offsetnum);
-                if (inst->lclass->hasconstmembers)
-                    luaR_checkconstassignfast(L, key, inst, running, offsetnum);
-            }
-            setobj2class(L, &luaR_members(inst)[offsetnum], val);
-            luaC_barrier(L, inst, val);
+            setobjectmember(L, t, key, offsetnum, val);
             return;
         }
         else if (LUAU_UNLIKELY(FFlag::LuwuClasses && ttisclass(t)))
         {
             // Luwu Traits (rfcs/classes/traits.md): `Cat.species = v` writes a field on the class value. Writing any other
             // member, or a name the class doesn't have, raises as it always has.
-            LuauClass* lco = classvalue(t);
-            const TValue* offset = luaR_classvalueoffset(lco, key);
-            bool onvalue = !ttisnil(offset) && uint32_t(nvalue(offset)) >= lco->numberofinstancemembers;
-            bool classfield = onvalue && (lco->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_FIELD);
+            Class* lco = classvalue(t);
+            uint32_t offset = luaR_classvalueoffset(lco, key);
+            bool onvalue = offset != LUAR_NOMEMBER && offset >= lco->fieldcount;
+            bool classfield = onvalue && (lco->members[offset].flags & LBC_CLASSMEMBER_FIELD);
             if (classfield)
             {
                 Closure* cl = isLua(L->ci) ? clvalue(L->ci->func) : nullptr;
-                luaR_setclassfield(L, lco, key, cl, uint32_t(nvalue(offset)), val);
+                luaR_setclassfield(L, lco, key, cl, offset, val);
                 return;
             }
 
@@ -542,7 +602,7 @@ void luaV_settable(lua_State* L, const TValue* t, TValue* key, StkId val)
         setobj(L, &temp, tm); // avoid pointing inside table (may rehash)
         t = &temp;
     }
-    luaG_runerror(L, "'__newindex' chain too long; possible loop");
+    luaG_raiseabout(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_OVERFLOW, t, luaG_errortext(L, "'__newindex' chain too long; possible loop"));
 }
 
 // Luwu Classes (rfcs/classes): the reflected operator of `event`, like TM_RMUL for TM_MUL, or TM_N when it has none
@@ -580,7 +640,8 @@ static int call_binTM(lua_State* L, const TValue* p1, const TValue* p2, StkId re
     // It still comes next for an object without a reflected operator.
     TMS reflectedEvent = reflectedTM(event);
     // Luwu Traits (rfcs/classes/traits.md): a class or trait value's own reflected operator too (`static function __rmul(Self, n)`)
-    bool rightMayReflect = ttisnil(tm) && (ttisobject(p2) || ttisclass(p2)) && reflectedEvent != TM_N;
+    // Luwu Tags (rfcs/tags.md): and a tag's, from its traits
+    bool rightMayReflect = ttisnil(tm) && (ttisobject(p2) || ttisclass(p2) || ttistag(p2)) && reflectedEvent != TM_N;
     if (rightMayReflect)
     {
         const TValue* reflected = luaT_gettmbyobj(L, p2, reflectedEvent);
@@ -768,7 +829,7 @@ int luaV_equalval(lua_State* L, const TValue* t1, const TValue* t2)
         // (`static function __eq(Self, other)`), like two tables
         if (classvalue(t1) == classvalue(t2))
             return 1;
-        tm = get_compTM(L, classvalue(t1)->metatable, classvalue(t2)->metatable, TM_EQ);
+        tm = get_compTM(L, classvalue(t1)->classmetatable, classvalue(t2)->classmetatable, TM_EQ);
         if (!tm)
             return 0;
         break; // will try TM
@@ -778,8 +839,8 @@ int luaV_equalval(lua_State* L, const TValue* t1, const TValue* t2)
         // We follow roughly the same rules as metatables, except we require
         // that the two instances have *exactly* the same class object. This
         // is not a strict requirement for comparison metamethods.
-        LuauObject* t1inst = objectvalue(t1);
-        LuauObject* t2inst = objectvalue(t2);
+        Object* t1inst = objectvalue(t1);
+        Object* t2inst = objectvalue(t2);
         // Objects of differing classes are always inequal.
         if (t1inst->lclass != t2inst->lclass)
             return false;
@@ -834,7 +895,7 @@ void luaV_concat(lua_State* L, int total, int last)
             {
                 size_t l = tsvalue(top - n - 1)->len;
                 if (l > MAXSSIZE - tl)
-                    luaG_runerror(L, "string length overflow");
+                    luaG_raisetoolarge(L, LUWU_ERRORAT_RUNNING, double(tl) + double(l), luaG_errortext(L, "string length overflow"));
                 tl += l;
             }
 
@@ -1086,7 +1147,8 @@ void luaV_dolen(lua_State* L, StkId ra, const TValue* rb)
 
     StkId res = callTMres(L, ra, tm, rb, luaO_nilobject);
     if (!ttisnumber(res))
-        luaG_runerror(L, "'__len' must return a number"); // note, we can't access rb since stack may have been reallocated
+        // note, we can't access rb since stack may have been reallocated
+        luaG_raiseexpected(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDTYPE, "the result of '__len'", "number", res, luaG_errortext(L, "'__len' must return a number"));
 }
 
 LUAU_NOINLINE void luaV_prepareFORN(lua_State* L, StkId plimit, StkId pstep, StkId pinit)
@@ -1169,7 +1231,7 @@ LUAU_NOINLINE int luaV_tryfuncTM(lua_State* L, StkId func, StkId argtop)
     if (ttisclass(func) && luaR_prepareclasscall(L, func, argtop))
         return 0;
 
-    // Luwu Tags (rfcs/tags.md): a tag class's values have its `__call`, and a bodyless tag raises
+    // Luwu Tags (rfcs/tags.md): a tag gets a `__call` from its traits, and a constructor makes a tag
     const TValue* tm = ttistag(func) ? luaY_gettmcall(L, func) : luaT_gettmbyobj(L, func, TM_CALL);
     if (!ttisfunction(tm))
         luaG_typeerror(L, func, "call");
@@ -1352,6 +1414,7 @@ void luaV_pop(lua_State* L, StkId ra, StkId container)
     setnilvalue(luaH_setnum(L, h, n));
 }
 
+
 // Luwu ok operators: the `__ok` that `?` reads from an object or class value, or nil. A `private __ok` counts. An object
 // reads its field or method, and a class value its static member.
 // Luwu ok operators: whether a class or trait value tests its `__ok` with these member flags. A field counts when its
@@ -1366,21 +1429,21 @@ static bool valuereadsok(uint32_t flags, uint32_t onvalue)
 
 // Luwu ok operators: a trait's copy of the `__ok` a trait it needs gives the traits needing it (`inherit(traits)`), or nil.
 // Resolving the trait's copies may run its `__needs`.
-static const TValue* findtraitcopyok(lua_State* L, LuauClass* trait, TString* name)
+static const TValue* findtraitcopyok(lua_State* L, Trait* trait, TString* name)
 {
     luaR_resolvetraitcopies(L, trait);
-    if (!trait->fromtraits)
+    if (!trait->copiesfromneeded)
         return luaO_nilobject;
 
-    const TValue* provider = luaH_getstr(trait->fromtraitsby, name);
+    const TValue* provider = luaH_getstr(trait->copyowners, name);
     if (!ttisclass(provider))
         return luaO_nilobject;
 
     // the copy is the trait's own (`own`), from a member the needed trait gives traits
-    LuauClass* needed = classvalue(provider);
-    const TValue* offset = luaR_classvalueoffset(needed, name);
-    bool reads = !ttisnil(offset) && valuereadsok(needed->memberflags[uint32_t(nvalue(offset))], LBC_CLASSMEMBER_TRAITS);
-    return reads ? luaH_getstr(trait->fromtraits, name) : luaO_nilobject;
+    Class* needed = classvalue(provider);
+    uint32_t offset = luaR_classvalueoffset(needed, name);
+    bool reads = offset != LUAR_NOMEMBER && valuereadsok(needed->members[offset].flags, LBC_CLASSMEMBER_TRAITS);
+    return reads ? luaH_getstr(trait->copiesfromneeded, name) : luaO_nilobject;
 }
 
 static const TValue* findclassok(lua_State* L, const TValue* v)
@@ -1389,9 +1452,9 @@ static const TValue* findclassok(lua_State* L, const TValue* v)
 
     if (ttisobject(v))
     {
-        LuauObject* object = objectvalue(v);
-        const TValue* offset = luaR_membermapget(object->lclass->memberstooffset, name);
-        if (ttisnil(offset) || uint32_t(nvalue(offset)) >= object->lclass->numberofobjectmembers)
+        Object* object = objectvalue(v);
+        const TValue* offset = luaR_membermapget(object->lclass->offsetsbyname, name);
+        if (ttisnil(offset) || uint32_t(nvalue(offset)) >= object->lclass->objectmembercount)
             return luaO_nilobject;
 
         return luaR_lookupmemberatoffset(object, uint32_t(nvalue(offset)));
@@ -1399,19 +1462,18 @@ static const TValue* findclassok(lua_State* L, const TValue* v)
 
     // A class or trait value tests the `__ok` its placement puts on it: `own` on a trait, `own` or `classes` on a class, and
     // on a trait a copy from a trait it needs (`inherit(traits)`)
-    LuauClass* classdef = classvalue(v);
-    const TValue* offset = luaR_classvalueoffset(classdef, name);
-    if (ttisnil(offset))
-        return classdef->istrait ? findtraitcopyok(L, classdef, name) : luaO_nilobject;
+    Class* classdef = classvalue(v);
+    uint32_t memberoffset = luaR_classvalueoffset(classdef, name);
+    if (memberoffset == LUAR_NOMEMBER)
+        return classdef->istrait ? findtraitcopyok(L, luaR_astrait(classdef), name) : luaO_nilobject;
 
-    uint32_t memberoffset = uint32_t(nvalue(offset));
-    uint32_t flags = classdef->memberflags[memberoffset];
+    uint32_t flags = classdef->members[memberoffset].flags;
     uint32_t onvalue = classdef->istrait ? LBC_CLASSMEMBER_OWN : LBC_CLASSMEMBER_ONVALUE;
-    bool readsvalue = memberoffset >= classdef->numberofinstancemembers && valuereadsok(flags, onvalue);
+    bool readsvalue = memberoffset >= classdef->fieldcount && valuereadsok(flags, onvalue);
     if (!readsvalue)
         return luaO_nilobject;
 
-    return &classdef->staticmembers[memberoffset - classdef->numberofinstancemembers];
+    return &classdef->slots[memberoffset - classdef->fieldcount];
 }
 
 // An int, not a bool, so native code reads the whole result register
@@ -1439,7 +1501,10 @@ int luaV_isok(lua_State* L, const TValue* v)
         return bvalue(ok) != 0;
 
     if (!ttisfunction(ok))
-        luaG_runerror(L, "'__ok' must be a boolean or a function, got %s", luaT_objtypename(L, ok));
+        luaG_raiseexpected(
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDTYPE, "__ok", "boolean or function", ok,
+            luaG_errortext(L, "'__ok' must be a boolean or a function, got %s", luaT_objtypename(L, ok))
+        );
 
     TValue fn;
     TValue self;
@@ -1456,7 +1521,10 @@ int luaV_isok(lua_State* L, const TValue* v)
 
     const TValue* result = L->top;
     if (!ttisboolean(result))
-        luaG_runerror(L, "'__ok' must return a boolean, got %s", luaT_objtypename(L, result));
+        luaG_raiseexpected(
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDTYPE, "the result of '__ok'", "boolean", result,
+            luaG_errortext(L, "'__ok' must return a boolean, got %s", luaT_objtypename(L, result))
+        );
 
     return bvalue(result) != 0;
 }

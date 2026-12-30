@@ -167,4 +167,101 @@ end
 assert(class.implements(Status.Backlog(), Status.Markers.NotReady) and class.implements(Status.Backlog(), Status.Markers))
 assert(class.implements(Status.Backlog(), Status) and not class.implements(Status.Waiting(), Status.Markers.NotReady))
 
+--- An enum's functions use its private members on every variant, and can be the only way to construct one
+enum Priority
+    public variant class Low
+    end
+    public variant class Custom(public const level: number)
+    end
+
+    private function rank(self): number
+        return if class.name(class.of(self)) == "Custom" then self.level else 0
+    end
+    public function outranks(self, other: Priority): boolean
+        return self:rank() > other:rank()
+    end
+end
+
+enum Connection
+    variant class Closed
+    end
+    variant class Open private (public const host: string)
+    end
+
+    function connect(self, host: string): Connection
+        return Connection.Open(host)
+    end
+end
+
+do
+    const low, custom = Priority.Low(), Priority.Custom(5)
+    assert(custom:outranks(low) and not low:outranks(custom))
+    raises(function()
+        const found = custom:rank()
+        print(found)
+    end, "'rank' is a private member of 'Custom'")
+
+    const opened = Connection.Closed():connect("a.com")
+    assert(opened.host == "a.com" and opened:connect("b.com").host == "b.com")
+    raises(function()
+        const forged = Connection.Open("c.com")
+        print(forged)
+    end, "the constructor of 'Open' is private")
+end
+
+--- An enum without members: nothing in it asks for an object.
+enum Plain
+    variant class Circle end
+    variant enum Polygon
+        class Triangle end
+    end
+    variant trait Marker end
+    associated class Helper end
+    associated trait Extra end
+    associated enum Kind
+        class Small end
+    end
+end
+
+--- Implements `Plain` through its variant trait.
+class Marked implements Plain.Marker end
+
+--- An ordinary trait without members.
+trait Marker end
+
+--- Implements only the ordinary trait.
+class Tagged implements Marker end
+
+-- only a variant's objects implement an enum without members: not the variants' classes, and nothing `associated`
+do
+    const values = {
+        circle = Plain.Circle(),
+        circle_class = Plain.Circle,
+        nested = Plain.Polygon.Triangle(),
+        nested_class = Plain.Polygon.Triangle,
+        variant_enum = Plain.Polygon,
+        variant_trait = Plain.Marker,
+        marked = Marked(),
+        marked_class = Marked,
+        helper = Plain.Helper(),
+        helper_class = Plain.Helper,
+        associated_trait = Plain.Extra,
+        associated_enum = Plain.Kind,
+        associated_enums_variant = Plain.Kind.Small(),
+        enum_itself = Plain,
+    }
+    const implementing = {
+        circle = true,
+        nested = true,
+        marked = true,
+    }
+    for name, value in values do
+        const implements_enum = class.implements(value, Plain)
+        assert(implements_enum == (implementing[name] == true), name)
+    end
+
+    -- a trait that isn't an enum still describes the class itself
+    assert(class.implements(Tagged, Marker) and class.implements(Tagged(), Marker))
+end
+
 return "OK"

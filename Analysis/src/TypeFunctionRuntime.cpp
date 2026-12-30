@@ -2514,14 +2514,15 @@ static int getNominalFields(lua_State* L)
         if (!ty || !isFieldOf(object, name))
             continue;
 
+        const ExternType::Member* member = trait ? trait->find(name, PlacementWord::Objects) : nullptr;
         pushMember(
             L,
             name,
             *ty,
             {{"private", prop.isPrivate},
              {"const", prop.isConst},
-             {"final", trait && trait->finals.count(name)},
-             {"expected", trait && trait->expectations.count(name)}}
+             {"final", member && member->hasModifiers(ExternType::Member::Final)},
+             {"expected", member && member->hasModifiers(ExternType::Member::Expected)}}
         );
         lua_setfield(L, -2, name.c_str());
     }
@@ -2529,8 +2530,15 @@ static int getNominalFields(lua_State* L)
     return 1;
 }
 
-// Adds `props`' functions to the table on top of the stack, skipping names it already has and the constructors
-static void addFunctions(lua_State* L, const ExternType::Props& props, const ExternType* object, const ExternType::TraitInfo* trait)
+// Adds `props`' functions to the table on top of the stack, skipping names it already has and the constructors. `readers` are
+// who reads `props`, which tells apart two members of `trait` with one name.
+static void addFunctions(
+    lua_State* L,
+    const ExternType::Props& props,
+    const ExternType* object,
+    const ExternType::TraitInfo* trait,
+    Placement readers
+)
 {
     for (const auto& [name, prop] : props)
     {
@@ -2544,16 +2552,16 @@ static void addFunctions(lua_State* L, const ExternType::Props& props, const Ext
         if (present)
             continue;
 
-        auto expectation = trait ? trait->expectations.find(name) : std::map<Name, bool>::const_iterator{};
-        bool expected = trait && expectation != trait->expectations.end();
+        const ExternType::Member* member = trait ? trait->find(name, readers) : nullptr;
+        bool expected = member && member->hasModifiers(ExternType::Member::Expected);
         pushMember(
             L,
             name,
             expectedTraitFunction(*prop.readTy),
             {{"private", prop.isPrivate},
-             {"final", trait && trait->finals.count(name)},
+             {"final", member && member->hasModifiers(ExternType::Member::Final)},
              {"expected", expected},
-             {"optional", expected && expectation->second}}
+             {"optional", expected && member->hasModifiers(ExternType::Member::Optional)}}
         );
         lua_setfield(L, -2, name.c_str());
     }
@@ -2573,16 +2581,16 @@ static int getNominalFunctions(lua_State* L)
 
     if (kind == NominalKind::Class)
     {
-        addFunctions(L, et->props(), object, nullptr);
+        addFunctions(L, et->props(), object, nullptr, PlacementWord::Classes);
         return 1;
     }
 
     if (object)
     {
-        addFunctions(L, object->props(), object, trait);
+        addFunctions(L, object->props(), object, trait, PlacementWord::Objects);
         const TableType* metamethods = object->metatable ? get<TableType>(follow(*object->metatable)) : nullptr;
         if (metamethods)
-            addFunctions(L, metamethods->props, nullptr, trait);
+            addFunctions(L, metamethods->props, nullptr, trait, PlacementWord::Objects);
     }
 
     if (kind == NominalKind::Trait)
@@ -2596,7 +2604,7 @@ static int getNominalFunctions(lua_State* L)
             pushMember(L, name, *prop.readTy, {{"private", prop.isPrivate}, {"final", false}, {"expected", false}, {"optional", false}});
             lua_setfield(L, -2, name.c_str());
         }
-        addFunctions(L, et->props(), object, trait);
+        addFunctions(L, et->props(), object, trait, PlacementWord::Own);
     }
 
     return 1;
@@ -3112,6 +3120,21 @@ static TypeId deserializeMemberType(lua_State* L, TypeFunctionTypeId ty, const c
     return result;
 }
 
+// The member of a trait made by `types.newtrait`, as a written trait's TraitInfo has it
+static ExternType::Member generatedTraitMember(const GeneratedMember& generated, bool isMetamethod, const Property& prop)
+{
+    using Member = ExternType::Member;
+
+    Member member;
+    member.name = generated.name;
+    member.kind = generated.isField ? Member::Kind::Field : isMetamethod ? Member::Kind::Metamethod : Member::Kind::Function;
+    member.placement = member.kind == Member::Kind::Function ? kSharedPlacement : Placement(PlacementWord::Objects);
+    member.modifiers = (generated.expected ? Member::Expected : 0) | (generated.optional ? Member::Optional : 0) | (generated.isFinal ? Member::Final : 0);
+    member.takesSelf = generated.method;
+    member.prop = prop;
+    return member;
+}
+
 // `def[list]`: `{ [string]: type | { type: type, private: boolean?, ... } }`
 static void readGeneratedMembers(lua_State* L, int def, const char* list, bool fields, const char* fn, GeneratedNominal& nominal)
 {
@@ -3378,12 +3401,10 @@ static int createNominal(lua_State* L, bool isTrait)
         prop.isConst = member.isConst;
         prop.isFinal = member.isFinal;
 
-        if (member.expected)
-            traitInfo.expectations[member.name] = member.optional;
-        if (member.isFinal)
-            traitInfo.finals.insert(member.name);
-
         bool metamethod = !member.isField && member.method && member.name.rfind("__", 0) == 0;
+        if (isTrait)
+            traitInfo.members.push_back(generatedTraitMember(member, metamethod, prop));
+
         if (metamethod)
             metamethods[member.name] = prop;
         else
@@ -3403,13 +3424,12 @@ static int createNominal(lua_State* L, bool isTrait)
 
         for (const auto& [name, prop] : traitEtv->props())
         {
-            bool expectedThere = traitEtv->traitInfo && traitEtv->traitInfo->expectations.count(name);
+            const ExternType::Member* member = traitEtv->traitInfo ? traitEtv->traitInfo->find(name, PlacementWord::Objects) : nullptr;
+            bool expectedThere = member && member->hasModifiers(ExternType::Member::Expected);
             if (objectEtv->props().count(name) || (!isTrait && expectedThere))
                 continue;
 
             objectEtv->props()[name] = prop;
-            if (isTrait)
-                traitInfo.fromNeeds.insert(name);
         }
     }
 
@@ -3422,11 +3442,19 @@ static int createNominal(lua_State* L, bool isTrait)
             if (!traitEtv || !traitEtv->traitInfo)
                 continue;
 
-            for (const auto& [name, optional] : traitEtv->traitInfo->expectations)
+            for (const ExternType::Member& member : traitEtv->traitInfo->members)
             {
-                bool present = objectEtv->props().count(name) || metamethods.count(name);
-                if (!present && !optional && name != "__init")
-                    luaL_error(L, "%s: class '%s' doesn't have '%s', which trait '%s' expects", fn, nominal.name.c_str(), name.c_str(), traitEtv->name.c_str());
+                bool required = member.hasModifiers(ExternType::Member::Expected) && !member.hasModifiers(ExternType::Member::Optional);
+                bool present = objectEtv->props().count(member.name) || metamethods.count(member.name);
+                if (required && !present && member.name != "__init")
+                    luaL_error(
+                        L,
+                        "%s: class '%s' doesn't have '%s', which trait '%s' expects",
+                        fn,
+                        nominal.name.c_str(),
+                        member.name.c_str(),
+                        traitEtv->name.c_str()
+                    );
             }
         }
     }
@@ -3434,7 +3462,14 @@ static int createNominal(lua_State* L, bool isTrait)
     if (!metamethods.empty())
         objectEtv->metatable = arena->addType(TableType{std::move(metamethods), std::nullopt, TypeLevel{}, builder->ctx->scope.get(), TableState::Sealed});
     if (isTrait)
+    {
+        auto byName = [](const ExternType::Member& a, const ExternType::Member& b)
+        {
+            return a.name < b.name;
+        };
+        std::sort(traitInfo.members.begin(), traitInfo.members.end(), byName);
         objectEtv->traitInfo = std::move(traitInfo);
+    }
 
     TypeId valueRoot = isTrait ? builtins->traitType : builtins->classType;
     TypeId value = arena->addType(ExternType{nominal.name, std::move(statics), valueRoot, std::nullopt, Tags{}, nullptr, ModuleName{}, std::nullopt});

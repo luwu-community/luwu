@@ -8,6 +8,7 @@ target_sources(Luwu.Common PRIVATE
     Common/include/Luau/BytecodeWire.h
     Common/include/Luau/ClassMemberNames.h
     Common/include/Luau/ClassMemberWords.h
+    Common/include/Luau/Clock.h
     Common/include/Luau/CollectionMethods.h
     Common/include/Luau/IntegerBuiltins.h
     Common/include/Luau/StringHash.h
@@ -18,20 +19,26 @@ target_sources(Luwu.Common PRIVATE
     Common/include/Luau/HashUtil.h
     Common/include/Luau/LuwuFlags.h
     Common/include/Luau/InsertionOrderedMap.h
+    Common/include/Luau/PageSize.h
+    Common/include/Luau/Pcg32.h
     Common/include/Luau/SmallVector.h
     Common/include/Luau/NativeNames.h
+    Common/include/Luau/Placement.h
     Common/include/Luau/StringUtils.h
     Common/include/Luau/IntegerParsing.h
     Common/include/Luau/TimeTrace.h
     Common/include/Luau/Unicode.h
+    Common/include/Luau/Utf8.h
     Common/include/Luau/Variant.h
     Common/include/Luau/VecDeque.h
 
-    Common/src/BytecodeWire.cpp
     Common/src/ClassMemberNames.cpp
+    Common/src/Clock.cpp
     Common/src/FlagPresets.cpp
     Common/src/GlobDestructure.cpp
     Common/src/LuwuFlags.cpp
+    Common/src/PageSize.cpp
+    Common/src/Placement.cpp
     Common/src/StringUtils.cpp
     Common/src/TimeTrace.cpp
     Common/src/Unicode.cpp
@@ -63,9 +70,11 @@ target_sources(Luwu.Ast PRIVATE
     Ast/src/Lexer.cpp
     Ast/src/Location.cpp
     Ast/src/LuwonSyntax.cpp
+    Ast/src/ParseDeclaration.cpp
     Ast/src/Parser.cpp
-    Ast/src/TagIdentity.cpp
+    Ast/src/ParserInternal.h
     Ast/src/PrettyPrinter.cpp
+    Ast/src/TagIdentity.cpp
 )
 
 # Luwu.Bytecode Sources
@@ -102,6 +111,7 @@ target_sources(Luwu.VM PRIVATE
 # Luwu.Compiler Sources
 target_sources(Luwu.Compiler PRIVATE
     Compiler/include/Luau/Compiler.h
+    Compiler/include/Luau/IntegerCalls.h
     Compiler/include/luacode.h
 
     Compiler/src/Compiler.cpp
@@ -112,6 +122,7 @@ target_sources(Luwu.Compiler PRIVATE
     Compiler/src/CostModel.cpp
     Compiler/src/Facts.cpp
     Compiler/src/FunctionFacts.cpp
+    Compiler/src/IntegerProofs.cpp
     Compiler/src/LocalFacts.cpp
     Compiler/src/TableShape.cpp
     Compiler/src/Types.cpp
@@ -124,6 +135,7 @@ target_sources(Luwu.Compiler PRIVATE
     Compiler/src/CostModel.h
     Compiler/src/Facts.h
     Compiler/src/FunctionFacts.h
+    Compiler/src/IntegerProofs.h
     Compiler/src/LocalFacts.h
     Compiler/src/TableShape.h
     Compiler/src/Types.h
@@ -664,6 +676,7 @@ if(TARGET Luwu.UnitTest)
         tests/TablePatterns.test.cpp
         tests/TryCatch.test.cpp
         tests/OverloadResolver.test.cpp
+        tests/FinalBindings.test.cpp
         tests/Parser.test.cpp
         tests/PrettyPrinter.test.cpp
         tests/RegisterCallbacks.cpp
@@ -696,6 +709,7 @@ if(TARGET Luwu.UnitTest)
         tests/TypeInfer.anyerror.test.cpp
         tests/TypeInfer.builtins.test.cpp
         tests/TypeInfer.cfa.test.cpp
+        tests/Placement.test.cpp
         tests/TypeInfer.classes.test.cpp
         tests/TypeInfer.integers.test.cpp
         tests/TypeInfer.nestedDeclarations.test.cpp

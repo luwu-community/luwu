@@ -75,7 +75,7 @@ l_noret luaL_errorL(lua_State* L, const char* fmt, ...)
     va_start(argp, fmt);
     // Luwu structured runtime errors: recorded as an `Error.Runtime`, which `pcall` gets as luaL_where's position and
     // the message
-    luaG_runerrorcallerv(L, LUWU_RUNTIME_LIBRARY, fmt, argp);
+    luaG_runerrorcallerv(L, fmt, argp);
 }
 
 // }======================================================
@@ -143,7 +143,10 @@ void* luaL_checknativeobject(lua_State* L, int narg, const char* namespacename, 
 {
     // lua_isnativeobject treats NULL as any namespace or name, which would hand out another class's data
     if (!namespacename || !name)
-        luaL_error(L, "luaL_checknativeobject needs a namespace and a class name");
+        luaG_raiseabout(
+            L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_INVALIDSTATE, NULL,
+            luaG_errortext(L, "luaL_checknativeobject needs a namespace and a class name")
+        );
 
     if (!lua_isnativeobject(L, narg, namespacename, name))
     {
@@ -153,7 +156,10 @@ void* luaL_checknativeobject(lua_State* L, int narg, const char* namespacename, 
 
     void* data = lua_tonativeobject(L, narg);
     if (!data)
-        luaL_error(L, "class %s.%s has no native data: give lua_newclass a nativesize", namespacename, name);
+        luaG_raiseabout(
+            L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_CONTRACTBROKEN, luaA_toobject(L, narg),
+            luaG_errortext(L, "class %s.%s has no native data: give lua_newclass a nativesize", namespacename, name)
+        );
     return data;
 }
 
@@ -163,14 +169,14 @@ void* luaL_checkbuffermutable(lua_State* L, int narg, size_t* len)
     if (!b)
         tag_error(L, narg, LUA_TBUFFER);
     if (lua_getbuffermode(L, narg) == LUA_BHOST_IMMUTABLE)
-        luaL_error(L, "buffer is immutable");
+        luaG_raisemember(L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_READONLY, luaA_toobject(L, narg), NULL, luaG_errortext(L, "buffer is immutable"));
     return b;
 }
 
 void luaL_checkstack(lua_State* L, int space, const char* mes)
 {
     if (!lua_checkstack(L, space))
-        luaL_error(L, "stack overflow (%s)", mes);
+        luaG_raiseabout(L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_STACKOVERFLOW, NULL, luaG_errortext(L, "stack overflow (%s)", mes));
 }
 
 void luaL_checktype(lua_State* L, int narg, int t)
@@ -182,7 +188,7 @@ void luaL_checktype(lua_State* L, int narg, int t)
 void luaL_checkany(lua_State* L, int narg)
 {
     if (lua_type(L, narg) == LUA_TNONE)
-        luaL_error(L, "missing argument #%d", narg);
+        luaG_missingargumenterror(L, narg, currfuncname(L));
 }
 
 const char* luaL_checklstring(lua_State* L, int narg, size_t* len)
@@ -299,16 +305,21 @@ int luaL_getmetafield(lua_State* L, int obj, const char* event)
     // nothing new. That includes a private `__tostring`, since C code can read private members.
     // Luwu Traits (rfcs/classes/traits.md): a class or trait value's own metamethods (`function __tostring(Self)`) are in its
     // metatable, which lua_getmetatable doesn't expose either
-    // Luwu Tags (rfcs/tags.md): a tag class's values have its objects' metamethods too
+    // Luwu Tags (rfcs/tags.md): a tag has the metamethods of its traits
     if (lua_isobject(L, obj) || lua_isclass(L, obj) || lua_istag(L, obj))
     {
         const TValue* value = luaA_toobject(L, obj);
-        LuauClass* tagclass = ttistag(value) ? luaY_classof(L->global, value) : NULL;
-        LuaTable* mt = ttisobject(value) ? objectvalue(value)->lclass->instancemetatable
-                       : ttisclass(value) ? classvalue(value)->metatable
-                       : tagclass      ? tagclass->instancemetatable
-                                          : NULL;
-        const TValue* field = mt ? luaH_getstr(mt, luaS_new(L, event)) : luaO_nilobject;
+        TString* name = luaS_new(L, event);
+        const TValue* field;
+        if (ttistag(value))
+        {
+            field = luaR_tagmetamethod(L, value, name);
+        }
+        else
+        {
+            LuaTable* mt = ttisobject(value) ? objectvalue(value)->lclass->objectmetatable : classvalue(value)->classmetatable;
+            field = mt ? luaH_getstr(mt, name) : luaO_nilobject;
+        }
         if (ttisnil(field))
             return 0;
         luaC_threadbarrier(L);
@@ -363,7 +374,10 @@ void luaL_register(lua_State* L, const char* libname, const luaL_Reg* l)
             lua_pop(L, 1); // remove previous result
             // try global variable (and create one if it does not exist)
             if (luaL_findtable(L, LUA_GLOBALSINDEX, libname, size) != NULL)
-                luaL_error(L, "name conflict for module '%s'", libname);
+                luaG_raiseabout(
+                    L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_ALREADYEXISTS, L->top - 1,
+                    luaG_errortext(L, "name conflict for module '%s'", libname)
+                );
             lua_pushvalue(L, -1);
             lua_setfield(L, -3, libname); // _LOADED[libname] = new table
         }
@@ -458,7 +472,7 @@ void luaL_traceback(lua_State* L, lua_State* L1, const char* msg, int level)
     }
 
     char saved[4096];
-    const LuauObject* err = NULL;
+    const Object* err = NULL;
     // Luwu try expressions: a coroutine that died keeps the frames that its error passed
     TValue notes[LUWU_MAXTRYNOTES];
     int numnotes = 0;
@@ -470,7 +484,7 @@ void luaL_traceback(lua_State* L, lua_State* L1, const char* msg, int level)
     for (bool found = luaG_getframe(L1, level, &frame); found; found = luaG_callerframe(L1, &frame), level++)
     {
         // Luwu try expressions: the frames of the first raise replace the ones that raise the error again
-        const LuauObject* again = err ? NULL : luaG_errraisedagain(L1, frame.ci);
+        const Object* again = err ? NULL : luaG_errraisedagain(L1, frame.ci);
         if (again)
         {
             err = again;
@@ -533,7 +547,7 @@ static size_t getnextbuffersize(lua_State* L, size_t currentsize, size_t desired
 
     // check for size overflow
     if (SIZE_MAX - desiredsize < currentsize)
-        luaL_error(L, "buffer too large");
+        luaG_raisetoolarge(L, LUWU_ERRORAT_CALLER, double(currentsize) + double(desiredsize), luaG_errortext(L, "buffer too large"));
 
     // growth factor might not be enough to satisfy the desired size
     if (newsize < desiredsize)
@@ -755,7 +769,10 @@ static const char* tolstring(lua_State* L, int idx, size_t* len)
     {
         const char* s = lua_tolstring(L, -1, len);
         if (!s)
-            luaL_error(L, "'__tostring' must return a string");
+            luaG_raiseexpected(
+                L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_INVALIDTYPE, "the result of '__tostring'", "string", L->top - 1,
+                luaG_errortext(L, "'__tostring' must return a string")
+            );
         return s;
     }
 

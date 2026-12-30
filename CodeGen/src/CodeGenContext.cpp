@@ -22,27 +22,6 @@ namespace Luau
 namespace CodeGen
 {
 
-// PCG32 PRNG helpers for JIT layout randomization.
-// Uses the same algorithm and constants as the Lua VM (lmathlib.cpp) for consistency.
-uint64_t jitRngSeed(uintptr_t ptr)
-{
-    uint64_t state = 0;
-    state = state * 6364136223846793005ULL + (105 | 1);
-    state += uint64_t(ptr);
-    state = state * 6364136223846793005ULL + (105 | 1);
-    return state;
-}
-
-uint32_t jitRngRandom(uint64_t& state)
-{
-    uint64_t oldstate = state;
-    state = oldstate * 6364136223846793005ULL + (105 | 1);
-    uint32_t xorshifted = uint32_t(((oldstate >> 18u) ^ oldstate) >> 27u);
-    uint32_t rot = uint32_t(oldstate >> 59u);
-    return (xorshifted >> rot) | (xorshifted << ((-int32_t(rot)) & 31));
-}
-
-
 static const Instruction kCodeEntryInsn = LOP_NATIVECALL;
 
 // From CodeGen.cpp
@@ -511,6 +490,28 @@ void create(lua_State* L, SharedCodeGenContext* codeGenContext)
     initializeExecutionCallbacks(L, codeGenContext);
 }
 
+#if defined(LUAU_ASSERTENABLED)
+// Whether every INTERRUPT's bytecode instruction has a known native location. A thread paused at one resumes there.
+static bool interruptsHaveLocations(IrFunction& function)
+{
+    for (const IrBlock& block : function.blocks)
+    {
+        if (block.kind == IrBlockKind::Dead || block.start == ~0u)
+            continue;
+
+        for (uint32_t index = block.start; index <= block.finish; ++index)
+        {
+            IrInst& inst = function.instructions[index];
+
+            if (inst.cmd == IrCmd::INTERRUPT && function.bcMapping[function.uintOp(OP_A(inst))].asmLocation == ~0u)
+                return false;
+        }
+    }
+
+    return true;
+}
+#endif
+
 [[nodiscard]] static NativeProtoExecDataPtr createNativeProtoExecData(Proto* proto, const IrBuilder& ir)
 {
     uint32_t extraDataCount = uint32_t(ir.function.extraNativeData.size());
@@ -586,6 +587,10 @@ template<typename AssemblyBuilder>
     {
         return {};
     }
+
+#if defined(LUAU_ASSERTENABLED)
+    CODEGEN_ASSERT(interruptsHaveLocations(ir.function));
+#endif
 
     return createNativeProtoExecData(proto, ir);
 }

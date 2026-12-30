@@ -68,10 +68,29 @@ struct Checkpoint
     size_t offset = 0;
 };
 
+// Luwu Traits (rfcs/classes/traits.md): the types of the members a class or trait declares. There's a map for each
+// kind of reader because members with different readers may share a name.
+struct ClassMemberTypes
+{
+    // members objects read, and in a class the ones tags read
+    DenseHashMap<AstName, TypeId> onObjects{AstName{""}};
+    // Luwu Tags (rfcs/tags.md): a trait's members that tags read and objects don't
+    DenseHashMap<AstName, TypeId> onTags{AstName{""}};
+    // `static` and `own` members
+    DenseHashMap<AstName, TypeId> onValue{AstName{""}};
+    // `inherit(traits)` members
+    DenseHashMap<AstName, TypeId> onTraits{AstName{""}};
+    // a trait's scoped members
+    DenseHashMap<AstName, TypeId> scoped{AstName{""}};
+
+    // The map that has the type of a member with these modifiers
+    DenseHashMap<AstName, TypeId>& mapFor(const AstClassMemberModifiers& modifiers);
+};
+
 struct ClassDeclRecord
 {
     TypeId ty = nullptr;
-    DenseHashMap<AstName, TypeId> memberTypes{AstName{""}};
+    ClassMemberTypes memberTypes;
     // The type of the class's constructor (the `__call` metamethod on the
     // class value). Blocked until `__init`'s signature is known, if the class
     // defines `__init` or a primary constructor; otherwise resolved eagerly to
@@ -97,18 +116,6 @@ struct ClassDeclRecord
     // read may share its name.
     DenseHashMap<const AstExprFunction*, TypeId> classValueMethodTypes{nullptr};
 
-    // Luwu Traits (rfcs/classes/traits.md): the types of the `static` members, which `memberTypes` doesn't have: a static
-    // member may share its name with an object field
-    DenseHashMap<AstName, TypeId> staticMemberTypes{AstName{""}};
-
-    // Luwu Traits (rfcs/classes/traits.md): the types of a trait's scoped members, which may share their names with
-    // unscoped ones
-    DenseHashMap<AstName, TypeId> scopedMemberTypes{AstName{""}};
-
-    // Luwu Traits (rfcs/classes/traits.md): the types of a trait's `inherit(traits)` members, which may share their names
-    // with object fields
-    DenseHashMap<AstName, TypeId> traitsMemberTypes{AstName{""}};
-
     // Luwu Traits (rfcs/classes/traits.md): the types of the class or trait value's own metamethods (`function
     // __tostring(Self)`), which are in the value's metatable rather than members
     DenseHashMap<AstName, TypeId> valueMetamethodTypes{AstName{""}};
@@ -122,6 +129,17 @@ struct ClassDeclRecord
 
     size_t outerTypeParamCount = 0;
     size_t outerTypePackParamCount = 0;
+
+    // Luwu Tags (rfcs/tags.md): for the `with` body of one tag, that tag's type. Null for every other declaration.
+    TypeId bodyOfTag = nullptr;
+    // the type of `Self` in that body's class methods (`function make(Self)`): the constructor, or the tag when it holds nothing
+    TypeId bodyOfTagValue = nullptr;
+
+    // the type of `self` in the declaration's functions
+    TypeId selfType() const
+    {
+        return bodyOfTag ? bodyOfTag : ty;
+    }
 
     // the generics the class declares, without its outer classes'
     std::vector<GenericTypeDefinition> ownTypeParams() const;
@@ -147,6 +165,18 @@ struct ConstraintGenerator final : TraitConstraints
         DenseHashSet<Scope*> exitScopeSet{nullptr};
     };
     std::vector<GiveContext> giveContexts;
+
+    // The scopes of an if-else expression's `then` and `else`, with the types its condition narrows
+    struct ConditionScopes
+    {
+        ScopePtr thenScope;
+        ScopePtr elseScope;
+    };
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the scopes of each AstExprIfElse::conditionOwner. The
+    // values of the if-else expressions that repeat its condition are checked in them, so each condition narrows once.
+    DenseHashMap<const AstExprIfElse*, ConditionScopes> conditionOwnerScopes{nullptr};
+    // The scope of each AstExprDo::declarationOwner, which holds the hidden local that the later `do`s read
+    DenseHashMap<const AstExprDo*, ScopePtr> declarationOwnerScopes{nullptr};
 
     // Luwu try expressions: the scope around the outermost `try` being checked, or null
     Scope* tryScope = nullptr;
@@ -230,7 +260,14 @@ struct ConstraintGenerator final : TraitConstraints
     // The private scope of an extern type declaration, used to resolve type references
     // (e.g. a generic method's own type parameters) within its body. See LuwuExternTypeUseDefinitionScope.
     DenseHashMap<const AstStatDeclareExternType*, ScopePtr> astExternTypeDefiningScopes{nullptr};
-    DenseHashMap<const AstStatClass*, ScopePtr> astClassDefiningScopes{nullptr};
+
+    // The classes and traits of the blocks prototyped so far
+    struct ClassDeclarations
+    {
+        DenseHashMap<Symbol, AstStatClass*> bySymbol{Symbol{}};
+        DenseHashMap<const AstStatClass*, ScopePtr> definingScopes{nullptr};
+    };
+    ClassDeclarations classDeclarations;
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): a member type (a table type's `type Slot = T` entry, a
     // dotted `type Response.Success = T` or a class's `type UserId = T`), prototyped with the block's other types and
@@ -335,9 +372,16 @@ struct ConstraintGenerator final : TraitConstraints
     DenseHashMap<AstExpr*, Inference> inferredExprCache{nullptr};
 
     DenseHashMap<AstLocal*, std::unique_ptr<ClassDeclRecord>> classDeclRecords{nullptr};
-    // Luwu Traits (rfcs/classes/traits.md): a trait's class methods only the traits needing it get (`inherit(traits)` without
-    // `classes`), whose `Self` is `trait<Trait>` (TraitInfo::implementorTrait)
-    DenseHashSet<AstExprFunction*> forTraitsOnlyFunctions{nullptr};
+    // Luwu Traits (rfcs/classes/traits.md): the functions of traits whose `Self` isn't the value of an implementing class
+    struct TraitValueFunctions
+    {
+        // Only the traits needing the declaring one get these (`inherit(traits)` without `classes`). `Self` is `trait<Trait>`
+        // (TraitInfo::implementorTrait).
+        DenseHashSet<AstExprFunction*> forTraitsOnly{nullptr};
+        // `own` functions. `Self` is the value of the declaring trait.
+        DenseHashSet<AstExprFunction*> own{nullptr};
+    };
+    TraitValueFunctions traitValueFunctions;
     // Luwu Destructuring (rfcs/destructuring.md): locals bindImportedTypes gave an imported type
     DenseHashSet<const AstLocal*> importedTypeLocals{nullptr};
 
@@ -584,12 +628,12 @@ private:
     // `any` for a lambda's.
     bool checkingOverride = false;
 
-    // Luwu Traits (rfcs/classes/traits.md): each trait's function signatures in this module, keyed by the trait's object type,
-    // as checkFunctionSignature made them. A function's member type is blocked until the solver generalizes it, so an
+    // Luwu Traits (rfcs/classes/traits.md): the signature of each trait function in this module, by its member in TraitInfo, as
+    // checkFunctionSignature made it. A function's member type is blocked until the solver generalizes it, so an
     // override in this module reads the function it overrides from here.
-    DenseHashMap<TypeId, std::map<Name, TypeId>> traitFunctionSignatures{nullptr};
+    DenseHashMap<const ExternType::Member*, TypeId> traitFunctionSignatures{nullptr};
 
-    // Luwu Traits (rfcs/classes/traits.md): records the template of a trait field naming `Self` (TraitInfo::selfFieldTemplates)
+    // Luwu Traits (rfcs/classes/traits.md): records the template of a trait field naming `Self` (Member::SelfTypes)
     void resolveSelfFieldTemplate(const ScopePtr& traitScope, ClassDeclRecord* trait, const AstClassProperty& field);
     TraitInstantiation instantiateImpliedTrait(
         const ScopePtr& scope,
@@ -667,7 +711,6 @@ private:
         const ScopePtr& scope,
         AstStatClass* classDecl,
         bool exported,
-        const DenseHashMap<AstName, AstStatClass*>& classesByName,
         MemberTypeParents& parents
     );
     // fills in Scope::nestedDeclarations for the body of `classDecl` and of the classes nested in it
@@ -695,8 +738,12 @@ private:
 
     ControlFlow visit(const ScopePtr& scope, AstStat* stat);
     ControlFlow visit(const ScopePtr& scope, AstStatBlock* block);
+    TypeId getDeclaredLocalType(const ScopePtr& scope, AstLocal* local);
     ControlFlow visit(const ScopePtr& scope, AstStatLocal* local);
     void importRequiredTypes(const ScopePtr& scope, AstStatLocal* statLocal);
+    // Luwu Traits (rfcs/classes/traits.md): the `local`s whose required types are imported. A block's prologue imports them
+    // before linking its traits: a trait can need a trait from a required module.
+    DenseHashSet<AstStatLocal*> importedRequires{nullptr};
     void bindImportedTypes(const ScopePtr& scope, AstStatLocal* statLocal);
     std::optional<TypeFun> importedFieldType(const ScopePtr& scope, const AstExprIndexName* index);
     // Imports the types a module exports under `path`. A nested type (`List.Node`) is also imported as `Node` under
@@ -712,9 +759,6 @@ private:
     std::optional<ModuleName> findImportedModule(const ScopePtr& scope, const Name& path);
     // the types imported under `path` by this scope or one around it
     const std::unordered_map<Name, TypeFun>* findImportedTypes(const ScopePtr& scope, const Name& path);
-    // Luwu Traits (rfcs/classes/traits.md): the `local`s whose required types are imported. A block's prologue imports them
-    // before linking its traits: a trait can need a trait from a required module.
-    DenseHashSet<AstStatLocal*> importedRequires{nullptr};
     ControlFlow visit(const ScopePtr& scope, AstStatFor* for_);
     ControlFlow visit(const ScopePtr& scope, AstStatForIn* forIn);
     ControlFlow visit(const ScopePtr& scope, AstStatWhile* while_);
@@ -758,6 +802,12 @@ private:
     void attachDeclarationComments(TypeId ty, const Location& declaration);
     // Luwu doc references: the comments around a declaration as metadata (`comments`), or null when there are none
     std::shared_ptr<TypeMetadataTable> declarationComments(const Location& declaration);
+
+    // Luwu Tags (rfcs/tags.md): `self` and `Self` in the `with` body of one tag are that tag
+    void bindTagBodySelf(const ScopePtr& bodyScope, const AstStatClass* statClass, ClassDeclRecord* record);
+    // Luwu Tags (rfcs/tags.md): types a call on a tag whose `with` body has a `__wrap`. It runs `__wrap` with the same
+    // arguments and returns a tag. TypeChecker2 checks that what `__wrap` returns fits the tag's field.
+    void bindTagWrapConstructor(const AstStatClass* statClass, const ClassDeclRecord* record, const AstClassMethod& method, TypeId signature);
     ControlFlow visit(const ScopePtr& scope, AstStatDeclareExternType* declaredExternType);
     ControlFlow visit(const ScopePtr& scope, AstStatDeclareFunction* global);
     ControlFlow visit(const ScopePtr& scope, AstStatClass* statClass);

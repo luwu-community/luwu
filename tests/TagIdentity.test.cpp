@@ -15,6 +15,7 @@ LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAG(DebugLuwuMatchExpressions)
 LUAU_FASTFLAG(LuwuDoExpr)
 LUAU_FASTFLAG(LuwuIfLocal)
+LUAU_FASTFLAG(DebugLuwuClassesInFunctions)
 
 namespace
 {
@@ -74,6 +75,30 @@ TEST_CASE_FIXTURE(TagIdentityFixture, "comparing_with_another_calls_tag_is_certa
     checkOne("function walk(n)\ntag Done\nreturn walk(n) == Done\nend", Kind::ComparesAcrossCalls, 2);
     checkOne("local M = {}\nfunction M.walk(n)\ntag Done\nreturn M.walk(n) == Done\nend", Kind::ComparesAcrossCalls, 3);
     checkOne("class C\nfunction go(self)\ntag Done\nreturn self:go() == Done\nend\nend", Kind::ComparesAcrossCalls, 3);
+}
+
+/// The check also finds a comparison in a function above the tag's statement.
+TEST_CASE_FIXTURE(TagIdentityFixture, "comparing_above_the_tags_statement")
+{
+    checkOne(
+        "local function walk(n)\nlocal function done() return walk(n - 1) == Done end\ntag Done\nif done() then return end\nreturn Done\nend",
+        Kind::ComparesAcrossCalls,
+        1
+    );
+}
+
+// Luwu Classes (rfcs/classes): a class in a block and one at the top level can share a name
+TEST_CASE_FIXTURE(TagIdentityFixture, "same_named_classes_are_told_apart")
+{
+    ScopedFastFlag _{FFlag::DebugLuwuClassesInFunctions, true};
+
+    const std::string outer = "class C\nstatic function walk(n) return n end\nend\n";
+    const std::string walking = "class C\nstatic function walk(n)\ntag Done\nreturn C.walk(n - 1) == Done\nend\nend\n";
+    checkOne(outer + "do\n" + walking + "end", Kind::ComparesAcrossCalls, 7);
+    checkOne(walking + "do\n" + outer + "end", Kind::ComparesAcrossCalls, 3);
+    CHECK(problemsIn(
+        outer + "do\nclass D\nstatic function walk(n)\ntag Done\nreturn C.walk(n - 1) == Done\nend\nend\nend"
+    ).empty());
 }
 
 TEST_CASE_FIXTURE(TagIdentityFixture, "recursion_through_another_function_names_it")

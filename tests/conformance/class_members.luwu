@@ -201,13 +201,13 @@ local function names(x)
     return table.concat(list, ", ")
 end
 
--- expectations aren't members, and a trait's nested classes stay on the trait
-assert(names(Health) == "field hp, function heal, field max, function make, field Points")
+-- a trait also lists what it expects, and its nested classes stay on the trait
+assert(names(Health) == "field hp, function heal, field max, function damage, function make, field Points")
 assert(names(Npc) == "field name, field hp, function damage, function wave, function heal, field max, function make")
 assert(names(Npc("a")) == "field name, field hp, function damage, function wave, function heal, field max")
 
 -- a nested class is a const field on the class value
-local points = class.members(Health)[5]
+local points = class.members(Health)[6]
 assert(points.value:get() == Health.Points and tostring(points) == `public own const Points = {Health.Points}`)
 
 -- a member stored on the class value prints its placement; an object field's `inherit(objects)` is left out
@@ -233,9 +233,10 @@ assert(most:is("public", "static", "const") and most:is("field") and most:is("co
 assert(not most:is("private") and not most:is("public", "static", "final") and not most:is("shared") and not most:is("nested"))
 assert(not class.member(Limits, "least"):is("static", "const"))
 assert(class.member(Limits, "reset"):is("static", "final", "function") and not class.member(Limits, "reset"):is("const"))
--- a placement's keyword and its canonical `inherit(...)` pattern are the same to `is`
+-- a placement's keyword and its `inherit(...)` pattern are the same to `is`, in any order of words
 assert(class.member(Limits, "reset"):is("public", "static", "function"))
 assert(most:is("inherit(own & classes)") and not most:is("own") and not most:is("inherit(own)"))
+assert(most:is("inherit(classes & own)") and most:is("static", "inherit(classes & own)"))
 assert(points:is("own") and points:is("inherit(own)") and not points:is("static"))
 assert(class.member(Npc, "heal"):is("shared") and class.member(Npc, "heal"):is("inherit(own & classes & objects)"))
 assert(class.member(Npc, "hp"):is("inherit(objects)", "field") and class.member(Npc, "wave"):is("inherit(objects)", "function"))
@@ -244,7 +245,7 @@ assert(class.member(bundle.pack(1), "1"):is("inherit(objects)", "const"))
 trait Reaching
     inherit(classes & traits) limit = 1
 end
-assert(class.member(Reaching, "limit"):is("inherit(classes & traits)") and not class.member(Reaching, "limit"):is("static"))
+assert(class.member(Reaching, "limit"):is("inherit(classes & traits)", "inherit(traits & classes)") and not class.member(Reaching, "limit"):is("static"))
 
 --- In a class, `own` and `static` both place a member on the class value
 class Placed
@@ -254,7 +255,7 @@ end
 assert(class.member(Placed, "a"):is("own", "static") and class.member(Placed, "b"):is("own", "static", "inherit(own & classes)"))
 assert(not class.member(Placed, "a"):is("shared"))
 
-for _, pattern in { "inherit()", "inherit(own", "inherit(own &)", "inherit(classes & own)", "inherit(own & own)", "inherit(own) " } do
+for _, pattern in { "inherit()", "inherit(own", "inherit(own &)", "inherit(own & own)", "inherit(own) " } do
     expectfail(`the pattern {pattern}`, "doesn't describe a member", most.is, most, pattern)
 end
 -- any word `is` doesn't know raises Error.InvalidValue, blamed on the caller
@@ -612,5 +613,108 @@ end
 expectfail("another class's code", "only code inside 'Listed' can list its private fields", function()
     return Listed():ask()
 end)
+
+--- A trait's code reads the trait's private members through class.member too, on any value implementing it
+trait Coded
+    private function code(self): number
+        return 4
+    end
+    public function code_of(self, other): number
+        const member = class.member(other, "code")
+        const read = member:get(other)
+        return read(other)
+    end
+    public function secret_of(self, other): unknown
+        return class.member(other, "secret")
+    end
+end
+class Crate implements Coded
+end
+class Pouch implements Coded
+    private secret = 1
+end
+
+const crate = Crate()
+assert(crate:code_of(Pouch()) == 4)
+expectfail("a class's private member", "'secret' is private to class 'Pouch'", function()
+    return crate:secret_of(Pouch())
+end)
+expectfail("a trait's private member outside its code", "'code' is private to class 'Pouch'", function()
+    return class.member(Pouch(), "code")
+end)
+
+--- Which kinds of code can read each member, and members a trait only expects
+trait Contract
+    expect label: string
+    expect function run(self)
+    expect class to implement function stop(self)
+    expect trait to implement own function make()
+    scoped function helper(self) end
+    shared limit = 1
+    static count = 0
+    own const NAME = "contract"
+    inherit(objects & traits) function step(self) end
+    inherit(own & classes & objects & traits) const everywhere = 1
+end
+
+--- The names of the members of `x` that every reader in `...` can read
+local function readby(x, ...)
+    local list = {}
+    -- allow(loop-when): `when` clauses aren't on the class-members branch
+    for _, member in class.members(x) do
+        if member:on(...) then
+            table.insert(list, member.name)
+        end
+    end
+    return table.concat(list, " ")
+end
+
+assert(readby(Contract, "objects") == "label run stop helper limit step everywhere", readby(Contract, "objects"))
+assert(readby(Contract, "classes") == "run stop helper limit everywhere count", readby(Contract, "classes"))
+assert(readby(Contract, "traits") == "step everywhere")
+assert(readby(Contract, "objects", "classes") == "run stop helper limit everywhere")
+assert(readby(Contract, "objects", "traits") == "step everywhere")
+assert(not class.member(Contract, "NAME"):on("objects") and not class.member(Contract, "NAME"):on("traits"))
+assert(class.member(bundle.pack(1), "1"):on("objects") and not class.member(bundle.pack(1), "1"):on("classes"))
+
+-- a class's member on the class value is there for `classes`, whichever keyword placed it
+assert(class.member(Placed, "a"):on("classes") and class.member(Placed, "b"):on("classes") and not class.member(Placed, "b"):on("objects"))
+
+-- class.members lists the members a trait expects. They have no value.
+assert(named(Contract, "expect") == "label run" and named(Contract, "expect", "function") == "run")
+assert(named(Contract, "class to implement") == "stop" and named(Contract, "trait to implement") == "make")
+assert(tostring(class.member(Contract, "run")) == "public expect shared function run")
+assert(tostring(class.member(Contract, "stop")) == "public expect class to implement shared function stop")
+assert(tostring(class.member(Contract, "make")) == "public expect trait to implement own function make")
+assert(class.member(Contract, "run").value == None and class.member(Contract, "label").value == None)
+assert(not class.member(Contract, "limit"):is("expect") and not class.member(Npc, "damage"):is("expect"))
+
+for _, words in { { "expect", "class to implement" }, { "expect", "trait to implement" }, { "class to implement", "trait to implement" } } do
+    expectcontradictions(words[1], words[2])
+end
+
+const limit = class.member(Contract, "limit")
+expectfail("on with a keyword", "'static' is a word a member is declared with; use member:is(\"static\")", limit.on, limit, "static")
+expectfail("on with own", "use member:is(\"own\")", limit.on, limit, "objects", "own")
+expectfail("is with a reader", "'objects' says who can read a member; use member:on(\"objects\")", limit.is, limit, "objects")
+expectfail("a reader on doesn't know", "'object' doesn't name who can read a member; use 'objects', 'classes', or 'traits'", limit.on, limit, "object")
+expectfail("on with a zero byte", "zero byte", limit.on, limit, "objects\0")
+expectfail("on without a word", "string", limit.on, limit)
+
+--- A trait's code can ask for its scoped members
+trait Helping
+    private scoped function helper(self) end
+    public static function scoped_names(): string
+        local list = {}
+        -- allow(loop-when): `when` clauses aren't on the class-members branch
+        for _, member in class.members(Helping, true) do
+            if member:is("scoped") then
+                table.insert(list, tostring(member))
+            end
+        end
+        return table.concat(list, ", ")
+    end
+end
+assert(Helping.scoped_names() == "private scoped shared function helper", Helping.scoped_names())
 
 return "OK"

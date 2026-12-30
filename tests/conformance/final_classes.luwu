@@ -1,0 +1,180 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+-- Luwu Final Bindings (rfcs/final-bindings.md): classes, traits, enums, and tags are final bindings of the block they're in
+print("testing classes as final bindings")
+
+-- the top-level block
+const function top_level()
+    return Later, Named, Color, Go, Meters(2).value, limit
+end
+assert(not pcall(top_level))
+class Later end
+trait Named
+    function name(self): string return "named" end
+end
+enum Color
+    tag Red
+    tag Blue
+end
+tag Go implements Named
+tag Meters(value: number)
+final limit = 10
+do
+    const later, named, color, go, meters, n = top_level()
+    assert(later == Later and named == Named and color == Color and go == Go and meters == 2 and n == 10)
+end
+
+-- declarations of every kind that read each other in a function
+const function build(start: number)
+    const function make() return Owner(start) end
+
+    trait Kept needs Aged
+        function kind(self) return Kind.Tame end
+    end
+    trait Aged
+        function is_old(self): boolean return self.age > limit end
+    end
+    class Pet(age: number) implements Aged, Kept
+        owner: any = Owner(1)
+        function rename(self) return Renamed(self) end
+    end
+    class Owner(age: number) implements Aged
+        function adopt(self) return Pet(self.age * 2) end
+    end
+    enum Kind
+        tag Tame
+        tag Wild
+    end
+    tag Renamed(pet: any) with
+        function kind(self) return self.pet:kind() == Kind.Tame, Done end
+    end
+    tag Done
+
+    final limit = 5
+    return make, Kind, Done, Owner
+end
+
+for _ = 1, 3 do
+    const make, kind, done, owner_class = build(3)
+    const owner = make()
+    assert(class.of(owner) == owner_class and not owner:is_old())
+
+    const pet = owner:adopt()
+    assert(pet:is_old() and pet:kind() == kind.Tame and class.of(pet.owner) == owner_class)
+
+    const tame, finished = pet:rename():kind()
+    assert(tame and finished == done)
+end
+assert(select(4, build(1)) ~= select(4, build(1)))
+
+-- each run of a loop's body makes new declarations. A function made in one run keeps the ones from that run.
+do
+    const kept = {}
+    for i = 1, 4 do
+        const function get() return Step, Holder, i end
+        assert(get() == nil)
+        if i == 2 then
+            continue
+        end
+        tag Step
+        class Holder
+            static index = i
+        end
+        table.insert(kept, get)
+    end
+    assert(#kept == 3)
+    for index, get in { 1, 3, 4 } do
+        const step, holder, i = kept[index]()
+        assert(i == get and holder.index == get and step ~= nil)
+        for other = 1, index - 1 do
+            const other_step, other_holder = kept[other]()
+            assert(other_step ~= step and other_holder ~= holder)
+        end
+    end
+end
+
+-- `until` reads the declarations of the body
+do
+    local runs = 0
+    repeat
+        runs += 1
+        const function finished() return Stop end
+        tag Stop
+        class Box static full = runs == 3 end
+        if runs < 3 then
+            continue
+        end
+    until finished() == Stop and Box.full
+    assert(runs == 3)
+end
+
+-- a coroutine that stops above the declaration sees it once the declaration has run
+do
+    const co = coroutine.wrap(function()
+        const function get() return Slow, Fast end
+        coroutine.yield(get)
+        class Slow end
+        coroutine.yield(Slow)
+        tag Fast
+        return Fast
+    end)
+    const get = co()
+    assert(get() == nil)
+    const slow = co()
+    assert(get() == slow and select(2, get()) == nil)
+    const fast = co()
+    assert(get() == slow and select(2, get()) == fast)
+end
+
+-- the value of a static field reads the class
+do
+    class Node
+        static all = { Node }
+        static make = function() return Node() end
+    end
+    assert(Node.all[1] == Node and class.of(Node.make()) == Node)
+end
+class TopNode
+    static all = { TopNode }
+end
+assert(TopNode.all[1] == TopNode)
+
+-- a declaration in a method hides a nested class with the same name
+class Outer
+    class Node
+        static depth = 1
+    end
+    function read(self)
+        const function outer() return Node end
+        do
+            const function inner() return Node end
+            class Node
+                static depth = 2
+            end
+            return outer().depth, inner().depth, Node.depth
+        end
+    end
+    function tagged(self)
+        const function get() return Node end
+        tag Node
+        return get() == Node and Node ~= Outer.Node
+    end
+end
+do
+    const outer, inner, below = Outer{}:read()
+    assert(outer == 1 and inner == 2 and below == 2)
+    assert(Outer{}:tagged())
+end
+
+-- an inner block can declare the name again
+do
+    const function get() return Go end
+    tag Go
+    assert(get() == Go)
+    do
+        local Go = 1
+        assert(Go == 1 and get() ~= 1)
+    end
+end
+assert(top_level() == Later and Go:name() == "named")
+
+return "OK"

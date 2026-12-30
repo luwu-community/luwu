@@ -162,19 +162,27 @@ struct GlobValueReader
 
     // Luwu Traits (rfcs/classes/traits.md): whether an object, or else the class value, reads the member at `offset`. Objects
     // don't have a `static` member, and a class value doesn't have an `inherit(objects)` one.
-    static bool isReadThrough(const LuauClass* cls, uint32_t offset, bool throughObject)
+    static bool isReadThrough(const Class* cls, uint32_t offset, bool throughObject)
     {
-        if (offset < cls->numberofinstancemembers)
+        if (offset < cls->fieldcount)
             return throughObject;
 
-        uint32_t flags = cls->memberflags[offset];
+        uint32_t flags = cls->members[offset].flags;
         if (flags & (LBC_CLASSMEMBER_EXPECTED | LBC_CLASSMEMBER_UNREADABLE))
             return false;
         return (flags & (throughObject ? LBC_CLASSMEMBER_OBJECTS : LBC_CLASSMEMBER_ONVALUE)) != 0;
     }
 
+    // Whether code in `accessor` may read the member at `offset`: a public one, one of the accessor's class, or one that the
+    // accessor's trait declares private
+    bool isAccessible(const Class* cls, uint32_t offset) const
+    {
+        bool isPrivate = (cls->members[offset].flags & LBC_CLASSMEMBER_PRIVATE) != 0;
+        return !isPrivate || luaR_closureownsprivateaccess(cls, accessor) || luaR_traitownsprivateaccess(cls, accessor, offset);
+    }
+
     // The members code in `accessor` may read. A class itself has only its static ones.
-    void readClass(const LuauClass* cls, uint32_t firstOffset, bool throughObject)
+    void readClass(const Class* cls, uint32_t firstOffset, bool throughObject)
     {
         if (cls->isopaque)
         {
@@ -182,38 +190,34 @@ struct GlobValueReader
             return;
         }
 
-        bool ownsPrivateAccess = luaR_closureownsprivateaccess(cls, accessor);
-        for (uint32_t offset = firstOffset; offset < cls->numberofallmembers; ++offset)
+        for (uint32_t offset = firstOffset; offset < cls->membercount; ++offset)
         {
-            const TString* name = cls->offsettomember[offset];
+            const TString* name = cls->members[offset].name;
             if (!name || strncmp(getstr(name), "__", 2) == 0)
                 continue;
             if (!isReadThrough(cls, offset, throughObject))
                 continue;
 
-            bool isPrivate = (cls->memberflags[offset] & LBC_CLASSMEMBER_PRIVATE) != 0;
-            if (isPrivate && !ownsPrivateAccess)
+            if (!isAccessible(cls, offset))
                 continue;
             keys.add(getstr(name), name->len);
         }
     }
 
     // The positions code in `accessor` may read. A pattern can't skip one, so they end at the first private one.
-    void readPositions(const LuauClass* cls)
+    void readPositions(const Class* cls)
     {
-        bool ownsPrivateAccess = luaR_closureownsprivateaccess(cls, accessor);
-        for (int i = 0; i < cls->numberofpositional; ++i)
+        for (int i = 0; i < cls->objectpositioncount; ++i)
         {
-            uint32_t offset = cls->positionalmembers[i];
-            bool isPrivate = (cls->memberflags[offset] & LBC_CLASSMEMBER_PRIVATE) != 0;
-            if (isPrivate && !ownsPrivateAccess)
+            uint32_t offset = cls->objectpositions[i];
+            if (!isAccessible(cls, offset))
                 break;
-            const TString* name = cls->offsettomember[offset];
+            const TString* name = cls->members[offset].name;
             keys.addPosition(std::string(getstr(name), name->len));
         }
     }
 
-    void readObject(const LuauObject* object)
+    void readObject(const Object* object)
     {
         // Luwu bundles: the values are what a bundle is for, so its methods aren't listed
         if (luaR_isbundle(object))
@@ -228,28 +232,43 @@ struct GlobValueReader
             readPositions(object->lclass);
     }
 
-    // Luwu Tags (rfcs/tags.md): a tag's one field, and what its tag class or traits give it
+    // Luwu Tags (rfcs/tags.md): the field that a tag holds and the members that its traits and `with` body give it
     void readTag(const TValue* tag)
     {
-        const LuwuTagInfo* info = luaY_info(L->global, tagid(tag));
-        const LuauClass* cls = info->lclass;
-        if (cls && ttistagconstructor(tag))
-            readClass(cls, cls->numberofinstancemembers, /* throughObject= */ false);
-        else if (cls)
-            readClass(cls, 0, /* throughObject= */ true);
+        if (luaY_isplain(tagid(tag)))
+            return;
 
-        // A tag class has its field as a member, which readClass lists only when `accessor` may read it
+        const LuwuTagInfo* info = luaY_info(L->global, tagid(tag));
         TValue payload;
-        bool isMember = cls && cls->numberofinstancemembers > 0;
-        bool hasField = info->field && !isMember && luaY_getpayload(tag, &payload);
-        if (hasField)
+        bool readsField = luaY_getpayload(tag, &payload) && (!info->privatefield || luaR_ownstag(info->traits, accessor));
+        if (readsField)
             keys.add(getstr(info->field), info->field->len);
 
-        // The field is the tag's first position too, and a tag class's first instance member
-        bool readsMember = isMember && !ttistagconstructor(tag) && !opaque &&
-                           (!(cls->memberflags[0] & LBC_CLASSMEMBER_PRIVATE) || luaR_closureownsprivateaccess(cls, accessor));
-        if (form != Luau::GlobForm::Fields && (hasField || readsMember))
+        const Class* trait;
+        for (int i = 1; info->traits && (trait = luaR_tagtraitat(info->traits, i)) != nullptr; ++i)
+            readTagTrait(tag, info->traits, trait);
+
+        // The field is the tag's one position too
+        if (readsField && form != Luau::GlobForm::Fields)
             keys.addPosition(std::string(getstr(info->field), info->field->len));
+    }
+
+    // The members of `trait` that code in `accessor` may read on `tag`. Two traits of a tag can have members with the same
+    // name, and the tag reads only one of them.
+    void readTagTrait(const TValue* tag, const LuaTable* traits, const Class* trait)
+    {
+        for (uint32_t offset = trait->fieldcount; offset < trait->membercount; ++offset)
+        {
+            TString* name = trait->members[offset].name;
+            if (!name || strncmp(getstr(name), "__", 2) == 0)
+                continue;
+
+            Class* provider = nullptr;
+            bool isRead = luaR_tagmember(tag, traits, name, &provider) == offset && provider == trait;
+            bool isPrivate = (trait->members[offset].flags & LBC_CLASSMEMBER_PRIVATE) != 0;
+            if (isRead && (!isPrivate || luaR_ownstagtraits(traits, accessor)))
+                keys.add(getstr(name), name->len);
+        }
     }
 
     void read(const TValue* value)
@@ -260,7 +279,7 @@ struct GlobValueReader
         }
         else if (ttisclass(value))
         {
-            readClass(classvalue(value), classvalue(value)->numberofinstancemembers, /* throughObject= */ false);
+            readClass(classvalue(value), classvalue(value)->fieldcount, /* throughObject= */ false);
         }
         else if (ttistag(value))
         {

@@ -124,17 +124,7 @@ bool BcVmConstImpl::kindEquals(const BcOp& lhsOp, const BcOp& rhsOp) const
 
 bool BcVmConstImpl::fullyequal(const BcOp& lhsOp, const BcOp& rhsOp) const
 {
-    if (lhsOp.kind != rhsOp.kind)
-        return false;
-
-    if (lhsOp.kind == BcOpKind::Imm)
-        return func.immOp(lhsOp) == func.immOp(rhsOp);
-
-    if (lhsOp.kind == BcOpKind::VmConst)
-        return lhsOp.index == rhsOp.index; // This relies on findOrAddConst for de-duplication
-
-    LUAU_ASSERT(!"unsupported kind");
-    return false;
+    return isSameConstant(func, lhsOp, rhsOp);
 }
 
 std::optional<bool> BcVmConstImpl::eq(const BcOp& lhsOp, const BcOp& rhsOp) const

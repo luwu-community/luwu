@@ -123,7 +123,12 @@ static_assert(offsetof(TString, data) == ABISWITCH(24, 20, 20), "size mismatch f
 static_assert(sizeof(LuaTable) == ABISWITCH(48, 32, 32), "size mismatch for table header");
 static_assert(offsetof(Buffer, data) == ABISWITCH(8, 8, 8), "size mismatch for buffer header");
 // Luwu Classes (rfcs/classes): members follow the object header (luaR_members), so its size is their offset
-static_assert(sizeof(LuauObject) == ABISWITCH(24, 16, 16), "size mismatch for object header");
+static_assert(sizeof(Object) == ABISWITCH(24, 16, 16), "size mismatch for object header");
+// Luwu Classes (rfcs/classes): native code finds a member's flags and value with one shift of its offset
+static_assert(sizeof(Member) == ABISWITCH(16, 12, 12), "size mismatch for class member");
+// Luwu Classes (rfcs/classes): every class a program declares has one of these
+static_assert(sizeof(void*) != 8 || sizeof(Class) == 352, "size mismatch for class");
+static_assert(sizeof(void*) != 8 || sizeof(Trait) == 400, "size mismatch for trait");
 
 // The userdata is designed to provide 16 byte alignment for 16 byte and larger userdata sizes
 static_assert(offsetof(Udata, data) == 16, "data must be at precise offset provide proper alignment");
@@ -239,7 +244,7 @@ static_assert(offsetof(lua_Page, data) % 16 == 0, "data must be 16 byte aligned 
 l_noret luaM_toobig(lua_State* L, const char* msg, size_t max)
 {
     double sizeGib = static_cast<double>(max) / static_cast<double>(kGibSize);
-    luaG_runerror(L, "memory allocation error: %s (exceeds maximum of %.02f GiB)", msg, sizeGib);
+    luaG_raiseabout(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_OVERFLOW, NULL, luaG_errortext(L, "memory allocation error: %s (exceeds maximum of %.02f GiB)", msg, sizeGib));
 }
 
 template<bool nothrow>

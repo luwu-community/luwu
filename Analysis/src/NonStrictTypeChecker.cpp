@@ -721,7 +721,7 @@ struct NonStrictTypeChecker
             return {};
 
         if (!unknownVariables)
-            unknownVariables = std::make_unique<UnknownVariableExplainer>(root);
+            unknownVariables = std::make_unique<UnknownVariableExplainer>(root, module->language);
         if (unknownVariables->isBelowGlobDestructure(global))
             return {};
 
@@ -1029,7 +1029,9 @@ struct NonStrictTypeChecker
 
     NonStrictContext visit(AstExprIfElse* ifElse)
     {
-        NonStrictContext condB = visitIfCondition(ifElse->condition, ifElse->clauses);
+        NonStrictContext condB;
+        if (!ifElse->repeatsCondition())
+            condB = visitIfCondition(ifElse->condition, ifElse->clauses);
         NonStrictContext thenB = visit(ifElse->trueExpr, ValueContext::RValue);
         NonStrictContext elseB = visit(ifElse->falseExpr, ValueContext::RValue);
         return NonStrictContext::disjunction(builtinTypes, arena, condB, NonStrictContext::conjunction(builtinTypes, arena, thenB, elseB));

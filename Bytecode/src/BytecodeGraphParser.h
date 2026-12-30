@@ -116,7 +116,8 @@ struct BytecodeGraphParser
         BcOp newBlockOp = func.addBlock();
         blockByPC[pc] = newBlockOp;
         BcBlock& newBlock = func.blockOp(newBlockOp);
-        newBlock.sortkey = pc;
+        // 0 is left for the entry block that addSeparateEntryBlock makes
+        newBlock.sortkey = pc == kBlockNoStartPc ? kBlockNoStartPc : pc + 1;
         return newBlockOp;
     }
 
@@ -133,6 +134,17 @@ struct BytecodeGraphParser
         if (target >= 0 && LuauOpcode(LUAU_INSN_OP(code[target])) == LOP_JUMPX)
             target = getJumpTarget(code[target], target);
         return target;
+    }
+
+    // Luwu: a function that starts with a loop jumps back to its first instruction. This adds an empty entry block before that loop's header.
+    // Upstream uses the header itself as the entry block. Such a header has no edge for entering the function and gets no phis for the parameters.
+    // allow(similar-code): splitBlockOnOp splits a block at an instruction, and this block has none
+    void addSeparateEntryBlock()
+    {
+        BcOp loopHeader = func.entryBlock;
+        func.entryBlock = func.addBlock();
+        func.blockOp(func.entryBlock).sortkey = 0;
+        addSuccessor(func.entryBlock, loopHeader, BcBlockEdgeKind::Fallthrough);
     }
 
     size_t rebuildBlocks(const Instruction code[], uint32_t codesize)
@@ -210,6 +222,10 @@ struct BytecodeGraphParser
             }
             instructionCount++;
         }
+
+        if (!func.blockOp(entryBlock).predecessors.empty())
+            addSeparateEntryBlock();
+
         return instructionCount;
     }
 
@@ -580,7 +596,9 @@ struct BytecodeGraphParser
                 sealBlock(BcOp{BcOpKind::Block, blockIdx});
 
         // Create instructions.
-        currentBlock = func.entryBlock;
+        currentBlock = blockByPC[0];
+        if (currentBlock != func.entryBlock)
+            finalizeBlock(func.entryBlock);
         func.instructions.reserve(instructionsCount);
 
         for (uint32_t i = 0; i < codesize;)
@@ -1221,7 +1239,6 @@ struct BytecodeGraphParser
             }
 
             case LOP_MAKETAG:
-            case LOP_NEWTAG:
                 addVmRegInput(node, LUAU_INSN_B(insn));
                 addVmRegInput(node, LUAU_INSN_C(insn));
                 addProducer(LUAU_INSN_A(insn), nodeOp);
@@ -1331,6 +1348,16 @@ struct BytecodeGraphParser
                     addVmRegInput(node, LUAU_INSN_A(insn));
                     addVmRegInput(node, LUAU_INSN_C(insn));
                     addImmInput(node, int32_t(LBC_NEWCLASSMEMBER_CONSTRUCTOR));
+                    break;
+                }
+
+                // Luwu Classes (rfcs/classes): the only form that writes a register. It replaces the class constant there
+                // with a new class.
+                if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_NEWCLASS)
+                {
+                    addVmRegInput(node, LUAU_INSN_C(insn));
+                    addImmInput(node, int32_t(LBC_NEWCLASSMEMBER_NEWCLASS));
+                    addProducer(LUAU_INSN_A(insn), nodeOp);
                     break;
                 }
 

@@ -125,7 +125,10 @@ l_noret luaZ_limiterror(lua_State* L, const TValue* o, const char* what)
 {
     bool smallest = ((const HeapInteger*)o->value.gc)->isNegative;
     const char* name = smallest ? "min" : "max";
-    luaG_runerror(L, "attempt to %s integer.dynamic.%s: an int has no %s value", what, name, smallest ? "smallest" : "largest");
+    luaG_raiseexpected(
+        L, LUWU_ERRORAT_NEARESTLUA, LUWU_BUILTIN_ERR_INVALIDVALUE, "the integer", "a finite integer", o,
+        luaG_errortext(L, "attempt to %s integer.dynamic.%s: an int has no %s value", what, name, smallest ? "smallest" : "largest")
+    );
 }
 
 void luaZ_setint(TValue* res, int64_t value, IntegerMode mode)
@@ -205,10 +208,20 @@ static int64_t divide(int64_t a, int64_t b, TMS op)
     return roundsDown ? remainder + b : remainder;
 }
 
-static l_noret negatedunsigned(lua_State* L, IntegerMode mode)
+static l_noret negatedunsigned(lua_State* L, int64_t value, IntegerMode mode)
 {
+    TValue operand;
+    luaZ_setint(&operand, value, mode);
     const char* name = luaZ_modename(mode);
-    luaG_runerror(L, "attempt to negate a %s: unsigned integers can't be negative; write 0%s - x to wrap around zero", name, name);
+    luaG_raiseoperation(
+        L, LUWU_ERRORAT_NEARESTLUA, TM_UNM, &operand, NULL,
+        luaG_errortext(L, "attempt to negate a %s: unsigned integers can't be negative; write 0%s - x to wrap around zero", name, name)
+    );
+}
+
+static l_noret negativepower(lua_State* L, const TValue* base, const TValue* exponent)
+{
+    luaG_raiseoperation(L, LUWU_ERRORAT_NEARESTLUA, TM_POW, base, exponent, luaG_errortext(L, "attempt to raise an integer to a negative power"));
 }
 
 // An operator on two sized integers of `mode`
@@ -242,7 +255,7 @@ static void sizedarith(lua_State* L, StkId ra, int64_t a, int64_t b, IntegerMode
         break;
     case TM_UNM:
         if (!isSigned)
-            negatedunsigned(L, mode);
+            negatedunsigned(L, a, mode);
         result = 0 - x;
         break;
     default:
@@ -391,7 +404,9 @@ void luaZ_pow(lua_State* L, StkId ra, const TValue* base, uint64_t exponent)
     uint64_t bits = luaZ_bitlength(base);
     uint64_t growth = bits > 1 ? bits - 1 : 0;
     if (growth > 0 && exponent > kMaxDynamicBits / growth)
-        luaG_runerror(L, "the power is too large: an int can hold at most 2^32 bits");
+        luaG_raisetoolarge(
+            L, LUWU_ERRORAT_NEARESTLUA, double(growth) * double(exponent), luaG_errortext(L, "the power is too large: an int can hold at most 2^32 bits")
+        );
 
     // an `int` grows, and every step stays on the stack so the collector sees it. Growing the stack can move `ra`.
     ptrdiff_t result = savestack(L, ra);
@@ -422,18 +437,27 @@ static void setlimit(lua_State* L, StkId ra, int sign)
     setobj2s(L, ra, luaZ_limit(L, sign < 0));
 }
 
-// Raises an error about arithmetic on the limit `o` that gives NaN for `math.huge`, like `max - max` or `max * 0int`
-static l_noret limitnan(lua_State* L, const TValue* o)
+// Raises an error about `left op right` that gives NaN for `math.huge`, like `max - max` or `max * 0int`. The message names
+// the first operand that's a limit.
+static l_noret limitnan(
+    lua_State* L,
+    TMS op,
+    const TValue* left,
+    const TValue* right
+)
 {
-    const char* name = luaZ_sign(o) < 0 ? "min" : "max";
-    luaG_runerror(L, "attempt to perform arithmetic on integer.dynamic.%s with no integer result (NaN for math.huge)", name);
+    const char* name = luaZ_sign(luaZ_islimit(left) ? left : right) < 0 ? "min" : "max";
+    luaG_raiseoperation(
+        L, LUWU_ERRORAT_NEARESTLUA, op, left, right,
+        luaG_errortext(L, "attempt to perform arithmetic on integer.dynamic.%s with no integer result (NaN for math.huge)", name)
+    );
 }
 
 // `base ^ exponent` when either is a limit. A negative exponent raises like it does for every integer.
 static void limitpow(lua_State* L, StkId ra, const TValue* base, const TValue* exponent)
 {
     if (luaZ_sign(exponent) < 0)
-        luaG_runerror(L, "attempt to raise an integer to a negative power");
+        negativepower(L, base, exponent);
 
     if (luaZ_islimit(base))
     {
@@ -461,7 +485,7 @@ static void limitpow(lua_State* L, StkId ra, const TValue* base, const TValue* e
 
     // every other base grows past every int, and past every sized integer
     if (b.mode != IntegerMode_Dynamic)
-        limitnan(L, exponent);
+        limitnan(L, TM_POW, base, exponent);
     setlimit(L, ra, 1);
 }
 
@@ -483,7 +507,6 @@ static void limitarith(lua_State* L, StkId ra, const TValue* rb, const TValue* r
     if (integermode(rb) != integermode(rc))
         luaG_aritherror(L, rb, rc, op);
 
-    const TValue* limit = luaZ_islimit(rb) ? rb : rc;
     bool bothLimits = luaZ_islimit(rb) && luaZ_islimit(rc);
     int a = luaZ_sign(rb);
     int b = luaZ_sign(rc);
@@ -495,21 +518,21 @@ static void limitarith(lua_State* L, StkId ra, const TValue* rb, const TValue* r
     {
         int added = op == TM_SUB ? -b : b;
         if (bothLimits && a != added)
-            limitnan(L, limit);
+            limitnan(L, op, rb, rc);
         setlimit(L, ra, luaZ_islimit(rb) ? a : added);
         return;
     }
     case TM_MUL:
         if (a == 0 || b == 0)
-            limitnan(L, limit);
+            limitnan(L, op, rb, rc);
         setlimit(L, ra, a * b);
         return;
     case TM_DIV:
     case TM_IDIV:
         if (b == 0)
-            luaG_runerror(L, "attempt to divide by zero");
+            divisionbyzero(L);
         if (bothLimits)
-            limitnan(L, limit);
+            limitnan(L, op, rb, rc);
         if (luaZ_islimit(rc))
             luaZ_setint(ra, 0, IntegerMode_Dynamic);
         else
@@ -517,8 +540,8 @@ static void limitarith(lua_State* L, StkId ra, const TValue* rb, const TValue* r
         return;
     case TM_MOD:
         if (b == 0)
-            luaG_runerror(L, "attempt to divide by zero");
-        limitnan(L, limit);
+            divisionbyzero(L);
+        limitnan(L, op, rb, rc);
     default:
         LUAU_ASSERT(!"unexpected integer arithmetic");
         luaG_aritherror(L, rb, rc, op);
@@ -537,7 +560,7 @@ void luaZ_arith(lua_State* L, StkId ra, const TValue* rb, const TValue* rc, TMS 
     if (op == TM_POW)
     {
         if (luaZ_sign(rc) < 0)
-            luaG_runerror(L, "attempt to raise an integer to a negative power");
+            negativepower(L, rb, rc);
         luaZ_pow(L, ra, rb, luaZ_count(rc));
         return;
     }

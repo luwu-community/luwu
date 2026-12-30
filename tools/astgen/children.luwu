@@ -28,6 +28,10 @@ export NOT_VISITED: { [string]: string? } = {
     ["AstStatClass::initSelf"] = "the object a trait's field defaults initialize has no annotation",
     ["AstStatClass::outerClass"] = "the class this one is declared in, which visits it",
     ["AstStatClass::variantOf"] = "the trait or enum this one is declared in, which visits it",
+    ["AstStatClass::tagStatement"] = "the `with` body is a statement of its own before its tags, whose block visits it",
+    ["AstLocal::classStat"] = "the class a local names, whose block visits it",
+    ["AstExprDo::declarationOwner"] = "the first `do` reading the same hidden local of a pattern, which its own holder visits",
+    ["AstExprIfElse::conditionOwner"] = "the first if-else with the same `condition`, which its own holder visits",
     ["AstExprTableComprehension::it"] = "the table being built has no annotation",
     ["AstExprTableComprehension::item"] = "the item is the last statement of the innermost loop's body, which `loop` reaches",
     ["AstStatComprehensionItem::givenItems"] = "the items of the `give`s in `value`, which those `give`s visit",
@@ -62,6 +66,14 @@ export function node_classes(tree: clang.CppTree): { string }
     return names
 end
 
+--- The bases of `record` that are templates, such as `Variant<AstClassProperty, AstClassMethod>` for `AstClassMember`
+const function template_bases(record: clang.CppRecord): { string }
+    return {
+        for _, base in record.bases when base:contains("<")
+        give base
+    }
+end
+
 --- Whether a field of type `type_text` holds a node, directly or through the fields of a struct it names
 export function holds_node(tree: clang.CppTree, type_text: string, seen: { [string]: true? }): boolean
     for name in type_text:gmatch("Ast[%w_:]*") do
@@ -77,6 +89,9 @@ export function holds_node(tree: clang.CppTree, type_text: string, seen: { [stri
         if record and not seen[name] then
             seen[name] = true
             for _, field in tree:fields_of(name) when holds_node(tree, field.type, seen) do
+                return true
+            end
+            for _, base in template_bases(record) when holds_node(tree, base, seen) do
                 return true
             end
         end
@@ -125,7 +140,11 @@ export function nested_fields(
             continue
         end
 
-        continue if not tree.records[name]
+        const record = tree.records[name] or continue
+        for _, base in template_bases(record) do
+            append(found, nested_fields(tree, base, prefix, seen))
+        end
+
         for
             _, field in tree:fields_of(name)
             when not NOT_VISITED[`{name}::{field.name}`]

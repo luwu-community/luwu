@@ -12,20 +12,17 @@ namespace Luau
 
 static const char* kOnlyConstructorsMessage = "Only 'vector.create', 'buffer.fromstring' and classes can be called in a data file";
 
-// The name of the global or local `expr` reads, or "" for any other expression.
-static const char* nameOf(const AstExpr* expr)
-{
-    if (const AstExprGlobal* global = expr->as<AstExprGlobal>())
-        return global->name.value;
-    if (const AstExprLocal* local = expr->as<AstExprLocal>())
-        return local->local->name.value;
-    return "";
-}
-
 // Whether `expr` reads a global or a local called `name`.
 static bool isNamed(const AstExpr* expr, const char* name)
 {
-    return strcmp(nameOf(expr), name) == 0;
+    return getIdentifier(expr) == name;
+}
+
+// `library.name` as `index` spells it, or `.name` when the library isn't a global or a local.
+static std::string memberSpelling(const AstExprIndexName* index)
+{
+    AstName library = getIdentifier(index->expr);
+    return std::string(library.value ? library.value : "") + "." + index->index.value;
 }
 
 LuwonConstructor luwonConstructorOf(const AstExprCall* call)
@@ -90,7 +87,7 @@ const LuwonCollection* luwonCollectionOf(const AstExprCall* call)
     const AstExprIndexName* inner = index->expr->as<AstExprIndexName>();
     std::string written = inner && isNamed(inner->expr, "collections")
                               ? std::string("collections.") + inner->index.value + "." + index->index.value
-                              : std::string(nameOf(index->expr)) + "." + index->index.value;
+                              : memberSpelling(index);
     for (const LuwonCollection& collection : luwonCollections())
     {
         if (written == collection.constructor)
@@ -107,7 +104,7 @@ std::string luwonClassNameOf(const AstExprCall* call)
     // A builtin class, `library.name`
     const AstExprIndexName* index = call->func->as<AstExprIndexName>();
     LUAU_ASSERT(index);
-    return std::string(nameOf(index->expr)) + "." + index->index.value;
+    return memberSpelling(index);
 }
 
 namespace
@@ -311,24 +308,29 @@ struct LuwonSyntaxChecker
         checkExpr(ret->list.data[0]);
     }
 
-    // Luwu Tags (rfcs/tags.md): `tag Common` and `tag Score(count: number)` are data. Tag classes and tags
-    // that implement traits hold code. Those belong in a module.
+    // Luwu Tags (rfcs/tags.md): `tag Common` and `tag Score(count: number)` are data. Tags that implement traits or have a
+    // `with` body hold code. Those belong in a module.
     void checkClass(AstStatClass* stat)
     {
-        bool plainTag = stat->tagKind == AstTagKind::Bodyless || stat->tagKind == AstTagKind::OneValue;
-        if (!plainTag)
+        // the parser puts the trait that holds a `with` body before its tags
+        if (stat->tagStatement.isBody)
         {
-            const char* kind = stat->tagKind == AstTagKind::Class ? "tag classes" : "classes";
-            const char* one = stat->tagKind == AstTagKind::Class ? "tag class" : "class";
             report(
-                stat->location,
-                format("Data files can't define %s: define the %s in a module and pass the %s to Luwon.decode in 'options.classes'", kind, one, one)
+                stat->keywordLocation,
+                "Data files can't give a tag a 'with' body: declare the tag in a module and pass the tag to Luwon.decode in 'options.classes'"
+            );
+            return;
+        }
+        if (!stat->isTag())
+        {
+            report(
+                stat->location, "Data files can't define classes: define the class in a module and pass the class to Luwon.decode in 'options.classes'"
             );
             return;
         }
 
         tags.insert(stat->name->name.value);
-        if (stat->implements.size > 0)
+        if (stat->implements.size > (stat->hasTagBody() ? 1 : 0))
             report(
                 stat->location,
                 format(

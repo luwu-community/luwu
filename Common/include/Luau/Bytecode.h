@@ -74,7 +74,6 @@
 //   Luwu Traits (rfcs/classes/traits.md): the shape flags varint in LBC_CONSTANT_CLASS_SHAPE (LBC_CLASSSHAPE_TRAIT,
 //   LBC_CLASSSHAPE_IMPLEMENTS, LBC_CLASSSHAPE_EXPECTTARGETS), the placement, EXPECTED, OPTIONAL, and FINAL member
 //   flags, NEWCLASSMEMBER's IMPLEMENTS form, and LBF_CLASS_OF.
-//   Luwu Destructuring: GETPOSITIONAL, GLOBDESTRUCTURE, and LBC_CLASSMEMBER_POSITIONAL with its position in LBC_CONSTANT_CLASS_SHAPE.
 //   Luwu try expressions: LBF_OPTION_SOME to LBF_RESULT_ERR.
 //   Luwu try expressions: WRAPRESULT, RESULTGET, and each function's protected ranges after its inlining cost. The ranges are
 //   a varint count, then for each range the varints start pc, end pc (exclusive), and handler pc, a byte for the target
@@ -84,7 +83,7 @@
 //   Luwu collections: LBF_VEC_PUSH to LBF_COLLECTION_BACK are the method builtins of `Vec` and `VecDeque`.
 //   Luwu Integers (rfcs/integers.md): LBF_INTEGER_MODE, LBF_INTEGER_CAST, and LBF_INTEGER_BAND to LBF_INTEGER_BSWAP.
 //   Luwu Nested Declarations (rfcs/nested-declarations.md): the NESTED member flag.
-//   Luwu Enums (rfcs/nested-declarations.md): the ENUM, SEALED, and VARIANT shape flags.
+//   Luwu Enums (rfcs/nested-declarations.md): the ENUM and VARIANT shape flags.
 //   Inlined calls: code compiled at -O2 lists the calls the compiler inlined and the instructions that came from each call.
 //   The list follows the inlining cost of a proto. No flag turns the list off.
 //   Luwu string.format fastcall: LBF_STRING_FORMAT, including after the format string of an interpolated string.
@@ -473,25 +472,26 @@ enum LuauOpcode
     // B: reserved
     // C: initial value of this member. currently must be a function.
     // AUX: The name of this member as a constant string
-    // Luwu Classes (rfcs/classes): B is 0, C holds a Luau function and AUX names a method of A's class shape
+    // Luwu Classes (rfcs/classes): B is 0, C holds a Luau function, and AUX names a method of A's class shape
     // (LBC_CONSTANT_CLASS_SHAPE). Besides the declared methods, the compiler registers the synthesized `__init`
     // of a primary constructor and the `__defaults` closure for non-constant field defaults this way. Upstream
     // encodes it the same; its class shapes differ (see LBC_CONSTANT_CLASS_SHAPE).
     // Luwu Traits (rfcs/classes/traits.md): B is LBC_NEWCLASSMEMBER_IMPLEMENTS for a class's `implements` list, emitted once,
-    // after every member of the class is registered. AUX is the number of entries N; registers C..C+N-1 hold the
-    // listed trait values, and C+N..C+2N-1 how many trait arguments each entry passes, as numbers.
+    // after every member of the class is registered. AUX has the number of entries N (LBC_IMPLEMENTS_COUNT); registers
+    // C..C+N-1 hold the listed trait values, and C+N..C+2N-1 how many trait arguments each entry passes, as numbers. A can be
+    // a tag.
     // Luwu Traits (rfcs/classes/traits.md): B is LBC_NEWCLASSMEMBER_QUALIFIED for a qualified implementation, `function
-    // Json.name`: C holds the function, C+1 the trait, and AUX names it. Emitted before the IMPLEMENTS form, which checks it.
+    // Json.name`: C holds the function, C+1 the trait, and AUX names it. Emitted before the IMPLEMENTS form because that one checks it.
     // Luwu Traits (rfcs/classes/traits.md): B is LBC_NEWCLASSMEMBER_QUALIFIEDFIELD for a class's value of a trait's scoped
-    // field, `Animal.species = value`: C holds its object slot, C+1 the trait. B is LBC_NEWCLASSMEMBER_QUALIFIEDSHARED or
+    // field, `Animal.species = value`: C holds the field's object slot, C+1 the trait. B is LBC_NEWCLASSMEMBER_QUALIFIEDSHARED or
     // LBC_NEWCLASSMEMBER_QUALIFIEDSTATIC for one on the class: C holds the value.
     // Luwu Traits (rfcs/classes/traits.md): B is LBC_NEWCLASSMEMBER_FIELD for a field on the class value (`shared x = 1`):
-    // C holds its value and AUX names it. A trait's scoped function and scoped field on the class value take
-    // LBC_NEWCLASSMEMBER_SCOPED and LBC_NEWCLASSMEMBER_SCOPEDFIELD instead, since an unscoped member can have the same name.
-    // Luwu Traits (rfcs/classes/traits.md): B is LBC_NEWCLASSMEMBER_TRAITCOPY for the class's own copy of a trait's
-    // function, which the compiler made because the trait is declared in the same file. C holds the copy, C+1 the trait,
-    // and AUX names the trait's function as a constant string. Emitted before the IMPLEMENTS form, which uses the copy
-    // wherever it would otherwise copy that function itself (see luaR_classtraitfunction).
+    // C holds the value and AUX names the field. A trait's scoped function and scoped field on the class value take
+    // LBC_NEWCLASSMEMBER_SCOPED and LBC_NEWCLASSMEMBER_SCOPEDFIELD instead because an unscoped member can have the same name.
+    // Luwu Traits (rfcs/classes/traits.md): B is LBC_NEWCLASSMEMBER_TRAITCOPY for a class's compiled copy of a trait's
+    // function. The compiler makes one when the trait is declared in the same file. C holds the copy, C+1 the trait,
+    // and AUX names the trait's function as a constant string. Emitted before the IMPLEMENTS form so that it
+    // can use the copy instead of making one (see luaR_classtraitfunction).
     LOP_NEWCLASSMEMBER,
 
     // CALLFB: call specified function with collecting runtime stats in a feedback slot
@@ -518,7 +518,6 @@ enum LuauOpcode
     //    Proto::ownerclass instead (see LBC_SELFCLASS_OWNER). A register always holds a class (the VM asserts it).
     // C: 1 at an inline site of a `:` call, 0 everywhere else; only affects the error message. Luwu Traits
     //    (rfcs/classes/traits.md): LBC_SELFCLASS_CLASSMETHOD in a class method's prologue, where A holds the class itself.
-    //    Luwu Tags (rfcs/tags.md): with LBC_SELFCLASS_TAG set for a tag class's method.
     // AUX: string constant index of the method's name, for the error message
     LOP_CHECKSELFCLASS,
 
@@ -568,9 +567,6 @@ enum LuauOpcode
     //   LBC_NEWOBJECT_APPLY - finishes a POD instance (no `__init`) the ALLOC form started, once the site has stored
     //       its trait fields and defaults: A holds the instance and B its class. AUX is the argument count (0 or 1),
     //       and the table of field values, if AUX is 1, is in A + 1. Applying it can run `__index`.
-    //   LBC_NEWOBJECT_TAG - Luwu Tags (rfcs/tags.md): finishes a tag class's construction after the INIT form
-    //       and its CALL: A holds the object `__init` filled in and B its class, and A gets the tag holding the
-    //       object's field. AUX is 0. FIELDS and DEFAULT build a tag class's tag directly.
     LOP_NEWOBJECT,
 
     // GETOBJECTMEMBER: read an instance member at a known offset, for a receiver whose class the
@@ -607,7 +603,7 @@ enum LuauOpcode
     // `INITTRAITS A; CALL F, N + 2, 1; JUMPBACK` to the INITTRAITS. Each run lays out the CALL's frame for the class's
     // copy of the next trait's `__traitinit`, in dependency order: the function in F, the object in F + 1, and that
     // trait's `implements` arguments from F + 2, padded with nil to N values. Once every initializer has run, it puts
-    // back the overridden constant fields (LuauClass::overriddenconsts) and jumps past the loop. The initializers are
+    // back the overridden constant fields (Class::constantoverrides) and jumps past the loop. The initializers are
     // ordinary calls, so they may yield.
     // A: how many initializers have run, 0 at first; A + 1 holds the object, and A + 2 onwards the N `implements`
     //    arguments (every entry's, in list order, one value each)
@@ -709,7 +705,7 @@ enum LuauOpcode
     LOP_SETQUALIFIED,
 
     // GETPOSITIONAL: Luwu Destructuring (rfcs/destructuring.md): the element at position C + 1 of a positional pattern
-    // `.(a, b)`. For an object, the member at that position of its class (LuauClass::positionalmembers), read with the
+    // `.(a, b)`. For an object, the member at that position of its class (Class::objectpositions), read with the
     // same private-access check as reading it by name; a class without a primary constructor, or a position past its
     // last parameter, raises. For any other value, B[C + 1], like GETTABLEN.
     // A: target register
@@ -746,20 +742,12 @@ enum LuauOpcode
     LOP_TAILCALL,
 
     // SETPOSITIONAL: Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): `x.1 = value`
-    // writes the member at position C + 1 of an object's class (LuauClass::positionalmembers), like a write of its name:
+    // writes the member at position C + 1 of an object's class (Class::objectpositions), like a write of its name:
     // a const or private member raises. Any other value raises.
     // A: source register
     // B: register holding the object
     // C: position - 1 (0..254)
     LOP_SETPOSITIONAL,
-
-    // NEWTAG: Luwu Tags (rfcs/tags.md): builds a tag of a tag class holding one value, for `Wins(40)` and for what a tag
-    // class's `__wrap` returned. A nil value takes the field's default. The tag is stored in the TValue, so only a
-    // payload that's boxed (luaY_settag) allocates. The compiler emits it only for a tag class it resolved statically.
-    // A: target register
-    // B: register holding the tag class
-    // C: register holding the value
-    LOP_NEWTAG,
 
     // DECLARETAG: Luwu Tags (rfcs/tags.md): runs a tag statement whose tag isn't just a constant. Raises when too many
     // declarations are alive.
@@ -878,7 +866,6 @@ enum LuauResultGetForm
 #define LBC_NEWOBJECT_FIELDS 2
 #define LBC_NEWOBJECT_ALLOC 3
 #define LBC_NEWOBJECT_APPLY 4
-#define LBC_NEWOBJECT_TAG 5
 
 // Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): operand C of LOP_PRESIZETABLE (see LOP_PRESIZETABLE)
 #define LBC_PRESIZE_ITER_ARRAY 0
@@ -922,7 +909,8 @@ enum LuauBytecodeTag
     LBC_CONSTANT_VECTORD,
     LBC_CONSTANT_INTEGER_HEAP,
     // Luwu Tags (rfcs/tags.md): a tag without a class: its name, then the name of the field it holds or 0, both as string
-    // table indices. Loading the constant declares the tag, and its value is the tag or its constructor. WIP bytecode only.
+    // table indices, then its LBC_TAG_* flags. Loading the constant declares the tag, and its value is the tag or its
+    // constructor. WIP bytecode only.
     LBC_CONSTANT_TAG,
 
     /** WARNING: This must always be last. */
@@ -960,7 +948,7 @@ enum LuwuBytecodeTag
 #define LBC_CLASSMEMBER_FINAL (1 << 2)
 // Never serialized: the VM sets this on a member that nothing may read by name. Every class's `__init` has it, since
 // calling `__init` on a constructed object would re-run construction, which may reassign its `const` fields.
-// Construction finds `__init` through LuauClass::initoffset, so it is unaffected. A trait's members other than its
+// Construction finds `__init` through Class::initoffset, so it is unaffected. A trait's members other than its
 // functions have it too (luaR_sealclassshape). So do the fields of an `Err` that are written when they're first read
 // (luaR_writeerrorigin). Lives here so no compiler-emitted bit can collide with it.
 #define LBC_CLASSMEMBER_UNREADABLE (1 << 3)
@@ -998,24 +986,19 @@ enum LuwuBytecodeTag
 // - CLASSES: implementing classes' values (`Cat.x`). In a class, OWN and CLASSES both mean the class value.
 // - OBJECTS: objects (`cat.x`).
 // - TRAITS: each trait that needs the declaring one gets a copy.
-// - TAGS (Luwu Tags, rfcs/tags.md, bit 17 below): the tags of implementing tag classes and of tags implementing the trait.
+// - TAGS (Luwu Tags, rfcs/tags.md, bit 17 below): tags implementing the trait.
 // The placements map to these bits: `static` is OWN | CLASSES, `shared` is OWN | CLASSES | OBJECTS | TAGS, `own` is OWN,
 // and an object field is OBJECTS. A method is placed like `shared`. Members with OWN or CLASSES and no OBJECTS are read
-// through the class value only. An object's slot check stops at LuauClass::numberofobjectmembers, before the static
+// through the class value only. An object's slot check stops at Class::objectmembercount, before the static
 // slots these members take. A member with none of the four (`__init`, `__defaults`) is the VM's.
 #define LBC_CLASSMEMBER_OWN (1 << 8)
 #define LBC_CLASSMEMBER_CLASSES (1 << 9)
 #define LBC_CLASSMEMBER_OBJECTS (1 << 10)
 #define LBC_CLASSMEMBER_TRAITS (1 << 11)
-// The pattern bits together, and the two that mean the class or trait value
+// The pattern bits together, and the two that mean the class or trait value. Luau/Placement.h answers what a placement means.
 #define LBC_CLASSMEMBER_PLACEMENT \
     (LBC_CLASSMEMBER_OWN | LBC_CLASSMEMBER_CLASSES | LBC_CLASSMEMBER_OBJECTS | LBC_CLASSMEMBER_TRAITS | LBC_CLASSMEMBER_TAGS)
 #define LBC_CLASSMEMBER_ONVALUE (LBC_CLASSMEMBER_OWN | LBC_CLASSMEMBER_CLASSES)
-// Whether a member is read through the class value only (`static`, `own`)
-#define LBC_CLASSMEMBER_ISCLASSONLY(flags) (((flags) & LBC_CLASSMEMBER_ONVALUE) != 0 && ((flags) & LBC_CLASSMEMBER_OBJECTS) == 0)
-// Whether implementing classes don't get a trait's member: neither `classes`, `objects` nor `tags` reads it (`own`,
-// `inherit(traits)`, and the trait's `__create` and `__implemented`)
-#define LBC_CLASSMEMBER_ISTRAITONLY(flags) (((flags) & (LBC_CLASSMEMBER_CLASSES | LBC_CLASSMEMBER_OBJECTS | LBC_CLASSMEMBER_TAGS)) == 0)
 
 // Set on the `__init` a primary constructor implies (`class Cat(name: string)`). Such an `__init`
 // only assigns fields from its parameters, which is what lets a construction site initialize the
@@ -1039,8 +1022,7 @@ enum LuwuBytecodeTag
 // the trait value for OWN, and each implementing class's value for CLASSES (`static function __lt(a, b)` in a trait). A
 // metamethod without it is only its objects'.
 #define LBC_CLASSMEMBER_VALUEMETAMETHOD (1 << 16)
-// Luwu Tags (rfcs/tags.md): the `tags` word of a placement. A tag class reads a trait's member through it where a class
-// reads LBC_CLASSMEMBER_OBJECTS (luaR_classsideflags). A tag class's own members use LBC_CLASSMEMBER_OBJECTS for its tags.
+// Luwu Tags (rfcs/tags.md): the `tags` word of a placement. Only a trait's member has it.
 #define LBC_CLASSMEMBER_TAGS (1 << 17)
 // Luwu Nested Declarations (rfcs/nested-declarations.md): a const field in a static slot, placed as written, that holds a class or trait
 // declared in the class's body. Giving it its value (LBC_NEWCLASSMEMBER_FIELD) makes the class the nested one's outer
@@ -1057,8 +1039,22 @@ enum LuauClassExpectTarget
     LBC_EXPECTTARGET_TRAIT = 2,
 };
 
+// Luwu Classes (rfcs/classes): the most members a class can have. The slot for `__init` and
+// the members a trait gives the class count too. The VM keeps some member offsets in 16 bits.
+#define LBC_CLASS_MEMBER_LIMIT 65534
+
 // Luwu Traits (rfcs/classes/traits.md): operand B of LOP_NEWCLASSMEMBER for a class's `implements` list
 #define LBC_NEWCLASSMEMBER_IMPLEMENTS 1
+// The AUX of that instruction has the number of listed traits. LBC_IMPLEMENTS_TAGVARIANT is set for a tag that is a variant
+// of the first one. A class has LBC_CLASSSHAPE_VARIANT for the same fact. LBC_IMPLEMENTS_TAGBODY says that the last trait
+// listed is the `with` body of the tag. LBC_IMPLEMENTS_TAGDECLARATION says that the register after the arguments' counts has
+// the constant the tag was copied from. The VM keeps the checked traits of the first run there for the next runs.
+#define LBC_IMPLEMENTS_COUNT(aux) ((aux) & 0xff)
+#define LBC_IMPLEMENTS_TAGVARIANT (1u << 8)
+#define LBC_IMPLEMENTS_TAGBODY (1u << 9)
+#define LBC_IMPLEMENTS_TAGDECLARATION (1u << 10)
+// How many registers the instruction reads
+#define LBC_IMPLEMENTS_REGISTERS(aux) (LBC_IMPLEMENTS_COUNT(aux) * 2 + (((aux) & LBC_IMPLEMENTS_TAGDECLARATION) != 0))
 // Luwu Traits (rfcs/classes/traits.md): operand B of LOP_NEWCLASSMEMBER for a class's compiled copy of a trait's function
 #define LBC_NEWCLASSMEMBER_TRAITCOPY 2
 // Luwu Traits (rfcs/classes/traits.md): operand B of LOP_NEWCLASSMEMBER for a class's qualified implementation of a trait's
@@ -1068,7 +1064,7 @@ enum LuauClassExpectTarget
 // (LBC_CLASSMEMBER_FIELD on a static slot): C holds the value and AUX names the field
 #define LBC_NEWCLASSMEMBER_FIELD 4
 // Luwu Classes (rfcs/classes): operand B of LOP_NEWCLASSMEMBER for the class's constructor, the function a call on the
-// class runs (LuauClass::constructor). C holds the function; AUX is unused.
+// class runs (Class::constructor). C holds the function; AUX is unused.
 #define LBC_NEWCLASSMEMBER_CONSTRUCTOR 9
 // Luwu Traits (rfcs/classes/traits.md): operand B of LOP_NEWCLASSMEMBER for a class's value of a trait's per-object scoped
 // field, `Animal.species = value`. C holds the number of the class's object slot that holds each object's value
@@ -1114,11 +1110,24 @@ enum LuauClassExpectTarget
 // (`inherit(objects) class Inner end`). A field only the class value reads may share its name, so the VM finds the slot
 // through the name objects read.
 #define LBC_NEWCLASSMEMBER_OBJECTSFIELD 19
+// Luwu Tags (rfcs/tags.md): form 0 and LBC_NEWCLASSMEMBER_FIELD for a member that tags read and the class or trait value
+// doesn't. A trait can have another member of that name for objects.
+#define LBC_NEWCLASSMEMBER_TAGS 20
+#define LBC_NEWCLASSMEMBER_TAGSFIELD 21
+// Luwu Classes (rfcs/classes): operand B of LOP_NEWCLASSMEMBER for a class statement that can run more than once. It comes
+// right after the class constant is loaded into C and puts a new class of the same shape in A. AUX is unused.
+#define LBC_NEWCLASSMEMBER_NEWCLASS 22
 #define LBC_NEWCLASSMEMBER_ISFIELD(b) \
-    ((b) == LBC_NEWCLASSMEMBER_FIELD || (b) == LBC_NEWCLASSMEMBER_SCOPEDFIELD || (b) == LBC_NEWCLASSMEMBER_OBJECTSFIELD)
+    ((b) == LBC_NEWCLASSMEMBER_FIELD || (b) == LBC_NEWCLASSMEMBER_SCOPEDFIELD || (b) == LBC_NEWCLASSMEMBER_OBJECTSFIELD || \
+     (b) == LBC_NEWCLASSMEMBER_TAGSFIELD)
+// Whether operand B of LOP_NEWCLASSMEMBER gives a function to the class or trait
+#define LBC_NEWCLASSMEMBER_ISFUNCTION(b) \
+    ((b) == 0 || (b) == LBC_NEWCLASSMEMBER_SCOPED || (b) == LBC_NEWCLASSMEMBER_OBJECTS || (b) == LBC_NEWCLASSMEMBER_TAGS)
 #define LBC_NEWCLASSMEMBER_ISTRAITCOPY(b) \
     ((b) == LBC_NEWCLASSMEMBER_TRAITCOPY || (b) == LBC_NEWCLASSMEMBER_SCOPEDTRAITCOPY || (b) == LBC_NEWCLASSMEMBER_OBJECTSTRAITCOPY)
 #define LBC_NEWCLASSMEMBER_ISVALUEMETAMETHOD(b) ((b) == LBC_NEWCLASSMEMBER_VALUEMETAMETHOD || (b) == LBC_NEWCLASSMEMBER_PRIVATEVALUEMETAMETHOD)
+// Luwu Classes (rfcs/classes): the LBC_CLASSMEMBER_* flags of the metamethod that operand B adds to the class or trait value
+#define LBC_NEWCLASSMEMBER_VALUEMETAMETHODFLAGS(b) ((b) == LBC_NEWCLASSMEMBER_PRIVATEVALUEMETAMETHOD ? LBC_CLASSMEMBER_PRIVATE : 0)
 // Luwu Traits (rfcs/classes/traits.md): whether operand B of LOP_NEWCLASSMEMBER gives a trait's member a value for the class,
 // with the trait in C+1
 #define LBC_NEWCLASSMEMBER_ISQUALIFIED(b) \
@@ -1133,15 +1142,13 @@ enum LuauClassExpectTarget
 //   reach the class.
 // - EXPECTTARGETS: after the members, the trait lists who may provide its expected members: a count, then a member
 //   index (counting properties, then methods) and a LuauClassExpectTarget for each.
-// - Luwu Enums (rfcs/nested-declarations.md): ENUM: the trait is an enum, which only changes how it's printed.
-// - SEALED: only the trait's variants can implement or need it. Set on an enum.
+// - Luwu Enums (rfcs/nested-declarations.md): ENUM: the trait is an enum. Only its variants can implement or need it.
 // - VARIANT: the class is a variant of the trait or enum it's declared in. That trait is the first entry of its
-//   `implements` list, or of its `needs` for a variant trait, and the only one it may implement or need while sealed.
+//   `implements` list, or of its `needs` for a variant trait, and the only enum it may implement or need.
 #define LBC_CLASSSHAPE_TRAIT (1 << 0)
 #define LBC_CLASSSHAPE_IMPLEMENTS (1 << 1)
 #define LBC_CLASSSHAPE_EXPECTTARGETS (1 << 2)
 #define LBC_CLASSSHAPE_ENUM (1 << 3)
-#define LBC_CLASSSHAPE_SEALED (1 << 4)
 #define LBC_CLASSSHAPE_VARIANT (1 << 5)
 // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the class has a primary
 // constructor. After the expected members' targets, a count of its parameters, then the property index of the field each
@@ -1151,11 +1158,17 @@ enum LuauClassExpectTarget
 // positions. After the parameters, a count, then a member index (counting properties, then methods) and its position - 1
 // for each. Which values read a member's position follows its placement.
 #define LBC_CLASSSHAPE_STATICPOSITIONS (1 << 7)
-// Luwu Tags (rfcs/tags.md): the class is a tag class, whose values are tags. The loader registers it.
-#define LBC_CLASSSHAPE_TAG (1 << 8)
-// Luwu Tags (rfcs/tags.md): with LBC_CLASSSHAPE_TAG, the class only holds the functions of the traits a tag without a body
-// implements. Code is given the tag, and never the class.
-#define LBC_CLASSSHAPE_HIDDENTAG (1 << 9)
+// Luwu Classes (rfcs/classes): the class statement is in a loop of the function it's in. Error messages say so.
+#define LBC_CLASSSHAPE_INLOOP (1 << 11)
+// Luwu Tags (rfcs/tags.md): the trait is the `with` body of a tag. No code can name the trait.
+#define LBC_CLASSSHAPE_TAGBODY (1 << 12)
+
+// Luwu Tags (rfcs/tags.md): flags of LBC_CONSTANT_TAG. Only the tag's `with` body may read its field, or make its values.
+#define LBC_TAG_PRIVATEFIELD (1 << 0)
+#define LBC_TAG_PRIVATECONSTRUCTOR (1 << 1)
+// The tag has no field or traits and isn't nested in a class, trait, or enum. The VM keeps such a declaration in 16 bytes.
+// No other flag is set with it.
+#define LBC_TAG_PLAIN (1 << 2)
 
 // Luwu Tags (rfcs/tags.md): operand B of LOP_DECLARETAG
 // - NEW: declares a new tag for a statement in a function or block. Without it the register already holds the tag.
@@ -1181,10 +1194,6 @@ enum LuauClassExpectTarget
 // Luwu Traits (rfcs/classes/traits.md): operand C of LOP_CHECKSELFCLASS in a class method's prologue (`function f(Self)`),
 // which checks that A holds the class itself rather than one of its objects
 #define LBC_SELFCLASS_CLASSMETHOD 2
-// Luwu Tags (rfcs/tags.md): a bit of operand C of LOP_CHECKSELFCLASS: the class is a tag class, so `self` is a
-// tag. The check accepts objects of the class either way; the bit tells native code which to test for.
-#define LBC_SELFCLASS_TAG 4
-
 // Type table tags
 enum LuauBytecodeType
 {
@@ -1445,6 +1454,9 @@ enum LuauProtoFlag
     LPF_NATIVE_FUNCTION = 1 << 2,
     // function can be inlined
     LPF_INLINABLE = 1 << 3,
+    // Luwu Classes (rfcs/classes): code of a class whose statement makes a new class each run. Upvalue 0 is the class of the
+    // run that the closure was created in (luaR_ownerof). Set by the VM when the class registers it; never serialized.
+    LPF_CLASS_UPVALUE = 1 << 4,
     // Luwu Classes (rfcs/classes): a function only the VM calls, such as a class's `__defaults` or `__implements`. The
     // debug library never hands it out (lua_getinfo), since its code trusts what construction passes it. Set by the
     // VM when the class registers it; never serialized.

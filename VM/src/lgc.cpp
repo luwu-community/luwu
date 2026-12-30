@@ -245,23 +245,25 @@ static void removeentry(LuaNode* n)
 
 static void reallymarkobject(global_State* g, GCObject* o);
 
-// Luwu Tags (rfcs/tags.md): keeps declaration `id` with its name and class this cycle
+// Luwu Tags (rfcs/tags.md): keeps declaration `id` with its name and traits this cycle
 static void marktagid(global_State* g, int id)
 {
-    LUAU_ASSERT(unsigned(id) < unsigned(g->tagcount));
-    uint32_t& word = g->tagmarks[id >> 5];
-    uint32_t bit = 1u << (id & 31);
-    if (word & bit)
+    if (luaY_isplain(id))
+    {
+        if (g->tags.plain.mark(id & ~LUAY_PLAIN_ID))
+            markobject(g, luaY_name(g, id));
+        return;
+    }
+
+    if (!g->tags.full.mark(id))
         return;
 
-    word |= bit;
-    const LuwuTagInfo& info = g->tags[id];
-    LUAU_ASSERT(info.name);
+    const LuwuTagInfo& info = *luaY_info(g, id);
     markobject(g, info.name);
     if (info.field)
         markobject(g, info.field);
-    if (info.lclass)
-        markobject(g, info.lclass);
+    if (info.traits)
+        markobject(g, info.traits);
     if (info.outerclass)
         markobject(g, info.outerclass);
     if (info.fielddefault)
@@ -405,7 +407,7 @@ static int traversetable(global_State* g, LuaTable* h)
 
     // Luwu Tags (rfcs/tags.md): a weak table keeps its tags as it keeps strings, since they're values. A table
     // with weak keys and values only needs a look when the state has tags.
-    if (weakkey && weakvalue && g->tagcount == 0)
+    if (weakkey && weakvalue && g->tags.plain.count == 0 && g->tags.full.count == 0)
         return 1;
 
     i = h->sizearray;
@@ -479,6 +481,9 @@ static void traverseproto(global_State* g, Proto* f)
     if (f->traitorigin)
         markobject(g, f->traitorigin);
 
+    if (f->trait)
+        markobject(g, f->trait);
+
     // Luwu table presizing: a site's last table is weak. cleartablesites clears the ones that died, after marking.
     if (f->sizetablesites > 0 && !f->tablesiteslisted)
     {
@@ -529,63 +534,68 @@ static void traversestack(global_State* g, lua_State* l)
     }
 }
 
-static void traverseclass(global_State* g, LuauClass* classdef)
+static void traverseclass(global_State* g, Class* classdef)
 {
-    if (classdef->tagid >= 0)
-        marktagid(g, classdef->tagid);
     markobject(g, classdef->name);
-    markobject(g, classdef->memberstooffset);
-    if (classdef->staticshadows)
-        markobject(g, classdef->staticshadows);
-    if (classdef->scopedtooffset)
-        markobject(g, classdef->scopedtooffset);
-    for (uint32_t i = 0; i < classdef->numberofallmembers; i++)
-        if (classdef->offsettomember[i])
-            markobject(g, classdef->offsettomember[i]);
-    for (uint32_t i = 0; i < classdef->numberofallmembers - classdef->numberofinstancemembers; i++)
-        markvalue(g, &classdef->staticmembers[i]);
-    if (classdef->memberdefaults)
-        for (uint32_t i = 0; i < classdef->numberofinstancemembers; i++)
-            markvalue(g, &classdef->memberdefaults[i]);
-    markobject(g, classdef->metatable);
-    if (classdef->instancemetatable)
-        markobject(g, classdef->instancemetatable);
+    if (classdef->origin.source)
+        markobject(g, classdef->origin.source);
+    markobject(g, classdef->offsetsbyname);
+    for (uint32_t i = 0; i < classdef->membercount; i++)
+        if (classdef->members[i].name)
+            markobject(g, classdef->members[i].name);
+    for (uint32_t i = 0; i < classdef->membercount - classdef->fieldcount; i++)
+        markvalue(g, &classdef->slots[i]);
+    if (classdef->fielddefaults)
+        for (uint32_t i = 0; i < classdef->fieldcount; i++)
+            markvalue(g, &classdef->fielddefaults[i]);
+    markobject(g, classdef->classmetatable);
+    for (uint32_t i = 0; i < classdef->valuemetamethods.count; i++)
+        markobject(g, classdef->valuemetamethods.records[i].name);
+    if (classdef->objectmetatable)
+        markobject(g, classdef->objectmetatable);
     if (classdef->constructor)
         markobject(g, classdef->constructor);
-    for (uint32_t i = 0; i < classdef->numtraits; i++)
-        markobject(g, classdef->traits[i]);
-    for (uint32_t i = 0; i < classdef->numpendinghooks; i++)
-        markobject(g, classdef->pendinghooks[i]);
-
-    for (uint32_t i = 0; i < classdef->numtraitinits; i++)
-        markvalue(g, &classdef->traitinits[i]);
-    if (classdef->traitdefaults)
-        markobject(g, classdef->traitdefaults);
-    if (classdef->compiledtraitcopies)
-        markobject(g, classdef->compiledtraitcopies);
-    if (classdef->qualified)
-        markobject(g, classdef->qualified);
-    if (classdef->reflection)
-        markobject(g, classdef->reflection);
+    for (uint32_t i = 0; i < classdef->traitcount; i++)
+    {
+        markobject(g, classdef->traits[i].trait);
+        markvalue(g, &classdef->traits[i].initializer);
+    }
+    if (classdef->overriddendefaults)
+        markobject(g, classdef->overriddendefaults);
+    if (classdef->compiledcopies)
+        markobject(g, classdef->compiledcopies);
+    if (classdef->versionsbytrait)
+        markobject(g, classdef->versionsbytrait);
+    if (classdef->reflectioncache)
+        markobject(g, classdef->reflectioncache);
     if (classdef->typeofname)
         markobject(g, classdef->typeofname);
-    if (classdef->nativenamespace)
-        markobject(g, classdef->nativenamespace);
-    if (classdef->fromtraits)
-        markobject(g, classdef->fromtraits);
-    if (classdef->fromtraitsby)
-        markobject(g, classdef->fromtraitsby);
-    if (classdef->needed)
-        markobject(g, classdef->needed);
-    if (classdef->listedneeds)
-        markobject(g, classdef->listedneeds);
+    if (classdef->hostnamespace)
+        markobject(g, classdef->hostnamespace);
+    if (classdef->origin.declaration)
+        markobject(g, classdef->origin.declaration);
     if (classdef->outerclass)
         markobject(g, classdef->outerclass);
-    if (classdef->membername)
-        stringmark(classdef->membername);
+    if (classdef->nameinouter)
+        markobject(g, classdef->nameinouter);
+
+    if (!classdef->istrait)
+        return;
+
+    Trait* trait = luaR_astrait(classdef);
+    if (trait->scopedoffsetsbyname)
+        markobject(g, trait->scopedoffsetsbyname);
+    if (trait->neededtraits)
+        markobject(g, trait->neededtraits);
+    if (trait->copiesfromneeded)
+        markobject(g, trait->copiesfromneeded);
+    if (trait->copyowners)
+        markobject(g, trait->copyowners);
+    if (trait->nativeneeds)
+        markobject(g, trait->nativeneeds);
 }
 
-static void traverseobject(global_State* g, LuauObject* object)
+static void traverseobject(global_State* g, Object* object)
 {
     markobject(g, object->lclass);
     for (uint32_t i = 0; i < object->numberofmembers; i++)
@@ -737,14 +747,14 @@ static size_t propagatemark(global_State* g)
     }
     case LUA_TCLASS:
     {
-        LuauClass* classdef = gco2class(o);
+        Class* classdef = gco2class(o);
         g->gray = classdef->gclist;
         traverseclass(g, classdef);
         return luaR_classsize(classdef);
     }
     case LUA_TOBJECT:
     {
-        LuauObject* object = gco2object(o);
+        Object* object = gco2object(o);
         g->gray = object->gclist;
         traverseobject(g, object);
         // We've traversed the instance, header plus its inline fields (one allocation, see
@@ -1052,34 +1062,46 @@ static void marktaggetmt(global_State* g)
     }
 }
 
+template<typename Info>
+static void cleartagmarks(LuwuTagArray<Info>& tags)
+{
+    if (tags.marks)
+        memset(tags.marks, 0, tags.markwords * sizeof(uint32_t));
+}
+
 // Luwu Tags (rfcs/tags.md): starts the cycle's marks, keeping the declarations the embedder and builtins made
 static void marktags(global_State* g)
 {
-    if (g->tagmarks)
-        memset(g->tagmarks, 0, (g->tagcapacity + 31) / 32 * sizeof(uint32_t));
+    cleartagmarks(g->tags.plain);
+    cleartagmarks(g->tags.full);
 
-    for (int id = 0; id < g->tagcount; id++)
+    for (int id = 0; id < g->tags.full.count; id++)
     {
-        if (g->tags[id].pinned)
+        if (g->tags.full.infos[id].pinned)
             marktagid(g, id);
     }
 }
 
-// Luwu Tags (rfcs/tags.md): frees the declarations marking didn't reach. Their names and classes are white and
-// go in this sweep.
-static void freetags(global_State* g)
+template<typename Info>
+static void freeunmarkedtags(LuwuTagArray<Info>& tags)
 {
-    for (int id = 0; id < g->tagcount; id++)
+    for (int i = 0; i < tags.count; i++)
     {
-        LuwuTagInfo& info = g->tags[id];
-        bool marked = (g->tagmarks[id >> 5] >> (id & 31)) & 1;
-        if (!info.name || marked)
+        if (!tags.infos[i].name || tags.ismarked(i))
             continue;
 
-        LUAU_ASSERT(!info.pinned);
-        info = {NULL, NULL, NULL, false, false, g->tagfree, NULL, NULL, NULL};
-        g->tagfree = id;
+        tags.infos[i] = {};
+        tags.infos[i].nextfree = tags.firstfree;
+        tags.firstfree = i;
     }
+}
+
+// Luwu Tags (rfcs/tags.md): frees the declarations marking didn't reach. Their names, classes, and traits are white and
+// go in this sweep unless other code still uses one.
+static void freetags(global_State* g)
+{
+    freeunmarkedtags(g->tags.plain);
+    freeunmarkedtags(g->tags.full);
 }
 
 // Luwu structured runtime errors: the recorded error's values, which nothing else may hold until it's caught
@@ -1106,6 +1128,8 @@ static void markerrorrecord(global_State* g)
         markobject(g, record.source);
     if (record.prefix)
         markobject(g, record.prefix);
+    if (record.message)
+        markobject(g, record.message);
     if (g->opaqueplaceholder)
         markobject(g, g->opaqueplaceholder);
 }
@@ -1242,7 +1266,7 @@ static size_t atomic(lua_State* L)
 
     markobject(g, L); // mark running thread
     markmt(g);        // mark basic metatables (again)
-    markvalue(g, &g->tagconstruct); // Luwu Tags (rfcs/tags.md): so can the function that a call on a constructor runs
+    markvalue(g, &g->tags.construct); // Luwu Tags (rfcs/tags.md): so can the function that a call on a constructor runs
     markerrorrecord(g); // Luwu structured runtime errors: an error can be recorded after markroot
 
     // Luwu Integers (rfcs/integers.md): an integer library opened after markroot stores its mode objects only in global_State
@@ -1740,8 +1764,8 @@ void luaC_marktag(global_State* g, int id)
 
 void luaC_tagbarrier(global_State* g, int id, GCObject* v)
 {
-    bool marked = (g->tagmarks[id >> 5] >> (id & 31)) & 1;
-    if (keepinvariant(g) && marked && iswhite(v))
+    LUAU_ASSERT(!luaY_isplain(id));
+    if (keepinvariant(g) && g->tags.full.ismarked(id) && iswhite(v))
         reallymarkobject(g, v);
 }
 

@@ -110,7 +110,6 @@ enum : ClassId
     kClass_Class,
     kClass_Trait,
     kClass_Enum,
-    kClass_TagClass,
     kClass_Tag,
     kClass_TraitRef,
     kClass_Placement,
@@ -169,7 +168,8 @@ enum : int
     kSlot_Local_values = kFirstFieldSlot + 2,
     kSlot_Local_isconst = kFirstFieldSlot + 3,
     kSlot_Local_isexported = kFirstFieldSlot + 4,
-    kSlot_Local_attributes = kFirstFieldSlot + 5,
+    kSlot_Local_isfinal = kFirstFieldSlot + 5,
+    kSlot_Local_attributes = kFirstFieldSlot + 6,
     kSlot_Assignment_targets = kFirstFieldSlot + 0,
     kSlot_Assignment_values = kFirstFieldSlot + 1,
     kSlot_Assignment_attributes = kFirstFieldSlot + 2,
@@ -179,6 +179,7 @@ enum : int
     kSlot_LocalFunction_binding = kFirstFieldSlot + 0,
     kSlot_LocalFunction_func = kFirstFieldSlot + 1,
     kSlot_LocalFunction_isconst = kFirstFieldSlot + 2,
+    kSlot_LocalFunction_isfinal = kFirstFieldSlot + 3,
     kSlot_FunctionAssignment_target = kFirstFieldSlot + 0,
     kSlot_FunctionAssignment_func = kFirstFieldSlot + 1,
     kSlot_TypeAlias_name = kFirstFieldSlot + 0,
@@ -423,20 +424,14 @@ enum : int
     kSlot_Enum_members = kFirstFieldSlot + 5,
     kSlot_Enum_attributes = kFirstFieldSlot + 6,
     kSlot_Enum_needed = kFirstFieldSlot + 7,
-    kSlot_TagClass_binding = kFirstFieldSlot + 0,
-    kSlot_TagClass_isexported = kFirstFieldSlot + 1,
-    kSlot_TagClass_generics = kFirstFieldSlot + 2,
-    kSlot_TagClass_params = kFirstFieldSlot + 3,
-    kSlot_TagClass_constructoraccess = kFirstFieldSlot + 4,
-    kSlot_TagClass_members = kFirstFieldSlot + 5,
-    kSlot_TagClass_attributes = kFirstFieldSlot + 6,
-    kSlot_TagClass_implemented = kFirstFieldSlot + 7,
     kSlot_Tag_bindings = kFirstFieldSlot + 0,
     kSlot_Tag_isexported = kFirstFieldSlot + 1,
     kSlot_Tag_generics = kFirstFieldSlot + 2,
     kSlot_Tag_value = kFirstFieldSlot + 3,
-    kSlot_Tag_attributes = kFirstFieldSlot + 4,
-    kSlot_Tag_implemented = kFirstFieldSlot + 5,
+    kSlot_Tag_constructoraccess = kFirstFieldSlot + 4,
+    kSlot_Tag_members = kFirstFieldSlot + 5,
+    kSlot_Tag_attributes = kFirstFieldSlot + 6,
+    kSlot_Tag_implemented = kFirstFieldSlot + 7,
     kSlot_TraitRef_of = kFirstFieldSlot + 0,
     kSlot_TraitRef_args = kFirstFieldSlot + 1,
     kSlot_TraitRef_generics = kFirstFieldSlot + 2,
@@ -634,7 +629,6 @@ enum : int
     kSource_Class_AstStatClass,
     kSource_Trait_AstStatClass,
     kSource_Enum_AstStatClass,
-    kSource_TagClass_AstStatClass,
     kSource_Tag_AstStatClass,
     kSource_TraitRef_AstClassTraitRef,
     kSource_Field_AstClassProperty,
@@ -804,7 +798,6 @@ void build_Pop_AstExprPop(Builder& b, AstExprPop* node, const void* key);
 void build_Class_AstStatClass(Builder& b, AstStatClass* node, const void* key);
 void build_Trait_AstStatClass(Builder& b, AstStatClass* node, const void* key);
 void build_Enum_AstStatClass(Builder& b, AstStatClass* node, const void* key);
-void build_TagClass_AstStatClass(Builder& b, AstStatClass* node, const void* key);
 void build_Tag_AstStatClass(Builder& b, AstStatClass* node, const void* key);
 void build_TraitRef_AstClassTraitRef(Builder& b, AstClassTraitRef* node, const void* key);
 void build_DeclareClass_AstStatDeclareClass(Builder& b, AstStatDeclareClass* node, const void* key);

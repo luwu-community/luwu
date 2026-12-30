@@ -80,7 +80,7 @@ LUAU_FASTFLAGVARIABLE(DebugLuwuIntegers)
 // bytecode (version 200) with OKTEST.
 LUAU_FASTFLAGVARIABLE(DebugLuwuOkOperators)
 
-// Luwu Tags (rfcs/tags.md): `tag Name` and `tag class Name(field: T)`, values that compare by declaration and
+// Luwu Tags (rfcs/tags.md): `tag Name` and `tag Name(field: T)`, values that compare by declaration and
 // payload and live in the TValue. A Debug flag while it's in progress. The parser gates the syntax, and while it is on
 // the compiler emits WIP bytecode (version 200), whose constants include tag declarations. Needs LuwuClasses.
 LUAU_FASTFLAGVARIABLE(DebugLuwuTags)
@@ -157,3 +157,8 @@ LUAU_FASTFLAGVARIABLE(DebugLuwuAstLibrary)
 // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): fields named by their position
 // (`1: string`, `public const 2: Node`). In progress, so a Debug flag. It only changes what the parser accepts.
 LUAU_FASTFLAGVARIABLE(DebugLuwuNamelessFields)
+
+// Luwu Classes (rfcs/classes): classes, traits, enums, and the `with` bodies of tags in blocks, control flow, and functions.
+// Each run of the declaration makes a new one. Still in progress. The parser gates the syntax. A class in a function
+// uses a form of NEWCLASSMEMBER and class shape fields that only WIP bytecode (version 200) has. Needs LuwuClasses.
+LUAU_FASTFLAGVARIABLE(DebugLuwuClassesInFunctions)

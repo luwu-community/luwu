@@ -1166,14 +1166,22 @@ static int luauF_format(lua_State* L, StkId res, TValue* arg0, int nresults, Stk
 
 static int luauF_class_isinstance(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
 {
-    // Luwu Tags (rfcs/tags.md): tags take the library's path (luaY_isinstance)
-    if (nparams >= 2 && nresults <= 1 && ttisclass(args) && !ttistag(arg0))
+    if (nparams < 2 || nresults > 1)
+        return -1;
+
+    // Luwu Tags (rfcs/tags.md): a tag can be the value and the type
+    bool tags = ttistag(arg0) || ttistag(args);
+    if (tags && luaY_istype(args))
     {
-        setbvalue(res, ttisobject(arg0) && objectvalue(arg0)->lclass == classvalue(args));
+        setbvalue(res, luaY_isinstance(arg0, args));
         return 1;
     }
 
-    return -1;
+    if (!ttisclass(args))
+        return -1;
+
+    setbvalue(res, ttisobject(arg0) && objectvalue(arg0)->lclass == classvalue(args));
+    return 1;
 }
 
 // Luwu Traits (rfcs/classes/traits.md): class.of(value) -> the class of an object, and nil for any other value
@@ -1182,7 +1190,7 @@ static int luauF_integermode(lua_State* L, StkId res, TValue* arg0, int nresults
 {
     if (nparams >= 1 && nresults <= 1 && ttisinteger(arg0))
     {
-        if (LuauObject* mode = L->global->integermodes[integermode(arg0)])
+        if (Object* mode = L->global->integermodes[integermode(arg0)])
         {
             setobjectvalue(L, res, mode);
             return 1;
@@ -1442,10 +1450,10 @@ static int luauF_class_of(lua_State* L, StkId res, TValue* arg0, int nresults, S
 
 // Luwu try expressions: a new object of the builtin class `classdef` in `res`, its members set from the arguments in
 // order and nil past them. The caller has checked that the collector doesn't need a step.
-static void buildnative(lua_State* L, StkId res, LuauClass* classdef, TValue* arg0, StkId args, int nparams)
+static void buildnative(lua_State* L, StkId res, Class* classdef, TValue* arg0, StkId args, int nparams)
 {
     // A new object is white, so storing into it needs no barrier
-    LuauObject* object = luaR_newobjectuninit(L, classdef);
+    Object* object = luaR_newobjectuninit(L, classdef);
     TValue* members = luaR_members(object);
     int count = int(object->numberofmembers);
     if (count >= 1 && nparams >= 1)
@@ -1463,17 +1471,18 @@ static void buildnative(lua_State* L, StkId res, LuauClass* classdef, TValue* ar
 template<LuwuBuiltinClass Kind>
 static int luauF_payloadconstruct(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
 {
-    LuauClass* classdef = L->global->builtinclasses[Kind];
+    Class* classdef = L->global->builtinclasses[Kind];
     if (!classdef || nresults > 1 || nparams < 1)
         return -1;
 
-    // Luwu Tags (rfcs/tags.md): a tag class's value is a tag holding the first argument
-    if (classdef->tagid >= 0)
+    // Luwu Tags (rfcs/tags.md): `Some` and `Ok` make tags that hold the first argument
+    int id = luaY_builtinid(L->global, Kind);
+    if (id >= 0)
     {
         if (LUAU_LIKELY(!luaY_needsbox(ttype(arg0))))
-            luaY_settagdirect(res, classdef->tagid, arg0);
+            luaY_settagdirect(res, id, arg0);
         else
-            luaY_settag(L, res, classdef->tagid, arg0);
+            luaY_settag(L, res, id, arg0);
         return 1;
     }
 
@@ -1493,7 +1502,7 @@ static int luauF_bundlepack(lua_State* L, StkId res, TValue* arg0, int nresults,
         return -1;
 
     // A new object is white, so storing into it needs no barrier
-    LuauObject* bundle = luaR_newbundleuninit(L, nparams, "bundle.pack");
+    Object* bundle = luaR_newbundleuninit(L, nparams, "bundle.pack");
     TValue* values = luaR_members(bundle);
     if (nparams >= 1)
         setobj(L, &values[0], arg0);

@@ -131,6 +131,7 @@ public:
 
 private:
     struct Name;
+    struct TagBodyHeader;
     struct Binding;
     struct PatternName;
     struct PatternBinding;
@@ -309,7 +310,9 @@ private:
         const Location& keywordLocation,
         const AstArray<AstAttr*>& attributes,
         bool isConst,
-        TempVector<CstAttrList*>* cstAttrLists = nullptr
+        TempVector<CstAttrList*>* cstAttrLists = nullptr,
+        // Luwu Final Bindings (rfcs/final-bindings.md): the declaration starts with `final`; `isConst` is set too
+        bool isFinal = false
     );
 
     // Luwu Destructuring (rfcs/destructuring.md):
@@ -425,7 +428,7 @@ private:
 
     // `declared` parses the shape of a `declare class` (see AstStatDeclareClass) and returns the AstStatClass for it.
     // Luwu Traits (rfcs/classes/traits.md): `isTrait` parses `trait Name ... end`, which is a class with trait members.
-    // Luwu Tags (rfcs/tags.md): `tagKind` parses a bodyless `tag Name` or a tag class.
+    // Luwu Tags (rfcs/tags.md): `tagKind` parses the header of a tag (`tag Name` or `tag Name(value: T)`).
     AstStat* parseClassStat(
         const Location& start,
         bool exported,
@@ -436,19 +439,54 @@ private:
         AstTagKind tagKind = AstTagKind::None,
         AstLocal* outerClassLocal = nullptr,
         const std::optional<Name>& memberName = std::nullopt,
-        bool isEnum = false
+        bool isEnum = false,
+        const TagBodyHeader* tagBody = nullptr
     );
 
-    // Luwu Tags (rfcs/tags.md): parses what follows `tag` in `tag Name`, `tag A, B`, `tag Name(value: T)`, or
-    // `tag class Name ... end`
+    // Luwu Tags (rfcs/tags.md): parses what follows `tag` in `tag Name`, `tag A, B`, or `tag Name(value: T)`.
+    // An optional `with ... end` body ends each form
     AstStat* parseTagStat(const Location& start, bool exported, const Location& tagLocation, const AstArray<AstAttr*>& attributes);
     // Luwu Tags (rfcs/tags.md): gives every tag of `tag A, B implements C` the traits written after the last one
     void shareTagListTraits(const std::vector<AstStatClass*>& tags);
     AstExpr* copyTraitPath(AstExpr* path);
+    AstArray<AstClassTraitRef> copyTraitRefs(const AstArray<AstClassTraitRef>& written);
+    // Luwu Tags (rfcs/tags.md): the generic parameters of a tag as type arguments: `<T, U...>`
+    AstArray<AstTypeOrPack> genericsAsArguments(const AstStatClass& tag);
+    // Luwu Tags (rfcs/tags.md): whether the `with ... end` body of a tag starts here. No statement starts with `with` and one
+    // of the tokens a body can start with.
+    bool tagBodyFollows();
+    // Luwu Tags (rfcs/tags.md): parses `with ... end` after `tags` into the trait they share, and adds it to their traits.
+    // Returns nullptr when the body can't be used.
+    // `missingWith` parses a body written without its `with`, after an error says so.
+    AstStatClass* parseTagBody(
+        const std::vector<AstStatClass*>& tags,
+        bool missingWith,
+        bool declared,
+        AstLocal* outerClassLocal
+    );
+    // Luwu Tags (rfcs/tags.md): parses what follows the headers of the tags in one statement, and returns the trait made from
+    // their body or nullptr. Reports the `class` of `tag class Name` at `classWord`, and a body without its `with`.
+    AstStatClass* parseTagEnding(
+        const Location& start,
+        const std::vector<AstStatClass*>& tags,
+        const std::optional<Location>& classWord,
+        size_t errorsBefore,
+        bool declared,
+        AstLocal* outerClassLocal
+    );
+    // Luwu Tags (rfcs/tags.md): reports a function that a `with` body can't define. Returns whether it did.
+    bool reportTagBodyFunction(const Name& name, const TagBodyHeader& tagBody);
+    // Luwu Tags (rfcs/tags.md): reports the fields a `with` body can't declare: one named like the tag's field, or one
+    // that every value would hold
+    void reportTagBodyFields(const AstStatClass* body, const AstStatClass* tag);
+    // Luwu Tags (rfcs/tags.md): checks `tag Name(value: T)` and what follows it. Returns whether a body without its `with`
+    // comes next.
+    bool checkOneValueTag(const Location& start, const AstStatClass* tag, bool hasBody, bool headerReported);
     // Luwu Tags (rfcs/tags.md): reports a tag with a field in a comma list
     void reportFieldInTagList(const std::vector<AstStatClass*>& tags);
-    // Luwu Tags (rfcs/tags.md): consumes the `class` of `tag class Name` and returns which kind of tag is declared
-    AstTagKind parseTagKind();
+    // Luwu Tags (rfcs/tags.md): which kind of tag the name and the token after it declare. Skips the `class` of `tag class
+    // Name` and sets `classWord` to its location.
+    AstTagKind parseTagKind(std::optional<Location>& classWord);
     // Luwu Tags (rfcs/tags.md): what comes after the `)` that ends `tag Name(value: T)`
     enum class OneValueTagTail
     {
@@ -463,7 +501,7 @@ private:
     // Whether the token after `end` is indented as part of the body around the declaration
     bool enclosingBodyContinuesAfter(const Location& end, const Lexeme& next) const;
     // Luwu Tags (rfcs/tags.md): reports the unmatched `end` the chunk stopped at when it follows a tag without a body and
-    // functions. That `end` most likely meant to close a tag class. Returns whether it reported one.
+    // functions. That `end` most likely meant to close a `with` body. Returns whether it reported one.
     bool reportEndAfterBodylessTag(AstStatBlock* chunk);
 
     // Luwu Traits (rfcs/classes/traits.md): the entries of an `implements` or `needs` list, after the keyword.
@@ -481,8 +519,12 @@ private:
     // (AstStatClass::variantOf), once `cls` is built
     void markVariants(AstStatClass* cls);
     // Luwu Enums (rfcs/nested-declarations.md): reports an `implements` or `needs` entry in `root`'s declaration that names
-    // a sealed trait declared there. Given a top-level class or trait.
-    void reportSealedTraitRefs(AstStatClass* root);
+    // an enum declared there. Given a top-level class or trait.
+    void reportEnumRefs(AstStatClass* root);
+
+    // Luwu Traits (rfcs/classes/traits.md): reports a placement or `scoped`, written as `modifier`, on a constructor parameter or
+    // on the class member that restates one
+    void reportModifierOnParameter(const Location& location, const char* parameter, const std::string& modifier);
 
     // Luwu Traits (rfcs/classes/traits.md): reports a member's modifiers written out of order or twice
     void reportClassModifierOrder(const std::vector<WrittenClassModifier>& written);
@@ -557,6 +599,8 @@ private:
     void reportValuelessExports(AstStatBlock* root);
     void reportExportedClassNames();
     void recordAssignment(AstExpr* target);
+    void replaceForwardDeclaration(const AstName& name, const Location& location);
+    bool reportExportedAgain(const Name& name, const AstExpr* value);
     AstStat* parseExportValue(
         const Location& start,
         const Location& keywordLocation,
@@ -603,7 +647,9 @@ private:
         bool isClassFunction = false,
         // Luwu Declare Statements (rfcs/declare-statements.md): a declared class's method is a signature with no body
         // and no `end`.
-        bool signatureOnly = false
+        bool signatureOnly = false,
+        // Luwu Final Bindings (rfcs/final-bindings.md): the function is a `final function`
+        bool isFinal = false
     );
 
     // explist ::= {exp `,'} exp
@@ -907,7 +953,24 @@ private:
     AstExpr* readAgain(AstExpr* value, const Location& location);
     template<typename IndexNode>
     IndexNode* markKeyRead(IndexNode* read, const DestructureField& field);
-    AstExpr* withField(AstExpr* value, const DestructureTarget& target, size_t i, const Location& location, const FieldBody& body);
+    // What the values of a pattern's names share. A copy per name would grow the tree with the number of names times the
+    // number of tests.
+    struct SharedReads
+    {
+        // The first if-else expression built for each alternative (AstExprIfElse::conditionOwner)
+        DenseHashMap<const PatternAlternative*, AstExprIfElse*> conditions{nullptr};
+        // The first `do` that reads each field into a hidden local (AstExprDo::declarationOwner)
+        DenseHashMap<const DestructureField*, AstExprDo*> fields{nullptr};
+    };
+    AstExpr* withField(
+        AstExpr* value,
+        const DestructureTarget& target,
+        size_t i,
+        const Location& location,
+        const FieldBody& body,
+        SharedReads* shared = nullptr
+    );
+    AstExprDo* giveFromField(const std::vector<AstStat*>& declarations, AstExpr* result, const Location& location);
     AstExpr* patternCondition(AstExpr* value, const Pattern& pattern, const Location& location, FieldTests tests = FieldTests::All);
     AstExpr* alternativeCondition(AstExpr* value, const PatternAlternative& alternative, const Location& location, FieldTests tests);
     AstExpr* fieldsCondition(AstExpr* value, const DestructureTarget& target, const Location& location, FieldTests tests);
@@ -918,8 +981,8 @@ private:
     bool fieldBinds(const DestructureTarget& field, AstName name);
     bool patternBinds(const Pattern& pattern, AstName name);
     AstExpr* makeUnreachable(const Location& location);
-    AstExpr* patternValue(AstExpr* value, const Pattern& pattern, AstName name, const Location& location);
-    AstExpr* targetValue(AstExpr* value, const DestructureTarget& target, AstName name, const Location& location);
+    AstExpr* patternValue(AstExpr* value, const Pattern& pattern, AstName name, const Location& location, SharedReads& shared);
+    AstExpr* targetValue(AstExpr* value, const DestructureTarget& target, AstName name, const Location& location, SharedReads& shared);
     AstExprMatchPattern* appendAlternativesTest(const Pattern& pattern, AstLocal* local, std::vector<AstStat*>& out, const Location& location);
     void collectBoundNames(const DestructureTarget& target, std::vector<PatternBinding>& names);
     void appendPatternKeys(const DestructureTarget& target, const std::vector<Name>& names, std::vector<AstStat*>& out);
@@ -1059,7 +1122,19 @@ private:
     AstExpr* parseString();
     AstExpr* parseNumber();
 
-    AstLocal* pushLocal(const Binding& binding);
+    // `classKind` is "class", "trait", "enum", or "tag" for the name of one
+    AstLocal* pushLocal(const Binding& binding, bool isFinal = false, const char* classKind = nullptr);
+
+    // Luwu Final Bindings (rfcs/final-bindings.md): see their definitions
+    bool declaredInCurrentBlock(const AstLocal* local) const;
+    bool hasErrorAt(const Location& location) const;
+    void reportTagReadsInBody(const std::vector<AstStatClass*>& tags, size_t firstUse);
+    void reportSharedName(const Name& name, const char* kind, const Location& other);
+    void reportConflictingLocal(const Name& name, bool isFinal, const char* classKind);
+    void reportClassConflicts(const AstStatClass* classStat);
+    void hoistFinalLocal(AstLocal* local, const Position& declaredAt);
+    void reportReadBeforeValue(const Location& location, const AstName& name, const Location& declaration, const char* classKind = nullptr);
+    void reportSkippedFinalLocals(size_t firstContinue, size_t firstUse);
 
     unsigned int saveLocals();
 
@@ -1075,6 +1150,8 @@ private:
     AstTypeError* missingTypeHere();
     bool continuesOnSameLine();
     bool startsConstDeclaration();
+    bool atFinalDeclaration();
+    bool reportFinalBeforeClass(const Location& finalLocation);
     bool startsTypeAliasDeclaration();
     bool startsClassMember();
     bool nextLineStartsStatement(bool (*cantContinue)(const Lexeme& afterName));
@@ -1145,7 +1222,7 @@ private:
 
     void incrementRecursionCounter(const char* context);
 
-    void checkTraitsDeclaredBeforeUse(AstStatBlock* chunk);
+    void checkTraitsDeclaredBeforeUse(AstStatBlock* block);
 
     void report(const Location& location, const char* format, va_list args);
     void report(const Location& location, const char* format, ...) LUAU_PRINTF_ATTR(3, 4);
@@ -1181,6 +1258,8 @@ private:
     AstStatError* reportLuwuFeatureStat(const Location& location, const AstArray<AstExpr*>& expressions, const LuwuFeature& feature);
     AstStatClass* getMatchingClass(AstExpr* expr);
     bool isExprLValue(AstExpr* expr);
+    // `expr` as the target of an assignment or `function name()`, or an error when it can't be one
+    AstExpr* checkLValue(AstExpr* expr);
     AstExprError* reportLValueError(AstExpr* expr);
     AstTypeError* reportTypeError(const Location& location, const AstArray<AstType*>& types, const char* format, ...) LUAU_PRINTF_ATTR(4, 5);
     // `parseErrorLocation` is associated with the parser error
@@ -1533,8 +1612,6 @@ private:
     std::optional<Location> extraEnd;
 
     std::vector<Function> functionStack;
-    size_t typeFunctionDepth = 0;
-
     DenseHashMap<AstName, AstLocal*> localMap;
     std::vector<AstLocal*> localStack;
     DenseHashMap<AstName, AstStatClass*> classesWithinModule{{}};
@@ -1549,6 +1626,26 @@ private:
     // `local`, checked again once every class in the module is known
     std::vector<PatternName> patternNames;
 
+    // Luwu Tags (rfcs/tags.md): what the tags before a `with` body give the trait made from it
+    struct TagBodyHeader
+    {
+        // how messages name the tags: `Meters` for one and `Start, Finish` for a list
+        Name name;
+        // the name of the trait. No code can write it.
+        AstName localName;
+        // the traits the tags list. The body's functions override and call the ones of those traits.
+        AstArray<AstClassTraitRef> needs{nullptr, 0};
+        AstArray<AstGenericType*> generics{};
+        AstArray<AstGenericTypePack*> genericPacks{};
+        // the tag that `Self` names, or an empty name when several tags share the body
+        AstName selfTag;
+        // that tag's local when it's in a block (SelfClassContext::blockLocal)
+        AstLocal* selfLocal = nullptr;
+        bool holdsValue = false;
+        // an error already says that the body has no `with`
+        bool missingWith = false;
+    };
+
     // Luwu Traits (rfcs/classes/traits.md): the class or trait whose body is being parsed, which `Self` refers to
     struct SelfClassContext
     {
@@ -1562,6 +1659,8 @@ private:
         };
 
         AstName name;
+        // the class's local, when it's declared in a block
+        AstLocal* blockLocal = nullptr;
         bool isTrait = false;
         // The class statement's function depth. A local named `Self` declared deeper, inside the body, shadows `Self`.
         size_t functionDepth = 0;
@@ -1589,6 +1688,7 @@ private:
         // declarations of the bodies around it. A body's declarations can't be named in its `implements` or `needs` list.
         size_t minDepth;
         size_t maxDepth;
+        size_t functionDepth;
         // the name is assigned to, which a class or trait can't be
         bool isAssigned = false;
     };
@@ -1600,6 +1700,17 @@ private:
     bool inTraitList = false;
 
     void pushLocalInScope(AstLocal* local);
+    // Luwu Classes (rfcs/classes): classes, traits, and enums declared below the top level
+    struct BlockClasses
+    {
+        // the class whose body is being parsed is one (AstStatClass::isBlockScoped)
+        bool inBody = false;
+        // the blocks that declare them, in source order (ParseResult::classBlocks)
+        std::vector<AstStatBlock*> blocks;
+    };
+    BlockClasses blockClasses;
+
+    size_t minBodyDepth(const AstLocal* local) const;
     void recordBodyName(AstNode* node, AstName name, AstLocal* local);
     void resolveBodyNames(const AstArray<AstClassNestedDeclaration>& declarations, AstName outerName, size_t namesBegin);
 
@@ -1631,6 +1742,62 @@ private:
         }
     };
 
+    // Luwu Final Bindings (rfcs/final-bindings.md): a place that declares, reads, or assigns a name
+    struct NameUse
+    {
+        // The local declared here, or null for a read or an assignment
+        AstLocal* declared;
+        // The expression that names the variable, or null for a declaration and for a keyword such as `type` or `final`
+        AstExpr* expr;
+        // Where `NameUses::uses` has the name's use before this one
+        std::optional<size_t> previous;
+        size_t functionDepth;
+        size_t typeFunctionDepth;
+        bool isAssigned;
+        // `typeof(...)` in a type never runs
+        bool inTypeof;
+        // The number of blocks around the trait list the name is in, or 0. checkTraitsDeclaredBeforeUse reports a trait
+        // declared below a list in its block.
+        size_t traitListDepth;
+    };
+
+    struct BlockScope
+    {
+        Position start;
+        // Where the block's names start in `NameUses::uses`
+        size_t firstUse;
+    };
+
+    struct ContinueStat
+    {
+        Position position;
+        size_t functionDepth;
+        unsigned int loopDepth;
+    };
+
+    // Luwu Final Bindings (rfcs/final-bindings.md): final bindings, classes, traits, enums, and tags are visible above their
+    // declarations, but the code there parses first. Every use of a name is kept, and a declaration goes back over the ones
+    // above it.
+    struct NameUses
+    {
+        bool enabled;
+        std::vector<NameUse> uses;
+        DenseHashMap<AstName, size_t> last{{}};
+        std::vector<BlockScope> blocks;
+        std::vector<ContinueStat> continues;
+        // The depth in functionStack of the type function being parsed, or 0
+        size_t typeFunctionDepth = 0;
+        unsigned int typeofDepth = 0;
+        // The statements that declare a local as `local x`
+        DenseHashMap<AstLocal*, AstStatLocal*> withoutValue{nullptr};
+        // The `local f` that replaceForwardDeclaration reported last. The names that read it read the export instead.
+        AstLocal* replaced = nullptr;
+    };
+
+    NameUses nameUses;
+
+    void recordNameUse(const AstName& name, AstLocal* declared, AstExpr* expr);
+
     std::vector<ParseError> parseErrors;
     // Luwu: whether the last report was left out because the error before it is at the same location
     bool skippedReport = false;
@@ -1643,6 +1810,8 @@ private:
         Position headerEnd;
         // whether the header lists traits with `implements` or `needs`
         bool listsTraits = false;
+        // Luwu Tags (rfcs/tags.md): the body after `with`
+        bool isTagBody = false;
     };
     std::optional<ClassBody> classBody;
 
@@ -1674,7 +1843,13 @@ private:
     std::vector<ValuelessExport> valuelessExports;
     // Luwu Export Values (rfcs/export-values.md): where each top-level local is assigned. An `export function` that
     // makes a local const reports the assignments parsed before it.
-    DenseHashMap<AstLocal*, std::vector<Location>> localAssignments{nullptr};
+    struct LocalAssignment
+    {
+        Location location;
+        // The assignment is in a block or function of the module, like the body of an `if`
+        bool isNested;
+    };
+    DenseHashMap<AstLocal*, std::vector<LocalAssignment>> localAssignments{nullptr};
     // Luwu Export Values (rfcs/export-values.md): the names `export function` declared as new locals, checked against the
     // module's classes once every class is known
     std::vector<Name> exportedFunctionNames;

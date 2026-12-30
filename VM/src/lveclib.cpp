@@ -3,6 +3,8 @@
 
 #include "lstate.h"
 #include "lcommon.h"
+#include "ldebug.h"
+#include "lgc.h"
 #include "lnumutils.h"
 #include "lobject.h"
 
@@ -280,7 +282,15 @@ static int vector_index(lua_State* L)
         }
     }
 
-    luaL_error(L, "attempt to index vector with '%s'", name);
+    TValue fields[4];
+    setnilvalue(&fields[0]);
+    setnilvalue(&fields[1]);
+    setobj(L, &fields[2], L->base);
+    setobj(L, &fields[3], L->base + 1);
+    luaG_raisewithvalues(
+        L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_NOTINDEXABLE, LUWU_NAME_NONE, fields, 4,
+        luaG_errortext(L, "attempt to index vector with '%s'", name)
+    );
 }
 
 static int vector_lerp(lua_State* L)

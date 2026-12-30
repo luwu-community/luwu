@@ -2,6 +2,7 @@
 // This code is based on Lua 5.x implementation licensed under MIT License; see lua_LICENSE.txt for details
 #include "lgc.h"
 
+#include "ldebug.h"
 #include "lfunc.h"
 #include "lmem.h"
 #include "lobject.h"
@@ -33,7 +34,7 @@ static void validateref(global_State* g, GCObject* f, TValue* v)
 {
     // Luwu Tags (rfcs/tags.md): a live object's tags keep their declarations registered
     if (ttistag(v) && !isdead(g, f))
-        LUAU_ASSERT(unsigned(tagid(v)) < unsigned(g->tagcount) && g->tags[tagid(v)].name);
+        LUAU_ASSERT(luaY_isregistered(g, tagid(v)));
 
     if (iscollectable(v))
     {
@@ -152,46 +153,55 @@ static void validateproto(global_State* g, Proto* f)
 
     if (f->ownerclass)
         validateobjref(g, obj2gco(f), obj2gco(f->ownerclass));
+
+    if (f->trait)
+        validateobjref(g, obj2gco(f), obj2gco(f->trait));
 }
 
 // Luwu Classes (rfcs/classes): a class whose construction failed with LUA_ERRMEM (luaR_newclass) stays
 // in the heap until it is swept, with any of its buffers and tables still NULL, and the heap walks below
 // visit it like any other object.
-static void validateclass(global_State* g, LuauClass* lco)
+static void validateclass(global_State* g, Class* lco)
 {
     GCObject* obj = obj2gco(lco);
     validateobjref(g, obj, obj2gco(lco->name));
-    if (lco->memberstooffset)
-        validateobjref(g, obj, obj2gco(lco->memberstooffset));
-    if (lco->staticshadows)
-        validateobjref(g, obj, obj2gco(lco->staticshadows));
-    if (lco->scopedtooffset)
-        validateobjref(g, obj, obj2gco(lco->scopedtooffset));
-    if (lco->fromtraits)
-        validateobjref(g, obj, obj2gco(lco->fromtraits));
-    if (lco->fromtraitsby)
-        validateobjref(g, obj, obj2gco(lco->fromtraitsby));
-    if (lco->offsettomember)
-        for (uint32_t i = 0; i < lco->numberofallmembers; i++)
-            if (lco->offsettomember[i])
-                validateobjref(g, obj, obj2gco(lco->offsettomember[i]));
-    if (lco->staticmembers)
-        for (uint32_t i = 0; i < lco->numberofallmembers - lco->numberofinstancemembers; i++)
-            validateref(g, obj, &lco->staticmembers[i]);
-    if (lco->memberdefaults)
-        for (uint32_t i = 0; i < lco->numberofinstancemembers; i++)
-            validateref(g, obj, &lco->memberdefaults[i]);
-    if (lco->metatable)
-        validateobjref(g, obj, obj2gco(lco->metatable));
-    if (lco->instancemetatable)
-        validateobjref(g, obj, obj2gco(lco->instancemetatable));
+    if (lco->offsetsbyname)
+        validateobjref(g, obj, obj2gco(lco->offsetsbyname));
+    if (lco->members)
+        for (uint32_t i = 0; i < lco->membercount; i++)
+            if (lco->members[i].name)
+                validateobjref(g, obj, obj2gco(lco->members[i].name));
+    if (lco->slots)
+        for (uint32_t i = 0; i < lco->membercount - lco->fieldcount; i++)
+            validateref(g, obj, &lco->slots[i]);
+    if (lco->fielddefaults)
+        for (uint32_t i = 0; i < lco->fieldcount; i++)
+            validateref(g, obj, &lco->fielddefaults[i]);
+    if (lco->classmetatable)
+        validateobjref(g, obj, obj2gco(lco->classmetatable));
+    for (uint32_t i = 0; i < lco->valuemetamethods.count; i++)
+        validateobjref(g, obj, obj2gco(lco->valuemetamethods.records[i].name));
+    if (lco->objectmetatable)
+        validateobjref(g, obj, obj2gco(lco->objectmetatable));
+    if (lco->reflectioncache)
+        validateobjref(g, obj, obj2gco(lco->reflectioncache));
+    if (lco->origin.declaration)
+        validateobjref(g, obj, obj2gco(lco->origin.declaration));
     if (lco->outerclass)
         validateobjref(g, obj, obj2gco(lco->outerclass));
-    if (lco->membername)
-        validateobjref(g, obj, obj2gco(lco->membername));
+    if (lco->nameinouter)
+        validateobjref(g, obj, obj2gco(lco->nameinouter));
+
+    if (!lco->istrait)
+        return;
+
+    const Trait* trait = luaR_astrait(lco);
+    for (LuaTable* table : {trait->scopedoffsetsbyname, trait->neededtraits, trait->copiesfromneeded, trait->copyowners, trait->nativeneeds})
+        if (table)
+            validateobjref(g, obj, obj2gco(table));
 }
 
-static void validateobject(global_State* g, LuauObject* inst)
+static void validateobject(global_State* g, Object* inst)
 {
     GCObject* obj = obj2gco(inst);
     validateobjref(g, obj, obj2gco(inst->lclass));
@@ -339,14 +349,21 @@ void luaC_validate(lua_State* L)
     }
 
     // Luwu Tags (rfcs/tags.md): what the declarations hold, and the function that runs a call on a constructor
-    checkliveness(g, &g->tagconstruct);
-    for (int i = 0; i < g->tagcount; i++)
+    checkliveness(g, &g->tags.construct);
+    for (int i = 0; i < g->tags.plain.count; i++)
     {
-        const LuwuTagInfo& info = g->tags[i];
+        if (TString* name = g->tags.plain.infos[i].name)
+            LUAU_ASSERT(!isdead(g, obj2gco(name)));
+    }
+    for (int i = 0; i < g->tags.full.count; i++)
+    {
+        const LuwuTagInfo& info = g->tags.full.infos[i];
         if (info.name)
             LUAU_ASSERT(!isdead(g, obj2gco(info.name)));
         if (info.name && info.fielddefault)
             LUAU_ASSERT(!isdead(g, obj2gco(info.fielddefault)));
+        if (info.name && info.traits)
+            LUAU_ASSERT(!isdead(g, obj2gco(info.traits)));
     }
 
     validategraylist(g, g->weak);
@@ -660,6 +677,12 @@ static void dumpproto(FILE* f, Proto* p)
         dumpref(f, obj2gco(p->ownerclass));
     }
 
+    if (p->trait)
+    {
+        fprintf(f, ",\"trait\":");
+        dumpref(f, obj2gco(p->trait));
+    }
+
     fprintf(f, "}");
 }
 
@@ -685,41 +708,39 @@ static void dumpoptref(FILE* f, GCObject* o)
 }
 
 // See validateclass: any buffer or table may be NULL.
-static void dumpclass(FILE* f, LuauClass* lco)
+static void dumpclass(FILE* f, Class* lco)
 {
     fprintf(f, R"({"type":"class","cat":%d,"size":%d)", lco->memcat, int(luaR_classsize(lco)));
     fprintf(f, R"(,"name":")");
     dumpstringdata(f, lco->name->data, lco->name->len);
     fprintf(f, R"(","membernames":[)");
-    if (lco->offsettomember)
+    if (lco->members)
     {
-        for (uint32_t i = 0; i < lco->numberofallmembers; i++)
+        for (uint32_t i = 0; i < lco->membercount; i++)
         {
             if (i != 0)
                 fputc(',', f);
-            dumpoptref(f, (GCObject*)lco->offsettomember[i]);
+            dumpoptref(f, (GCObject*)lco->members[i].name);
         }
     }
     fprintf(f, R"(],"staticmembers":[)");
-    if (lco->staticmembers)
-        dumprefs(f, lco->staticmembers, lco->numberofallmembers - lco->numberofinstancemembers);
+    if (lco->slots)
+        dumprefs(f, lco->slots, lco->membercount - lco->fieldcount);
     fprintf(f, R"(],"memberdefaults":[)");
-    if (lco->memberdefaults)
-        dumprefs(f, lco->memberdefaults, lco->numberofinstancemembers);
+    if (lco->fielddefaults)
+        dumprefs(f, lco->fielddefaults, lco->fieldcount);
     fprintf(f, R"(],"metatable":)");
-    dumpoptref(f, (GCObject*)lco->metatable);
+    dumpoptref(f, (GCObject*)lco->classmetatable);
     fprintf(f, R"(,"instancemetatable":)");
-    dumpoptref(f, (GCObject*)lco->instancemetatable);
+    dumpoptref(f, (GCObject*)lco->objectmetatable);
     fprintf(f, R"(,"memberstooffset":)");
-    dumpoptref(f, (GCObject*)lco->memberstooffset);
-    fprintf(f, R"(,"staticshadows":)");
-    dumpoptref(f, (GCObject*)lco->staticshadows);
+    dumpoptref(f, (GCObject*)lco->offsetsbyname);
     fprintf(f, R"(,"scopedtooffset":)");
-    dumpoptref(f, (GCObject*)lco->scopedtooffset);
+    dumpoptref(f, lco->istrait ? (GCObject*)luaR_astrait(lco)->scopedoffsetsbyname : NULL);
     fprintf(f, "}");
 }
 
-static void dumpobject(FILE* f, LuauObject* inst)
+static void dumpobject(FILE* f, Object* inst)
 {
     fprintf(f, R"({"type":"object","cat":%d,"size":%d)", inst->memcat, int(luaR_objectmemory(inst)));
     fprintf(f, R"(,"class":)");
@@ -1065,9 +1086,9 @@ static void enumproto(EnumContext* ctx, Proto* p)
 
     if (p->execdata && ctx->L->global->ecb.getmemorysize)
     {
-        size_t nativesize = ctx->L->global->ecb.getmemorysize(ctx->L, p);
+        size_t nativedatasize = ctx->L->global->ecb.getmemorysize(ctx->L, p);
 
-        ctx->node(ctx->context, p->execdata, uint8_t(LUA_TSYMNONE), p->memcat, nativesize, NULL);
+        ctx->node(ctx->context, p->execdata, uint8_t(LUA_TSYMNONE), p->memcat, nativedatasize, NULL);
         ctx->edge(ctx->context, enumtopointer(obj2gco(p)), p->execdata, "[native]");
     }
 
@@ -1091,6 +1112,36 @@ static void enumproto(EnumContext* ctx, Proto* p)
 
     if (p->ownerclass)
         enumedge(ctx, obj2gco(p), obj2gco(p->ownerclass), "ownerclass");
+
+    if (p->trait)
+        enumedge(ctx, obj2gco(p), obj2gco(p->trait), "trait");
+
+    if (p->debugname)
+        enumedge(ctx, obj2gco(p), obj2gco(p->debugname), "name");
+
+    if (p->source)
+        enumedge(ctx, obj2gco(p), obj2gco(p->source), "source");
+
+    for (int i = 0; i < p->sizelocvars; ++i)
+    {
+        if (TString* name = p->locvars[i].varname)
+            enumedge(ctx, obj2gco(p), obj2gco(name), "[local name]");
+    }
+
+    for (int i = 0; i < p->sizeupvalues; ++i)
+    {
+        if (TString* name = p->upvalues[i])
+            enumedge(ctx, obj2gco(p), obj2gco(name), "[upvalue name]");
+    }
+
+    if (p->optimized)
+        enumedge(ctx, obj2gco(p), obj2gco(p->optimized), "optimized");
+
+    if (p->deoptimized)
+        enumedge(ctx, obj2gco(p), obj2gco(p->deoptimized), "deoptimized");
+
+    if (p->traitorigin)
+        enumedge(ctx, obj2gco(p), obj2gco(p->traitorigin), "traitorigin");
 }
 
 static void enumupval(EnumContext* ctx, UpVal* uv)
@@ -1102,54 +1153,54 @@ static void enumupval(EnumContext* ctx, UpVal* uv)
 }
 
 // See validateclass: any buffer or table may be NULL.
-static void enumclass(EnumContext* ctx, LuauClass* lco)
+static void enumclass(EnumContext* ctx, Class* lco)
 {
     char buf[LUA_IDSIZE];
     GCObject* obj = obj2gco(lco);
     snprintf(buf, sizeof(buf), "class object %s", getstr(lco->name));
     enumnode(ctx, obj, luaR_classsize(lco), buf);
     enumedge(ctx, obj, obj2gco(lco->name), "classname");
-    if (lco->memberstooffset)
-        enumedge(ctx, obj, obj2gco(lco->memberstooffset), "classoffsets");
-    if (lco->staticshadows)
-        enumedge(ctx, obj, obj2gco(lco->staticshadows), "classstaticshadows");
-    if (lco->scopedtooffset)
-        enumedge(ctx, obj, obj2gco(lco->scopedtooffset), "classscopedtooffset");
-    uint32_t numberofstaticmembers = lco->numberofallmembers - lco->numberofinstancemembers;
-    for (uint32_t i = 0; lco->staticmembers && i < numberofstaticmembers; i++)
+    if (lco->offsetsbyname)
+        enumedge(ctx, obj, obj2gco(lco->offsetsbyname), "classoffsets");
+    if (lco->istrait && luaR_astrait(lco)->scopedoffsetsbyname)
+        enumedge(ctx, obj, obj2gco(luaR_astrait(lco)->scopedoffsetsbyname), "classscopedtooffset");
+    uint32_t numberofstaticmembers = lco->membercount - lco->fieldcount;
+    for (uint32_t i = 0; lco->slots && i < numberofstaticmembers; i++)
     {
         // It's a bit strange that if we have a non-collectable static member,
         // we'll just not note it as an edge.
-        if (!iscollectable(&lco->staticmembers[i]))
+        if (!iscollectable(&lco->slots[i]))
             continue;
 
         char membername[32];
-        TString* name = lco->offsettomember ? lco->offsettomember[i + lco->numberofinstancemembers] : NULL;
+        TString* name = lco->members ? lco->members[i + lco->fieldcount].name : NULL;
         snprintf(membername, sizeof(membername), "%s", name ? getstr(name) : "__init");
-        enumedge(ctx, obj, gcvalue(&lco->staticmembers[i]), membername);
+        enumedge(ctx, obj, gcvalue(&lco->slots[i]), membername);
     }
-    for (uint32_t i = 0; lco->offsettomember && i < lco->numberofallmembers; i++)
-        if (lco->offsettomember[i])
-            enumedge(ctx, obj, obj2gco(lco->offsettomember[i]), "membername");
-    if (lco->memberdefaults)
-        enumedges(ctx, obj, lco->memberdefaults, lco->numberofinstancemembers, "memberdefaults");
-    if (lco->metatable)
-        enumedge(ctx, obj, obj2gco(lco->metatable), "metatable");
-    if (lco->instancemetatable)
-        enumedge(ctx, obj, obj2gco(lco->instancemetatable), "instancemetatable");
+    for (uint32_t i = 0; lco->members && i < lco->membercount; i++)
+        if (lco->members[i].name)
+            enumedge(ctx, obj, obj2gco(lco->members[i].name), "membername");
+    if (lco->fielddefaults)
+        enumedges(ctx, obj, lco->fielddefaults, lco->fieldcount, "memberdefaults");
+    if (lco->classmetatable)
+        enumedge(ctx, obj, obj2gco(lco->classmetatable), "metatable");
+    if (lco->objectmetatable)
+        enumedge(ctx, obj, obj2gco(lco->objectmetatable), "instancemetatable");
+    if (lco->origin.declaration)
+        enumedge(ctx, obj, obj2gco(lco->origin.declaration), "declaration");
     if (lco->outerclass)
         enumedge(ctx, obj, obj2gco(lco->outerclass), "outerclass");
-    if (lco->membername)
-        enumedge(ctx, obj, obj2gco(lco->membername), "membername");
+    if (lco->nameinouter)
+        enumedge(ctx, obj, obj2gco(lco->nameinouter), "membername");
 }
 
-static void enumobject(EnumContext* ctx, LuauObject* inst)
+static void enumobject(EnumContext* ctx, Object* inst)
 {
     char buf[LUA_IDSIZE];
     GCObject* obj = obj2gco(inst);
     snprintf(buf, sizeof(buf), "object %s", getstr(inst->lclass->name));
     enumnode(ctx, obj, luaR_objectmemory(inst), buf);
-    for (uint32_t i = 0; i < inst->lclass->numberofinstancemembers; i++)
+    for (uint32_t i = 0; i < inst->lclass->fieldcount; i++)
     {
         // It's a bit strange that if we have a non-collectable static member,
         // we'll just not note it as an edge.
@@ -1158,7 +1209,7 @@ static void enumobject(EnumContext* ctx, LuauObject* inst)
 
         char membername[32];
         // a trait's per-object scoped field has no name
-        TString* name = inst->lclass->offsettomember[i];
+        TString* name = inst->lclass->members[i].name;
         snprintf(membername, sizeof(membername), "%s", name ? getstr(name) : "scoped field");
         enumedge(ctx, obj, gcvalue(&luaR_members(inst)[i]), membername);
     }
@@ -1183,6 +1234,8 @@ static void enumobject(EnumContext* ctx, LuauObject* inst)
         if (iscollectable(&entry))
             enumedge(ctx, obj, gcvalue(&entry), "entry");
     }
+
+    enumedge(ctx, obj, obj2gco(inst->lclass), "class");
 }
 
 static void enumobj(EnumContext* ctx, GCObject* o)
@@ -1230,6 +1283,87 @@ static void enumobj(EnumContext* ctx, GCObject* o)
     }
 }
 
+// Reports what the global state itself keeps alive as edges from the main thread, the root a heap dump starts at.
+// allow(similar-code): the marking functions in lgc.cpp mark these objects for the collector and can't report edges.
+static void enumglobaledges(EnumContext* ctx, global_State* g)
+{
+    GCObject* root = obj2gco(g->mainthread);
+
+    if (iscollectable(&g->weakregistry))
+        enumedge(ctx, root, gcvalue(&g->weakregistry), "weakregistry");
+
+    for (int i = 0; i < LUA_T_COUNT; ++i)
+    {
+        if (g->mt[i])
+            enumedge(ctx, root, obj2gco(g->mt[i]), "[type metatable]");
+
+        enumedge(ctx, root, obj2gco(g->ttname[i]), "[type name]");
+        enumedge(ctx, root, obj2gco(g->ttypename[i]), "[type name]");
+    }
+
+    enumedge(ctx, root, obj2gco(g->traittypename), "[type name]");
+
+    for (int i = 0; i <= IntegerMode_U64; ++i)
+    {
+        enumedge(ctx, root, obj2gco(g->integermodename[i]), "[type name]");
+
+        if (g->integermodes[i])
+            enumedge(ctx, root, obj2gco(g->integermodes[i]), "[integer mode]");
+    }
+
+    for (int i = 0; i < LUWU_BUILTIN__COUNT; ++i)
+    {
+        if (g->builtinclasses[i])
+            enumedge(ctx, root, obj2gco(g->builtinclasses[i]), "[builtin class]");
+    }
+
+    if (g->nativeclassids)
+        enumedge(ctx, root, obj2gco(g->nativeclassids), "[native class ids]");
+
+    if (g->errortrait)
+        enumedge(ctx, root, obj2gco(g->errortrait), "[error trait]");
+
+    if (g->uncatchabletrait)
+        enumedge(ctx, root, obj2gco(g->uncatchabletrait), "[error trait]");
+
+    enumedges(ctx, root, g->errorblames, LUWU_BLAME__COUNT, "[error blame]");
+
+    for (int i = 0; i < TM_N; ++i)
+        enumedge(ctx, root, obj2gco(g->tmname[i]), "[metamethod name]");
+
+    for (int i = 0; i < LUA_UTAG_LIMIT; ++i)
+    {
+        if (g->udatamt[i])
+            enumedge(ctx, root, obj2gco(g->udatamt[i]), "[userdata metatable]");
+    }
+
+    for (int i = 0; i < LUA_LUTAG_LIMIT; ++i)
+    {
+        if (g->lightuserdataname[i])
+            enumedge(ctx, root, obj2gco(g->lightuserdataname[i]), "[lightuserdata name]");
+    }
+
+    for (int i = 0; i < UTAG_INTERNAL_LIMIT; ++i)
+    {
+        lua_UdataDirectAccessData& direct = g->udatadirect[i];
+
+        if (iscollectable(&direct.indextm))
+            enumedge(ctx, root, gcvalue(&direct.indextm), "[direct userdata]");
+
+        if (iscollectable(&direct.newindextm))
+            enumedge(ctx, root, gcvalue(&direct.newindextm), "[direct userdata]");
+
+        if (iscollectable(&direct.namecalltm))
+            enumedge(ctx, root, gcvalue(&direct.namecalltm), "[direct userdata]");
+
+        if (g->udatadirectfields[i])
+            enumedge(ctx, root, obj2gco(g->udatadirectfields[i]), "[direct userdata]");
+    }
+
+    enumedge(ctx, root, obj2gco(luaS_newliteral(ctx->L, LUA_MEMERRMSG)), "[fixed string]");
+    enumedge(ctx, root, obj2gco(luaS_newliteral(ctx->L, LUA_ERRERRMSG)), "[fixed string]");
+}
+
 static bool enumgco(void* context, lua_Page* page, GCObject* gco)
 {
     enumobj((EnumContext*)context, gco);
@@ -1252,6 +1386,7 @@ void luaC_enumheap(
     ctx.edge = edge;
 
     enumgco(&ctx, NULL, obj2gco(g->mainthread));
+    enumglobaledges(&ctx, g);
 
     luaM_visitgco(L, &ctx, enumgco);
 }

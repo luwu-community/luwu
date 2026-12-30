@@ -353,7 +353,7 @@ const function emit_writes(out: Text, model: schema.Schema)
             const spelling = field.spelling or continue
             if spelling.helper and not spellers[spelling.helper] then
                 spellers[spelling.helper] = true
-                out:line(`std::string spell_{spelling.helper}(Printer& printer, LuauObject* node, const std::string& path);`)
+                out:line(`std::string spell_{spelling.helper}(Printer& printer, Object* node, const std::string& path);`)
             end
             if #spelling.words > 0 then
                 const entries = {

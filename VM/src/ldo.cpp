@@ -325,7 +325,7 @@ static bool replacerecord(lua_State* L)
     if (!luaG_iserrorrecord(L, L->top - 1))
         return false;
 
-    LuauObject* variant = luaR_newerrorvariant(L);
+    Object* variant = luaR_newerrorvariant(L);
     if (!variant)
     {
         luaG_replaceerrorrecord(L, L->top - 1);
@@ -469,6 +469,51 @@ void luaD_callny(lua_State* L, StkId func, int nresults)
 
     L->nCcalls--;
     luaC_checkGC(L);
+}
+
+// Calls the host's interrupt from a C function. The interrupt can raise an error but can't yield or break.
+void luaD_interruptny(lua_State* L)
+{
+    // the host can clear the callback from another thread
+    void (*interrupt)(lua_State*, int) = L->global->cb.interrupt;
+
+    if (LUAU_UNLIKELY(!!interrupt))
+    {
+        L->nCcalls++;
+        interrupt(L, -1);
+        L->nCcalls--;
+    }
+}
+
+// Whether the interrupt ran on the way to the C function at `ci`. The CALL instruction and generic loops run it before each
+// call. Metamethods don't, and neither do C functions that call other functions. A call that can yield came from an
+// instruction or is the first function of its coroutine. For the first function, look at the call that resumed it.
+static bool interruptedbeforecall(lua_State* L, CallInfo* ci, bool yieldable)
+{
+    while (yieldable)
+    {
+        while (ci > L->base_ci && !isLua(ci))
+            ci--;
+
+        // the host resumed the coroutine when there is no resumer
+        if (ci > L->base_ci || !L->resumer)
+            return true;
+
+        L = L->resumer;
+        ci = L->ci;
+        yieldable = lua_isyieldable(L) != 0;
+    }
+
+    return false;
+}
+
+// pcall, xpcall, and coroutine.resume call this after they catch an error. A host stops a script by raising from its
+// interrupt until one raise lands outside every protected call. A script can reach a protected call without running the
+// interrupt, and this runs it for those calls.
+void luaD_interruptaftercatch(lua_State* L)
+{
+    if (LUAU_UNLIKELY(!!L->global->cb.interrupt) && !interruptedbeforecall(L, L->ci, lua_isyieldable(L) != 0))
+        luaD_interruptny(L);
 }
 
 void luaD_seterrorobj(lua_State* L, int errcode, StkId oldtop)
@@ -722,7 +767,7 @@ static void resume(lua_State* L, void* ud)
         // start coroutine
         LUAU_ASSERT(L->ci == L->base_ci && firstArg >= L->base);
         if (firstArg == L->base)
-            luaG_runerror(L, "cannot resume dead coroutine");
+            luaG_raiseabout(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDSTATE, NULL, luaG_errortext(L, "cannot resume dead coroutine"));
 
         int precallresult = luau_precall(L, firstArg - 1, LUA_MULTRET);
 
@@ -789,7 +834,7 @@ static void makerescued(lua_State* L, void* ud)
 
     TValue notes[LUWU_MAXTRYNOTES];
     int numnotes = luaG_savepassedtries(L, L->ci, ci, NULL, &error, notes);
-    LuauObject* err = luaR_newcaughterr(L, &error, luaG_levelsdownto(L, ci, -1), notes, numnotes, luaE_catcher(ci));
+    Object* err = luaR_newcaughterr(L, &error, luaG_levelsdownto(L, ci, -1), notes, numnotes, luaE_catcher(ci));
     LUAU_ASSERT(err); // both functions need the result library
     setobjectvalue(L, L->top - 1, err);
 
@@ -901,6 +946,25 @@ static void callerrfunc(lua_State* L, void* ud)
     luaD_callny(L, L->top - 2, 1);
 }
 
+// callerrfunc for an xpcall that the script reached without running the interrupt. The handler can make protected calls
+// too, and the interrupt has to run before those calls.
+static void callerrfunc_interrupt(lua_State* L, void* ud)
+{
+    ptrdiff_t errfunc = savestack(L, cast_to(StkId, ud));
+
+    luaD_interruptny(L);
+    callerrfunc(L, restorestack(L, errfunc));
+}
+
+static Pfunc selecterrfunc(lua_State* L, CallInfo* ci, bool yieldable)
+{
+    // a host's lua_pcall doesn't set the flag, and a raise here would replace the error its handler gets
+    if (LUAU_UNLIKELY(!!L->global->cb.interrupt) && (ci->flags & LUA_CALLINFO_HANDLE) && !interruptedbeforecall(L, ci, yieldable))
+        return callerrfunc_interrupt;
+
+    return callerrfunc;
+}
+
 static void callerrfunc_multi(lua_State* L, void* ud)
 {
     LUAU_ASSERT(FFlag::LuwuPcallMulti);
@@ -927,6 +991,8 @@ static void resume_handle(lua_State* L, void* ud)
     LUAU_ASSERT(cl->isC && cl->c.cont);
     LUAU_ASSERT(L->status != 0);
 
+    Pfunc errfunc = selecterrfunc(L, ci, /* yieldable */ true);
+
     // make sure we don't run the handler the second time
     ci->flags &= ~LUA_CALLINFO_HANDLE;
 
@@ -942,7 +1008,7 @@ static void resume_handle(lua_State* L, void* ud)
         ptrdiff_t old_ci = saveci(L, ci);
 
         // if errfunc fails, we fail with "error in error handling" or "not enough memory"
-        int err = luaD_rawrunprotected(L, callerrfunc, ci->base + (ci->errfunc - 1));
+        int err = luaD_rawrunprotected(L, errfunc, ci->base + (ci->errfunc - 1));
 
         // in general we preserve the status, except for cases when the error handler fails
         // out of memory is treated specially because it's common for it to be cascading, in which case we preserve the code
@@ -1226,7 +1292,7 @@ int lua_yield(lua_State* L, int nresults)
 int lua_break(lua_State* L)
 {
     if (L->nCcalls > L->baseCcalls)
-        luaG_runerror(L, "attempt to break across metamethod/C-call boundary");
+        luaG_raisewithvalues(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_NOTYIELDABLE, 0, NULL, 0, luaG_errortext(L, "attempt to break across metamethod/C-call boundary"));
     L->status = LUA_BREAK;
     return -1;
 }
@@ -1318,7 +1384,7 @@ static void resumeintry(lua_State* L, CallInfo* ci, const LuauTryRange& range, c
     setobj(L, &error, L->top - 1);
 
     // made while the frames that raised the error are still there
-    LuauObject* err = NULL;
+    Object* err = NULL;
     if (range.flags & LBC_TRYRANGE_NEEDSERR)
     {
         TValue notes[LUWU_MAXTRYNOTES];
@@ -1573,7 +1639,8 @@ static int runpcall(lua_State* L, Pfunc func, void* u, ptrdiff_t old_top, ptrdif
         {
 
             // if errfunc fails, we fail with "error in error handling" or "not enough memory"
-            int err = luaD_rawrunprotected(L, callerrfunc, restorestack(L, ef));
+            Pfunc errfunc = selecterrfunc(L, restoreci(L, old_ci), oldnCcalls <= oldbaseCcalls);
+            int err = luaD_rawrunprotected(L, errfunc, restorestack(L, ef));
 
             // in general we preserve the status, except for cases when the error handler fails
             // out of memory is treated specially because it's common for it to be cascading, in which case we preserve the code

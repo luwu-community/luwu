@@ -309,11 +309,11 @@ private:
         Location location
     );
     // Luwu Traits (rfcs/classes/traits.md): a trait function as a class has it, with the class for `Self`
-    TypeId traitFunctionFor(const ExternType* traitType, TypeId classTy, const Name& name, TypeId function, bool scoped = false);
+    TypeId traitFunctionFor(const ExternType* traitType, TypeId classTy, const ExternType::Member& member, TypeId function);
     // Luwu Traits (rfcs/classes/traits.md): a class's or trait's `function Trait.name` has to work as the trait's scoped
     // function `name`, as an override does
     void checkQualifiedFunction(AstStatClass* stat, const AstClassMethod& method);
-    std::optional<TypeId> selfFieldFor(const ExternType* traitType, TypeId classTy, const Name& name);
+    std::optional<TypeId> selfFieldFor(const ExternType* traitType, TypeId classTy, const ExternType::Member& member);
     // Luwu Traits (rfcs/classes/traits.md): the class's fields against the types of the fields its traits expect
     void checkTraitFieldExpectations(AstStatClass* stat, const AstClassMemberIndex& members);
     void checkForwardedExpectations(AstStatClass* stat, const ExternType* listed, const Location& location);
@@ -344,8 +344,7 @@ private:
         std::vector<MissingTraitMembers>& missing,
         AstStatClass* stat,
         const ExternType* traitType,
-        const Name& name,
-        bool isField
+        const ExternType::Member& member
     );
     void reportMissingTraitMembers(const AstStatClass* stat, const ExternType* classType, const MissingTraitMembers& group);
     void visit(AstStatDeclareClass* stat);
@@ -535,6 +534,9 @@ private:
     void checkScopedMemberAccess(AstExprIndexName* indexName, const ExternType* trait, ValueContext context);
     // If classTy's `__init` is `private`, and `location` falls outside of that class's own
     // definition block, report an error.
+    // Whether `location` is in the declaration of a trait that `cls` implements. With `prop`, that trait also has to declare a private
+    // member of that name.
+    bool isInsideImplementedTrait(const ExternType* cls, const Location& location, const std::string* prop = nullptr) const;
     void checkPrivateConstructorAccess(TypeId classTy, const Location& location);
     // Luwu Classes (rfcs/classes): steers `typeof(Cat)` to `class<Cat>`.
     TypeId withoutSelfParameter(TypeId fnTy);

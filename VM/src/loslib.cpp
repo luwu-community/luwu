@@ -4,7 +4,9 @@
 
 #include "lstate.h"
 #include "lcommon.h"
+#include "ldebug.h"
 
+#include <limits>
 #include <string.h>
 #include <time.h>
 
@@ -103,17 +105,29 @@ static int getfield(lua_State* L, const char* key, int d)
     else
     {
         if (d < 0)
-            luaL_error(L, "field '%s' missing in date table", key);
+            luaG_raiseexpected(
+                L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_INVALIDTYPE, key, "number", L->top - 1,
+                luaG_errortext(L, "field '%s' missing in date table", key)
+            );
         res = d;
     }
     lua_pop(L, 1);
     return res;
 }
 
+// converting a double that `time_t` can't hold is undefined behavior
+static time_t totime(double n)
+{
+    const double min = double(std::numeric_limits<time_t>::min());
+    // false for NaN too
+    const bool fits = n >= min && n < -min;
+    return fits ? time_t(n) : std::numeric_limits<time_t>::min();
+}
+
 static int os_date(lua_State* L)
 {
     const char* s = luaL_optstring(L, 1, "%c");
-    time_t t = luaL_opt(L, (time_t)luaL_checknumber, 2, time(NULL));
+    time_t t = lua_isnoneornil(L, 2) ? time(NULL) : totime(luaL_checknumber(L, 2));
 
     struct tm tm;
     struct tm* stm;
@@ -140,7 +154,9 @@ static int os_date(lua_State* L)
         setfield(L, "hour", stm->tm_hour);
         setfield(L, "day", stm->tm_mday);
         setfield(L, "month", stm->tm_mon + 1);
-        setfield(L, "year", stm->tm_year + 1900);
+        // the year can be past the largest int
+        lua_pushnumber(L, double(stm->tm_year) + 1900);
+        lua_setfield(L, -2, "year");
         setfield(L, "wday", stm->tm_wday + 1);
         setfield(L, "yday", stm->tm_yday + 1);
         setboolfield(L, "isdst", stm->tm_isdst);
@@ -208,7 +224,10 @@ static int os_time(lua_State* L)
 
 static int os_difftime(lua_State* L)
 {
-    lua_pushnumber(L, difftime((time_t)(luaL_checknumber(L, 1)), (time_t)(luaL_optnumber(L, 2, 0))));
+    time_t end = totime(luaL_checknumber(L, 1));
+    time_t start = totime(luaL_optnumber(L, 2, 0));
+    // times far apart would overflow if `difftime` subtracted them as `time_t`
+    lua_pushnumber(L, double(end) - double(start));
     return 1;
 }
 

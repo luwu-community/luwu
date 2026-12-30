@@ -169,13 +169,12 @@ std::optional<std::pair<RuntimeBcFunction, BcOp>> buildGraphFromProto(
 }
 
 std::optional<CodeData> emitCode(
-    lua_State* L,
     RuntimeBcFunction& graph,
     std::vector<Proto*>& protos,
     const std::vector<CodeLocation>& locations
 )
 {
-    RuntimeBytecodeBuilder bcb(L, graph.constants, protos);
+    RuntimeBytecodeBuilder bcb(graph.constants, protos);
     bcb.beginFunction(graph.numparams, graph.is_vararg);
 
     BytecodeGraphSerializer<TValue*> serializer(bcb, graph);
@@ -313,11 +312,15 @@ Proto* createInlinedProto(
     p->code = luaM_newarray(L, codeData.code.size(), Instruction, L->activememcat);
     p->sizecode = int(codeData.code.size());
     memcpy(p->code, codeData.code.data(), p->sizecode * sizeof(Instruction));
-    // Lineinfo data is preallocated by emitCode
+    // one allocation holds the line offset of each instruction and, after padding, the baselines
+    const size_t baselinesOffset = (codeData.code.size() + 3) & ~size_t(3);
+    const size_t sizelineinfo = baselinesOffset + codeData.baselines.size() * sizeof(int);
+    p->lineinfo = luaM_newarray(L, sizelineinfo, uint8_t, L->activememcat);
+    p->sizelineinfo = int(sizelineinfo);
     p->linegaplog2 = codeData.linegaplog2;
-    p->abslineinfo = codeData.abslineinfo;
-    p->lineinfo = codeData.lineinfo;
-    p->sizelineinfo = codeData.sizelineinfo;
+    p->abslineinfo = reinterpret_cast<int*>(p->lineinfo + baselinesOffset);
+    std::copy(codeData.lineOffsets.begin(), codeData.lineOffsets.end(), p->lineinfo);
+    std::copy(codeData.baselines.begin(), codeData.baselines.end(), p->abslineinfo);
 
     p->inlinesites = luaM_newarray(L, sites.size(), InlineSite, L->activememcat);
     p->sizeinlinesites = int(sites.size());
@@ -530,7 +533,6 @@ bool accessesMembersByName(Proto* proto)
         case LOP_CALLFB:
         case LOP_TAILCALL:
         case LOP_NEWOBJECT:
-        case LOP_NEWTAG:
             return true;
         default:
             break;
@@ -614,14 +616,14 @@ bool neverChecksAccess(Proto* proto)
 }
 
 // Whether code that `owner` owns can use private members that other code can't
-bool ownsPrivateMembers(LuauClass* owner)
+bool ownsPrivateMembers(Class* owner)
 {
     // Luwu Traits (rfcs/classes/traits.md): a trait's code can use private members of every class that implements it
     if (owner && owner->istrait)
         return true;
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): code can use the private classes nested in every class around it
-    for (LuauClass* classdef = owner; classdef; classdef = classdef->outerclass)
+    for (Class* classdef = owner; classdef; classdef = classdef->outerclass)
     {
         if (classdef->hasprivatemembers)
             return true;
@@ -634,8 +636,8 @@ bool ownsPrivateMembers(LuauClass* owner)
 // function. Inlined code runs as part of the caller, so it may be inlined only when the caller's class gives it the same answers.
 bool hasSameClassAccessWhenInlined(Closure* caller, Proto* targetProto)
 {
-    LuauClass* callerClass = caller->l.p->ownerclass;
-    LuauClass* targetClass = targetProto->ownerclass;
+    Class* callerClass = caller->l.p->ownerclass;
+    Class* targetClass = targetProto->ownerclass;
 
     // a class's `__init` may write const fields, and the functions it calls may not
     if (callerClass && luaR_closureisinit(callerClass, caller))
@@ -648,14 +650,14 @@ bool hasSameClassAccessWhenInlined(Closure* caller, Proto* targetProto)
     if (callerClass == targetClass)
         return true;
 
-    for (LuauClass* owner : {callerClass, targetClass})
+    for (Class* owner : {callerClass, targetClass})
     {
         // Luwu Traits (rfcs/classes/traits.md): a trait's code can use private members of every class that implements it
         if (owner && owner->istrait && accessesMembersByName(targetProto))
             return false;
 
         // Luwu Nested Declarations (rfcs/nested-declarations.md): code can use the private classes nested in every class around it
-        for (LuauClass* classdef = owner; classdef; classdef = classdef->outerclass)
+        for (Class* classdef = owner; classdef; classdef = classdef->outerclass)
         {
             // a private constructor checks which class the constructing function belongs to
             if (luaR_hasprivateconstructor(classdef))
@@ -839,7 +841,7 @@ Proto* onInlineFunction(lua_State* L, Closure* caller, Closure* target, uint32_t
     std::copy_n(callerProto->p, callerProto->sizep, protos.data());
     std::copy_n(targetProto->p, targetProto->sizep, protos.data() + callerProto->sizep);
 
-    if (std::optional<CodeData> codeData = emitCode(L, callerGraph->first, protos, sourceMap.locations))
+    if (std::optional<CodeData> codeData = emitCode(callerGraph->first, protos, sourceMap.locations))
     {
         createInlinedProto(L, callerProto, targetProto, callerGraph->first, *codeData, sourceMap.sites);
     }

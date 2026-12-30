@@ -877,7 +877,8 @@ end]]
 
     const inner = nested_at(outer, 1)
     assert(inner.name == "Inner" and inner.access == "public" and inner.isconst)
-    assert(inner.placement.spelling == nil and #inner.placement.words == 1 and inner.placement:has("own"))
+    assert(inner.placement.spelling == nil and #inner.placement.words == 2)
+    assert(inner.placement:has("own") and inner.placement:has("classes"))
     assert(inner.marker == nil and not inner.isvariant and not inner.isscoped and inner.qualifier == nil)
     assert(inner:source() == "public class Inner\n        value = 1\n    end")
     assert(inner:parent() == outer)
@@ -939,7 +940,7 @@ enum Status
 end
 
 trait Event
-    variant tag class Key(code: number) end
+    variant tag Key(code: number) with end
     associated trait Source end
 end
 
@@ -979,14 +980,13 @@ end]]
     const event = doc.root.body:at(3)
     assert(event is ast.Trait)
     const key = nested_at(event, 1)
-    assert(key.isvariant and key.marker == "variant" and key.declaration is ast.TagClass)
+    assert(key.isvariant and key.marker == "variant" and key.declaration is ast.Tag)
     assert(nested_at(event, 2).marker == "associated" and not nested_at(event, 2).isvariant)
     const plain = doc.root.body:at(4)
     assert(plain is ast.Trait and not nested_at(plain, 1).isvariant and nested_at(plain, 1).marker == nil)
 
     assert(#all_of(doc, ast.Enum) == 3)
-    assert(#all_of(doc, ast.Tag) == 3)
-    assert(#all_of(doc, ast.TagClass) == 1)
+    assert(#all_of(doc, ast.Tag) == 4)
 end
 
 -- `ast.Implementable` is the declarations a class can implement: traits and enums, variant traits included
@@ -1000,7 +1000,7 @@ export enum E needs A
     class V end
 end
 tag Bare
-tag class Held(value: number) end
+tag Held(value: number) with end
 class C implements T end]])
     const found = all_of(doc, ast.Implementable)
     assert(#found == 3)
@@ -1017,13 +1017,30 @@ class C implements T end]])
     assert(#all_of(doc, ast.Trait) == 2 and #all_of(doc, ast.Enum) == 1)
 end
 
--- tags: a `tag A, B` list is one Tag, and a tag class is a class of its own kind
+-- `final` declarations: const, and an edit elsewhere in one keeps the keyword
+do
+    const doc = doc_of("local function show() print(limit, f) end\nfinal limit = 1\nfinal function f() end\nconst plain = 2")
+    const limit = doc.root.body:at(2)
+    const f = doc.root.body:at(3)
+    const plain = doc.root.body:at(4)
+    assert(limit is ast.Local and limit.isconst and limit.isfinal)
+    assert(f is ast.LocalFunction and f.isconst and f.isfinal)
+    assert(plain is ast.Local and plain.isconst and not plain.isfinal)
+
+    limit.values:set(1, ast.expr("3"):expect("parses"))
+    assert(doc:source() == "local function show() print(limit, f) end\nfinal limit = 3\nfinal function f() end\nconst plain = 2")
+    limit.isconst = false
+    f.isconst = false
+    assert(doc:source() == "local function show() print(limit, f) end\nlocal limit = 3\nlocal function f() end\nconst plain = 2")
+end
+
+-- tags: a `tag A, B` list is one Tag, and so is a tag with a `with` body
 do
     const source = [[
 export tag Red, Green
 tag Blue implements Color, Named -- the last one
 
-export tag class Meters(value: number) implements Unit
+export tag Meters(value: number) implements Unit with
     function double(self) end
 end
 
@@ -1050,8 +1067,28 @@ end]]
     assert(blue.comments and blue.comments.after.text)
 
     const meters = body:at(3)
-    assert(meters is ast.TagClass and meters is not ast.Class and meters implements ast.ClassLike)
-    assert(meters.isexported and #meters.params == 1 and #meters.implemented == 1 and #meters.members == 1)
+    assert(meters is ast.Tag and meters.isexported and meters.value.binding.name == "value")
+    assert(#meters.implemented == 1 and #meters.members == 1 and meters.constructoraccess == "default")
+    assert(meters:source() == "export tag Meters(value: number) implements Unit with\n    function double(self) end\nend")
+    assert(meters.members:at(1) is ast.Method and meters.members:at(1):parent() == meters)
+    assert(list.members == nil and list.constructoraccess == nil)
+    -- the body's trait is the parser's own: no query or list shows it
+    assert(#all_of(doc, ast.Trait) == 0 and #all_of(doc, ast.Method) == 1 and #all_of(doc, ast.ClassLike) == 0)
+
+    -- one body is every tag's in a list, and comes after the last name
+    const shared_body = doc_of("tag A, B implements X with\n    -- above\n    function f(self) return 1 end\nend\nprint(2)")
+    assert(#shared_body.root.body == 2 and #all_of(shared_body, ast.TraitRef) == 1)
+    const both = shared_body.root.body:at(1)
+    assert(both is ast.Tag and #both.bindings == 2 and #both.members == 1)
+    assert(#both.members:at(1).comments.above == 1 and both:next() == shared_body.root.body:at(2))
+    assert(#all_of(shared_body, ast.Number) == 2 and #all_of(both, ast.Number) == 1)
+
+    assert(rewritten("tag Some(value: number) with\n    function f(self) return 1 end\nend", function(changed)
+        const tag = changed.root.body:at(1)
+        assert(tag is ast.Tag)
+        tag.constructoraccess = "private"
+        tag.members:at(1).name = "g"
+    end) == "tag Some private (value: number) with\n    function g(self) return 1 end\nend")
 
     const func = body:at(4)
     assert(func is ast.LocalFunction and #func.func.body.body == 2)
@@ -1073,7 +1110,7 @@ tag Continue
 local function f() tag In(value: string) return In end]])
     const some = held.root.body:at(1)
     assert(some is ast.Tag and some.isexported and #some.bindings == 1 and some.generics == nil)
-    assert(some:source() == "export tag Some(value: number = 1 + 2)" and #all_of(held, ast.TagClass) == 0)
+    assert(some:source() == "export tag Some(value: number = 1 + 2)" and some.members == nil)
     const value = some.value
     assert(value and value.binding.name == "value" and value.default is ast.Binary)
     assert(value.binding.annotation is ast.TypeReference and value.binding.annotation.name == "number")

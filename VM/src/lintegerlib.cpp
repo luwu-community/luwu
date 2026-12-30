@@ -30,14 +30,14 @@ enum ModeField
 
 const TValue* luaZ_limit(lua_State* L, bool negative)
 {
-    LuauObject* object = L->global->integermodes[IntegerMode_Dynamic];
+    Object* object = L->global->integermodes[IntegerMode_Dynamic];
     LUAU_ASSERT(object);
     return &luaR_members(object)[negative ? ModeField_Min : ModeField_Max];
 }
 
 void luaZ_pushmode(lua_State* L, IntegerMode mode)
 {
-    LuauObject* object = L->global->integermodes[mode];
+    Object* object = L->global->integermodes[mode];
     LUAU_ASSERT(object);
     setobjectvalue(L, L->top, object);
     incr_top(L);
@@ -1147,7 +1147,7 @@ static void openmodes(lua_State* L)
     static const char* const kFieldNames[] = {"dynamic", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64"};
     static_assert(sizeof(kFieldNames) / sizeof(kFieldNames[0]) == IntegerMode_U64 + 1, "one field per IntegerMode");
 
-    LuauClass* classdef = luaR_newnativeclass(L, "Mode", kModeMembers, int(sizeof(kModeMembers) / sizeof(kModeMembers[0])), NULL);
+    Class* classdef = luaR_newbuiltinclass(L, "Mode", kModeMembers, int(sizeof(kModeMembers) / sizeof(kModeMembers[0])), NULL);
     classdef->typeofname = luaS_new(L, "integermode");
     L->global->builtinclasses[LUWU_BUILTIN_INTEGERMODE] = classdef;
     lua_setfield(L, -2, "Mode");
@@ -1155,7 +1155,7 @@ static void openmodes(lua_State* L)
     for (int mode = 0; mode <= IntegerMode_U64; mode++)
     {
         // A new object is white, so storing into it needs no barrier
-        LuauObject* object = luaR_newobjectuninit(L, classdef);
+        Object* object = luaR_newobjectuninit(L, classdef);
         TValue* members = luaR_members(object);
         // an `int` has no smallest or largest value, so its mode's are limits below and above every other `int`
         if (mode == IntegerMode_Dynamic)

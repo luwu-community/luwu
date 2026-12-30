@@ -3232,8 +3232,6 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
         break;
     case IrCmd::CHECK_CLASS_FIELDS_CONSTRUCTIBLE:
     case IrCmd::CHECK_CLASS_ALLOCATABLE:
-    case IrCmd::CHECK_CLASS_TAG_CONSTRUCTIBLE:
-    case IrCmd::NEW_TAG_EXTRA:
     case IrCmd::MAKE_TAG_EXTRA:
     case IrCmd::TAG_TVALUE:
         break;
@@ -3541,7 +3539,6 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
         break;
 
     case IrCmd::CHECK_OBJECT_CLASS:
-    case IrCmd::CHECK_TAG_CLASS:
         // TODO(rfcs/classes): no redundant-check elimination yet, unlike CHECK_SLOT_MATCH above
         break;
     case IrCmd::CHECK_STORAGE:

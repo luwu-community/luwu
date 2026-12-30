@@ -1,45 +1,10 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/BytecodeDump.h"
 
-#include <stdarg.h>
-#include <stdio.h>
-
 namespace Luau
 {
 namespace Bytecode
 {
-
-const int kDetailsAlignColumn = 60;
-
-LUAU_PRINTF_ATTR(2, 3)
-void append(std::string& result, const char* fmt, ...)
-{
-    char buf[256];
-    va_list args;
-    va_start(args, fmt);
-    vsnprintf(buf, sizeof(buf), fmt, args);
-    va_end(args);
-    result.append(buf);
-}
-
-void padToDetailColumn(std::string& result, size_t lineStart)
-{
-    int pad = kDetailsAlignColumn - int(result.size() - lineStart);
-
-    if (pad > 0)
-        result.append(pad, ' ');
-}
-
-bool isPrintableStringConstant(const char* str, size_t len)
-{
-    for (size_t i = 0; i < len; ++i)
-    {
-        if (unsigned(str[i]) < ' ')
-            return false;
-    }
-
-    return true;
-}
 
 int decomposeImportId(uint32_t ids, int32_t& id0, int32_t& id1, int32_t& id2)
 {
@@ -292,8 +257,6 @@ const char* getLuauOpcodeName(LuauOpcode cmd)
         return "TAILCALL";
     case LOP_SETPOSITIONAL:
         return "SETPOSITIONAL";
-    case LOP_NEWTAG:
-        return "NEWTAG";
     case LOP_DECLARETAG:
         return "DECLARETAG";
     case LOP_MAKETAG:
@@ -311,13 +274,13 @@ void toString(ToStringContext& ctx, const BcImm& imm)
     switch (imm.kind)
     {
     case BcImmKind::Boolean:
-        append(ctx.result, "%s", imm.valueBoolean ? "true" : "false");
+        formatAppend(ctx.result, "%s", imm.valueBoolean ? "true" : "false");
         break;
     case BcImmKind::Int:
-        append(ctx.result, "%d", imm.valueInt);
+        formatAppend(ctx.result, "%d", imm.valueInt);
         break;
     case BcImmKind::Import:
-        append(ctx.result, "%u", imm.valueImport);
+        formatAppend(ctx.result, "%u", imm.valueImport);
         break;
     }
 }
@@ -327,50 +290,50 @@ void toString(ToStringContext& ctx, BcFunction<BcVmConst>& function, const BcVmC
     switch (data.kind)
     {
     case BcVmConstKind::Nil:
-        append(ctx.result, "nil");
+        formatAppend(ctx.result, "nil");
         break;
     case BcVmConstKind::Boolean:
-        append(ctx.result, "%s", data.valueBoolean ? "true" : "false");
+        formatAppend(ctx.result, "%s", data.valueBoolean ? "true" : "false");
         break;
     case BcVmConstKind::Number:
-        append(ctx.result, "%.17g", data.valueNumber);
+        formatAppend(ctx.result, "%.17g", data.valueNumber);
         break;
     case BcVmConstKind::Vectorf:
         if (data.valueVectorf[3] == 0.0f)
-            append(ctx.result, "%.9g, %.9g, %.9g", data.valueVectorf[0], data.valueVectorf[1], data.valueVectorf[2]);
+            formatAppend(ctx.result, "%.9g, %.9g, %.9g", data.valueVectorf[0], data.valueVectorf[1], data.valueVectorf[2]);
         else
-            append(ctx.result, "%.9g, %.9g, %.9g, %.9g", data.valueVectorf[0], data.valueVectorf[1], data.valueVectorf[2], data.valueVectorf[3]);
+            formatAppend(ctx.result, "%.9g, %.9g, %.9g, %.9g", data.valueVectorf[0], data.valueVectorf[1], data.valueVectorf[2], data.valueVectorf[3]);
         break;
     case BcVmConstKind::Vectord:
         if (data.valueVectord[3] == 0.0)
-            append(ctx.result, "%.17g, %.17g, %.17g", data.valueVectord[0], data.valueVectord[1], data.valueVectord[2]);
+            formatAppend(ctx.result, "%.17g, %.17g, %.17g", data.valueVectord[0], data.valueVectord[1], data.valueVectord[2]);
         else
-            append(ctx.result, "%.17g, %.17g, %.17g, %.17g", data.valueVectord[0], data.valueVectord[1], data.valueVectord[2], data.valueVectord[3]);
+            formatAppend(ctx.result, "%.17g, %.17g, %.17g, %.17g", data.valueVectord[0], data.valueVectord[1], data.valueVectord[2], data.valueVectord[3]);
         break;
     case BcVmConstKind::String:
-        if (isPrintableStringConstant(data.valueString.data(), data.valueString.length()))
+        if (isPrintable(data.valueString))
         {
             if (data.valueString.length() < 32)
-                append(ctx.result, "'%.*s'", int(data.valueString.length()), data.valueString.data());
+                formatAppend(ctx.result, "'%.*s'", int(data.valueString.length()), data.valueString.data());
             else
-                append(ctx.result, "'%.*s'...", 32, data.valueString.data());
+                formatAppend(ctx.result, "'%.*s'...", 32, data.valueString.data());
         }
         else
         {
-            append(ctx.result, "'");
+            formatAppend(ctx.result, "'");
 
             for (size_t i = 0; i < data.valueString.length() && i < 32; ++i)
             {
                 if (unsigned(data.valueString[i]) < ' ')
-                    append(ctx.result, "\\x%02X", uint8_t(data.valueString[i]));
+                    formatAppend(ctx.result, "\\x%02X", uint8_t(data.valueString[i]));
                 else
-                    append(ctx.result, "%c", data.valueString[i]);
+                    formatAppend(ctx.result, "%c", data.valueString[i]);
             }
 
             if (data.valueString.length() >= 32)
-                append(ctx.result, "'...");
+                formatAppend(ctx.result, "'...");
             else
-                append(ctx.result, "'");
+                formatAppend(ctx.result, "'");
         }
         break;
     case BcVmConstKind::Import:
@@ -381,35 +344,35 @@ void toString(ToStringContext& ctx, BcFunction<BcVmConst>& function, const BcVmC
             {
                 const BcVmConst& id = function.constants[id0];
                 LUAU_ASSERT(id.kind == BcVmConstKind::String);
-                append(ctx.result, "%.*s", int(id.valueString.length()), id.valueString.data());
+                formatAppend(ctx.result, "%.*s", int(id.valueString.length()), id.valueString.data());
             }
 
             if (count > 1)
             {
                 const BcVmConst& id = function.constants[id1];
                 LUAU_ASSERT(id.kind == BcVmConstKind::String);
-                append(ctx.result, ".%.*s", int(id.valueString.length()), id.valueString.data());
+                formatAppend(ctx.result, ".%.*s", int(id.valueString.length()), id.valueString.data());
             }
 
             if (count > 2)
             {
                 const BcVmConst& id = function.constants[id2];
                 LUAU_ASSERT(id.kind == BcVmConstKind::String);
-                append(ctx.result, ".%.*s", int(id.valueString.length()), id.valueString.data());
+                formatAppend(ctx.result, ".%.*s", int(id.valueString.length()), id.valueString.data());
             }
         }
     }
     break;
     case BcVmConstKind::Table:
         // TODO: detailed mode
-        append(ctx.result, "{...}");
+        formatAppend(ctx.result, "{...}");
         break;
     case BcVmConstKind::Closure:
         // TODO: detailed mode
-        append(ctx.result, "%u", data.valueClosure);
+        formatAppend(ctx.result, "%u", data.valueClosure);
         break;
     case BcVmConstKind::Integer:
-        append(ctx.result, "%lldi", (long long)data.valueInteger);
+        formatAppend(ctx.result, "%lldi", (long long)data.valueInteger);
         break;
     case BcVmConstKind::ClassShape:
     {
@@ -417,8 +380,8 @@ void toString(ToStringContext& ctx, BcFunction<BcVmConst>& function, const BcVmC
         const BcVmConst& className = function.constants[cs.className];
         LUAU_ASSERT(className.kind == BcVmConstKind::String);
         std::string_view str = className.valueString;
-        LUAU_ASSERT(isPrintableStringConstant(className.valueString.data(), className.valueString.length()));
-        append(ctx.result, "class %.*s (props: %zu, methods: %zu)", int(str.length()), str.data(), cs.propertyNames.size(), cs.methodNames.size());
+        LUAU_ASSERT(isPrintable(className.valueString));
+        formatAppend(ctx.result, "class %.*s (props: %zu, methods: %zu)", int(str.length()), str.data(), cs.propertyNames.size(), cs.methodNames.size());
 
         // TODO: detailed mode
         break;

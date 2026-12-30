@@ -2,11 +2,11 @@
 -- Luwu Tags (rfcs/tags.md): `is` patterns on tags
 print("testing tag patterns")
 
-tag class Wins(count: number) end
-tag class Losses(count: number) end
+tag Wins(count: number)
+tag Losses(count: number)
 tag Continue
 
-tag class Meters(value: number)
+tag Meters(value: number) with
     function double(self): Meters
         return Meters(self.value * 2)
     end
@@ -14,7 +14,7 @@ end
 
 const w = Wins(40)
 
--- `is` with a tag class and with a bodyless tag, whether the compiler knows the name or not
+-- `is` with a tag that holds a value and with a bodyless tag, whether the compiler knows the name or not
 const values: { unknown } = { w, Losses(1), Continue, Meters(2), 40 }
 local function classify(value: unknown): string
     return match value
@@ -45,10 +45,10 @@ end
 assert(not (Wins(1) is Losses))
 assert(not (Continue is Wins))
 
--- A tag class's pattern matches and gives the field whatever the tag holds: a plain value, a GC object, nil, or a tag,
+-- A pattern matches and gives the field whatever the tag holds: a plain value, a GC object, nil, or a tag,
 -- which is kept in a table
-tag class Holder(value: unknown) end
-tag class Hidden private (private value: unknown)
+tag Holder(value: unknown)
+tag Hidden private (private value: unknown) with
     public static function make(value: unknown): Hidden
         return Hidden(value)
     end
@@ -83,7 +83,7 @@ for _ = 1, 3 do
     assert(not read and string.find(tostring(problem), "private", 1, true))
 end
 
--- `tag Some(value: T)` has no class: its constructor matches the tags it makes
+-- `tag Some(value: T)` matches the tags that calling it makes
 tag Some(value: unknown)
 tag Other(value: unknown)
 
@@ -195,7 +195,7 @@ else
     error("a call without a value should use the default")
 end
 
--- a tag that implements a trait has a class for its functions, and patterns still match its constructor
+-- a pattern matches a tag that implements a trait
 trait Named
     function label(self): string
         return "named"

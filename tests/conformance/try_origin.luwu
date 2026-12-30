@@ -38,8 +38,6 @@ const missing_line = debug.info(raise_missing, "l") + 1
 
 --- An error class that declares a `line` and `module`. They're separate from the scoped fields of `Error`.
 class ParseError(line: number, module: string) implements Error
-    blame: Error.Blame = Error.NotFound("source").blame
-
     function __tostring(self): string
         return `syntax error on line {self.line}`
     end
@@ -197,9 +195,9 @@ do
     const reached = failure(try unreachable("foo"))
     assert(reached.error:Error.line == line_here() - 1)
 
-    -- printing a Runtime gives the message without the place it was raised
+    -- an error prints its message without the place it was raised
     const library = failure(try Err("inner"):expect("outer"))
-    assert(class.isinstance(library.error, Error.Runtime))
+    assert(class.isinstance(library.error, Error.AssertionFailed))
     assert(not mentions(tostring(library.error), "try_origin"))
 end
 

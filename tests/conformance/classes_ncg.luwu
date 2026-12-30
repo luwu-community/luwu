@@ -839,8 +839,8 @@ expectpass("native static and object fields sharing a name", function()
     end
 end)
 
--- A member's access bits are read from `memberflags`, whose entries are 16 bits: a private member at a later slot has to
--- be read at that slot, not at an earlier member's. A slot one class taught an instruction serves another class only once
+-- A member's access bits are read from its record in `members`: a private member at a later slot has to be read at that
+-- slot, not at an earlier member's. A slot one class taught an instruction serves another class only once
 -- the member there passes the check.
 class NcgOpen(public a: number, public b: number, public c: number, public d: number, public secret: number)
 end

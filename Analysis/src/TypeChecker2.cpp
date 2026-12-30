@@ -33,6 +33,7 @@
 #include "Luau/Subtyping.h"
 #include "Luau/TimeTrace.h"
 #include "Luau/ToString.h"
+#include "Luau/TraitResolver.h"
 #include "Luau/TypeNaming.h"
 #include "Luau/TxnLog.h"
 #include "Luau/Type.h"
@@ -282,6 +283,8 @@ struct TypeChecker2::DeclarationIndex
     // A `local function`'s return annotation
     std::unordered_map<const AstLocal*, AstTypePack*> returnAnnotations;
 
+    std::vector<AstStatClass*> traits;
+
     static uint64_t key(const Position& position)
     {
         return (uint64_t(position.line) << 32) | position.column;
@@ -330,6 +333,13 @@ struct DeclarationCollector : AstVisitor
     {
         if (function->func->returnAnnotation)
             index.returnAnnotations[function->name] = function->func->returnAnnotation;
+        return true;
+    }
+
+    bool visit(AstStatClass* declaration) override
+    {
+        if (declaration->isTrait)
+            index.traits.push_back(declaration);
         return true;
     }
 
@@ -1857,11 +1867,6 @@ static std::optional<LoopVariableMistake::Fix> removePlaceholders(
     return LoopVariableMistake::Fix{std::move(title), range, between};
 }
 
-static bool endsWith(std::string_view text, std::string_view suffix)
-{
-    return text.size() >= suffix.size() && text.substr(text.size() - suffix.size()) == suffix;
-}
-
 static std::string lowercase(std::string_view text)
 {
     std::string lower(text);
@@ -2682,6 +2687,13 @@ static Location traitRefLocation(NotNull<Scope> scope, AstStatClass* stat, const
     return traitRefFor(scope, stat, trait).trait->location;
 }
 
+// Luwu Traits (rfcs/classes/traits.md): whether the trait expects `__init`, a constructor its code can call
+static bool expectsConstructor(const ExternType* traitType)
+{
+    const ExternType::Member* init = traitType->traitInfo->find("__init", kSharedPlacement);
+    return init && init->hasModifiers(ExternType::Member::Expected);
+}
+
 // Luwu Traits (rfcs/classes/traits.md): the class's constructor has to accept what the trait's expected `__init` takes
 // after `self`, since the trait's code constructs it with those; parameters beyond them must accept nil.
 void TypeChecker2::checkTraitConstructorExpectation(
@@ -2692,7 +2704,7 @@ void TypeChecker2::checkTraitConstructorExpectation(
 )
 {
     auto expectedInit = traitType->props().find("__init");
-    bool expectsInit = traitType->traitInfo->expectations.count("__init") && expectedInit != traitType->props().end() && expectedInit->second.readTy;
+    bool expectsInit = expectsConstructor(traitType) && expectedInit != traitType->props().end() && expectedInit->second.readTy;
     const FunctionType* expected = expectsInit ? get<FunctionType>(follow(*expectedInit->second.readTy)) : nullptr;
 
     std::optional<TypeId> call = classValueCallType(builtinTypes, declaringValueOf(classType));
@@ -2850,11 +2862,11 @@ static std::string conflictingTraitFunctionsMessage(
     return message;
 }
 
-// Luwu Traits (rfcs/classes/traits.md): a trait function as `classTy` has it, with the class for `Self`. `scoped` says it's
-// one of the trait's scoped functions.
-TypeId TypeChecker2::traitFunctionFor(const ExternType* traitType, TypeId classTy, const Name& name, TypeId function, bool scoped)
+// Luwu Traits (rfcs/classes/traits.md): the type `classTy` gets for the trait function `member`. The class replaces `Self`
+// in `function`, the member's type in the trait.
+TypeId TypeChecker2::traitFunctionFor(const ExternType* traitType, TypeId classTy, const ExternType::Member& member, TypeId function)
 {
-    SelfSubstitution self = selfFunctionSubstitution(*traitType->traitInfo, name, scoped, classTy);
+    SelfSubstitution self = selfSubstitution(*traitType->traitInfo, &member, classTy);
     if (self.params.empty())
         return function;
 
@@ -2872,9 +2884,9 @@ TypeId TypeChecker2::traitFunctionFor(const ExternType* traitType, TypeId classT
 }
 
 // Luwu Traits (rfcs/classes/traits.md): a trait field naming `Self`, as `classTy` has it
-std::optional<TypeId> TypeChecker2::selfFieldFor(const ExternType* traitType, TypeId classTy, const Name& name)
+std::optional<TypeId> TypeChecker2::selfFieldFor(const ExternType* traitType, TypeId classTy, const ExternType::Member& member)
 {
-    SelfSubstitution self = selfFieldSubstitution(*traitType->traitInfo, name, classTy);
+    SelfSubstitution self = selfSubstitution(*traitType->traitInfo, &member, classTy);
     if (!self.fieldTemplate)
         return std::nullopt;
 
@@ -2894,17 +2906,11 @@ static const Property* classValueMember(const ExternType* objectType, const Name
     return classValue ? findNominalMember(classValue, name) : nullptr;
 }
 
-// Luwu Traits (rfcs/classes/traits.md): the static member `name` of trait `traitType`. An expected one, or one only
-// implementing classes' values have (`static`), isn't on the trait's value but is on `class<Trait>`.
-static const Property* traitStaticMember(const ExternType* traitType, const Name& name)
+// Luwu Traits (rfcs/classes/traits.md): the property of an expected member. The trait's type has the ones objects or tags read and
+// fills in its type arguments. The trait's value may lack the ones only values read. Those use the declared property.
+static const Property* expectedProperty(const ExternType* traitType, const ExternType::Member& member)
 {
-    if (const Property* onValue = classValueMember(traitType, name))
-        return onValue;
-    if (!traitType->traitInfo || !traitType->traitInfo->implementorClass)
-        return nullptr;
-
-    const ExternType* implementor = get<ExternType>(follow(*traitType->traitInfo->implementorClass));
-    return implementor ? findNominalMember(implementor, name) : nullptr;
+    return traitType->traitInfo->isOnObjectType(member) ? findNominalMember(traitType, member.name) : &member.prop;
 }
 
 // Luwu Traits (rfcs/classes/traits.md): whether a trait `classType` implements, other than `expecting`, defines `name` as its own
@@ -2914,7 +2920,11 @@ static bool traitDefinesOwnMember(const ExternType* classType, const ExternType*
     for (TypeId trait : classType->implementedTraits)
     {
         const ExternType* traitType = get<ExternType>(follow(trait));
-        if (!traitType || traitType == expecting || !traitType->traitInfo || traitType->traitInfo->expectations.count(name))
+        if (!traitType || traitType == expecting || !traitType->traitInfo)
+            continue;
+
+        const ExternType::Member* own = traitType->traitInfo->find(name, PlacementWord::Own);
+        if (own && own->hasModifiers(ExternType::Member::Expected))
             continue;
 
         const ExternType* traitValue = declaringValueOf(traitType);
@@ -2933,6 +2943,14 @@ void TypeChecker2::checkTraitFieldExpectations(AstStatClass* stat, const AstClas
     if (!classType)
         return;
 
+    const PlacementWord instances = stat->instanceWord();
+
+    // Luwu Tags (rfcs/tags.md): the functions of a tag are in its `with` body
+    std::optional<AstClassMemberIndex> bodyMembers;
+    if (stat->tagStatement.body)
+        bodyMembers.emplace(*stat->tagStatement.body);
+    const AstClassMemberIndex& written = bodyMembers ? *bodyMembers : members;
+
     // every member the class is missing, grouped by the `implements` entry it's reported on, so a class missing several
     // gets one error listing them rather than one error each
     std::vector<MissingTraitMembers> missing;
@@ -2947,6 +2965,8 @@ void TypeChecker2::checkTraitFieldExpectations(AstStatClass* stat, const AstClas
         if (!isTrait)
             continue;
 
+        const ExternType::TraitInfo& info = *traitType->traitInfo;
+
         checkTraitConstructorExpectation(stat, members, classType, traitType);
 
         // A field the class overrides has to fit the trait's type, as an expected field does. One the class doesn't
@@ -2956,15 +2976,18 @@ void TypeChecker2::checkTraitFieldExpectations(AstStatClass* stat, const AstClas
 
         for (const Name& name : traitFields->fieldNames)
         {
-            // Luwu Tags (rfcs/tags.md): each value would store this field, but a tag without a class has no room for it
-            const Property* traitField = stat->tagKind == AstTagKind::Bodyless ? findNominalMember(traitType, name) : nullptr;
-            if (traitField && !traitField->isSharedField && !traitType->traitInfo->expectations.count(name))
-                addMissingTraitMember(missing, stat, traitType, name, /* isField= */ true);
-
             bool classHasField = classFields && classFields->fieldNames.count(name);
             // TraitResolver reports an overridden final field
-            const ExternType::TraitInfo& info = *traitType->traitInfo;
-            if (info.expectations.count(name) || info.finals.count(name) || !classHasField)
+            const ExternType::Member* field = info.find(name, PlacementWord::Objects);
+            bool expected = field && field->hasModifiers(ExternType::Member::Expected);
+
+            // Luwu Tags (rfcs/tags.md): each value would store this field, but a tag has no room for it
+            const Property* traitField = stat->tagKind == AstTagKind::Bodyless ? findNominalMember(traitType, name) : nullptr;
+            if (field && traitField && !traitField->isSharedField && !expected)
+                addMissingTraitMember(missing, stat, traitType, *field);
+
+            bool isChecked = !field || !(expected || field->hasModifiers(ExternType::Member::Final));
+            if (!isChecked || !classHasField)
                 continue;
 
             const Property* provided = findNominalMember(traitType, name);
@@ -2976,7 +2999,7 @@ void TypeChecker2::checkTraitFieldExpectations(AstStatClass* stat, const AstClas
             // overridden, the class has it from the trait as written; overridden, it has to fit that.
             TypeId providedTy = *provided->readTy;
             std::optional<Location> declaredAt = members.location(name);
-            if (std::optional<TypeId> selfField = selfFieldFor(traitType, classTypeFun->type, name))
+            if (std::optional<TypeId> selfField = field ? selfFieldFor(traitType, classTypeFun->type, *field) : std::nullopt)
             {
                 if (!declaredAt)
                     continue;
@@ -2991,48 +3014,59 @@ void TypeChecker2::checkTraitFieldExpectations(AstStatClass* stat, const AstClas
         // Its `Self` is this class. One the trait has from a trait it needs is that trait's.
         for (const auto& [name, provided] : traitType->props())
         {
-            bool written = !traitFields->fieldNames.count(name) && !traitType->traitInfo->expectations.count(name);
-            bool checkable = written && name != "__init" && !traitType->traitInfo->fromNeeds.count(name) && provided.readTy;
-            if (!checkable || containsErrorType(*provided.readTy) || !members.location(name))
+            const ExternType::Member* member = info.find(name, instances);
+            if (!member || member->hasModifiers(ExternType::Member::Expected) || member->isField())
                 continue;
 
-            TypeId providedFunction = traitFunctionFor(traitType, classTypeFun->type, name, *provided.readTy);
+            std::optional<TypeId> providedTy = info.isOnObjectType(*member) ? provided.readTy : member->prop.readTy;
+            if (name == "__init" || !providedTy || containsErrorType(*providedTy) || !members.location(name))
+                continue;
+
+            TypeId providedFunction = traitFunctionFor(traitType, classTypeFun->type, *member, *providedTy);
             if (get<FunctionType>(follow(providedFunction)))
                 overridden[name].push_back(OverriddenTraitFunction{traitType, providedFunction});
         }
 
-        for (const auto& [name, optional] : traitType->traitInfo->expectations)
+        for (const ExternType::Member& member : info.members)
         {
+            if (!member.hasModifiers(ExternType::Member::Expected) || member.hasModifiers(ExternType::Member::Scoped))
+                continue;
+
+            if (!member.isExpectedOf(instances))
+                continue;
+
+            const Name& name = member.name;
+
             // Luwu Traits (rfcs/classes/traits.md): `expect own`, a member whoever implements the trait defines as its own. A
             // trait needing this one may define it instead of the class, unless the expectation is the class's alone. One
             // only needing traits get is for the traits the class implements to have (checkForwardedExpectations).
-            using ExpectedOf = ExternType::TraitInfo::ExpectedOf;
-            ExpectedOf expectedOf = traitType->traitInfo->expectedOf(name);
+            using ExpectedOf = ExternType::Member::ExpectedOf;
+            ExpectedOf expectedOf = member.expectedOf();
             if (expectedOf == ExpectedOf::ForTraits || expectedOf == ExpectedOf::OwnOfTrait)
                 continue;
             if (expectedOf == ExpectedOf::OwnOfClassOrTrait && traitDefinesOwnMember(classType, traitType, name))
                 continue;
 
+            // TraitResolver::implementTraits reports a field in place of a function, or the reverse
+            std::optional<bool> providedAsField = isProvidedAsField(*stat, *classType, member);
+            if (providedAsField && *providedAsField != member.isField())
+                continue;
+
             // A static member is on the class value only: objects don't read it
-            const Property* expected = findNominalMember(traitType, name);
-            bool isStatic = !expected && name != "__init";
-            if (isStatic)
-                expected = traitStaticMember(traitType, name);
-            const Property* found = isStatic ? classValueMember(classType, name) : findNominalMember(classType, name);
-            // a static field's type is the only thing that tells it from a static function
-            bool isStaticField = isStatic && expected && expected->readTy && !get<FunctionType>(follow(*expected->readTy));
-            bool isField = traitFields->fieldNames.count(name) > 0 || isStaticField;
+            const Property* expected = expectedProperty(traitType, member);
+            bool onInstances = member.isObjectField() || member.isPlacedOn(instances);
+            const Property* found = onInstances ? findNominalMember(classType, name) : classValueMember(classType, name);
 
             // an expected constructor is checked by checkTraitConstructorExpectation
             if (name != "__init" && !found)
-                addMissingTraitMember(missing, stat, traitType, name, isField);
+                addMissingTraitMember(missing, stat, traitType, member);
 
             if (name == "__init" || !expected || !found || !expected->readTy || !found->readTy)
                 continue;
 
-            Location location = members.location(name).value_or(traitRefLocation(scope, stat, traitType));
+            Location location = written.location(name).value_or(traitRefLocation(scope, stat, traitType));
 
-            if (isField)
+            if (member.isField())
             {
                 testIsSubtype(*found->readTy, *expected->readTy, location);
                 continue;
@@ -3080,9 +3114,11 @@ void TypeChecker2::checkForwardedExpectations(AstStatClass* stat, const ExternTy
         if (!needed || !needed->traitInfo)
             return nullptr;
 
-        for (const Name& name : needed->traitInfo->forTraitsExpectations)
+        for (const ExternType::Member& member : needed->traitInfo->members)
         {
-            if (listedValue->props().count(name))
+            const Name& name = member.name;
+            bool expectedOfTraits = member.hasModifiers(ExternType::Member::Expected) && member.isPlacedOn(PlacementWord::Traits);
+            if (!expectedOfTraits || listedValue->props().count(name))
                 continue;
 
             reportError(
@@ -3130,8 +3166,8 @@ void TypeChecker2::checkQualifiedFunction(AstStatClass* stat, const AstClassMeth
         expected = isNil(follow(optional->options[0])) ? optional->options[1] : optional->options[0];
 
     // a class's version has the class for `Self`, and a trait's stays generic for the classes implementing it
-    if (!declaringType->traitInfo)
-        expected = traitFunctionFor(trait, declaring->type, name, expected, /* scoped= */ true);
+    if (const ExternType::Member* member = trait->traitInfo->findScoped(name); member && !declaringType->traitInfo)
+        expected = traitFunctionFor(trait, declaring->type, *member, expected);
 
     if (get<FunctionType>(follow(expected)))
         checkTraitFunctionOverride(declaringType, name, lookupType(method.function), {OverriddenTraitFunction{trait, expected}}, method.nameLocation);
@@ -3417,14 +3453,14 @@ void TypeChecker2::checkTraitRefs(AstStatClass* stat, const AstArray<AstClassTra
         bool isTraitValue = valueType && valueType->root == builtinTypes->traitType;
         bool isClassValue = valueType && valueType->root == builtinTypes->classType;
 
-        // Luwu Enums (rfcs/nested-declarations.md): only a sealed trait's variants implement or need it, through the entry
+        // Luwu Enums (rfcs/nested-declarations.md): only an enum's variants implement or need it, through the entry
         // the parser gives them
         if (std::optional<TypeFun> found = ref.isVariantOf ? std::nullopt : scope->lookupTraitRef(ref))
         {
             const ExternType* foundType = get<ExternType>(follow(found->type));
-            if (foundType && foundType->traitInfo && foundType->traitInfo->isSealed)
+            if (foundType && foundType->traitInfo && foundType->traitInfo->isEnum)
                 reportError(
-                    SealedTraitImplemented{stat->declaredName(), stat->isTrait, foundType->name, foundType->traitInfo->isEnum}, ref.trait->location
+                    EnumImplemented{stat->declaredName(), stat->isTrait, foundType->name}, ref.trait->location
                 );
         }
 
@@ -3538,15 +3574,17 @@ void TypeChecker2::checkTraitOverrides(AstStatClass* stat, const AstClassMemberI
         Name name;
         Location location;
         bool isField;
+        Placement placement;
     };
 
     std::vector<Declared> declared;
     for (const AstClassMember& member : stat->members)
     {
-        if (const AstClassProperty* prop = member.get_if<AstClassProperty>(); prop && !prop->expectLocation && !prop->qualifiedTrait)
-            declared.push_back({prop->name.value, prop->nameLocation, /* isField */ true});
-        else if (const AstClassMethod* method = member.get_if<AstClassMethod>(); method && !method->expectLocation && !method->qualifiedTrait)
-            declared.push_back({method->functionName.value, method->nameLocation, /* isField */ false});
+        const AstClassMemberModifiers& modifiers = member.modifiers();
+        if (!modifiers.expectLocation && !modifiers.qualifiedTrait && !modifiers.scopedLocation)
+            declared.push_back(
+                {member.name().value, member.nameLocation(), /* isField */ member.get_if<AstClassProperty>() != nullptr, modifiers.placement}
+            );
     }
 
     if (stat->primaryConstructor)
@@ -3556,7 +3594,7 @@ void TypeChecker2::checkTraitOverrides(AstStatClass* stat, const AstClassMemberI
             const AstClassMemberIndex::Entry* entry = members.find(param->name.value);
             bool restated = entry && entry->provided;
             if (!restated)
-                declared.push_back({param->name.value, param->location, /* isField */ true});
+                declared.push_back({param->name.value, param->location, /* isField */ true, PlacementWord::Objects});
         }
     }
 
@@ -3566,13 +3604,15 @@ void TypeChecker2::checkTraitOverrides(AstStatClass* stat, const AstClassMemberI
         if (mine.name == "__implemented")
             continue;
 
-        const Property* myProp = findNominalMember(traitType, mine.name);
+        const Property* myProp = mine.placement.isPlacedOn(PlacementWord::Objects) ? findNominalMember(traitType, mine.name) : nullptr;
 
         for (const ExternType* other : needed)
         {
-            // only where the member is written: an expectation, or a member the other trait has from its own needs
-            const ExternType::TraitInfo& info = *other->traitInfo;
-            if (info.expectations.count(mine.name) || info.fromNeeds.count(mine.name))
+            // only a member the other trait declares and provides, and only when implementing classes or their objects would
+            // read both of them
+            const ExternType::Member* member = other->traitInfo->find(mine.name, PlacementWord::Objects);
+            bool provides = member && !member->hasModifiers(ExternType::Member::Expected);
+            if (!provides || !member->isPlacedOn(mine.placement.among(PlacementWord::Classes | PlacementWord::Objects)))
                 continue;
 
             const Property* theirs = findNominalMember(other, mine.name);
@@ -3582,10 +3622,8 @@ void TypeChecker2::checkTraitOverrides(AstStatClass* stat, const AstClassMemberI
             const ClassFieldUserData* otherFields = dynamic_cast<const ClassFieldUserData*>(other->userData.get());
             bool theirsIsField = otherFields && otherFields->fieldNames.count(mine.name);
 
-            if (info.finals.count(mine.name))
-                reportError(
-                    GenericError{format("'%s' is final in trait '%s' and can't be overridden", mine.name.c_str(), other->name.c_str())}, mine.location
-                );
+            if (member->hasModifiers(ExternType::Member::Final))
+                reportError(finalMemberError(mine.name, other), mine.location);
             else if (mine.isField != theirsIsField)
                 reportError(
                     GenericError{format(
@@ -3630,8 +3668,7 @@ void TypeChecker2::addMissingTraitMember(
     std::vector<MissingTraitMembers>& missing,
     AstStatClass* stat,
     const ExternType* traitType,
-    const Name& name,
-    bool isField
+    const ExternType::Member& member
 )
 {
     NotNull<Scope> scope{findInnermostScope(stat->location)};
@@ -3657,28 +3694,26 @@ void TypeChecker2::addMissingTraitMember(
 
     // the member as the trait declares it: `name: type` for a field, a signature for a function, on the trait's value for
     // a static one
-    const Property* expected = findNominalMember(traitType, name);
-    bool isStatic = !expected && traitStaticMember(traitType, name);
-    if (isStatic)
-        expected = traitStaticMember(traitType, name);
+    const Property* expected = expectedProperty(traitType, member);
+    bool isField = member.isField();
     std::optional<TypeId> expectedTy = expected ? expected->readTy : std::nullopt;
     const FunctionType* expectedFn = expectedTy ? get<FunctionType>(follow(*expectedTy)) : nullptr;
 
-    std::string member = name;
+    std::string written = member.name;
     if (isField && expectedTy)
-        member += ": " + toString(*expectedTy);
+        written += ": " + toString(*expectedTy);
     else if (expectedFn)
-        member = "function " + toStringNamedFunction(name, *expectedFn);
+        written = "function " + toStringNamedFunction(member.name, *expectedFn);
 
     // written as the class has to write it
     if (expected && isField && expected->isConst)
-        member = "const " + member;
-    if (isStatic)
-        member = "static " + member;
+        written = "const " + written;
+    if (!member.placement.isOnInstances())
+        written = "static " + written;
     if (expected && traitType->traitInfo->hasAccessSpecifiers)
-        member = (expected->isPrivate ? "private " : "public ") + member;
+        written = (expected->isPrivate ? "private " : "public ") + written;
 
-    std::string entry = "'" + member + "'";
+    std::string entry = "'" + written + "'";
     if (traitType->name != group->traitName)
         entry += " (from '" + traitType->name + "')";
 
@@ -3984,17 +4019,21 @@ void TypeChecker2::visit(AstStatClass* stat)
             }
 
             AstLocal* classLocal = nullptr;
+            const char* memberName = nullptr;
             bool found = false;
 
             bool visit(AstExprCall* call) override
             {
                 AstExpr* callee = call->func;
-                while (AstExprGroup* group = callee->as<AstExprGroup>())
-                    callee = group->expr;
+                callee = unwrapGroup(callee);
 
                 if (AstExprGlobal* global = callee->as<AstExprGlobal>(); global && global->name == classLocal->name)
                     found = true;
                 else if (AstExprLocal* local = callee->as<AstExprLocal>(); local && local->local == classLocal)
+                    found = true;
+                // Luwu Nested Declarations (rfcs/nested-declarations.md): `Outer.Inner(...)`. The name is enough here: a wrong
+                // match only leaves out the error.
+                else if (AstExprIndexName* idx = callee->as<AstExprIndexName>(); idx && idx->index == memberName)
                     found = true;
 
                 return !found;
@@ -4003,6 +4042,11 @@ void TypeChecker2::visit(AstStatClass* stat)
 
         ConstructorCallFinder finder;
         finder.classLocal = stat->name;
+        finder.memberName = stat->memberName();
+
+        // Luwu Tags (rfcs/tags.md): a tag's functions are in its `with` body
+        if (stat->tagStatement.body)
+            stat->tagStatement.body->visit(&finder);
 
         for (const AstClassMember& member : stat->members)
         {
@@ -4022,39 +4066,41 @@ void TypeChecker2::visit(AstStatClass* stat)
             for (TypeId trait : classType ? classType->implementedTraits : std::vector<TypeId>{})
             {
                 const ExternType* traitType = get<ExternType>(follow(trait));
-                if (traitType && traitType->traitInfo && traitType->traitInfo->expectations.count("__init"))
+                if (traitType && traitType->traitInfo && expectsConstructor(traitType))
                     finder.found = true;
             }
         }
 
-        // Luwu Traits (rfcs/classes/traits.md): a trait the class implements may construct it from its own code -- its
-        // `__create` and its statics, the functions that run as the trait's rather than as a class's copy
+        // Luwu Traits (rfcs/classes/traits.md): a trait the class implements may construct it from any of its functions
         if (!finder.found && stat->implements.size > 0 && sourceModule->root)
         {
-            auto isImplemented = [&](AstName name)
+            auto isImplemented = [&](const AstStatClass& trait)
             {
                 for (const AstClassTraitRef& ref : stat->implements)
-                    if (AstExprGlobal* global = ref.trait->as<AstExprGlobal>(); global && global->name == name)
+                    if (symbolRead(ref.trait) == symbolOf(trait))
                         return true;
 
                 return false;
             };
 
-            for (AstStat* other : sourceModule->root->body)
+            for (AstStatClass* trait : getDeclarationIndex().traits)
             {
-                AstStatClass* trait = other->as<AstStatClass>();
-                if (!trait || !trait->isTrait || !isImplemented(trait->name->name))
+                if (!isImplemented(*trait))
                     continue;
 
                 for (const AstClassMember& member : trait->members)
                 {
                     const AstClassMethod* method = member.get_if<AstClassMethod>();
-                    bool runsAsTrait = method && !method->expectLocation && !hasSelfParameter(*method->function);
-                    if (runsAsTrait)
+                    if (method && !method->expectLocation)
                         method->function->visit(&finder);
                 }
             }
         }
+
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): so may the declarations it is nested in, like an enum's
+        // functions for a variant
+        for (AstStatClass* outer = stat->outerClass; outer && !finder.found; outer = outer->outerClass)
+            outer->visit(&finder);
 
         if (!finder.found)
         {
@@ -4180,11 +4226,13 @@ void TypeChecker2::visit(AstStatClass* stat)
                 }
 
                 // Luwu Tags (rfcs/tags.md): what `__wrap` returns becomes the tag's field, so it has to fit the field's type
-                const AstClassProperty* field = stat->tagKind == AstTagKind::Class && method->functionName == "__wrap" ? stat->tagField() : nullptr;
-                if (ret && field && field->ty)
+                const AstStatClass* tag = stat->tagStatement.bodyOf;
+                bool hasField = tag && tag->primaryConstructor && tag->primaryConstructor->args.size > 0;
+                AstType* fieldType = hasField ? tag->primaryConstructor->args.data[0]->annotation : nullptr;
+                if (ret && fieldType && method->functionName == "__wrap")
                 {
                     const AstExprFunction* fn = method->function;
-                    testIsSubtype(follow(*ret), lookupAnnotation(field->ty), fn->returnAnnotation ? fn->returnAnnotation->location : location);
+                    testIsSubtype(follow(*ret), lookupAnnotation(fieldType), fn->returnAnnotation ? fn->returnAnnotation->location : location);
                 }
             }
         }
@@ -4415,13 +4463,15 @@ void TypeChecker2::visit(AstExprGlobal* expr)
 UnknownVariableExplainer& TypeChecker2::unknownVariableExplainer()
 {
     if (!unknownVariables)
-        unknownVariables = std::make_unique<UnknownVariableExplainer>(sourceModule->root);
+        unknownVariables = std::make_unique<UnknownVariableExplainer>(sourceModule->root, sourceModule->language);
     return *unknownVariables;
 }
 
 void TypeChecker2::reportUnknownVariable(const AstExprGlobal* expr, NotNull<Scope> scope)
 {
-    reportError(unknownVariableError(unknownVariableExplainer(), expr, *scope, module->notes), expr->location);
+    UnknownSymbol error = unknownVariableError(unknownVariableExplainer(), expr, *scope, module->notes);
+    error.showHelp = helpifier.enabled;
+    reportError(std::move(error), expr->location);
 }
 
 void TypeChecker2::visit(AstExprVarargs* expr)
@@ -4577,10 +4627,10 @@ static AstType* parameterAnnotation(
     return fn->args.data[argIndex]->annotation;
 }
 
-// Luwu: `debug.profilebegin or fallback` and `(x :: any) or fallback` give a union with an `*error-type*` member
-// and a `~(false?)` one, because `any` (and an error) refined by truthiness splits that way. Normalizing that union
-// loses the error, so upstream reports "Cannot call a value of type ~(false?) in union" on every call of it: a second
-// error for a mistake already reported where the error came from, or for an `any` the user chose.
+// Luwu: whether `ty` is a union with an error type or `any` in it. Refining an `any` gives such a union, like the type of
+// `(x :: any) or f` or of `x` after `type(x) == "string"`. Upstream reports every call of that union as a call of something
+// that isn't a function. Those reports are noise: the user chose the `any`, and the checker has already reported the mistake
+// behind a real error type.
 static bool hasErrorSuppressingMember(TypeId ty)
 {
     const UnionType* ut = get<UnionType>(follow(ty));
@@ -5734,6 +5784,37 @@ bool TypeChecker2::checkPositionalElement(AstExprIndexExpr* indexExpr)
     return true;
 }
 
+// The member `name` that `cls` declares. It doesn't look at the parents of `cls`. An object's metamethods are in its metatable, and a private
+// one (`__tostring`) can't be read by name outside the class either.
+static const Property* findOwnMember(const ExternType* cls, const std::string& name)
+{
+    if (auto it = cls->props().find(name); it != cls->props().end())
+        return &it->second;
+
+    const TableType* metatable = cls->metatable ? get<TableType>(follow(*cls->metatable)) : nullptr;
+    if (!metatable)
+        return nullptr;
+
+    auto it = metatable->props.find(name);
+    return it != metatable->props.end() ? &it->second : nullptr;
+}
+
+bool TypeChecker2::isInsideImplementedTrait(const ExternType* cls, const Location& location, const std::string* prop) const
+{
+    for (TypeId trait : cls->implementedTraits)
+    {
+        const ExternType* traitCls = get<ExternType>(follow(trait));
+        if (!traitCls || !isInsideClassDeclaration(traitCls, module->name, location))
+            continue;
+
+        const Property* declared = prop ? findOwnMember(traitCls, *prop) : nullptr;
+        if (!prop || (declared && declared->isPrivate))
+            return true;
+    }
+
+    return false;
+}
+
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the first read of a table pattern's key from `table`.
 // `key` is the key's name when the source spells it out. A key that no table in the type has is reported, unless the
 // type can be a table with unknown keys. The type is the one from before any pattern refined `table`.
@@ -5801,24 +5882,13 @@ void TypeChecker2::checkPrivatePropertyAccess(TypeId tableTy, const std::string&
     const ExternType* cls = get<ExternType>(follow(tableTy));
     while (cls)
     {
-        const Property* found = nullptr;
-        if (auto it = cls->props().find(prop); it != cls->props().end())
-            found = &it->second;
-
-        // Luwu Classes (rfcs/classes): an object's metamethods are in its metatable, and a private one (`__tostring`) can't be
-        // read by name outside the class either
-        const TableType* metatable = cls->metatable ? get<TableType>(follow(*cls->metatable)) : nullptr;
-        if (!found && metatable)
-        {
-            if (auto it = metatable->props.find(prop); it != metatable->props.end())
-                found = &it->second;
-        }
-
+        const Property* found = findOwnMember(cls, prop);
         if (found)
         {
             // a class's functions are its only read-only members; its fields are always read-write,
             // even `const` ones (see ConstraintGenerator)
-            if (found->isPrivate && !canReadPrivateMember(cls, *found, module->name, location))
+            bool mayRead = canReadPrivateMember(cls, *found, module->name, location) || isInsideImplementedTrait(cls, location, &prop);
+            if (found->isPrivate && !mayRead)
             {
                 PrivatePropertyAccess error{tableTy, prop, found->isReadOnly(), cls->name};
                 // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class or trait is a read-only member too
@@ -6105,6 +6175,9 @@ void TypeChecker2::checkScopedMemberAccess(AstExprIndexName* indexName, const Ex
 
     const char* verb = context == ValueContext::LValue ? "write" : "read";
     const Location& location = indexName->location;
+    const ExternType::Member* scoped = info.findScoped(name);
+    bool isField = scoped && scoped->isField();
+    bool perObject = isField && scoped->placement.ofScopedField() == PlacementWord::Objects;
 
     // `Trait:Self.name`: a trait's own version of its scoped function or class-level field. An object typed as a trait
     // (`self` in the trait's methods) reads the class's version as usual.
@@ -6122,7 +6195,7 @@ void TypeChecker2::checkScopedMemberAccess(AstExprIndexName* indexName, const Ex
             );
         else if (context == ValueContext::LValue)
             reportError(GenericError{format("%s:Self.%s is the trait's version and can't be written", trait->name.c_str(), name.c_str())}, location);
-        else if (info.scopedObjectFields.count(name))
+        else if (perObject)
             reportError(
                 GenericError{format(
                     "%s:Self.%s is a field of each object; read it through an object of a class implementing '%s'",
@@ -6132,25 +6205,25 @@ void TypeChecker2::checkScopedMemberAccess(AstExprIndexName* indexName, const Ex
                 )},
                 location
             );
-        else if (info.scopedExpectations.count(name))
+        else if (scoped && scoped->hasModifiers(ExternType::Member::Expected))
             reportError(GenericError{format("Trait '%s' has no '%s' to read: it only expects one from its classes", trait->name.c_str(), name.c_str())}, location);
         return;
     }
 
-    if (throughClass && info.scopedObjectFields.count(name))
+    if (throughClass && perObject)
         reportError(
             GenericError{format("%s:%s is a field of each object; %s it through an object of class '%s'", cls->name.c_str(), member.c_str(), verb, cls->name.c_str())},
             location
         );
-    else if (!throughClass && info.scopedStatics.count(name))
+    else if (!throughClass && scoped && scoped->placement.isValueOnly())
         reportError(GenericError{format("%s:%s is static; %s it through class '%s'", cls->name.c_str(), member.c_str(), verb, cls->name.c_str())}, location);
     else if (context != ValueContext::LValue)
         return;
-    else if (!info.scopedFields.count(name))
+    else if (!isField)
         reportError(GenericError{format("Trait '%s' has no scoped field '%s' to write", trait->name.c_str(), name.c_str())}, location);
-    else if (!throughClass && !info.scopedObjectFields.count(name))
+    else if (!throughClass && !perObject)
         reportSharedFieldWrite(cls, indexName->expr, member, location, ":");
-    else if (info.scopedConsts.count(name) && (throughClass || !isInitWritingItsSelf(cls, indexName->expr)))
+    else if (scoped->prop.isConst && (throughClass || !isInitWritingItsSelf(cls, indexName->expr)))
         reportError(GenericError{format("'%s' is a const field of '%s' and can't be assigned", member.c_str(), cls->name.c_str())}, location);
 }
 
@@ -6195,7 +6268,9 @@ void TypeChecker2::checkPrivateConstructorAccess(TypeId classTy, const Location&
         return;
 
     const ExternType* cls = get<ExternType>(follow(classTy));
-    if (!cls || cls->root != builtinTypes->classType || !cls->relation)
+    // Luwu Tags (rfcs/tags.md): the constructor `Some` of `tag Some(value: T)` is itself a tag
+    bool isConstructor = cls && (cls->root == builtinTypes->classType || cls->root == builtinTypes->tagType);
+    if (!isConstructor || !cls->relation)
         return;
 
     const Obj* obj = get_if<Obj>(&*cls->relation);
@@ -6210,19 +6285,9 @@ void TypeChecker2::checkPrivateConstructorAccess(TypeId classTy, const Location&
     if (it == instanceCls->props().end())
         return;
 
-    // Luwu Traits (rfcs/classes/traits.md): the code of a trait the class implements may construct it too, which is what
-    // lets a factory trait's `__create` be the only way to make its classes
-    bool insideImplementedTrait = std::any_of(
-        instanceCls->implementedTraits.begin(),
-        instanceCls->implementedTraits.end(),
-        [&](TypeId trait)
-        {
-            const ExternType* traitCls = get<ExternType>(follow(trait));
-            return traitCls && isInsideClassDeclaration(traitCls, module->name, location);
-        }
-    );
-
-    bool mayConstruct = isInsideClassDeclaration(instanceCls, module->name, location) || insideImplementedTrait;
+    // Luwu Traits (rfcs/classes/traits.md): the code of a trait the class implements may construct it too. A trait can be the
+    // only way to make its classes.
+    bool mayConstruct = isInsideClassDeclaration(instanceCls, module->name, location) || isInsideImplementedTrait(instanceCls, location);
     if (it->second.isPrivate && !mayConstruct)
         reportError(PrivateConstructorAccess{classTy}, location);
 }
@@ -6930,13 +6995,6 @@ bool isAbsence(TypeId ty)
     return isNil(ty) || isNone(ty) || get<NeverType>(ty);
 }
 
-AstExpr* stripGroups(AstExpr* expr)
-{
-    while (AstExprGroup* group = expr->as<AstExprGroup>())
-        expr = group->expr;
-    return expr;
-}
-
 // Luwu: a key or string literal a function returns, and where.
 struct Spelling
 {
@@ -7072,7 +7130,7 @@ void TypeChecker2::reportReturnedKeyTypos(const std::vector<AstStatReturn*>& ret
     {
         for (size_t i = 0; i < ret->list.size; ++i)
         {
-            AstExprTable* literal = stripGroups(ret->list.data[i])->as<AstExprTable>();
+            AstExprTable* literal = unwrapGroup(ret->list.data[i])->as<AstExprTable>();
             if (!literal)
                 continue;
             if (tables.size() <= i)
@@ -7159,7 +7217,7 @@ void TypeChecker2::reportReturnedStringTypos(const std::vector<AstStatReturn*>& 
     {
         for (size_t i = 0; i < ret->list.size; ++i)
         {
-            AstExprConstantString* literal = stripGroups(ret->list.data[i])->as<AstExprConstantString>();
+            AstExprConstantString* literal = unwrapGroup(ret->list.data[i])->as<AstExprConstantString>();
             if (!literal || literal->value.size < kMinTypoStringLength)
                 continue;
             if (literals.size() <= i)
@@ -7327,12 +7385,6 @@ static bool isOkToCompare(
     return false;
 };
 
-static bool isComparisonOp(AstExprBinary::Op op)
-{
-    return op == AstExprBinary::CompareNe || op == AstExprBinary::CompareEq || op == AstExprBinary::CompareGe || op == AstExprBinary::CompareGt ||
-           op == AstExprBinary::CompareLe || op == AstExprBinary::CompareLt;
-}
-
 struct TypeQuery
 {
     std::string_view function; // "type" or "typeof"
@@ -7498,7 +7550,7 @@ LUAU_NOINLINE TypeId TypeChecker2::checkBinaryOperator(AstExprBinary* expr, AstN
     NotNull<Scope> scope = stack.back();
 
     bool isEquality = expr->op == AstExprBinary::Op::CompareEq || expr->op == AstExprBinary::Op::CompareNe;
-    bool isComparison = isComparisonOp(expr->op);
+    bool isComparison = Luau::isComparison(expr->op);
     bool isLogical = expr->op == AstExprBinary::Op::And || expr->op == AstExprBinary::Op::Or;
 
     if (isEquality)
@@ -7901,8 +7953,7 @@ LUAU_NOINLINE TypeId TypeChecker2::checkBinaryOperator(AstExprBinary* expr, AstN
 void TypeChecker2::visit(AstExprTypeAssertion* expr)
 {
     AstExpr* operand = expr->expr;
-    while (AstExprGroup* group = operand->as<AstExprGroup>())
-        operand = group->expr;
+    operand = unwrapGroup(operand);
     if (AstExprLocal* local = operand->as<AstExprLocal>())
         noTypeUsesCast.insert(local);
 
@@ -7950,7 +8001,8 @@ void TypeChecker2::visit(AstExprTypeAssertion* expr)
 void TypeChecker2::visit(AstExprIfElse* expr)
 {
     InConditionalContext inContext(&typeContext, TypeContext::Default);
-    visitIfCondition(expr->condition, expr->clauses);
+    if (!expr->repeatsCondition())
+        visitIfCondition(expr->condition, expr->clauses);
     visit(expr->trueExpr, ValueContext::RValue);
     visit(expr->falseExpr, ValueContext::RValue);
 }
@@ -8366,24 +8418,6 @@ void TypeChecker2::visit(AstTypeFunction* ty)
         visit(ty->errorHint);
 }
 
-// The source spelling of a name or a chain of field reads (`Cat`, `a.Node`).
-static std::optional<std::string> spellNameExpr(const AstExpr* expr)
-{
-    if (const AstExprLocal* local = expr->as<AstExprLocal>())
-        return std::string(local->local->name.value);
-
-    if (const AstExprGlobal* global = expr->as<AstExprGlobal>())
-        return std::string(global->name.value);
-
-    if (const AstExprIndexName* index = expr->as<AstExprIndexName>())
-    {
-        if (std::optional<std::string> prefix = spellNameExpr(index->expr))
-            return *prefix + "." + index->index.value;
-    }
-
-    return std::nullopt;
-}
-
 void TypeChecker2::reportClassTypeofSpelling(AstTypeTypeof* ty, const std::string& className, TypeId objectTy, bool isTrait)
 {
     // The suggestion names the class's type only where that name resolves to it: an imported class
@@ -8392,7 +8426,7 @@ void TypeChecker2::reportClassTypeofSpelling(AstTypeTypeof* ty, const std::strin
     std::optional<TypeFun> named = scope ? scope->lookupType(className) : std::nullopt;
     const bool nameable = named && follow(named->type) == follow(objectTy);
 
-    std::string written = "typeof(" + spellNameExpr(ty->expr).value_or("...") + ")";
+    std::string written = "typeof(" + spellMemberChain(ty->expr).value_or("...") + ")";
     reportError(ClassTypeofSpelling{className, isTrait, std::move(written), nameable}, ty->location);
 }
 

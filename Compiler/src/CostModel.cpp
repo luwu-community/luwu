@@ -542,7 +542,11 @@ struct CostModel
         else if (AstExprIfElse* expr = node->as<AstExprIfElse>())
         {
             // Luwu If Local (rfcs/control-flow/if-local.md): every clause in a `when` chain is evaluated and tested
-            Cost condition = modelWhenChain(index, children, expr->condition, expr->clauses);
+            // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the names of a pattern are read as its
+            // alternatives are tested, so a condition they share is evaluated once
+            Cost condition;
+            if (!expr->repeatsCondition())
+                condition = modelWhenChain(index, children, expr->condition, expr->clauses);
             Cost trueExpr = model(index, children.take(expr->trueExpr));
             return condition + trueExpr + model(index, children.take(expr->falseExpr)) + 2;
         }

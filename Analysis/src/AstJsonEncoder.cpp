@@ -251,6 +251,8 @@ struct AstJsonEncoder : public AstVisitor
             write("luauType", nullptr);
         write("name", local->name);
         write("isConst", local->isConst);
+        if (local->isFinal)
+            write("isFinal", true);
         writeType("AstLocal");
         write("location", local->location);
         popComma(c);

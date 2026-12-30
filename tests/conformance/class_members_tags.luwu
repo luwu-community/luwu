@@ -44,7 +44,7 @@ end
 tag Unmarked
 tag Marked implements Listed
 tag Carried(value: number) implements Listed
-tag class Counted(value: number) implements Listed
+tag Counted(value: number) implements Listed with
 end
 
 assert(#class.traits(Unmarked) == 0)
@@ -59,8 +59,7 @@ end
 enum Light
     variant tag Off
     variant tag Dim(level: number)
-    variant tag class On(level: number)
-    end
+    variant tag On(level: number)
     associated tag Unit
     associated tag Known implements Listed
     associated class Style

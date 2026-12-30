@@ -3694,6 +3694,65 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "narrowing_a_modules_own_varargs")
     LUAU_REQUIRE_NO_ERRORS(result);
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "calling_a_method_of_an_any_narrowed_to_string")
+{
+    ScopedFastFlag _{FFlag::LuauIndexingIntoErrorGivesError, true};
+
+    CheckResult result = check(R"(
+        --!strict
+        local function shout(x: any): string
+            if type(x) == "string" then
+                return x:upper()
+            end
+            return ""
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+
+// The `elseif` refines a union with one table for each key of the first condition. Each key it tests adds a property to
+// all of those tables. Copying them for every key made this test allocate over 41,000 types.
+TEST_CASE_FIXTURE(BuiltinsFixture, "refining_by_many_keys_copies_each_table_once")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    std::string first = "type(t) == 'table'";
+    std::string second = first;
+    for (int i = 0; i < 40; ++i)
+    {
+        first += " and t.a" + std::to_string(i) + " ~= nil";
+        second += " and t.b" + std::to_string(i) + " ~= nil";
+    }
+
+    check("local function f(t: unknown)\nif " + first + " then\nprint(1)\nelseif " + second + " then\nprint(2)\nend\nend");
+
+    CHECK_LT(getMainModule()->internalTypes->types.size(), 15000);
+}
+
+// The two key tests narrow the same copies of `A` and `B`. The types after the `if` have to stay as declared.
+TEST_CASE_FIXTURE(BuiltinsFixture, "refining_by_several_keys_leaves_the_type_in_other_branches_alone")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        type A = { kind: "a", x: number?, y: number? }
+        type B = { kind: "b", x: number?, y: number? }
+        local function f(t: A | B)
+            if t.x ~= nil and t.y ~= nil then
+                local both = t
+            else
+                local neither = t
+            end
+            local after = t
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("A | B", toString(requireTypeAtPosition({9, 26})));
+}
+
 // Luwu: the type checker gives the same errors for the same code wherever its types are allocated. Upstream orders the
 // parts of `{ string } & ~table` by address, and only one of the two orders reports an error here.
 TEST_CASE_FIXTURE(BuiltinsFixture, "refinement_errors_do_not_depend_on_type_addresses")

@@ -514,6 +514,15 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatBlock* b)
 
 ControlFlow DataFlowGraphBuilder::visitBlockWithoutChildScope(AstStatBlock* b)
 {
+    // Luwu Final Bindings (rfcs/final-bindings.md): code above a final binding, class, or tag in its block can name it
+    forEachFinalLocal(
+        b,
+        [&](AstLocal* local)
+        {
+            currentScope()->bindings[local] = defArena->freshCell(local, local->location);
+        }
+    );
+
     std::optional<ControlFlow> firstControlFlow;
     for (AstStat* stat : b->body)
     {
@@ -850,6 +859,16 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatExpr* e)
         return ControlFlow::None;
 }
 
+// Luwu Final Bindings (rfcs/final-bindings.md): the def that code above a final binding's declaration reads
+std::optional<DefId> DataFlowGraphBuilder::getHoistedDef(AstLocal* local)
+{
+    const Def* const* hoisted = local->isFinal ? currentScope()->bindings.find(local) : nullptr;
+    if (!hoisted || !graph.defToSymbol.contains(*hoisted))
+        return std::nullopt;
+
+    return NotNull{*hoisted};
+}
+
 ControlFlow DataFlowGraphBuilder::visit(AstStatLocal* l)
 {
     // We're gonna need a `visitExprList` and `visitVariadicExpr` (function calls and `...`)
@@ -876,6 +895,7 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatLocal* l)
                 def = defs[i];
             }
         }
+        def = getHoistedDef(local).value_or(def);
         graph.localDefs[local] = def;
         currentScope()->bindings[local] = def;
         currentScope()->locals.push_back(def);
@@ -1078,7 +1098,9 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatFunction* f)
         //   end
         // end
         FunctionCapture& capture = captures[local->local];
-        capture.versionOffset = capture.allVersions.size() - 1;
+        // An assignment to a final binding is a syntax error and makes no version
+        if (!capture.allVersions.empty())
+            capture.versionOffset = capture.allVersions.size() - 1;
     }
 
     return ControlFlow::None;
@@ -1086,7 +1108,7 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatFunction* f)
 
 ControlFlow DataFlowGraphBuilder::visit(AstStatLocalFunction* l)
 {
-    DefId def = defArena->freshCell(l->name, l->location);
+    DefId def = getHoistedDef(l->name).value_or(defArena->freshCell(l->name, l->location));
     graph.localDefs[l->name] = def;
     currentScope()->bindings[l->name] = def;
     currentScope()->locals.push_back(def);
@@ -1174,17 +1196,27 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatDeclareExternType* d)
 ControlFlow DataFlowGraphBuilder::visit(AstStatClass* d)
 {
     LUAU_ASSERT(FFlag::LuwuClasses);
-    DefId def = defArena->freshCell(d->name, d->name->location);
-
-    // Luwu Tags (rfcs/tags.md): a tag declared in a function or block binds a local, and a class its global name
-    Symbol name = d->isLocalTag ? Symbol{d->name} : Symbol{d->name->name};
-    graph.localDefs[d->name] = def;
-    currentScope()->bindings[name] = def;
-    captures[name].allVersions.push_back(def);
+    bindClassName(d);
 
     visitClassShape(d);
 
     return ControlFlow::None;
+}
+
+void DataFlowGraphBuilder::bindClassName(AstStatClass* d)
+{
+    DefId def = getHoistedDef(d->name).value_or(defArena->freshCell(d->name, d->name->location));
+
+    Symbol name = symbolOf(*d);
+    graph.localDefs[d->name] = def;
+    currentScope()->bindings[name] = def;
+    captures[name].allVersions.push_back(def);
+
+    for (const AstClassNestedDeclaration& nested : d->nestedDeclarations)
+    {
+        if (nested.classDecl && nested.classDecl->isBlockScoped())
+            bindClassName(nested.classDecl);
+    }
 }
 
 // Luwu Declare Statements (rfcs/declare-statements.md): a declared class has no value, so its name gets no def. Its
@@ -1755,8 +1787,26 @@ DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprTypeAssertion* t)
 // visits all three parts in one scope, which is only right while expressions can't assign.
 DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprIfElse* i)
 {
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the condition was visited with its owner, and the reads
+    // of a pattern's names assign nothing, so there is nothing to join
+    if (i->repeatsCondition())
+    {
+        ConditionScopes owner = conditionOwnerScopes[i->conditionOwner];
+        {
+            PushScope ps{scopeStack, owner.thenScope};
+            visitExpr(i->trueExpr);
+        }
+        {
+            PushScope ps{scopeStack, owner.elseScope};
+            visitExpr(i->falseExpr);
+        }
+        return {defArena->freshCell(Symbol{}, i->location), nullptr};
+    }
+
     DfgScope* thenScope = makeChildScope();
     DfgScope* elseScope = makeChildScope();
+    if (i->conditionOwner)
+        conditionOwnerScopes[i] = {thenScope, elseScope};
 
     if (i->clauses.size == 0)
         visitExpr(i->condition);
@@ -1856,7 +1906,9 @@ void DataFlowGraphBuilder::visitMatchArmValues(const AstMatchSubject& subject, c
 DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprDo* d)
 {
     DfgScope* outer = currentScope();
-    DfgScope* body = makeChildScope();
+    DfgScope* body = d->repeatedDeclaration() ? declarationOwnerScopes[d->declarationOwner] : makeChildScope();
+    if (d->declarationOwner == d)
+        declarationOwnerScopes[d] = body;
 
     // `x or give v` gives from the enclosing `do` expression
     if (d->shorthand)

@@ -40,6 +40,10 @@ std::unique_ptr<ErasedFact> makePrivateNestedReadsFact(
     DenseHashMap<AstExprIndexName*, AstLocal*>& reads
 );
 
+// Luwu Classes (rfcs/classes): records the declaration that each class, trait, enum, and tag statement binds to a local. Two
+// declarations of one name in different scopes have different locals.
+std::unique_ptr<ErasedFact> makeDeclarationsFact(DenseHashMap<AstLocal*, AstStatClass*>& declarations);
+
 // Luwu Classes (rfcs/classes): collects every type name a scope can declare (type aliases, type functions and generic
 // parameters) for classFromType, which has no scopes and must not resolve a name one of these may shadow.
 std::unique_ptr<ErasedFact> makeShadowingTypeNamesFact(DenseHashSet<AstName>& typeNames);
@@ -75,6 +79,8 @@ struct ValueTags
     DenseHashMap<AstName, AstStatClass*> byName{AstName()};
     // The calls that make a tag in place. Each has the default's expression compiled into it.
     DenseHashSet<AstExprCall*> direct{nullptr};
+    // The calls of a known tag whose `with` body has a `__wrap`. The tag holds what `__wrap` returns.
+    DenseHashMap<AstExprCall*, AstStatClass*> wrapped{nullptr};
     // The tags that keep their default as a function because some other call can reach the tag
     DenseHashSet<AstStatClass*> storesDefault{nullptr};
 

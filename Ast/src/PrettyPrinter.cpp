@@ -1575,13 +1575,10 @@ struct Printer
                     writer.keyword(a->isConst && !a->exportWrittenAsLocal ? "const" : "local");
                 }
             }
-            else if (a->isConst)
-            {
-                writer.keyword("const");
-            }
             else
             {
-                writer.keyword("local");
+                bool isFinal = a->vars.size > 0 && a->vars.data[0]->isFinal;
+                writer.keyword(isFinal ? "final" : a->isConst ? "const" : "local");
             }
 
             if (a->destructure)
@@ -1845,13 +1842,9 @@ struct Printer
                     writer.keyword("const");
                 }
             }
-            else if (a->name->isConst)
-            {
-                writer.keyword("const");
-            }
             else
             {
-                writer.keyword("local");
+                writer.keyword(a->name->keyword());
             }
 
             if (cstNode)
@@ -2034,10 +2027,14 @@ struct Printer
         }
         else if (const auto& c = program.as<AstStatClass>(); c && FFlag::LuwuClasses)
         {
+            // Luwu Tags (rfcs/tags.md): a `with` body is written after its last tag
+            if (c->tagStatement.isBody)
+                return;
+
             visualizeAttributesOf(c->attributes, nullptr);
 
             // Luwu Tags (rfcs/tags.md): a tag after the first in `tag A, B` shares its keywords
-            bool listed = c->continuesTagList;
+            bool listed = c->tagStatement.continuesList;
 
             if (c->exported && !listed)
                 writer.keyword("export");
@@ -2051,10 +2048,7 @@ struct Printer
             else
             {
                 writer.advance(c->keywordLocation.begin);
-                writer.keyword(c->tagKind != AstTagKind::None ? "tag" : c->kindName());
-                // Luwu Tags (rfcs/tags.md): `tag class Name`
-                if (c->tagKind == AstTagKind::Class)
-                    writer.keyword("class");
+                writer.keyword(c->kindName());
                 // Luwu Declare Statements (rfcs/declare-statements.md): `class type Name` declares no value
                 if (declaringClass && declaredClassName != c->name->location)
                     writer.keyword("type");
@@ -2129,9 +2123,8 @@ struct Printer
                     overloaded{
                         [&](const AstClassProperty& prop)
                         {
-                            visualizeExpectModifiers(prop.expectLocation, prop.expectTarget, prop.expectTargetLocation);
-                            ClassMemberModifierLocations after{prop.scopedLocation, prop.placement, prop.placementLocation, prop.inheritPattern, prop.finalLocation};
-                            visualizeQualifiersAndAttributes(prop.attributes, prop.qualifierLocation, prop.visibility, prop.constLocation, &after);
+                            visualizeExpectModifiers(prop);
+                            visualizeQualifiersAndAttributes(prop.attributes, prop.qualifierLocation, prop.visibility, prop.constLocation, &prop);
                             // Luwu Traits (rfcs/classes/traits.md): `Animal.species = value`
                             if (prop.qualifiedTrait)
                             {
@@ -2179,7 +2172,7 @@ struct Printer
                             if (!method.qualifierLocation || attributesPrecedeQualifier)
                                 visualizeMethodAttributes();
 
-                            visualizeExpectModifiers(method.expectLocation, method.expectTarget, method.expectTargetLocation);
+                            visualizeExpectModifiers(method);
 
                             if (method.qualifierLocation)
                             {
@@ -2189,7 +2182,7 @@ struct Printer
                                     visualizeMethodAttributes();
                             }
 
-                            visualizePlacementAndFinal({method.scopedLocation, method.placement, method.placementLocation, method.inheritPattern, method.finalLocation});
+                            visualizePlacementAndFinal(method);
                             writer.advance(method.keywordLocation.begin);
                             writer.keyword("function");
                             // Luwu Traits (rfcs/classes/traits.md): `function Json.name`
@@ -2212,6 +2205,9 @@ struct Printer
             // Luwu Nested Declarations (rfcs/nested-declarations.md): a member type, class or trait in the body
             auto visualizeNested = [&](const AstClassNestedDeclaration& nested)
             {
+                if (nested.classDecl && nested.classDecl->tagStatement.isBody)
+                    return;
+
                 visualizeClassQualifiers(nested.qualifierLocation, nested.visibility, std::nullopt);
                 // Luwu Enums (rfcs/nested-declarations.md)
                 if (nested.variantLocation || nested.associatedLocation)
@@ -2219,7 +2215,7 @@ struct Printer
                     writer.advance(nested.variantLocation ? nested.variantLocation->begin : nested.associatedLocation->begin);
                     writer.keyword(nested.variantLocation ? "variant" : "associated");
                 }
-                visualizePlacementAndFinal({std::nullopt, nested.placement, nested.placementLocation, nested.inheritPattern, std::nullopt});
+                visualizePlacementAndFinal(nested);
                 if (nested.constLocation)
                 {
                     writer.advance(nested.constLocation->begin);
@@ -2242,28 +2238,35 @@ struct Printer
             };
 
             // the members and the nested declarations, in source order
-            const AstClassNestedDeclaration* nested = c->nestedDeclarations.begin();
-            for (const auto& member : c->members)
+            const AstStatClass* body = c->tagStatement.body ? c->tagStatement.body : c;
+            if (body != c)
+            {
+                writer.advance(body->keywordLocation.begin);
+                writer.keyword("with");
+            }
+
+            const AstClassNestedDeclaration* nested = body->nestedDeclarations.begin();
+            for (const auto& member : body->members)
             {
                 const AstClassProperty* prop = member.get_if<AstClassProperty>();
                 Position memberStart = prop ? prop->nameLocation.begin : member.get_if<AstClassMethod>()->keywordLocation.begin;
 
-                for (; nested != c->nestedDeclarations.end() && nested->location().begin < memberStart; ++nested)
+                for (; nested != body->nestedDeclarations.end() && nested->location().begin < memberStart; ++nested)
                     visualizeNested(*nested);
 
                 visualizeMember(member);
             }
 
-            for (; nested != c->nestedDeclarations.end(); ++nested)
+            for (; nested != body->nestedDeclarations.end(); ++nested)
                 visualizeNested(*nested);
 
-            // Luwu Tags (rfcs/tags.md): a tag without a body has no `end`
-            bool hasBody = c->tagKind == AstTagKind::None || c->tagKind == AstTagKind::Class;
+            // Luwu Tags (rfcs/tags.md): a tag without a `with` body has no `end`
+            bool hasBody = body != c || !c->isTag();
 
             // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class's `end` is indented with the class
-            if (hasBody && c->outerClass && c->hasEnd)
+            if (hasBody && c->outerClass && body->hasEnd)
             {
-                advance(Position{c->location.end.line, c->location.end.column - 3});
+                advance(Position{body->location.end.line, body->location.end.column - 3});
                 writer.keyword("end");
                 return;
             }
@@ -2289,16 +2292,6 @@ struct Printer
             writer.symbol(";");
         }
     }
-
-    // Luwu Traits (rfcs/classes/traits.md): the modifiers a member has between its access specifier and `const`
-    struct ClassMemberModifierLocations
-    {
-        std::optional<Location> scopedLocation;
-        AstClassMemberPlacement placement;
-        std::optional<Location> placementLocation;
-        const AstClassInheritPattern* inheritPattern;
-        std::optional<Location> finalLocation;
-    };
 
     // Luwu Classes (rfcs/classes): the access specifier and `const` modifier of a class member, a
     // primary constructor parameter or the primary constructor itself, each written only if the source had it.
@@ -2329,7 +2322,7 @@ struct Printer
         const std::optional<Location>& qualifierLocation,
         AstClassMemberVisibility visibility,
         const std::optional<Location>& constLocation,
-        const ClassMemberModifierLocations* modifiers = nullptr
+        const AstClassMemberModifiers* modifiers = nullptr
     )
     {
         size_t next = 0;
@@ -2367,28 +2360,26 @@ struct Printer
     }
 
     // Luwu Traits (rfcs/classes/traits.md): `expect` and `class to implement` or `trait to implement`
-    void visualizeExpectModifiers(
-        const std::optional<Location>& expectLocation,
-        AstClassExpectTarget target,
-        const std::optional<Location>& targetLocation
-    )
+    void visualizeExpectModifiers(const AstClassMemberModifiers& modifiers)
     {
-        if (expectLocation)
+        if (modifiers.expectLocation)
         {
-            writer.advance(expectLocation->begin);
+            writer.advance(modifiers.expectLocation->begin);
             writer.keyword("expect");
         }
 
-        if (targetLocation)
+        if (modifiers.expectTargetLocation)
         {
-            writer.advance(targetLocation->begin);
-            writer.keyword(target == AstClassExpectTarget::Trait ? "trait" : "class");
+            writer.advance(modifiers.expectTargetLocation->begin);
+            writer.keyword(modifiers.expectTarget == AstClassExpectTarget::Trait ? "trait" : "class");
             writer.keyword("to");
             writer.keyword("implement");
         }
     }
 
-    void visualizePlacementAndFinal(const ClassMemberModifierLocations& modifiers)
+    // Luwu Traits (rfcs/classes/traits.md): the modifiers a member has between its access specifier and `const`.
+    // This prints the words where they're written, which Placement's toString doesn't know
+    void visualizePlacementAndFinal(const AstClassMemberModifiers& modifiers)
     {
         if (modifiers.scopedLocation)
         {
@@ -2426,7 +2417,7 @@ struct Printer
         else if (modifiers.placementLocation)
         {
             writer.advance(modifiers.placementLocation->begin);
-            writer.keyword(toString(modifiers.placement));
+            writer.keyword(toString(modifiers.placementKeyword));
         }
 
         if (modifiers.finalLocation)
@@ -2446,7 +2437,8 @@ struct Printer
         for (const AstClassTraitRef& ref : refs)
         {
             // Luwu Enums (rfcs/nested-declarations.md): a variant's entry for its trait isn't written
-            if (ref.isVariantOf)
+            // Luwu Tags (rfcs/tags.md): neither is a tag's entry for its `with` body
+            if (ref.isVariantOf || ref.isTagBody)
                 continue;
 
             comma();

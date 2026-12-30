@@ -4,10 +4,13 @@
 
 #include "lstate.h"
 #include "lcommon.h"
+#include "ldebug.h"
 #include "lstate.h"
 #include "lunicode.h"
 
 LUAU_FASTFLAG(DebugLuwuUnicodeText)
+
+#include "Luau/Utf8.h"
 
 #define MAXUNICODE 0x10FFFF
 
@@ -47,8 +50,10 @@ static const char* utf8_decode(const char* o, int* val)
             res = (res << 6) | (cc & 0x3F); // add lower 6 bits from cont. byte
             c <<= 1;                        // to test next bit
         }
+        if (count > 3)                      // too long, and too far to shift the first byte
+            return NULL;
         res |= ((c & 0x7F) << (count * 5)); // add first byte
-        if (count > 3 || res > MAXUNICODE || res <= limits[count])
+        if (res > MAXUNICODE || res <= limits[count])
             return NULL; // invalid byte sequence
         if (unsigned(res - 0xD800) < 0x800)
             return NULL; // surrogate
@@ -106,7 +111,7 @@ static int codepoint(lua_State* L)
     if (posi > pose)
         return 0;               // empty interval; return no values
     if (pose - posi >= INT_MAX) // (int -> int) overflow?
-        luaL_error(L, "string slice too long");
+        luaG_raisetoolarge(L, LUWU_ERRORAT_CALLER, double(pose) - posi, luaG_errortext(L, "string slice too long"));
     n = (int)(pose - posi) + 1;
     luaL_checkstack(L, n, "string slice too long");
     n = 0;
@@ -116,45 +121,19 @@ static int codepoint(lua_State* L)
         int code;
         s = utf8_decode(s, &code);
         if (s == NULL)
-            luaL_error(L, "invalid UTF-8 code");
+            luaG_raiseabout(L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_CANNOTBEPARSED, L->base, luaG_errortext(L, "invalid UTF-8 code"));
         lua_pushinteger(L, code);
         n++;
     }
     return n;
 }
 
-// from Lua 5.3 lobject.h
-#define UTF8BUFFSZ 8
-
-// from Lua 5.3 lobject.c, copied verbatim + static
-static int luaO_utf8esc(char* buff, unsigned long x)
-{
-    int n = 1; // number of bytes put in buffer (backwards)
-    LUAU_ASSERT(x <= 0x10FFFF);
-    if (x < 0x80) // ascii?
-        buff[UTF8BUFFSZ - 1] = cast_to(char, x);
-    else
-    {                            // need continuation bytes
-        unsigned int mfb = 0x3f; // maximum that fits in first byte
-        do
-        { // add continuation bytes
-            buff[UTF8BUFFSZ - (n++)] = cast_to(char, 0x80 | (x & 0x3f));
-            x >>= 6;   // remove added bits
-            mfb >>= 1; // now there is one less bit available in first byte
-        } while (x > mfb); // still needs continuation byte?
-        buff[UTF8BUFFSZ - n] = cast_to(char, (~mfb << 1) | x); // add first byte
-    }
-    return n;
-}
-
 // lighter replacement for pushutfchar; doesn't push any string onto the stack
-static int buffutfchar(lua_State* L, int arg, char* buff, const char** charstr)
+static int buffutfchar(lua_State* L, int arg, char* buff)
 {
     int code = luaL_checkinteger(L, arg);
     luaL_argcheck(L, 0 <= code && code <= MAXUNICODE, arg, "value out of range");
-    int l = luaO_utf8esc(buff, cast_to(long, code));
-    *charstr = buff + UTF8BUFFSZ - l;
-    return l;
+    return int(Luau::encodeUtf8(buff, uint32_t(code)));
 }
 
 /*
@@ -166,14 +145,13 @@ static int buffutfchar(lua_State* L, int arg, char* buff, const char** charstr)
 */
 static int utfchar(lua_State* L)
 {
-    char buff[UTF8BUFFSZ];
-    const char* charstr;
+    char buff[Luau::kMaxUtf8Size];
 
     int n = lua_gettop(L); // number of arguments
     if (n == 1)
     { // optimize common case of single char
-        int l = buffutfchar(L, 1, buff, &charstr);
-        lua_pushlstring(L, charstr, l);
+        int l = buffutfchar(L, 1, buff);
+        lua_pushlstring(L, buff, l);
     }
     else
     {
@@ -181,8 +159,8 @@ static int utfchar(lua_State* L)
         luaL_buffinit(L, &b);
         for (int i = 1; i <= n; i++)
         {
-            int l = buffutfchar(L, i, buff, &charstr);
-            luaL_addlstring(&b, charstr, l);
+            int l = buffutfchar(L, i, buff);
+            luaL_addlstring(&b, buff, l);
         }
         luaL_pushresult(&b);
     }
@@ -210,7 +188,14 @@ static int byteoffset(lua_State* L)
     else
     {
         if (iscont(s + posi))
-            luaL_error(L, "initial position is a continuation byte");
+        {
+            TValue start;
+            setnvalue(&start, posi + 1);
+            luaG_raiseexpected(
+                L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_INVALIDVALUE, "i", "the start of a character", &start,
+                luaG_errortext(L, "initial position is a continuation byte")
+            );
+        }
         if (n < 0)
         {
             while (n < 0 && posi > 0)
@@ -246,7 +231,9 @@ static int iter_aux(lua_State* L)
 {
     size_t len;
     const char* s = luaL_checklstring(L, 1, &len);
-    int n = lua_tointeger(L, 2) - 1;
+    int position = lua_tointeger(L, 2);
+    // subtracting 1 from the smallest int would overflow
+    int n = position <= 0 ? -1 : position - 1;
     if (n < 0) // first iteration?
         n = 0; // start from here
     else if (n < (int)len)
@@ -262,7 +249,7 @@ static int iter_aux(lua_State* L)
         int code;
         const char* next = utf8_decode(s + n, &code);
         if (next == NULL || iscont(next))
-            luaL_error(L, "invalid UTF-8 code");
+            luaG_raiseabout(L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_CANNOTBEPARSED, L->base, luaG_errortext(L, "invalid UTF-8 code"));
         lua_pushinteger(L, n + 1);
         lua_pushinteger(L, code);
         return 2;

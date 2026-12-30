@@ -132,13 +132,15 @@ struct LintWarning
         Code_LuaIntegerUse = 95,           // Luwu: Lua 5.3's integer functions in a Lua module or a `--!nocheck` one
         Code_UnprovenInteger = 96,         // Luwu: a nested bit method call on a receiver the compiler can't prove is an integer (part of OptimizationHint)
         Code_RecursiveTag = 97,            // Luwu Tags: a recursive function returning or storing a tag it declares, which is new in each call
-        Code_ArmPositionRead = 98,         // Luwu: `case err is NotFound then err.1`, a position the pattern could bind
-        Code_MatchTry = 99,                // Luwu: `match try e case ...`, where `try e case ...` matches already
-        Code_MatchTryField = 100,          // Luwu: `match (try e).value`, which can match on the `try` instead
-        Code_BroadCatch = 101,             // Luwu: `catch err then`, which takes every failure and no bug
-        Code_CatchNotExhaustive = 102,     // Luwu: `catch err implements Error then` without an arm for the values that aren't an `Error`
-        Code_CatchUncatchable = 103,       // Luwu: an arm for a class that implements `Error.Uncatchable`, which never runs
-        Code_CatchBug = 104,               // Luwu: `catch Error.NotIndexable then`, an error that's nearly always a bug
+        Code_FinalFunction = 98,           // Luwu: a function that `final function` would hoist
+        Code_MisplacedTraitFunction = 99,  // Luwu: `final function` with a `self` parameter outside a trait
+        Code_ArmPositionRead = 100,        // Luwu: `case err is NotFound then err.1`, a position the pattern could bind
+        Code_MatchTry = 101,               // Luwu: `match try e case ...`, where `try e case ...` matches already
+        Code_MatchTryField = 102,          // Luwu: `match (try e).value`, which can match on the `try` instead
+        Code_BroadCatch = 103,             // Luwu: `catch err then`, which takes every failure and no bug
+        Code_CatchNotExhaustive = 104,     // Luwu: `catch err implements Error then` without an arm for the values that aren't an `Error`
+        Code_CatchUncatchable = 105,       // Luwu: an arm for a class that implements `Error.Uncatchable`, which never runs
+        Code_CatchBug = 106,               // Luwu: `catch Error.NotIndexable then`, an error that's nearly always a bug
 
         Code__Count
     };
@@ -302,6 +304,8 @@ inline constexpr const char* kWarningNames[] = {
     "LuaIntegerUse",
     "UnprovenInteger",
     "RecursiveTag",
+    "FinalFunction",
+    "MisplacedTraitFunction",
     "ArmPositionRead",
     "MatchTry",
     "MatchTryField",

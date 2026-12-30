@@ -21,6 +21,7 @@ static int foreachi(lua_State* L)
     int n = lua_objlen(L, 1);
     for (i = 1; i <= n; i++)
     {
+        luaD_interruptny(L); // the callback can be a C function, which runs no interrupt
         lua_pushvalue(L, 2);   // function
         lua_pushinteger(L, i); // 1st argument
         lua_rawgeti(L, 1, i);  // 2nd argument
@@ -39,6 +40,7 @@ static int foreach (lua_State* L)
     lua_pushnil(L); // first key
     while (lua_next(L, 1))
     {
+        luaD_interruptny(L); // the callback can be a C function, which runs no interrupt
         lua_pushvalue(L, 2);  // function
         lua_pushvalue(L, -3); // key
         lua_pushvalue(L, -3); // value
@@ -239,7 +241,7 @@ static int tinsert(lua_State* L)
     }
     default:
     {
-        luaL_error(L, "wrong number of arguments to 'insert'");
+        luaG_wrongargumentcounterror(L, LUWU_ERRORAT_CALLER, lua_gettop(L), "two or three", luaG_errortext(L, "wrong number of arguments to 'insert'"));
     }
     }
     lua_rawseti(L, 1, pos); // t[pos] = v
@@ -313,7 +315,10 @@ static void addfield(lua_State* L, luaL_Strbuf* b, int i, LuaTable* t)
     {
         int tt = lua_rawgeti(L, 1, i);
         if (tt != LUA_TSTRING && tt != LUA_TNUMBER)
-            luaL_error(L, "invalid value (%s) at index %d in table for 'concat'", luaL_typename(L, -1), i);
+            luaG_raiseexpected(
+                L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_INVALIDTYPE, "the table's value", "string or number", L->top - 1,
+                luaG_errortext(L, "invalid value (%s) at index %d in table for 'concat'", luaL_typename(L, -1), i)
+            );
         luaL_addvalue(b);
     }
 }
@@ -373,7 +378,7 @@ static int tunpack(lua_State* L)
         return 0;                 // empty range
     unsigned n = (unsigned)e - i; // number of elements minus 1 (avoid overflows)
     if (n >= (unsigned int)INT_MAX || !lua_checkstack(L, (int)(++n)))
-        luaL_error(L, "too many results to unpack");
+        luaG_raisetoolarge(L, LUWU_ERRORAT_CALLER, double(e) - i + 1, luaG_errortext(L, "too many results to unpack"));
 
     // fast-path: direct array-to-stack copy
     if (i == 1 && int(n) <= t->sizearray)
@@ -431,7 +436,7 @@ inline int sort_less(lua_State* L, LuaTable* t, int i, int j, SortPredicate pred
 
     // predicate call may resize the table, which is invalid
     if (t->sizearray != n)
-        luaL_error(L, "table modified during sorting");
+        luaG_raiseabout(L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_INVALIDSTATE, NULL, luaG_errortext(L, "table modified during sorting"));
 
     // Luwu: the predicate may freeze the table, and the swaps that follow must not write to it
     if (t->readonly)
@@ -481,6 +486,14 @@ static void sort_heap(lua_State* L, LuaTable* t, int l, int u, SortPredicate pre
     }
 }
 
+// Luwu structured runtime errors: the function that `table.sort` was called with isn't a consistent `<`. Without one, the
+// error is about the table, whose values compare inconsistently.
+static l_noret raiseinvalidorder(lua_State* L)
+{
+    const TValue* order = lua_isnoneornil(L, 2) ? L->base : L->base + 1;
+    luaG_raiseabout(L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_CONTRACTBROKEN, order, luaG_errortext(L, "invalid order function for sorting"));
+}
+
 static void sort_rec(lua_State* L, LuaTable* t, int l, int u, int limit, SortPredicate pred)
 {
     // sort range [l..u] (inclusive, 0-based)
@@ -517,13 +530,13 @@ static void sort_rec(lua_State* L, LuaTable* t, int l, int u, int limit, SortPre
             while (sort_less(L, t, ++i, p, pred))
             {
                 if (i >= u)
-                    luaL_error(L, "invalid order function for sorting");
+                    raiseinvalidorder(L);
             }
             // repeat --j until a[j] <= P
             while (sort_less(L, t, p, --j, pred))
             {
                 if (j <= l)
-                    luaL_error(L, "invalid order function for sorting");
+                    raiseinvalidorder(L);
             }
             if (j < i)
                 break;
@@ -599,6 +612,8 @@ static int tcreate(lua_State* L)
     return 1;
 }
 
+static bool cancalleq(lua_State* L, const TValue* value);
+
 static int tfind(lua_State* L)
 {
     luaL_checktype(L, 1, LUA_TTABLE);
@@ -606,6 +621,17 @@ static int tfind(lua_State* L)
     int init = luaL_optinteger(L, 3, 1);
     if (init < 1)
         luaL_argerror(L, 3, "index out of range");
+
+    // The loop below looks up every element again because an `__eq` metamethod can change the table or move the stack
+    if (!cancalleq(L, L->base + 1))
+    {
+        if (int index = luaH_rawfind(hvalue(L->base), init, L->base + 1))
+            lua_pushinteger(L, index);
+        else
+            lua_pushnil(L);
+
+        return 1;
+    }
 
     LuaTable* t = hvalue(L->base);
 

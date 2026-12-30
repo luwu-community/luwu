@@ -957,6 +957,7 @@ struct ConstantFolder
 
     const DenseHashMap<AstLocal*, TableConstantKind>& constantTableLocals;
     DenseHashMap<AstLocal*, Constant> tableLocals{nullptr};
+    const DenseHashMap<AstExprIndexName*, AstExpr*>& classConstants;
 
     ExprConstantChangeLog* exprChangeLog = nullptr;
     LocalConstantChangeLog* localChangeLog = nullptr;
@@ -971,6 +972,7 @@ struct ConstantFolder
         LibraryMemberConstantCallback libraryMemberConstantCb,
         AstNameTable& stringTable,
         const DenseHashMap<AstLocal*, TableConstantKind>& constantTableLocals,
+        const DenseHashMap<AstExprIndexName*, AstExpr*>& classConstants,
         ExprConstantChangeLog* exprChangeLog = nullptr,
         LocalConstantChangeLog* localChangeLog = nullptr
     )
@@ -983,6 +985,7 @@ struct ConstantFolder
         , libraryMemberConstantCb(libraryMemberConstantCb)
         , stringTable(stringTable)
         , constantTableLocals(constantTableLocals)
+        , classConstants(classConstants)
         , exprChangeLog(exprChangeLog)
         , localChangeLog(localChangeLog)
     {
@@ -1032,10 +1035,13 @@ struct ConstantFolder
         }
         else if (AstExprLocal* expr = node->as<AstExprLocal>())
         {
-            if (const Constant* l = locals.find(expr->local))
-                result = *l;
-            else if (const Constant* l = tableLocals.find(expr->local))
-                result = *l;
+            const Constant* value = locals.find(expr->local);
+            if (!value)
+                value = tableLocals.find(expr->local);
+
+            // Luwu Final Bindings (rfcs/final-bindings.md): a function above the declaration can run while the binding is nil
+            if (value && !expr->local->mayBeNilAt(expr->location))
+                result = *value;
         }
         else if (node->is<AstExprGlobal>())
         {
@@ -1101,6 +1107,13 @@ struct ConstantFolder
                     if (const Constant* prop = props.find(expr->index))
                         result = *prop;
                 }
+            }
+            // Luwu Classes (rfcs/classes): the field's value is folded already because the class's statement is before `Cls.name`
+            else if (AstExpr* const* field = classConstants.find(expr))
+            {
+                const Constant* constant = constants.find(*field);
+                if (constant && constant->type != Constant::Type_Table)
+                    result = *constant;
             }
             else if (value.type == Constant::Type_Vectorf)
             {
@@ -1297,7 +1310,11 @@ struct ConstantFolder
         }
         else if (AstExprIfElse* expr = node->as<AstExprIfElse>())
         {
-            Constant cond = analyze(index, children.take(expr->condition));
+            // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a repeated condition was walked with its owner,
+            // so it isn't folded again
+            Constant cond;
+            if (!expr->repeatsCondition())
+                cond = analyze(index, children.take(expr->condition));
             Constant trueExpr = analyze(index, children.take(expr->trueExpr));
             Constant falseExpr = analyze(index, children.take(expr->falseExpr));
 
@@ -1673,6 +1690,7 @@ void foldConstants(
     AstNode* root,
     AstNameTable& stringTable,
     const DenseHashMap<AstLocal*, TableConstantKind>& tableConstants,
+    const DenseHashMap<AstExprIndexName*, AstExpr*>& classConstants,
     ExprConstantChangeLog* exprChangeLog,
     LocalConstantChangeLog* localChangeLog
 )
@@ -1687,6 +1705,7 @@ void foldConstants(
         libraryMemberConstantCb,
         stringTable,
         tableConstants,
+        classConstants,
         exprChangeLog,
         localChangeLog
     };

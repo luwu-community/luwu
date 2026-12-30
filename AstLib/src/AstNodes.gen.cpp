@@ -57,6 +57,7 @@ static const luaR_NativeMember kLocalFields[] = {
     {"values", NULL, 0},
     {"isconst", NULL, 0},
     {"isexported", NULL, 0},
+    {"isfinal", NULL, 0},
     {"attributes", NULL, 0},
 };
 static const ClassId kLocalTraits[] = {kTrait_Declaration};
@@ -76,6 +77,7 @@ static const luaR_NativeMember kLocalFunctionFields[] = {
     {"binding", NULL, 0},
     {"func", NULL, 0},
     {"isconst", NULL, 0},
+    {"isfinal", NULL, 0},
 };
 static const ClassId kLocalFunctionTraits[] = {kTrait_Declaration};
 static const luaR_NativeMember kFunctionAssignmentFields[] = {
@@ -585,22 +587,13 @@ static const luaR_NativeMember kEnumFields[] = {
     {"needed", NULL, 0},
 };
 static const ClassId kEnumTraits[] = {kTrait_Implementable};
-static const luaR_NativeMember kTagClassFields[] = {
-    {"binding", NULL, 0},
-    {"isexported", NULL, 0},
-    {"generics", NULL, 0},
-    {"params", NULL, 0},
-    {"constructoraccess", NULL, 0},
-    {"members", NULL, 0},
-    {"attributes", NULL, 0},
-    {"implemented", NULL, 0},
-};
-static const ClassId kTagClassTraits[] = {kTrait_ClassLike};
 static const luaR_NativeMember kTagFields[] = {
     {"bindings", NULL, 0},
     {"isexported", NULL, 0},
     {"generics", NULL, 0},
     {"value", NULL, 0},
+    {"constructoraccess", NULL, 0},
+    {"members", NULL, 0},
     {"attributes", NULL, 0},
     {"implemented", NULL, 0},
 };
@@ -791,10 +784,10 @@ const NodeClassInfo kNodeClasses[] = {
     {"Binding", kBindingFields, 6, kBindingTraits, 1, kBindingMethods, 5, NULL, 0, kBindingClassMethods, 1},
     {"Identifier", kIdentifierFields, 3, kIdentifierTraits, 1, kIdentifierMethods, 1, NULL, 0, NULL, 0},
     {"Attribute", kAttributeFields, 2, kAttributeTraits, 1, NULL, 0, NULL, 0, NULL, 0},
-    {"Local", kLocalFields, 6, kLocalTraits, 1, NULL, 0, NULL, 0, NULL, 0},
+    {"Local", kLocalFields, 7, kLocalTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"Assignment", kAssignmentFields, 3, kAssignmentTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"CompoundAssignment", kCompoundAssignmentFields, 3, kCompoundAssignmentTraits, 1, NULL, 0, kCompoundAssignmentStatics, 1, NULL, 0},
-    {"LocalFunction", kLocalFunctionFields, 3, kLocalFunctionTraits, 1, NULL, 0, NULL, 0, NULL, 0},
+    {"LocalFunction", kLocalFunctionFields, 4, kLocalFunctionTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"FunctionAssignment", kFunctionAssignmentFields, 2, kFunctionAssignmentTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"TypeAlias", kTypeAliasFields, 6, kTypeAliasTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"TypeDestructure", kTypeDestructureFields, 3, kTypeDestructureTraits, 1, NULL, 0, NULL, 0, NULL, 0},
@@ -884,8 +877,7 @@ const NodeClassInfo kNodeClasses[] = {
     {"Class", kClassFields, 10, kClassTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"Trait", kTraitFields, 8, kTraitTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"Enum", kEnumFields, 8, kEnumTraits, 1, NULL, 0, NULL, 0, NULL, 0},
-    {"TagClass", kTagClassFields, 8, kTagClassTraits, 1, NULL, 0, NULL, 0, NULL, 0},
-    {"Tag", kTagFields, 6, kTagTraits, 1, NULL, 0, NULL, 0, NULL, 0},
+    {"Tag", kTagFields, 8, kTagTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"TraitRef", kTraitRefFields, 3, kTraitRefTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"Placement", kPlacementFields, 2, kPlacementTraits, 1, kPlacementMethods, 1, NULL, 0, NULL, 0},
     {"Field", kFieldFields, 10, kFieldTraits, 1, NULL, 0, NULL, 0, NULL, 0},
@@ -900,7 +892,7 @@ const NodeClassInfo kNodeClasses[] = {
     {"DeclareClass", kDeclareClassFields, 2, kDeclareClassTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"Try", kTryFields, 1, kTryTraits, 1, NULL, 0, NULL, 0, NULL, 0},
 };
-const int kNodeClassCount = 114;
+const int kNodeClassCount = 113;
 
 static const ClassId kNodeNeeds[] = {kTrait_Rule};
 static const char* const kNodeMethods[] = {"location", "parent", "ancestors", "siblings", "source", "original", "inspect", "query", "__tostring"};
@@ -1167,8 +1159,10 @@ void build_Local_AstStatLocal(Builder& b, AstStatLocal* node, const void* key)
     b.set(kFirstFieldSlot + 3);
     pushValue(b, node->isExported);
     b.set(kFirstFieldSlot + 4);
-    b.list(node->attributes, kClass_Attribute, true);
+    pushValue(b, node->vars.size > 0 && node->vars.data[0]->isFinal);
     b.set(kFirstFieldSlot + 5);
+    b.list(node->attributes, kClass_Attribute, true);
+    b.set(kFirstFieldSlot + 6);
     b.remember(key);
 }
 
@@ -1205,6 +1199,8 @@ void build_LocalFunction_AstStatLocalFunction(Builder& b, AstStatLocalFunction* 
     b.set(kFirstFieldSlot + 1);
     pushValue(b, node->isConst);
     b.set(kFirstFieldSlot + 2);
+    pushValue(b, node->name->isFinal);
+    b.set(kFirstFieldSlot + 3);
     b.remember(key);
 }
 
@@ -2148,28 +2144,6 @@ void build_Enum_AstStatClass(Builder& b, AstStatClass* node, const void* key)
     b.remember(key);
 }
 
-void build_TagClass_AstStatClass(Builder& b, AstStatClass* node, const void* key)
-{
-    b.begin(kClass_TagClass, key, classlocation(*b.state, node), node, kSource_TagClass_AstStatClass);
-    classbinding(b, node, node->name);
-    b.set(kFirstFieldSlot + 0);
-    pushValue(b, node->exported);
-    b.set(kFirstFieldSlot + 1);
-    generics(b, node->generics, node->genericPacks);
-    b.set(kFirstFieldSlot + 2);
-    classparams(b, node->primaryConstructor);
-    b.set(kFirstFieldSlot + 3);
-    constructoraccess(b, node->primaryConstructor);
-    b.set(kFirstFieldSlot + 4);
-    members(b, node, node->members, node->nestedDeclarations);
-    b.set(kFirstFieldSlot + 5);
-    b.list(node->attributes, kClass_Attribute, true);
-    b.set(kFirstFieldSlot + 6);
-    traitrefs(b, node->implements);
-    b.set(kFirstFieldSlot + 7);
-    b.remember(key);
-}
-
 void build_Tag_AstStatClass(Builder& b, AstStatClass* node, const void* key)
 {
     b.begin(kClass_Tag, key, classlocation(*b.state, node), node, kSource_Tag_AstStatClass);
@@ -2181,10 +2155,14 @@ void build_Tag_AstStatClass(Builder& b, AstStatClass* node, const void* key)
     b.set(kFirstFieldSlot + 2);
     tagvalue(b, node);
     b.set(kFirstFieldSlot + 3);
-    b.list(node->attributes, kClass_Attribute, true);
+    constructoraccess(b, node->primaryConstructor);
     b.set(kFirstFieldSlot + 4);
-    tagtraits(b, node);
+    tagmembers(b, node);
     b.set(kFirstFieldSlot + 5);
+    b.list(node->attributes, kClass_Attribute, true);
+    b.set(kFirstFieldSlot + 6);
+    tagtraits(b, node);
+    b.set(kFirstFieldSlot + 7);
     b.remember(key);
 }
 
@@ -2820,12 +2798,7 @@ static void build_AstStatClass(Builder& b, AstStatClass* node)
         build_Enum_AstStatClass(b, node, node);
         return;
     }
-    if (node->tagKind == AstTagKind::Class)
-    {
-        build_TagClass_AstStatClass(b, node, node);
-        return;
-    }
-    if (node->tagKind == AstTagKind::Bodyless || node->tagKind == AstTagKind::OneValue)
+    if (node->isTag())
     {
         build_Tag_AstStatClass(b, node, node);
         return;
@@ -3234,7 +3207,7 @@ void buildNode(Builder& b, AstNode* node)
         lua_pushnil(b.L);
 }
 
-std::string spell_localkeyword(Printer& printer, LuauObject* node, const std::string& path);
+std::string spell_localkeyword(Printer& printer, Object* node, const std::string& path);
 static const char* const kWords_CompoundAssignment_op[] = {"add", "+=", "concat", "..=", "div", "/=", "idiv", "//=", "mod", "%=", "mul", "*=", "pow", "^=", "sub", "-="};
 static const char* const kWords_LocalFunction_isconst[] = {"false", "local", "true", "const"};
 static const char* const kWords_TypeAlias_isexported[] = {"false", "", "true", "export"};
@@ -3245,17 +3218,17 @@ static const char* const kWords_Param_isconst[] = {"false", "", "true", "const"}
 static const char* const kWords_Generic_ispack[] = {"false", "", "true", "..."};
 static const char* const kWords_Binary_op[] = {"add", "+", "and", "and", "concat", "..", "div", "/", "eq", "==", "ge", ">=", "gt", ">", "idiv", "//", "le", "<=", "lt", "<", "mod", "%", "mul", "*", "ne", "~=", "or", "or", "pow", "^", "sub", "-"};
 static const char* const kWords_Unary_op[] = {"len", "#", "not", "not ", "unm", "-"};
-std::string spell_tablepropertysyntax(Printer& printer, LuauObject* node, const std::string& path);
-std::string spell_stringliteral(Printer& printer, LuauObject* node, const std::string& path);
-std::string spell_numberliteral(Printer& printer, LuauObject* node, const std::string& path);
-std::string spell_integerliteral(Printer& printer, LuauObject* node, const std::string& path);
+std::string spell_tablepropertysyntax(Printer& printer, Object* node, const std::string& path);
+std::string spell_stringliteral(Printer& printer, Object* node, const std::string& path);
+std::string spell_numberliteral(Printer& printer, Object* node, const std::string& path);
+std::string spell_integerliteral(Printer& printer, Object* node, const std::string& path);
 static const char* const kWords_Boolean_value[] = {"false", "false", "true", "true"};
 static const char* const kWords_DeclareExternType_isexported[] = {"false", "", "true", "export"};
-std::string spell_tabletype(Printer& printer, LuauObject* node, const std::string& path);
+std::string spell_tabletype(Printer& printer, Object* node, const std::string& path);
 static const char* const kWords_TypeProperty_access[] = {"read", "read", "readwrite", "", "write", "write"};
 static const char* const kWords_UnionType_isoptional[] = {"false", "", "true", "?"};
-std::string spell_singletonliteral(Printer& printer, LuauObject* node, const std::string& path);
-std::string spell_destructurekey(Printer& printer, LuauObject* node, const std::string& path);
+std::string spell_singletonliteral(Printer& printer, Object* node, const std::string& path);
+std::string spell_destructurekey(Printer& printer, Object* node, const std::string& path);
 static const char* const kWords_Give_op[] = {"add", "+=", "concat", "..=", "div", "/=", "idiv", "//=", "mod", "%=", "mul", "*=", "nil", "=", "pow", "^=", "sub", "-="};
 static const char* const kWords_Is_negated[] = {"false", "is", "true", "is not"};
 static const char* const kWords_ComprehensionItem_op[] = {"add", "+=", "concat", "..=", "div", "/=", "idiv", "//=", "mod", "%=", "mul", "*=", "nil", "=", "pow", "^=", "sub", "-="};
@@ -3266,15 +3239,14 @@ static const char* const kWords_Trait_isexported[] = {"false", "", "true", "expo
 static const char* const kWords_Trait_constructoraccess[] = {"default", "", "nil", "", "private", "private", "public", "public"};
 static const char* const kWords_Enum_isexported[] = {"false", "", "true", "export"};
 static const char* const kWords_Enum_constructoraccess[] = {"default", "", "nil", "", "private", "private", "public", "public"};
-static const char* const kWords_TagClass_isexported[] = {"false", "", "true", "export"};
-static const char* const kWords_TagClass_constructoraccess[] = {"default", "", "nil", "", "private", "private", "public", "public"};
 static const char* const kWords_Tag_isexported[] = {"false", "", "true", "export"};
+static const char* const kWords_Tag_constructoraccess[] = {"default", "", "nil", "", "private", "private", "public", "public"};
 static const char* const kWords_Field_access[] = {"default", "", "private", "private", "public", "public"};
 static const char* const kWords_Field_isscoped[] = {"false", "", "true", "scoped"};
 static const char* const kWords_Field_isconst[] = {"false", "", "true", "const"};
 static const char* const kWords_Field_isfinal[] = {"false", "", "true", "final"};
 static const char* const kWords_NestedDeclaration_access[] = {"default", "", "private", "private", "public", "public"};
-std::string spell_nestedconst(Printer& printer, LuauObject* node, const std::string& path);
+std::string spell_nestedconst(Printer& printer, Object* node, const std::string& path);
 static const char* const kWords_NestedDeclaration_marker[] = {"associated", "associated", "nil", "", "variant", "variant"};
 static const char* const kWords_ClassFunction_access[] = {"default", "", "private", "private", "public", "public"};
 static const char* const kWords_ClassFunction_isscoped[] = {"false", "", "true", "scoped"};
@@ -3835,30 +3807,21 @@ static WriteSite write_Enum_AstStatClass_constructoraccess([[maybe_unused]] cons
     return site;
 }
 
-static WriteSite write_TagClass_AstStatClass_isexported([[maybe_unused]] const DocumentState& state, const void* subject)
-{
-    [[maybe_unused]] AstStatClass* node = static_cast<AstStatClass*>(const_cast<void*>(subject));
-    WriteSite site;
-    site.token(classexport(state, node));
-    site.insertat(classexportinsert(state, node));
-    return site;
-}
-
-static WriteSite write_TagClass_AstStatClass_constructoraccess([[maybe_unused]] const DocumentState& state, const void* subject)
-{
-    [[maybe_unused]] AstStatClass* node = static_cast<AstStatClass*>(const_cast<void*>(subject));
-    WriteSite site;
-    site.token(node->primaryConstructor ? node->primaryConstructor->qualifierLocation : std::nullopt);
-    site.insertat(node->primaryConstructor ? std::optional<Position>(node->primaryConstructor->argLocation.begin) : std::nullopt);
-    return site;
-}
-
 static WriteSite write_Tag_AstStatClass_isexported([[maybe_unused]] const DocumentState& state, const void* subject)
 {
     [[maybe_unused]] AstStatClass* node = static_cast<AstStatClass*>(const_cast<void*>(subject));
     WriteSite site;
     site.token(classexport(state, node));
     site.insertat(classexportinsert(state, node));
+    return site;
+}
+
+static WriteSite write_Tag_AstStatClass_constructoraccess([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstStatClass* node = static_cast<AstStatClass*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->primaryConstructor ? node->primaryConstructor->qualifierLocation : std::nullopt);
+    site.insertat(node->primaryConstructor ? std::optional<Position>(node->primaryConstructor->argLocation.begin) : std::nullopt);
     return site;
 }
 
@@ -4246,15 +4209,14 @@ const FieldWrite kFieldWrites[] = {
     {kClass_DestructuringPattern, kSlot_DestructuringPattern_name, kSource_DestructuringPattern_AstDestructureField, write_DestructuringPattern_AstDestructureField_name, SpellKind::Helper, NULL, 0, spell_destructurekey, Spacing::After, "naming an entry that has no name isn't supported yet"},
     {kClass_ComprehensionItem, kSlot_ComprehensionItem_op, kSource_ComprehensionItem_AstStatComprehensionItem, write_ComprehensionItem_AstStatComprehensionItem_op, SpellKind::Words, kWords_ComprehensionItem_op, 9, NULL, Spacing::After, "only a `give [key] = value` item has an operator to change"},
     {kClass_Class, kSlot_Class_isexported, kSource_Class_AstStatClass, write_Class_AstStatClass_isexported, SpellKind::Words, kWords_Class_isexported, 2, NULL, Spacing::After, NULL},
-    {kClass_Class, kSlot_Class_constructoraccess, kSource_Class_AstStatClass, write_Class_AstStatClass_constructoraccess, SpellKind::Words, kWords_Class_constructoraccess, 4, NULL, Spacing::After, "only a class, trait, enum or tag class with a parameter list has a constructor access specifier"},
+    {kClass_Class, kSlot_Class_constructoraccess, kSource_Class_AstStatClass, write_Class_AstStatClass_constructoraccess, SpellKind::Words, kWords_Class_constructoraccess, 4, NULL, Spacing::After, "only a class, trait, enum or tag with a parameter list has a constructor access specifier"},
     {kClass_Class, kSlot_Class_isopen, kSource_Class_AstStatClass, write_Class_AstStatClass_isopen, SpellKind::Words, kWords_Class_isopen, 2, NULL, Spacing::After, NULL},
     {kClass_Trait, kSlot_Trait_isexported, kSource_Trait_AstStatClass, write_Trait_AstStatClass_isexported, SpellKind::Words, kWords_Trait_isexported, 2, NULL, Spacing::After, NULL},
-    {kClass_Trait, kSlot_Trait_constructoraccess, kSource_Trait_AstStatClass, write_Trait_AstStatClass_constructoraccess, SpellKind::Words, kWords_Trait_constructoraccess, 4, NULL, Spacing::After, "only a class, trait, enum or tag class with a parameter list has a constructor access specifier"},
+    {kClass_Trait, kSlot_Trait_constructoraccess, kSource_Trait_AstStatClass, write_Trait_AstStatClass_constructoraccess, SpellKind::Words, kWords_Trait_constructoraccess, 4, NULL, Spacing::After, "only a class, trait, enum or tag with a parameter list has a constructor access specifier"},
     {kClass_Enum, kSlot_Enum_isexported, kSource_Enum_AstStatClass, write_Enum_AstStatClass_isexported, SpellKind::Words, kWords_Enum_isexported, 2, NULL, Spacing::After, NULL},
-    {kClass_Enum, kSlot_Enum_constructoraccess, kSource_Enum_AstStatClass, write_Enum_AstStatClass_constructoraccess, SpellKind::Words, kWords_Enum_constructoraccess, 4, NULL, Spacing::After, "only a class, trait, enum or tag class with a parameter list has a constructor access specifier"},
-    {kClass_TagClass, kSlot_TagClass_isexported, kSource_TagClass_AstStatClass, write_TagClass_AstStatClass_isexported, SpellKind::Words, kWords_TagClass_isexported, 2, NULL, Spacing::After, NULL},
-    {kClass_TagClass, kSlot_TagClass_constructoraccess, kSource_TagClass_AstStatClass, write_TagClass_AstStatClass_constructoraccess, SpellKind::Words, kWords_TagClass_constructoraccess, 4, NULL, Spacing::After, "only a class, trait, enum or tag class with a parameter list has a constructor access specifier"},
+    {kClass_Enum, kSlot_Enum_constructoraccess, kSource_Enum_AstStatClass, write_Enum_AstStatClass_constructoraccess, SpellKind::Words, kWords_Enum_constructoraccess, 4, NULL, Spacing::After, "only a class, trait, enum or tag with a parameter list has a constructor access specifier"},
     {kClass_Tag, kSlot_Tag_isexported, kSource_Tag_AstStatClass, write_Tag_AstStatClass_isexported, SpellKind::Words, kWords_Tag_isexported, 2, NULL, Spacing::After, NULL},
+    {kClass_Tag, kSlot_Tag_constructoraccess, kSource_Tag_AstStatClass, write_Tag_AstStatClass_constructoraccess, SpellKind::Words, kWords_Tag_constructoraccess, 4, NULL, Spacing::After, "only a class, trait, enum or tag with a parameter list has a constructor access specifier"},
     {kClass_Field, kSlot_Field_name, kSource_Field_AstClassProperty, write_Field_AstClassProperty_name, SpellKind::Name, NULL, 0, NULL, Spacing::After, NULL},
     {kClass_Field, kSlot_Field_access, kSource_Field_AstClassProperty, write_Field_AstClassProperty_access, SpellKind::Words, kWords_Field_access, 3, NULL, Spacing::After, NULL},
     {kClass_Field, kSlot_Field_isscoped, kSource_Field_AstClassProperty, write_Field_AstClassProperty_isscoped, SpellKind::Words, kWords_Field_isscoped, 2, NULL, Spacing::After, NULL},
@@ -4295,6 +4257,8 @@ const FieldWrite kFieldWrites[] = {
     {kClass_CompareChain, kSlot_CompareChain_ops, -1, NULL, SpellKind::ReadOnly, NULL, 0, NULL, Spacing::None, NULL},
     {kClass_Binding, kSlot_Binding_isconst, -1, NULL, SpellKind::Unprinted, NULL, 0, NULL, Spacing::None, NULL},
     {kClass_Binding, kSlot_Binding_isexported, -1, NULL, SpellKind::Unprinted, NULL, 0, NULL, Spacing::None, NULL},
+    {kClass_Local, kSlot_Local_isfinal, -1, NULL, SpellKind::ReadOnly, NULL, 0, NULL, Spacing::None, NULL},
+    {kClass_LocalFunction, kSlot_LocalFunction_isfinal, -1, NULL, SpellKind::ReadOnly, NULL, 0, NULL, Spacing::None, NULL},
     {kClass_Condition, kSlot_Condition_iswhen, -1, NULL, SpellKind::ReadOnly, NULL, 0, NULL, Spacing::None, NULL},
     {kClass_ErrorType, kSlot_ErrorType_ismissing, -1, NULL, SpellKind::ReadOnly, NULL, 0, NULL, Spacing::None, NULL},
     {kClass_Destructure, kSlot_Destructure_kind, -1, NULL, SpellKind::ReadOnly, NULL, 0, NULL, Spacing::None, NULL},
@@ -4414,7 +4378,6 @@ const bool kQueryableClasses[] = {
     true, // Class
     true, // Trait
     true, // Enum
-    true, // TagClass
     true, // Tag
     false, // TraitRef
     false, // Placement
@@ -4498,7 +4461,6 @@ void listProducers(std::vector<Producer>& out)
     out.push_back({AstStatClass::ClassIndex(), kClass_Generic});
     out.push_back({AstStatClass::ClassIndex(), kClass_Param});
     out.push_back({AstStatClass::ClassIndex(), kClass_Tag});
-    out.push_back({AstStatClass::ClassIndex(), kClass_TagClass});
     out.push_back({AstStatClass::ClassIndex(), kClass_Trait});
     out.push_back({AstStatClass::ClassIndex(), kClass_TraitRef});
     out.push_back({AstStatCompoundAssign::ClassIndex(), kClass_CompoundAssignment});

@@ -160,7 +160,9 @@ return { wins = Score("three") }
 TEST_CASE_FIXTURE(LuwonTagsFixture, "luwon_data_files_refuse_tags_with_code")
 {
     const char* refused[] = {
-        "tag class Score(count: number) end\nreturn 1\n",
+        "tag class Score(count: number)\nreturn 1\n",
+        "tag Score(count: number) with\nend\nreturn 1\n",
+        "tag Score(count: number) implements Luwon\nreturn 1\n",
         "tag Score(count: number = 3)\nreturn 1\n",
         "class Score(count: number) end\nreturn 1\n",
     };
@@ -189,7 +191,7 @@ TEST_CASE_FIXTURE(LuwonTagsFixture, "luwon_data_files_use_declared_enums")
     const std::string declared = R"(
 declare enum c
     tag size, char
-    tag class ConstPtr(to: unknown) end
+    tag ConstPtr(to: unknown)
 end
 )";
     fileResolver.source["game/types.luwon"] = declared + "return { c.size, c.ConstPtr(c.char) }\n";

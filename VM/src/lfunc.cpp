@@ -44,6 +44,7 @@ Proto* luaF_newproto(lua_State* L)
     f->userdata = NULL;
     f->ownerclass = NULL;
     f->traitorigin = NULL;
+    f->trait = NULL;
 
     f->gclist = NULL;
 

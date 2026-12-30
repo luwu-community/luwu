@@ -156,20 +156,16 @@ const TValue* luaT_gettmbyobj(lua_State* L, const TValue* o, TMS event)
     {
         // We store a metatable for class objects on the
         // class object itself, use that.
-        mt = classvalue(o)->metatable;
+        mt = classvalue(o)->classmetatable;
         break;
     }
     case LUA_TOBJECT:
-        mt = objectvalue(o)->lclass->instancemetatable;
+        mt = objectvalue(o)->lclass->objectmetatable;
         break;
-    // Luwu Tags (rfcs/tags.md): a tag class's values have its objects' metamethods
+    // Luwu Tags (rfcs/tags.md): a tag has the metamethods of its traits
     case LUA_TTAG:
     case LUA_TGCTAG:
-    {
-        LuauClass* lclass = luaY_classof(L->global, o);
-        mt = lclass ? lclass->instancemetatable : NULL;
-        break;
-    }
+        return luaR_tagmetamethod(L, o, L->global->tmname[event]);
     default:
         mt = L->global->mt[ttype(o)];
     }
@@ -215,11 +211,16 @@ const TString* luaT_objtypenamestr(lua_State* L, const TValue* o)
     if (ttisclass(o) && classvalue(o)->istrait)
         return L->global->traittypename;
 
-    // Luwu builtin classes: an object of one is named after what it is ("bundle", "vec"), not "object". Luwu Tags
-    // (rfcs/tags.md): so is a tag of one, `Some(1)` being "some".
-    LuauClass* lclass = luaY_instanceclass(L->global, o);
-    if (lclass && lclass->typeofname)
-        return lclass->typeofname;
+    // Luwu Tags (rfcs/tags.md): `Some(1)` is a "some" and `Ok(1)` an "ok"
+    for (LuwuBuiltinClass kind : {LUWU_BUILTIN_SOME, LUWU_BUILTIN_OK})
+    {
+        if (ttistag(o) && luaY_isbuiltin(L->global, o, kind))
+            return L->global->builtinclasses[kind]->typeofname;
+    }
+
+    // Luwu builtin classes: an object of one is named after what it is ("bundle", "vec"), not "object"
+    if (ttisobject(o) && objectvalue(o)->lclass->typeofname)
+        return objectvalue(o)->lclass->typeofname;
 
     // For all types except userdata and table, a global metatable can be set with a global name override
     if (LuaTable* mt = L->global->mt[ttype(o)])

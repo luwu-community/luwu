@@ -468,6 +468,48 @@ do
   assert(table.find({[2^31 - 1] = mismatch, [-2^31] = match}, match, 2^31 - 1) == nil)
 end
 
+-- without an __eq, table.find compares every type of value like rawequal
+do
+  local plain, callable, thread, bytes = {}, function() end, coroutine.create(function() end), buffer.create(4)
+  local mixed = { "a", 1, true, plain, callable, thread, bytes, vector.create(1, 2, 3), false, "b", 1, -0 }
+  for index, value in {plain, callable, thread, bytes} do
+    assert(table.find(mixed, value) == index + 3)
+    assert(table.find(mixed, value, index + 4) == nil)
+  end
+  assert(table.find(mixed, "b") == 10)
+  assert(table.find(mixed, "c") == nil)
+  assert(table.find(mixed, {}) == nil)
+  assert(table.find(mixed, buffer.create(4)) == nil)
+  assert(table.find(mixed, 1) == 2)
+  assert(table.find(mixed, 1, 3) == 11)
+  assert(table.find(mixed, 0) == 12)
+  assert(table.find(mixed, false) == 9)
+  assert(table.find(mixed, vector.create(1, 2, 3)) == 8)
+  assert(table.find(mixed, vector.create(1, 2, 4)) == nil)
+  assert(table.find({0/0}, 0/0) == nil)
+  assert(table.find({vector.create(0/0, 0, 0)}, vector.create(0/0, 0, 0)) == nil)
+
+  -- the search ends at the first nil, whichever part of the table holds the elements
+  assert(table.find({1, nil, 3}, nil) == nil)
+  assert(table.find({1, nil, 3}, 3) == nil)
+  assert(table.find({1, nil, 3}, 3, 3) == 3)
+  assert(table.find({}, 1) == nil)
+  assert(table.find({[2] = "x", [3] = "y", [5] = "z"}, "y", 2) == 3)
+  assert(table.find({[2] = "x", [3] = "y", [5] = "z"}, "z", 2) == nil)
+  assert(table.find({[2147483647] = "last"}, "none", 2147483647) == nil)
+  assert(table.find({[2147483647] = "last"}, "last", 2147483647) == 2147483647)
+
+  -- a sequence appended to past its first size is searched to its end
+  local grown = {1, 2, 3, 4}
+  grown[6] = 6
+  grown[7] = 7
+  assert(table.find(grown, 7) == nil)
+  grown[5] = 5
+  for value = 1, 7 do
+    assert(table.find(grown, value) == value)
+  end
+end
+
 -- test table.discard
 do
   local t = {"apple", "banana", "orange", "banana", "pear"}

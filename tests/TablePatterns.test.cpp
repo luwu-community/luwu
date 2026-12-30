@@ -390,6 +390,97 @@ TEST_CASE_FIXTURE(TablePatternFixture, "arms_that_never_run_after_a_table_patter
     CHECK_FALSE(isUnreachable("{ [1] as _ is number }", "{ [2] as _ is number }"));
 }
 
+// Each name's value is read where the test of its alternative holds and the tests before it failed. A name that an
+// alternative doesn't bind can be `nil`.
+TEST_CASE_FIXTURE(TablePatternFixture, "names_bound_by_table_alternatives_get_the_types_of_the_alternatives")
+{
+    const std::string join = "{ kind is \"Join\", player } | { kind is \"Leave\", reason, player }";
+    CHECK_EQ(typeOfName("Join | { kind: \"Leave\", reason: string?, player: number }", join, "player"), "number | string");
+    CHECK_EQ(typeOfName("Join | { kind: \"Leave\", reason: string?, player: number }", join, "reason"), "string?");
+
+    const std::string nested = "{ kind is \"Join\", player } | { inner is { a is string, b } | { b, c }, player }";
+    const std::string type = "Join | { kind: \"Other\", player: boolean, inner: { a: string, b: number } | { b: boolean, c: string } }";
+    CHECK_EQ(typeOfName(type, nested, "player"), "boolean | string");
+    CHECK_EQ(typeOfName(type, nested, "c"), "string?");
+
+    CheckResult result = check(R"(
+        --!strict
+        class Box(public inner: { a: string, b: number } | { b: boolean, c: string }) end
+        local function open(v: Box | { b: nil, other: boolean })
+            if v is Box(inner is { a is string, b } | { b, c }) | { other } then
+                local wrongB: nil = b
+                local wrongC: nil = c
+                local wrongOther: nil = other
+            end
+        end
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    const char* expected[] = {"(boolean | number)?", "string?", "boolean?"};
+    for (size_t i = 0; i < 3; ++i)
+    {
+        const TypeMismatch* mismatch = get<TypeMismatch>(result.errors[i]);
+        REQUIRE(mismatch);
+        CHECK_EQ(toString(mismatch->givenType), expected[i]);
+    }
+}
+
+namespace
+{
+
+struct NodeCounter : AstVisitor
+{
+    size_t nodes = 0;
+
+    bool visit(AstNode*) override
+    {
+        nodes++;
+        return true;
+    }
+
+    bool visitsPatternClauses() const override
+    {
+        return true;
+    }
+};
+
+// `{ k is 1, n1, n2 } | { k is 2, n1, n2 }` for two names
+std::string alternativesWithNames(int count)
+{
+    std::string names;
+    for (int i = 1; i <= count; ++i)
+        names += ", n" + std::to_string(i);
+    return "{ k is 1" + names + " } | { k is 2" + names + " }";
+}
+
+} // namespace
+
+// The names share one copy of each alternative's tests. A copy per name grows the tree with the square of the number of
+// names, and the type checker runs out of memory at 30 names.
+TEST_CASE_FIXTURE(TablePatternFixture, "names_bound_by_alternatives_share_the_tests")
+{
+    auto countNodes = [&](const std::string& pattern)
+    {
+        ParseResult result = tryParse("local v = ...\nif v is " + pattern + " then end\nreturn v");
+        REQUIRE(result.errors.empty());
+        NodeCounter counter;
+        result.root->visit(&counter);
+        return counter.nodes;
+    };
+
+    CHECK_LT(countNodes(alternativesWithNames(80)), countNodes(alternativesWithNames(40)) * 5 / 2);
+    CHECK_LT(
+        countNodes("{ inner is " + alternativesWithNames(80) + " } | { other }"),
+        countNodes("{ inner is " + alternativesWithNames(40) + " } | { other }") * 5 / 2
+    );
+
+    CHECK_LT(
+        countNodes("K(inner is " + alternativesWithNames(80) + ") | { other }"),
+        countNodes("K(inner is " + alternativesWithNames(40) + ") | { other }") * 5 / 2
+    );
+
+    LUAU_REQUIRE_NO_ERRORS(check("local v: unknown = ...\nif v is " + alternativesWithNames(30) + " then\n    print(n1, n30)\nend"));
+}
+
 TEST_CASE_FIXTURE(TablePatternFixture, "table_patterns_typewriting")
 {
     const std::string before = "local event: unknown = ...\n";

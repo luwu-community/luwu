@@ -2,19 +2,17 @@
 -- Luwu Tags (rfcs/tags.md): `.0` and positions on tags
 print("testing tag positions")
 
-tag class Wins(count: number) end
-tag class Losses(count: number) end
+tag Wins(count: number)
+tag Losses(count: number)
 tag Continue
 
-tag class Meters(value: number)
+tag Meters(value: number) with
     function double(self): Meters
         return Meters(self.value * 2)
     end
 end
 
-tag class Secret private (
-    private code: number
-)
+tag Secret private (private code: number) with
     public static function make(code: number): Secret
         return Secret(code)
     end
@@ -37,7 +35,7 @@ assert(not pcall(function()
     return secret.0
 end))
 
--- a bodyless tag has no positions, and a tag class's value has one
+-- a bodyless tag has no positions, and a tag that holds a value has one
 assert(not pcall(function()
     return Continue.0
 end))
@@ -58,7 +56,7 @@ const _, object_zero = pcall(function()
 end)
 assert(string.find(tostring(object_zero), "tag-only field on an object", 1, true))
 
--- a tag without a class, and a tag declared in a function
+-- a tag without a body, and a tag declared in a function
 tag Some(value: unknown)
 const items = { 1, 2 }
 for _, value in { 1, "text", items, vector.create(1, 2, 3), Some(5), Continue } do
@@ -88,13 +86,13 @@ const _, constructor_read = pcall(function()
 end)
 assert(string.find(tostring(constructor_read), "Can't read 'value' of 'Some' itself", 1, true))
 
--- `.{ * }` raises an error that lists the tag's field, and a tag class's members that the code may read
+-- `.{ * }` raises an error that lists the tag's field, and the functions in its body that the code may read
 const _, glob = pcall(function()
     const .{ * } = Some(items)
 end)
 assert(string.find(tostring(glob), "const .{ value } = Some(items)", 1, true), tostring(glob))
 
-tag class Celsius(degrees: number)
+tag Celsius(degrees: number) with
     function warm(self): boolean
         return self.degrees > 20
     end
@@ -115,7 +113,7 @@ end)
 const listed = string.find(tostring(class_position_glob), "const .(degrees) = Celsius(3)", 1, true)
 assert(listed, tostring(class_position_glob))
 
-tag class Sealed(private secret: number)
+tag Sealed(private secret: number) with
     public function reveal(self): number
         return self.secret
     end

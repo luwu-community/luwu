@@ -1157,6 +1157,9 @@ private:
             return failAt(at, "Remove the parentheses: the tag '" + name + "' has no field");
         if (count != 1)
             return failAt(at, "'" + name + "' takes 1 value, but got " + std::to_string(count));
+        // the file holds the value that `__wrap` returned, and calling the tag would convert that value again
+        if (lua_getconstructorcount(L, -1) < 0)
+            return failAt(at, "Data files can't build the tag '" + name + "': decoding can't call the tag's __wrap");
 
         lua_insert(L, base + 1);
         // a nil value runs the default of the tag's field

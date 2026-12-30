@@ -19,6 +19,7 @@
 #include "Luau/TypeFunction.h"
 #include "Luau/TypeUtils.h"
 #include "Luau/UnknownVariable.h"
+#include "Luau/VisitType.h"
 
 #include <optional>
 #include <set>
@@ -299,10 +300,15 @@ static std::optional<std::string> nominalDisplayName(TypeId t)
     return std::string(kind) + "<" + etv->name + ">";
 }
 
-// Luwu Traits (rfcs/classes/traits.md): what to call the declaration `t` (a class or trait value, or an object) comes
+// Luwu Traits (rfcs/classes/traits.md): what to call the declaration `t` (a class, trait, tag, or object) comes
 // from in a message about one of its members
 static const char* declarationKind(TypeId t)
 {
+    std::optional<LuwuNominalKind> kind = luwuNominalKindOf(t);
+    bool isTag = kind == LuwuNominalKind::Tag || kind == LuwuNominalKind::TagConstructor;
+    if (isTag)
+        return "tag";
+
     const ExternType* etv = get<ExternType>(follow(t));
     if (!etv)
         return "class";
@@ -310,6 +316,77 @@ static const char* declarationKind(TypeId t)
     const ExternType* rootEtv = etv->root ? get<ExternType>(follow(*etv->root)) : nullptr;
     bool isTrait = etv->traitInfo || !etv->traitIntersection.empty() || (rootEtv && rootEtv->name == "trait");
     return isTrait ? "trait" : "class";
+}
+
+// The classes, traits, and tags in a type
+struct DeclaredTypes : TypeOnceVisitor
+{
+    std::vector<TypeId> found;
+
+    DeclaredTypes()
+        : TypeOnceVisitor("DeclaredTypes", /* skipBoundTypes */ true)
+    {
+    }
+
+    bool visit(TypeId ty, const ExternType& etv) override
+    {
+        if (etv.definitionLocation && !etv.printsAsBundle && luwuNominalKindOf(ty))
+            found.push_back(ty);
+
+        return false;
+    }
+};
+
+// Where the declaration of `etv` is, as seen from the module `from`
+static std::string declaredPlace(const ExternType& etv, const ModuleName& from, FileResolver* fileResolver)
+{
+    std::string line = std::to_string(etv.definitionLocation->begin.line + 1);
+    if (etv.definitionModuleName == from)
+        return "on line " + line;
+
+    const ModuleName& module = etv.definitionModuleName;
+    return "in module " + (fileResolver ? fileResolver->getHumanReadableModuleName(module) : module) + ":" + line;
+}
+
+// Luwu Classes (rfcs/classes): a note for a message that prints `given` and `other` when they have different classes,
+// traits, or tags with the same name in them. `position` is where the message has `given`, like "on the right".
+static std::optional<std::string> sameNameNote(
+    TypeId given,
+    TypeId other,
+    const std::string& position,
+    FileResolver* fileResolver
+)
+{
+    DeclaredTypes givenTypes;
+    DeclaredTypes otherTypes;
+    givenTypes.traverse(given);
+    otherTypes.traverse(other);
+
+    for (TypeId left : givenTypes.found)
+    {
+        for (TypeId right : otherTypes.found)
+        {
+            const ExternType* a = get<ExternType>(left);
+            const ExternType* b = get<ExternType>(right);
+            if (a->name != b->name)
+                continue;
+
+            std::string place = declaredPlace(*a, b->definitionModuleName, fileResolver);
+            std::string otherPlace = declaredPlace(*b, a->definitionModuleName, fileResolver);
+            // a class and its objects are two types of one declaration
+            if (place == otherPlace)
+                continue;
+
+            std::string kind = declarationKind(left);
+            std::string otherKind = declarationKind(right);
+            std::string kinds = kind != otherKind ? "types" : kind == "class" ? "classes" : kind + "s";
+            // prose: user's wording
+            return "The '" + a->name + "' " + position + " is the " + kind + " defined " + place + ", not the " +
+                   (kind == otherKind ? "one" : otherKind) + " defined " + otherPlace + " (different " + kinds + " with the same name)";
+        }
+    }
+
+    return std::nullopt;
 }
 
 // Luwu bundles: whether `t` is a bundle class instance
@@ -363,18 +440,53 @@ static std::string valueOrObjectInWords(TypeId t, const char* kind, bool endsMes
     const bool isValue = etv && nominalValueKind(*etv);
     const std::string name = "'" + toString(t) + "'";
 
+    // Luwu Tags (rfcs/tags.md): the wanted side has already named the singleton
+    const bool isSingleton = luwuNominalKindOf(t) == LuwuNominalKind::TagConstructor;
+    if (isSingleton && endsMessage)
+        return "the singleton itself";
+
     std::string words;
     if (isValue)
-        words = std::string("the ") + kind + " " + name;
+        words = std::string("the ") + kind + (isSingleton ? " singleton " : " ") + name;
     else if (std::string(kind) == "trait")
         words = "an object that implements " + name;
     else if (luwuNominalKindOf(t) == LuwuNominalKind::Tag)
-        words = "a tag made by " + name;
+        words = endsMessage ? "a tag value made by it" : "a tag value made by the tag singleton " + name;
     else
         words = "an object of class " + name;
 
     if (endsMessage)
         words += isValue ? " itself" : " instead";
+    return words;
+}
+
+// Luwu Tags (rfcs/tags.md): the end of the message when a tag's singleton is given where a union or an enum is wanted.
+// Suggests the call when a tag it makes would fit. nullopt for any other mismatch.
+// allow(similar-code): isLuwuNominalValue only says whether a type is declared by Luwu code. This writes the message's text.
+static std::optional<std::string> givenTagSingletonInWords(TypeId given, TypeId wanted)
+{
+    if (luwuNominalKindOf(given) != LuwuNominalKind::TagConstructor)
+        return std::nullopt;
+
+    wanted = follow(wanted);
+    const ExternType* wantedEtv = get<ExternType>(wanted);
+    const UnionType* wantedUnion = get<UnionType>(wanted);
+    const bool wantsEnum = wantedEtv && wantedEtv->traitInfo && wantedEtv->traitInfo->isEnum;
+    if (!wantedUnion && !wantsEnum)
+        return std::nullopt;
+
+    const ExternType* givenEtv = get<ExternType>(follow(given));
+    const ExternType* made = get<ExternType>(follow(givenEtv->relation->get_if<Obj>()->ty));
+    auto acceptsMade = [&](TypeId option)
+    {
+        const ExternType* optionEtv = get<ExternType>(follow(option));
+        return made && optionEtv && isSubclass(made, optionEtv);
+    };
+    const bool fits = wantedUnion ? std::any_of(begin(wantedUnion), end(wantedUnion), acceptsMade) : acceptsMade(wanted);
+
+    std::string words = "the tag singleton '" + givenEtv->name + "' itself";
+    if (fits)
+        words += ". Call '" + givenEtv->name + "(...)' to make a tag value";
     return words;
 }
 
@@ -877,58 +989,48 @@ static std::string quotedTypes(const std::vector<TypeId>& members)
     return list;
 }
 
-// Luwu: what `type()` gives for a union member, for telling members apart; nullopt when the type alone can't say
-static std::optional<std::string> typeNameOf(TypeId member)
+// Luwu: a check on `type(value)` that the union's members in `having` pass and those in `lacking` fail, or nullopt when there
+// is none. `type(value) == "table"` isn't one: a vector or an object can fit a table type and fails it. The check for tables
+// rules out the other members: `type(value) ~= "string"`.
+static std::optional<std::string> typeNameCheck(const std::string& value, const std::vector<TypeId>& having, const std::vector<TypeId>& lacking)
 {
-    member = follow(member);
-    if (const PrimitiveType* pt = get<PrimitiveType>(member))
+    auto isTable = [](TypeId member)
     {
-        switch (pt->type)
-        {
-        case PrimitiveType::NilType:
-            return "nil";
-        case PrimitiveType::Boolean:
-            return "boolean";
-        case PrimitiveType::Number:
-            return "number";
-        case PrimitiveType::String:
-            return "string";
-        case PrimitiveType::Thread:
-            return "thread";
-        case PrimitiveType::Buffer:
-            return "buffer";
-        default:
-            return std::nullopt;
-        }
-    }
-    if (const SingletonType* st = get<SingletonType>(member))
-        return get<BooleanSingleton>(st) ? "boolean" : "string";
-    if (get<FunctionType>(member))
-        return "function";
-    if (get<TableType>(member))
-        return "table";
-    return std::nullopt;
-}
+        return get<TableType>(follow(member)) != nullptr;
+    };
 
-// Luwu: the `type()` name every member in `having` shares and no member in `lacking` has; nullopt when there is none
-static std::optional<std::string> separatingTypeName(const std::vector<TypeId>& having, const std::vector<TypeId>& lacking)
-{
-    std::optional<std::string> shared = typeNameOf(having.front());
+    if (std::all_of(having.begin(), having.end(), isTable))
+    {
+        std::set<std::string_view> ruledOut;
+        std::string check;
+        for (TypeId member : lacking)
+        {
+            std::optional<std::string_view> name = runtimeTypeName(member);
+            if (!name)
+                return std::nullopt;
+            if (ruledOut.insert(*name).second)
+                check += (check.empty() ? "" : " and ") + ("type(" + value + ") ~= \"") + std::string(*name) + "\"";
+        }
+        return check;
+    }
+
+    std::optional<std::string_view> shared = runtimeTypeName(having.front());
     if (!shared)
         return std::nullopt;
 
     for (TypeId member : having)
     {
-        if (typeNameOf(member) != shared)
+        if (runtimeTypeName(member) != shared)
             return std::nullopt;
     }
     for (TypeId member : lacking)
     {
-        std::optional<std::string> name = typeNameOf(member);
-        if (!name || name == shared)
+        std::optional<std::string_view> name = runtimeTypeName(member);
+        bool passes = name ? name == shared : !isTable(member);
+        if (passes)
             return std::nullopt;
     }
-    return shared;
+    return "type(" + value + ") == \"" + std::string(*shared) + "\"";
 }
 
 // Luwu: the class whose objects `member` is; nullopt when it isn't a class object
@@ -975,8 +1077,8 @@ static std::optional<std::string> narrowingCheck(const MissingUnionProperty& e, 
     if (std::optional<std::string> field = allTables ? discriminantField(ut, e.missing) : std::nullopt)
         return discriminantCheck(e.receiver.empty() ? *field : e.receiver + "." + *field, *field, having);
 
-    if (std::optional<std::string> name = separatingTypeName(having, e.missing))
-        return "type(" + value + ") == \"" + *name + "\"";
+    if (std::optional<std::string> check = typeNameCheck(value, having, e.missing))
+        return check;
 
     std::optional<std::string> cls = having.size() == 1 ? classOfObject(having.front()) : std::nullopt;
     if (cls)
@@ -1289,6 +1391,12 @@ struct ErrorConverter
                      valueOrObjectInWords(tm.givenType, kind, /* endsMessage */ true);
         }
 
+        if (result.empty() && !hasContextDisplay && wantedTypeName.find('\n') == std::string::npos)
+        {
+            if (std::optional<std::string> singleton = givenTagSingletonInWords(tm.givenType, tm.wantedType))
+                result = "Expected " + subjectFor(givenTypeName, wantedTypeName) + " to be " + quote(wantedTypeName) + ", " + butGot + " " + *singleton;
+        }
+
         // Luwu (helpful subtyping errors): a declared `string` or `buffer` and the builtin of that name print the same
         if (result.empty() && !hasContextDisplay)
         {
@@ -1324,9 +1432,11 @@ struct ErrorConverter
             }
         }
 
+        // the messages above already tell the two apart
+        std::optional<std::string> note =
+            result.empty() ? sameNameNote(tm.givenType, tm.wantedType, "given", fileResolver) : std::nullopt;
         if (result.empty())
             result = constructErrorMessage(std::move(givenTypeName), std::move(wantedTypeName), std::nullopt, std::nullopt);
-
 
         if (tm.error)
         {
@@ -1340,6 +1450,9 @@ struct ErrorConverter
         else
             appendNamesAndReason(result, tm.whereDeclarations, tm.reason);
 
+        if (note)
+            result += "\n\n" + *note;
+
         return result;
     }
 
@@ -1348,11 +1461,20 @@ struct ErrorConverter
         switch (e.context)
         {
         case UnknownSymbol::Binding:
+        {
             if (e.traitQualifier && e.unbound == UnknownSymbol::Unbound::NotDefined)
                 return unknownTraitQualifierMessage(e, *e.traitQualifier);
             if (isEnvironmentGlobal(e.name))
                 return describeMissingEnvironmentGlobal(e.name);
-            return unknownVariableMessage(e);
+
+            std::string message = unknownVariableMessage(e);
+            // prose: user's wording
+            if (e.finalHint == UnknownSymbol::FinalHint::Function)
+                Helpifier{e.showHelp}.appendTo(message, "Final bindings", {"Use 'final function " + e.name + "' to call it from functions above"});
+            else if (e.finalHint == UnknownSymbol::FinalHint::Value)
+                Helpifier{e.showHelp}.appendTo(message, "Final bindings", {"Use 'final " + e.name + "' to read it from functions above"});
+            return message;
+        }
         case UnknownSymbol::Type:
             if (!e.disabledFlags.empty())
                 return disabledBuiltinMessage(e.qualifier == UnknownSymbol::Qualifier::NotAModule ? e.module : e.name, e.disabledFlags, e.showHelp);
@@ -1457,6 +1579,8 @@ struct ErrorConverter
 
         if (std::optional<std::string> help = classComparisonHelp(e))
             message += "\n\n" + *help;
+        else if (std::optional<std::string> note = sameNameNote(e.right, e.left, "on the right", fileResolver))
+            message += "\n\n" + *note;
 
         return message;
     }
@@ -1942,6 +2066,8 @@ struct ErrorConverter
         std::string message = "Cannot cast '" + toString(e.left) + "' into '" + toString(e.right) + "' because the types are unrelated";
         if (std::optional<std::string> help = bundleCastHelp(e))
             message += "\n\n" + *help;
+        else if (std::optional<std::string> note = sameNameNote(e.left, e.right, "being cast", fileResolver))
+            message += "\n\n" + *note;
         return message;
     }
 
@@ -2300,12 +2426,12 @@ struct ErrorConverter
 
     std::string operator()(const ScopedFieldPlacement& e) const
     {
-        const char* modifier = toString(e.placement);
+        const char* modifier = toString(keywordOf(e.placement));
         const std::string member = e.traitName + "." + e.field;
         std::string requirement = "shared";
-        if (e.placement == AstClassMemberPlacement::Default)
+        if (e.placement == PlacementWord::Objects)
             requirement = "a field of each object";
-        else if (e.placement == AstClassMemberPlacement::Static)
+        else if (e.placement == kStaticPlacement)
             requirement = "static";
 
         return "'" + member + "' must be " + requirement + " for '" + e.className + "' to implement '" + e.traitName + "': write '" +
@@ -2347,14 +2473,13 @@ struct ErrorConverter
         return e.message;
     }
 
-    std::string operator()(const SealedTraitImplemented& e) const
+    std::string operator()(const EnumImplemented& e) const
     {
         return format(
-            "'%s' can't %s %s '%s': only the variants declared in its body can",
+            "'%s' can't %s enum '%s': only the variants declared in its body can",
             e.user.c_str(),
             e.userIsTrait ? "need" : "implement",
-            e.traitIsEnum ? "enum" : "trait",
-            e.trait.c_str()
+            e.enumName.c_str()
         );
     }
 
@@ -2473,7 +2598,10 @@ struct ErrorConverter
 
     std::string operator()(const PrivateConstructorAccess& e) const
     {
-        return "This class's constructor is private; call a factory function instead of calling the constructor directly";
+        const ExternType* cls = get<ExternType>(follow(e.classTy));
+        const ExternType* root = cls && cls->root ? get<ExternType>(follow(*cls->root)) : nullptr;
+        std::string kind = root && root->name == "tag" ? "tag" : "class";
+        return "This " + kind + "'s constructor is private; call a factory function instead of calling the constructor directly";
     }
 
     std::string operator()(const UninitializableClassField& e) const
@@ -2824,7 +2952,7 @@ bool TypeMismatch::Explained::operator==(const Explained& rhs) const
 bool UnknownSymbol::operator==(const UnknownSymbol& rhs) const
 {
     return name == rhs.name && qualifier == rhs.qualifier && unbound == rhs.unbound && meant == rhs.meant && definition == rhs.definition &&
-           traitQualifier == rhs.traitQualifier && disabledFlags == rhs.disabledFlags && showHelp == rhs.showHelp;
+           traitQualifier == rhs.traitQualifier && disabledFlags == rhs.disabledFlags && finalHint == rhs.finalHint && showHelp == rhs.showHelp;
 }
 
 // Luwu (helpful subtyping errors): the type names in scope at `scope`, nearest first.
@@ -3010,19 +3138,14 @@ bool UnlistedNeededTrait::operator==(const UnlistedNeededTrait& rhs) const
     return className == rhs.className && traitName == rhs.traitName && neededBy == rhs.neededBy;
 }
 
-bool LoopVariableMistake::Fix::operator==(const Fix& rhs) const
-{
-    return title == rhs.title && range == rhs.range && replacement == rhs.replacement;
-}
-
 bool LoopVariableMistake::operator==(const LoopVariableMistake& rhs) const
 {
     return message == rhs.message && fix == rhs.fix;
 }
 
-bool SealedTraitImplemented::operator==(const SealedTraitImplemented& rhs) const
+bool EnumImplemented::operator==(const EnumImplemented& rhs) const
 {
-    return user == rhs.user && userIsTrait == rhs.userIsTrait && trait == rhs.trait && traitIsEnum == rhs.traitIsEnum;
+    return user == rhs.user && userIsTrait == rhs.userIsTrait && enumName == rhs.enumName;
 }
 
 bool UnsharedTagComparison::operator==(const UnsharedTagComparison& rhs) const
@@ -3680,10 +3803,10 @@ void copyError(T& e, TypeArena& destArena, CloneState& cloneState)
     {
     }
     else if constexpr (std::is_same_v<T, LoopVariableMistake> || std::is_same_v<T, ClassTypeofSpelling> ||
-                       std::is_same_v<T, ScopedFieldPlacement> || std::is_same_v<T, SealedTraitImplemented> ||
-                       std::is_same_v<T, ContradictoryMemberWords> || std::is_same_v<T, MetamethodMissingSelf> ||
-                       std::is_same_v<T, UnsharedTagComparison> || std::is_same_v<T, ExpandingTraitEntry> ||
-                       std::is_same_v<T, UnlistedNeededTrait>)
+                       std::is_same_v<T, ScopedFieldPlacement> || std::is_same_v<T, MetamethodMissingSelf> ||
+                       std::is_same_v<T, EnumImplemented> || std::is_same_v<T, ContradictoryMemberWords> ||
+                       std::is_same_v<T, UnsharedTagComparison> ||
+                       std::is_same_v<T, ExpandingTraitEntry> || std::is_same_v<T, UnlistedNeededTrait>)
     {
     }
     else if constexpr (std::is_same_v<T, UninitializableClassField>)

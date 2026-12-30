@@ -484,8 +484,7 @@ inline std::string defaultDeserializeProblem(lua_State* L, int cls, const FieldP
     }
 
     std::string name = lua_getclassname(L, cls);
-    const char* constructor = lua_gettagfield(L, cls) ? "__wrap" : "__init";
-    return "Implement " + plans.member("deserialize") + name + "': the default one can't call the class's " + constructor;
+    return "Implement " + plans.member("deserialize") + name + "': the default one can't call the class's __init";
 }
 
 // Frees a candidate's references however the scope ends
@@ -911,12 +910,7 @@ public:
         if (!lua_checkstack(L, kRecognizeSlots))
             return fail("the text nests too deeply to read");
 
-        lua_getref(L, candidate.classRef);
-        bool holdsValue = lua_gettagfield(L, -1) != nullptr;
-        lua_pop(L, 1);
-
-        // a table given to a tag class is the value of its one field
-        bool map = count == 1 && lua_istable(L, base + 1) && !candidate.hasDeserialize && !holdsValue;
+        bool map = count == 1 && lua_istable(L, base + 1) && !candidate.hasDeserialize;
         if (map)
             return buildInto(candidate, base + 1, base + 1, base + 1, start);
 
@@ -977,7 +971,7 @@ private:
     std::vector<DecodeCandidate> candidates;
     // the traits in options.classes by name, which only a container's element type reads
     std::vector<std::pair<std::string, int>> traits;
-    // the tags in options.classes by name. Only Luwon reads them, and a tag class is one of the candidates.
+    // the tags in options.classes by name, which only Luwon reads
     std::vector<std::pair<std::string, int>> tags;
     // the declarations findNested has reached, by path
     std::unordered_map<std::string, NestedDeclaration> nested;

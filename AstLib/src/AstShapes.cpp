@@ -128,7 +128,7 @@ struct TagListIndexer : AstVisitor
     void read(AstStatClass* node)
     {
         bool istag = node && node->tagKind == AstTagKind::Bodyless;
-        bool continues = istag && node->continuesTagList && !tags.empty();
+        bool continues = istag && node->tagStatement.continuesList && !tags.empty();
         if (!continues)
             finish();
         if (istag)
@@ -189,15 +189,27 @@ bool islatertag(DocumentState& state, AstStatClass* node)
     return node && node->tagKind == AstTagKind::Bodyless && taglist(state, node).data[0] != node;
 }
 
+AstStatClass* tagbody(DocumentState& state, AstStatClass* tag)
+{
+    AstArray<AstStatClass*> tags = taglist(state, tag);
+    return tags.data[tags.size - 1]->tagStatement.body;
+}
+
+bool isintag(DocumentState& state, AstStatClass* node)
+{
+    return node && (node->tagStatement.isBody || islatertag(state, node));
+}
+
 Location classlocation(DocumentState& state, AstStatClass* node)
 {
     Location location = node->location;
     if (node->outerClass)
         location.begin = node->keywordLocation.begin;
-    if (node->tagKind == AstTagKind::Bodyless)
+    if (node->isTag())
     {
         AstArray<AstStatClass*> tags = taglist(state, node);
-        location.end = tags.data[tags.size - 1]->location.end;
+        AstStatClass* body = tagbody(state, node);
+        location.end = body ? body->location.end : tags.data[tags.size - 1]->location.end;
     }
     return location;
 }
@@ -205,7 +217,7 @@ Location classlocation(DocumentState& state, AstStatClass* node)
 const void* statementkey(DocumentState& state, const AstArray<AstStat*>& body, size_t index)
 {
     AstStat* stat = body.data[index];
-    if (islatertag(state, stat->as<AstStatClass>()))
+    if (isintag(state, stat->as<AstStatClass>()))
         return nullptr;
     if (AstStatLocal* local = stat->as<AstStatLocal>(); local && (local->destructuredFrom || local->destructuredFromLoop))
         return nullptr;
@@ -1431,7 +1443,7 @@ int doexpr_exits(lua_State* L)
 
 int placement_has(lua_State* L)
 {
-    LuauObject* self = checknodeself(L, kClass_Placement, "Placement:has");
+    Object* self = checknodeself(L, kClass_Placement, "Placement:has");
     const char* word = luaL_checkstring(L, 2);
     const TValue* words = &luaR_members(self)[kSlot_Placement_words];
     bool found = false;
@@ -1543,8 +1555,10 @@ void constructoraccess(Builder& b, AstClassPrimaryConstructor* constructor)
 void traitrefs(Builder& b, const AstArray<AstClassTraitRef>& refs)
 {
     // Luwu Enums (rfcs/nested-declarations.md): the parser adds a variant's trait as an unwritten first entry
-    size_t unwritten = refs.size > 0 && refs.data[0].isVariantOf ? 1 : 0;
-    b.list(AstArray<AstClassTraitRef>{refs.data + unwritten, refs.size - unwritten}, kClass_TraitRef, true);
+    size_t first = refs.size > 0 && refs.data[0].isVariantOf ? 1 : 0;
+    // Luwu Tags (rfcs/tags.md): a tag with a `with` body has an unwritten last entry for that body's trait
+    size_t last = refs.size > 0 && refs.data[refs.size - 1].isTagBody ? refs.size - 1 : refs.size;
+    b.list(AstArray<AstClassTraitRef>{refs.data + first, last - first}, kClass_TraitRef, true);
 }
 
 void traitargs(Builder& b, const AstArray<AstExpr*>& args, bool hasArgs)
@@ -1561,34 +1575,20 @@ struct MemberParts
     AstClassMemberVisibility visibility;
     const std::optional<Location>& qualifierLocation;
     AstExpr* qualifiedTrait;
-    AstClassMemberPlacement placement;
+    Placement placement;
+    PlacementKeyword placementKeyword;
     const AstClassInheritPattern* inheritPattern;
     const std::optional<Location>& placementLocation;
     const std::optional<Location>& scopedLocation;
     Location nameLocation;
-    uint8_t bits;
 };
 
 static const char* placementspelling(const MemberParts& parts)
 {
-    if (parts.inheritPattern)
-        return "inherit";
-
-    switch (parts.placement)
-    {
-    case AstClassMemberPlacement::Shared:
-        return "shared";
-    case AstClassMemberPlacement::Static:
-        return "static";
-    case AstClassMemberPlacement::TraitOnly:
-        return "own";
-    case AstClassMemberPlacement::Default:
-        break;
-    }
-    return nullptr;
+    return parts.inheritPattern ? "inherit" : toString(parts.placementKeyword);
 }
 
-// Pushes the words of a placement: `inherit(...)`'s as written, a keyword's or the default's from its bits
+// Pushes the words of a placement: `inherit(...)`'s as written, a keyword's or the default's from the placement they mean
 static void pushplacementwords(Builder& b, const MemberParts& parts)
 {
     lua_newtable(b.L);
@@ -1603,15 +1603,9 @@ static void pushplacementwords(Builder& b, const MemberParts& parts)
         return;
     }
 
-    static const AstClassInheritWord kOrder[] = {
-        AstClassInherit_Own,
-        AstClassInherit_Classes,
-        AstClassInherit_Objects,
-        AstClassInherit_Traits,
-    };
-    for (AstClassInheritWord word : kOrder)
+    for (PlacementWord word : kPlacementWords)
     {
-        if ((parts.bits & word) == 0)
+        if (!parts.placement.isPlacedOn(word))
             continue;
 
         lua_pushstring(b.L, toString(word));
@@ -1672,11 +1666,11 @@ static void pushproperty(Builder& b, const AstClassMember* member, const AstClas
         property.qualifierLocation,
         property.qualifiedTrait,
         property.placement,
+        property.placementKeyword,
         property.inheritPattern,
         property.placementLocation,
         property.scopedLocation,
         property.nameLocation,
-        classPlacementBits(property),
     };
 
     if (property.expectLocation)
@@ -1787,11 +1781,11 @@ static void pushmethod(Builder& b, const AstClassMember* member, const AstClassM
         method.qualifierLocation,
         method.qualifiedTrait,
         method.placement,
+        method.placementKeyword,
         method.inheritPattern,
         method.placementLocation,
         method.scopedLocation,
         method.nameLocation,
-        classPlacementBits(method),
     };
     if (method.expectLocation)
     {
@@ -1899,11 +1893,11 @@ static void pushnested(Builder& b, const AstClassNestedDeclaration* nested)
         nested->qualifierLocation,
         /* qualifiedTrait= */ nullptr,
         nested->placement,
+        nested->placementKeyword,
         nested->inheritPattern,
         nested->placementLocation,
         kNotScoped,
         namelocation,
-        classPlacementBits(*nested),
     };
 
     b.begin(
@@ -1932,7 +1926,7 @@ static void fillmembers(Builder& b, const void* data, size_t)
     const AstClassMember* member = node->members.begin();
     for (const AstClassNestedDeclaration& nested : node->nestedDeclarations)
     {
-        if (islatertag(*b.state, nested.classDecl))
+        if (isintag(*b.state, nested.classDecl))
             continue;
 
         Position start = memberlocation(*b.state, nested).begin;
@@ -1960,6 +1954,14 @@ void members(
 )
 {
     b.lazy(node, members.size + nestedDeclarations.size, fillmembers, kTrait_MemberNode, false);
+}
+
+void tagmembers(Builder& b, AstStatClass* node)
+{
+    if (AstStatClass* body = tagbody(*b.state, node))
+        members(b, body, body->members, body->nestedDeclarations);
+    else
+        lua_pushnil(b.L);
 }
 
 } // namespace AstLib

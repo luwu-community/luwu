@@ -1097,24 +1097,105 @@ const ExternType::Props& ExternType::props() const
     return memberStorage;
 }
 
-ExternType::TraitInfo::ExpectedOf ExternType::TraitInfo::expectedOf(const Name& name) const
+bool ExternType::Member::hasModifiers(int wanted) const
 {
-    auto target = expectTargets.find(name);
-    bool byClass = target != expectTargets.end() && target->second == Provider::Class;
-    bool byTrait = target != expectTargets.end() && target->second == Provider::Trait;
+    return (modifiers & wanted) == wanted;
+}
 
-    if (!traitOnly.count(name))
+bool ExternType::Member::isPlacedOn(Placement readers) const
+{
+    return placement.isPlacedOn(readers);
+}
+
+bool ExternType::Member::isField() const
+{
+    return kind == Kind::Field;
+}
+
+bool ExternType::Member::isObjectField() const
+{
+    return isField() && placement.isObjectsOnly() && !hasModifiers(Scoped);
+}
+
+bool ExternType::Member::isReadOnTagConstructors() const
+{
+    return isReadOnClassValues() || (takesClass && isPlacedOn(PlacementWord::Tags));
+}
+
+bool ExternType::Member::isReadOnClassValues() const
+{
+    bool onlyOperator = kind == Kind::Metamethod && takesSelf;
+    return isPlacedOn(PlacementWord::Classes) && !onlyOperator;
+}
+
+bool ExternType::Member::isCopiedToTraits() const
+{
+    return isPlacedOn(PlacementWord::Traits) && !hasModifiers(Expected) && !hasModifiers(Scoped);
+}
+
+Property ExternType::Member::asReadOnTraits() const
+{
+    LUAU_ASSERT(prop.readTy);
+    Property copy = Property::readonly(*prop.readTy);
+    copy.location = prop.location;
+    copy.isPrivate = prop.isPrivate;
+    return copy;
+}
+
+ExternType::Member::ExpectedOf ExternType::Member::expectedOf() const
+{
+    bool byClass = expectTarget == AstClassExpectTarget::Class;
+    bool byTrait = expectTarget == AstClassExpectTarget::Trait;
+
+    if (!placement.isTraitAlone())
     {
         if (byClass)
             return ExpectedOf::Class;
         return byTrait ? ExpectedOf::Trait : ExpectedOf::ClassOrTrait;
     }
 
-    if (forTraitsExpectations.count(name))
+    if (isPlacedOn(PlacementWord::Traits))
         return ExpectedOf::ForTraits;
     if (byClass)
         return ExpectedOf::OwnOfClass;
     return byTrait ? ExpectedOf::OwnOfTrait : ExpectedOf::OwnOfClassOrTrait;
+}
+
+bool ExternType::Member::isExpectedOf(PlacementWord instances) const
+{
+    return isObjectField() || !placement.forClassOf(instances).empty();
+}
+
+const ExternType::Member* ExternType::TraitInfo::find(const Name& name, Placement readers) const
+{
+    for (const Member& member : members)
+    {
+        if (member.name == name && member.isPlacedOn(readers) && !member.hasModifiers(Member::Scoped))
+            return &member;
+    }
+    return nullptr;
+}
+
+bool ExternType::TraitInfo::isOnObjectType(const Member& member) const
+{
+    if (member.hasModifiers(Member::Scoped) || !member.placement.isOnInstances())
+        return false;
+    return member.isPlacedOn(PlacementWord::Objects) || !find(member.name, PlacementWord::Objects);
+}
+
+const ExternType::Member* ExternType::TraitInfo::findScoped(const Name& name) const
+{
+    for (const Member& member : members)
+    {
+        if (member.name == name && member.hasModifiers(Member::Scoped))
+            return &member;
+    }
+    return nullptr;
+}
+
+const ExternType::Member* ExternType::TraitInfo::findQualified(const Name& name, bool scoped) const
+{
+    return scoped ? findScoped(name) : find(name, PlacementWord::Own);
 }
 
 const char* nominalValueKind(const ExternType& etv)
@@ -1410,7 +1491,12 @@ static bool isSameNominalDeclaration(const ExternType* a, const ExternType* b)
     // the same AstStatClass, so they share name, module and location. `root` is what tells them
     // apart (`class` vs `object`); without this, `local c: class<Cat> = someCat` and
     // `local o: Cat = Cat` both typecheck.
-    return a->root == b->root;
+    if (a->root != b->root)
+        return false;
+
+    // Luwu Tags (rfcs/tags.md): `tag State(name: string)` and the tags it makes share the root `tag`. Only the declaration's
+    // value has a value kind.
+    return (nominalValueKind(*a) != nullptr) == (nominalValueKind(*b) != nullptr);
 }
 
 static bool isSameGenericNominalInstantiation(const ExternType* a, const ExternType* b)
@@ -1792,7 +1878,8 @@ bool isTraitLike(const ExternType* ty)
     return ty->traitInfo.has_value() || !ty->traitIntersection.empty();
 }
 
-// Whether no trait in `trait`'s needs graph, `trait` included, has a member `missing` says a value lacks
+// Whether no trait in `trait`'s needs graph, `trait` included, has a member `missing` says a value lacks. Never true with
+// an enum in the graph (rfcs/nested-declarations.md): only objects of a variant like `Shape.Circle(2)` are a `Shape`.
 template<typename Missing>
 static bool traitDescribesValues(const ExternType* trait, Missing missing)
 {
@@ -1802,7 +1889,7 @@ static bool traitDescribesValues(const ExternType* trait, Missing missing)
     for (size_t i = 0; i < queue.size(); ++i)
     {
         const ExternType* current = queue[i];
-        if (!current || !current->traitInfo || missing(*current->traitInfo))
+        if (!current || !current->traitInfo || current->traitInfo->isEnum || missing(*current->traitInfo))
             return false;
 
         for (TypeId needed : current->implementedTraits)

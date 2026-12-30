@@ -2,6 +2,7 @@
 #pragma once
 
 #include "Luau/Bytecode.h"
+#include "Luau/BytecodeUtils.h"
 #include "Luau/Common.h"
 #include "Luau/IrData.h"
 
@@ -15,11 +16,6 @@ namespace CodeGen
 struct IrBuilder;
 enum class HostMetamethod;
 
-int getOpLength(LuauOpcode op);
-bool isJumpD(LuauOpcode op);
-bool isSkipC(LuauOpcode op);
-bool isFastCall(LuauOpcode op);
-int getJumpTarget(uint32_t insn, uint32_t pc);
 IrValueKind getCmdValueKind(IrCmd cmd);
 IrValueKind getConstValueKind(const IrConst& constant);
 
@@ -68,14 +64,11 @@ inline bool isNonTerminatingJump(IrCmd cmd)
     case IrCmd::CHECK_NODE_NO_NEXT:
     case IrCmd::CHECK_NODE_VALUE:
     case IrCmd::CHECK_OBJECT_CLASS:
-    case IrCmd::CHECK_TAG_CLASS:
     case IrCmd::CHECK_STORAGE:
     case IrCmd::CHECK_STORAGE_ELEMENT:
     case IrCmd::TEXT_PUSH:
     case IrCmd::CHECK_CLASS_FIELDS_CONSTRUCTIBLE:
     case IrCmd::CHECK_CLASS_ALLOCATABLE:
-    case IrCmd::CHECK_CLASS_TAG_CONSTRUCTIBLE:
-    case IrCmd::NEW_TAG_EXTRA:
     case IrCmd::MAKE_TAG_EXTRA:
     case IrCmd::TRY_OBJECT_MEMBER_ADDR:
     case IrCmd::TRY_CLASS_MEMBER_ADDR:

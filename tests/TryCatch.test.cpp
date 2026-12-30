@@ -417,6 +417,7 @@ TEST_CASE_FIXTURE(TryFixture, "broad_catch")
     REQUIRE_EQ(found.size(), 1);
     CHECK_EQ(found[0].location.begin, Position(8, 4));
     CHECK(found[0].text.find("Are you sure you want to catch all and only failures?") == 0);
+    CHECK(found[0].text.find("https://luwu.org/guide/error-handling/failures-and-bugs.html#misuses-and-defects") != std::string::npos);
 
     auto withArm = [&](const std::string& arm)
     {
@@ -498,6 +499,7 @@ return a
     REQUIRE_EQ(found.size(), 3);
     CHECK_EQ(found[0].location.begin.line, 5);
     CHECK(found[0].text.find("NotIndexable") != std::string::npos);
+    CHECK(found[0].text.find("https://luwu.org/guide/error-handling/failures-and-bugs.html#arms-that-never-run") != std::string::npos);
     CHECK_EQ(found[1].location.begin.line, 6);
     CHECK(found[1].text.find("ReadOnly") != std::string::npos);
     CHECK_EQ(found[2].location.begin.line, 7);

@@ -975,6 +975,34 @@ do
     assert(total == 20200 + 600)
 end
 
+-- each name that the alternatives of a tried pattern bind is read under the test of the alternative that matched
+class PatternBox(public inner: unknown)
+end
+
+do
+    const function identity(value: unknown): unknown
+        return value
+    end
+
+    const function describe(value: unknown): string
+        if (try identity(value)) is Ok({ k is 1, a, b } | { k is 2, b, c }) then
+            return `{a} {b} {c}`
+        end
+        if (try identity(value)) is Ok(PatternBox(inner is { k is 1, a, b } | { k is 2, b, c }) | { other as a, b, c }) then
+            return `box {a} {b} {c}`
+        end
+        return "none"
+    end
+
+    assert(describe({ k = 1, a = "A", b = "B" }) == "A B nil")
+    assert(describe({ k = 2, b = "B", c = "C" }) == "nil B C")
+    assert(describe({ k = 1, a = "A" }) == "none")
+    assert(describe(PatternBox({ k = 1, a = "A", b = "B" })) == "box A B nil")
+    assert(describe(PatternBox({ k = 2, b = "B", c = "C" })) == "box nil B C")
+    assert(describe({ other = "O", b = "B", c = "C" }) == "box O B C")
+    assert(describe(4) == "none")
+end
+
 -- `catch` is still a name
 do
     const catch = function(x: number): number

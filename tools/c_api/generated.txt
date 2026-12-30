@@ -1,5 +1,5 @@
 # The code of the headers tools/c_api/main.luwu wrote. The build compares the headers with this file.
-c_api.luwon c8f410c7a52c2697a7f3fcb7ce06d413ccb0a18105f65cdb26388e7ea2cd7e3d
+c_api.luwon 42a055958fe12cd5d7342958ee990150656b2cd598b3f41094331bf22d197630
 == VM/include/lua.h
 #pragma once
 #include <stdarg.h>
@@ -235,6 +235,65 @@ LUA_API size_t lua_totalbytes(lua_State* L, int category);
 LUA_API int64_t lua_allocationrate(lua_State* L);
 LUA_API l_noret lua_error(lua_State* L);
 LUA_API int lua_raise(lua_State* L) LUA_NODISCARD;
+typedef enum lua_ErrorVariant
+{
+LUA_ERROR_NOTINDEXABLE = 0,
+LUA_ERROR_INVALIDKEY,
+LUA_ERROR_NOTCALLABLE,
+LUA_ERROR_INVALIDOPERATION,
+LUA_ERROR_MISSINGMEMBER,
+LUA_ERROR_READONLY,
+LUA_ERROR_DIVISIONBYZERO,
+LUA_ERROR_NOTYIELDABLE,
+LUA_ERROR_STACKOVERFLOW,
+LUA_ERROR_INVALIDVALUE,
+LUA_ERROR_INVALIDTYPE,
+LUA_ERROR_ASSERTIONFAILED,
+LUA_ERROR_OVERFLOW,
+LUA_ERROR_UNDERFLOW,
+LUA_ERROR_CANNOTBEPARSED,
+LUA_ERROR_FRACTIONAL,
+LUA_ERROR_NAN,
+LUA_ERROR_INFINITE,
+LUA_ERROR_NEGATIVE,
+LUA_ERROR_POSITIVE,
+LUA_ERROR_UNREACHABLE,
+LUA_ERROR_UNIMPLEMENTED,
+LUA_ERROR_UNSUPPORTED,
+LUA_ERROR_NOTFOUND,
+LUA_ERROR_ALREADYEXISTS,
+LUA_ERROR_PERMISSIONDENIED,
+LUA_ERROR_OUTOFRANGE,
+LUA_ERROR_INVALIDSTATE,
+LUA_ERROR_INTERRUPT,
+LUA_ERROR_TIMEDOUT,
+LUA_ERROR_CONTRACTBROKEN,
+LUA_ERROR_DISCONNECTED,
+LUA_ERROR_FULL,
+LUA_ERROR_EMPTY,
+LUA_ERROR_UNAVAILABLE,
+LUA_ERROR_COUNT,
+} lua_ErrorVariant;
+typedef enum lua_ErrorContext
+{
+LUA_ERRORCONTEXT_OPERATION = 0,
+LUA_ERRORCONTEXT_SUBJECT,
+LUA_ERRORCONTEXT_KIND,
+LUA_ERRORCONTEXT_VALUE,
+LUA_ERRORCONTEXT_LABEL,
+LUA_ERRORCONTEXT_COUNT,
+} lua_ErrorContext;
+typedef enum lua_ErrorBlame
+{
+LUA_BLAME_FAILURE = 0,
+LUA_BLAME_MISUSE,
+LUA_BLAME_DEFECT,
+LUA_BLAME_INTERRUPT,
+LUA_BLAME_COUNT,
+} lua_ErrorBlame;
+LUA_API void lua_pusherror(lua_State* L, lua_ErrorVariant variant, int nargs);
+LUA_API void lua_seterrorcontext(lua_State* L, int idx, lua_ErrorContext field);
+LUA_API void lua_seterrorblame(lua_State* L, int idx, lua_ErrorBlame blame);
 LUA_API int lua_next(lua_State* L, int idx);
 LUA_API int lua_rawiter(lua_State* L, int idx, int iter);
 typedef struct lua_Scalar

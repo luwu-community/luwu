@@ -27,6 +27,7 @@ LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(DebugLuwuTags)
+LUAU_FASTFLAG(DebugLuwuClassesInFunctions)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuauExportValueTypecheck)
 
@@ -581,7 +582,7 @@ trait Status
     variant enum WaitingOn needs Markers.Blocked
         associated tag Manager, Director
         type Whom = Manager | Director
-        variant tag class Approval(who: Whom) end
+        variant tag Approval(who: Whom)
     end
     variant tag Finished, WasAlreadyDone implements Markers.Complete
 
@@ -1261,6 +1262,83 @@ end
     CHECK_EQ(result.errors[0].location.begin.line, 20);
 }
 
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "a_variants_class_and_associated_declarations_are_not_the_enum")
+{
+    CheckResult result = check(R"(
+enum Shape
+    variant class Circle end
+    variant enum Polygon
+        class Triangle end
+    end
+    associated class Helper end
+    associated trait Extra end
+    associated enum Kind
+        class Small end
+    end
+end
+
+trait Marker end
+class Tagged implements Marker end
+
+local function draw(shape: Shape) return shape end
+local function mark(marker: Marker) return marker end
+
+draw(Shape.Circle())
+draw(Shape.Polygon.Triangle())
+mark(Tagged)
+
+draw(Shape.Circle)
+draw(Shape.Polygon)
+draw(Shape.Polygon.Triangle)
+draw(Shape.Helper())
+draw(Shape.Helper)
+draw(Shape.Extra)
+draw(Shape.Kind)
+draw(Shape.Kind.Small())
+draw(Shape)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(9, result);
+    for (size_t i = 0; i < 9; ++i)
+        CHECK_EQ(result.errors[i].location.begin.line, 23 + i);
+}
+
+// `Shape` in a type is one of the variants. The enum itself is a `trait<Shape>`.
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "trait_of_an_enum_is_the_enum_itself")
+{
+    CheckResult result = check(R"(
+enum Shape
+    variant class Circle end
+    variant enum Polygon
+        class Triangle end
+    end
+    associated class Helper end
+    associated enum Kind
+        class Small end
+    end
+end
+
+local function pick(which: trait<Shape>): trait<Shape> return which end
+
+local itself: trait<Shape> = Shape
+local polygon: trait<Shape.Polygon> = Shape.Polygon
+local kind: trait<Shape.Kind> = Shape.Kind
+local made: Shape = pick(Shape).Circle()
+
+pick(Shape.Circle())
+pick(Shape.Circle)
+pick(Shape.Polygon)
+pick(Shape.Helper)
+pick(Shape.Kind)
+local shape: Shape = Shape
+local class_of: class<Shape> = Shape
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(7, result);
+    for (size_t i = 0; i < 7; ++i)
+        CHECK_EQ(result.errors[i].location.begin.line, 19 + i);
+}
+
 TEST_CASE_FIXTURE(NestedDeclarationsFixture, "only_variants_implement_an_enum")
 {
     CheckResult result = check(R"(
@@ -1286,16 +1364,70 @@ trait Reshaped needs Shape end
     // the variant that doesn't provide what the enum expects
     CHECK_EQ(result.errors[0].location.begin.line, 8);
 
-    const SealedTraitImplemented* outside = get<SealedTraitImplemented>(result.errors[1]);
+    const EnumImplemented* outside = get<EnumImplemented>(result.errors[1]);
     REQUIRE(outside);
     CHECK_EQ(outside->user, "Outside");
-    CHECK(outside->traitIsEnum);
+    CHECK_EQ(outside->enumName, "Shape");
     CHECK_EQ(result.errors[1].location.begin.line, 11);
 
-    const SealedTraitImplemented* reshaped = get<SealedTraitImplemented>(result.errors[2]);
+    const EnumImplemented* reshaped = get<EnumImplemented>(result.errors[2]);
     REQUIRE(reshaped);
     CHECK(reshaped->userIsTrait);
     CHECK_EQ(result.errors[2].location.begin.line, 15);
+}
+
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "a_variants_tag_singleton_and_associated_tags_are_not_the_enum")
+{
+    ScopedFastFlag tags{FFlag::DebugLuwuTags, true};
+
+    CheckResult result = check(R"(
+enum Job
+    variant tag Idle
+    variant tag Running(name: string)
+    associated tag Note
+    associated tag Memo(text: string)
+end
+
+local function show(job: Job) return job end
+
+show(Job.Idle)
+show(Job.Running("x"))
+
+show(Job.Running)
+show(Job.Note)
+show(Job.Memo("x"))
+show(Job.Memo)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(4, result);
+    for (size_t i = 0; i < 4; ++i)
+        CHECK_EQ(result.errors[i].location.begin.line, 13 + i);
+    CHECK(toString(result.errors[0]).find("Call 'Running(...)'") != std::string::npos);
+}
+
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "trait_of_an_enum_refuses_its_tags")
+{
+    ScopedFastFlag tags{FFlag::DebugLuwuTags, true};
+
+    CheckResult result = check(R"(
+enum Job
+    variant tag Idle
+    variant tag Running(name: string)
+end
+
+local function pick(which: trait<Job>): trait<Job> return which end
+
+local itself: trait<Job> = Job
+local idle: Job = pick(Job).Idle
+
+pick(Job.Idle)
+pick(Job.Running("x"))
+pick(Job.Running)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    for (size_t i = 0; i < 3; ++i)
+        CHECK_EQ(result.errors[i].location.begin.line, 11 + i);
 }
 
 // Luwu Tags (rfcs/tags.md): a tag as a default gives its enum too, and a comma list's tags all get its traits
@@ -1320,7 +1452,7 @@ class Task(name: string, status = Status.Todo)
     end
 end
 
-tag class Boxed(status = Status.Todo) end
+tag Boxed(status = Status.Todo)
 local function update(status = Status.Todo)
     return status
 end
@@ -1686,6 +1818,166 @@ TEST_CASE_FIXTURE(NestedDeclarationsFixture, "typing_names_by_scope")
         "        return Waiting.Manager {}\n    end\nend",
         kTypewriterAfter
     );
+}
+
+// Luwu Classes (rfcs/classes): each class gets the member types and trait functions of the trait its block declares
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "same_named_traits_in_blocks_are_told_apart")
+{
+    ScopedFastFlag _{FFlag::DebugLuwuClassesInFunctions, true};
+
+    CheckResult memberTypes = check(R"(
+do
+    trait Shape
+        static type Id = number
+    end
+    class Box implements Shape
+    end
+    const id: Box.Id = 4
+    print(id)
+end
+do
+    trait Shape
+        static type Id = string
+    end
+    class Box implements Shape
+    end
+    const id: Box.Id = "four"
+    const wrong: Box.Id = 4
+    print(id, wrong)
+end
+)");
+    LUAU_REQUIRE_ERROR_COUNT(1, memberTypes);
+    CHECK_EQ(memberTypes.errors[0].location.begin.line, 17);
+
+    CheckResult generics = check(R"(
+do
+    trait Holds<T>
+        expect function get(self): T
+        function read(self): T return self:get() end
+    end
+    class Num implements Holds<number>
+        function get(self) return 1 end
+    end
+    const right: number = Num():read()
+    const wrong: string = Num():read()
+    print(right, wrong)
+end
+)");
+    LUAU_REQUIRE_ERROR_COUNT(1, generics);
+    CHECK_EQ(generics.errors[0].location.begin.line, 10);
+}
+
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "a_block_traits_function_can_construct_a_class")
+{
+    ScopedFastFlag _{FFlag::DebugLuwuClassesInFunctions, true};
+
+    // only the second class's trait constructs nothing
+    CheckResult result = check(R"(
+do
+    class Hidden private ()
+        public name: string = "x"
+        public static function make(): Hidden return Hidden() end
+    end
+    print(Hidden.make())
+end
+do
+    trait Makes
+        public function another(self) return Hidden() end
+    end
+    class Hidden private () implements Makes
+        public name: string = "x"
+    end
+    print(Hidden)
+end
+do
+    trait Makes
+        public function another(self) return 1 end
+    end
+    class Hidden private () implements Makes
+        public name: string = "x"
+    end
+    print(Hidden)
+end
+)");
+    size_t uninstantiable = 0;
+    for (const TypeError& error : result.errors)
+    {
+        if (!get<UninstantiableClass>(error))
+            continue;
+        ++uninstantiable;
+        CHECK_EQ(error.location.begin.line, 21);
+    }
+    CHECK_EQ(uninstantiable, 1);
+}
+
+/// Code above a plain tag in its block sees the tag's type, in functions, class members, and annotations.
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "plain_tags_are_in_scope_in_their_whole_block")
+{
+    ScopedFastFlag flags[] = {{FFlag::DebugLuwuTags, true}, {FFlag::DebugLuwuClassesInFunctions, true}};
+
+    CheckResult result = check(R"(--!strict
+do
+    const function f() return Stop end
+    const function hold(value: Held): Held return Held(value.value) end
+    class Machine
+        state: Stop | Go = Stop
+        function go(self) self.state = Go end
+        function wrong(self): number return Go end
+    end
+    tag Stop, Go
+    tag Held(value: number)
+    const right: Stop = f()
+    const wrong: number = f()
+    print(right, wrong, hold(Held(1)), Machine())
+end
+const outside = Stop
+return outside
+)");
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 7);
+    CHECK_EQ(result.errors[1].location.begin.line, 12);
+    CHECK_EQ(result.errors[2].location.begin.line, 15);
+}
+
+// Luwu Tags (rfcs/tags.md)
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "tags_with_bodies_in_functions")
+{
+    ScopedFastFlag flags[] = {{FFlag::DebugLuwuTags, true}, {FFlag::DebugLuwuClassesInFunctions, true}};
+
+    CheckResult result = check(R"(
+const function make(greeting: string)
+    tag Greet with
+        function text(self) return greeting end
+        static function shout() return greeting .. "!" end
+    end
+    tag Level private (private value: number) with
+        public static function from(n: number) return Level(n) end
+        public function get(self) return self.value end
+    end
+    return Greet, Level
+end
+const Greet, Level = make("hi")
+const text: string = Greet:text()
+const shout: string = Greet.shout()
+const value: number = Level.from(1):get()
+const wrong: number = Greet:text()
+print(text, shout, value, wrong)
+)");
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 16);
+
+    CheckResult twice = check(R"(
+do
+    tag Pip with
+    end
+    tag Pip with
+    end
+end
+)");
+    // the parser reports the second 'Pip' too
+    LUAU_REQUIRE_ERROR_COUNT(2, twice);
+    CHECK(get<SyntaxError>(twice.errors[0]));
+    CHECK(get<DuplicateTypeDefinition>(twice.errors[1]));
 }
 
 TEST_SUITE_END();

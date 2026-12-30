@@ -1395,9 +1395,12 @@ TypeFunctionReductionResult<TypeId> refineTypeFunction(
 
     int stepRefineCount = 0;
 
+    // Luwu: the copied tables in `target`. The next discriminant can narrow them without another copy.
+    DenseHashSet<TypeId> copiedTables{nullptr};
+
     // Refine a target type and a discriminant one at a time.
     // Returns result : TypeId, toBlockOn : vector<TypeId>
-    auto stepRefine = [&stepRefineCount, &ctx](TypeId target, TypeId discriminant) -> std::pair<TypeId, std::vector<TypeId>>
+    auto stepRefine = [&stepRefineCount, &copiedTables, &ctx](TypeId target, TypeId discriminant) -> std::pair<TypeId, std::vector<TypeId>>
     {
         RecursionLimiter rl{"BuiltInTypeFunctions::stepRefine", &stepRefineCount, DFInt::LuauStepRefineRecursionLimit};
 
@@ -1409,7 +1412,7 @@ TypeFunctionReductionResult<TypeId> refineTypeFunction(
         if (!frb.found.empty())
             return {nullptr, {frb.found.begin(), frb.found.end()}};
 
-        if (auto ty = intersectWithSimpleDiscriminant(ctx->builtins, ctx->arena, target, discriminant))
+        if (auto ty = intersectWithSimpleDiscriminant(ctx->builtins, ctx->arena, target, discriminant, &copiedTables))
             return {*ty, {}};
 
         // Luwu: `unknown & ~Cat` is `~Cat` and needs no normalizing.
@@ -1418,6 +1421,9 @@ TypeFunctionReductionResult<TypeId> refineTypeFunction(
             if (is<PrimitiveType, SingletonType, ExternType>(follow(negation->ty)))
                 return {discriminant, {}};
         }
+
+        // What follows can put one table in several places of its result
+        copiedTables.clear();
 
         // NOTE: This block causes us to refine too early in some cases.
         if (auto negation = get<NegationType>(discriminant))
@@ -1561,6 +1567,8 @@ TypeFunctionReductionResult<TypeId> refineTypeFunction(
 
             for (auto optionAsDiscriminant : ut->options)
             {
+                // Every option refines the same `target` and has to leave its tables unchanged
+                copiedTables.clear();
                 auto [refined, blocked] = stepRefine(target, follow(optionAsDiscriminant));
 
                 if (blocked.empty() && refined == nullptr)
@@ -1578,6 +1586,7 @@ TypeFunctionReductionResult<TypeId> refineTypeFunction(
             }
 
             target = finalRefined;
+            copiedTables.clear();
             discriminantTypes.pop_back();
 
             continue;
@@ -1770,13 +1779,15 @@ TypeFunctionReductionResult<TypeId> intersectTypeFunction(
     // Luwu: a TypeIds keeps the order the types were added in. Upstream uses a DenseHashSet and orders the parts of the
     // intersection below by the addresses of the types. The same code could then get different errors on each run.
     TypeIds unintersectableTypes;
+    // Luwu: the copied tables in `resultTy`. The next type can narrow them without another copy.
+    DenseHashSet<TypeId> copiedTables{nullptr};
     for (auto ty : types)
     {
         // skip any `*no-refine*` types.
         if (get<NoRefineType>(ty))
             continue;
 
-        if (auto simpleResult = intersectWithSimpleDiscriminant(ctx->builtins, ctx->arena, resultTy, ty))
+        if (auto simpleResult = intersectWithSimpleDiscriminant(ctx->builtins, ctx->arena, resultTy, ty, &copiedTables))
         {
             if (get<NeverType>(*simpleResult))
                 unintersectableTypes.insert(follow(ty));
@@ -1785,6 +1796,8 @@ TypeFunctionReductionResult<TypeId> intersectTypeFunction(
             continue;
         }
 
+        // The simplified type can hold one table in several places
+        copiedTables.clear();
         SimplifyResult result = simplifyIntersection(ctx->builtins, ctx->arena, resultTy, ty);
 
         // If simplifying the intersection returned never, note the type we tried to intersect it with, and continue trying to intersect with the
@@ -3175,11 +3188,8 @@ std::optional<TypeId> scopedMemberOf(TypeId traitValue, const std::string& name)
     if (!trait)
         return std::nullopt;
 
-    auto scoped = trait->traitInfo->scopedMembers.find(name);
-    if (scoped == trait->traitInfo->scopedMembers.end())
-        return std::nullopt;
-
-    return scoped->second;
+    const ExternType::Member* scoped = trait->traitInfo->findScoped(name);
+    return scoped ? scoped->prop.readTy : std::nullopt;
 }
 
 // Luwu Traits (rfcs/classes/traits.md): `qualified<V, "name">`, the trait's scoped member `name`, or `V.name` for one of

@@ -8,7 +8,7 @@ return {
         {
             name = "ClassLike",
             needs = { "Declaration" },
-            doc = "What classes, traits, enums and tag classes share. `doc:query(ast.ClassLike)` finds all four, nested ones included.",
+            doc = "What classes, traits, and enums share. `doc:query(ast.ClassLike)` finds all three, nested ones included.",
             fields = {
                 { name = "binding", type = "Binding" },
                 { name = "isexported", type = "boolean" },
@@ -114,7 +114,7 @@ return {
                         constructoraccess = {
                             at = "node->primaryConstructor ? node->primaryConstructor->qualifierLocation : std::nullopt",
                             insert = "node->primaryConstructor ? std::optional<Position>(node->primaryConstructor->argLocation.begin) : std::nullopt",
-                            absent = "only a class, trait, enum or tag class with a parameter list has a constructor access specifier",
+                            absent = "only a class, trait, enum or tag with a parameter list has a constructor access specifier",
                         },
                         isopen = { at = "node->openLocation", insert = "node->keywordLocation.begin" },
                     },
@@ -155,7 +155,7 @@ return {
                         constructoraccess = {
                             at = "node->primaryConstructor ? node->primaryConstructor->qualifierLocation : std::nullopt",
                             insert = "node->primaryConstructor ? std::optional<Position>(node->primaryConstructor->argLocation.begin) : std::nullopt",
-                            absent = "only a class, trait, enum or tag class with a parameter list has a constructor access specifier",
+                            absent = "only a class, trait, enum or tag with a parameter list has a constructor access specifier",
                         },
                     },
                 },
@@ -195,47 +195,7 @@ return {
                         constructoraccess = {
                             at = "node->primaryConstructor ? node->primaryConstructor->qualifierLocation : std::nullopt",
                             insert = "node->primaryConstructor ? std::optional<Position>(node->primaryConstructor->argLocation.begin) : std::nullopt",
-                            absent = "only a class, trait, enum or tag class with a parameter list has a constructor access specifier",
-                        },
-                    },
-                },
-            },
-        },
-        {
-            name = "TagClass",
-            implements = { "ClassLike" },
-            doc = "`tag class Name(value: T) ... end`: a class whose values are tags",
-            fields = {
-                { name = "binding", type = "Binding" },
-                { name = "isexported", type = "boolean", spell = { ["true"] = "export", ["false"] = "" } },
-                { name = "generics", type = "NodeList<Generic>?" },
-                { name = "params", type = "NodeList<Param>?" },
-                { name = "constructoraccess", type = "Access?", spell = { public = "public", private = "private", default = "", ["nil"] = "" } },
-                { name = "members", type = "NodeList<MemberNode>" },
-                { name = "attributes", type = "NodeList<Attribute>?" },
-                { name = "implemented", type = "NodeList<TraitRef>?" },
-            },
-            sources = {
-                {
-                    cpp = "AstStatClass",
-                    when = "node->tagKind == AstTagKind::Class",
-                    set = {
-                        binding = "@classbinding(node, node->name)",
-                        isexported = "node->exported",
-                        generics = "@generics(node->generics, node->genericPacks)",
-                        params = "@classparams(node->primaryConstructor)",
-                        constructoraccess = "@constructoraccess(node->primaryConstructor)",
-                        members = "@members(node, node->members, node->nestedDeclarations)",
-                        attributes = "node->attributes",
-                        implemented = "@traitrefs(node->implements)",
-                    },
-                    location = "classlocation(*b.state, node)",
-                    write = {
-                        isexported = { at = "classexport(state, node)", insert = "classexportinsert(state, node)" },
-                        constructoraccess = {
-                            at = "node->primaryConstructor ? node->primaryConstructor->qualifierLocation : std::nullopt",
-                            insert = "node->primaryConstructor ? std::optional<Position>(node->primaryConstructor->argLocation.begin) : std::nullopt",
-                            absent = "only a class, trait, enum or tag class with a parameter list has a constructor access specifier",
+                            absent = "only a class, trait, enum or tag with a parameter list has a constructor access specifier",
                         },
                     },
                 },
@@ -244,7 +204,7 @@ return {
         {
             name = "Tag",
             implements = { "Declaration" },
-            doc = "`tag Name`, `tag A, B implements C`, or `tag Name(value: T)`: tags declared without a body",
+            doc = "`tag Name`, `tag A, B implements C`, or `tag Name(value: T) with ... end`",
             fields = {
                 { name = "bindings", type = "NodeList<Binding>", doc = "every tag it declares, in order" },
                 { name = "isexported", type = "boolean", spell = { ["true"] = "export", ["false"] = "" } },
@@ -254,24 +214,42 @@ return {
                     type = "Param?",
                     doc = "the value `tag Name(value: T)` holds: its name, annotation, and default. Nil for a tag that holds no value.",
                 },
+                {
+                    name = "constructoraccess",
+                    type = "Access?",
+                    spell = { public = "public", private = "private", default = "", ["nil"] = "" },
+                    doc = "the access written before `(value: T)`; nil for a tag that holds no value",
+                },
+                {
+                    name = "members",
+                    type = "NodeList<MemberNode>?",
+                    doc = "what the `with ... end` after the last name declares, for every tag in the list; nil without one",
+                },
                 { name = "attributes", type = "NodeList<Attribute>?" },
                 { name = "implemented", type = "NodeList<TraitRef>?", doc = "the traits written after the last name; every tag in the list implements them" },
             },
             sources = {
                 {
                     cpp = "AstStatClass",
-                    when = "node->tagKind == AstTagKind::Bodyless || node->tagKind == AstTagKind::OneValue",
+                    when = "node->isTag()",
                     set = {
                         bindings = "@tagbindings(node)",
                         isexported = "node->exported",
                         generics = "@generics(node->generics, node->genericPacks)",
                         value = "@tagvalue(node)",
+                        constructoraccess = "@constructoraccess(node->primaryConstructor)",
+                        members = "@tagmembers(node)",
                         attributes = "node->attributes",
                         implemented = "@tagtraits(node)",
                     },
                     location = "classlocation(*b.state, node)",
                     write = {
                         isexported = { at = "classexport(state, node)", insert = "classexportinsert(state, node)" },
+                        constructoraccess = {
+                            at = "node->primaryConstructor ? node->primaryConstructor->qualifierLocation : std::nullopt",
+                            insert = "node->primaryConstructor ? std::optional<Position>(node->primaryConstructor->argLocation.begin) : std::nullopt",
+                            absent = "only a class, trait, enum or tag with a parameter list has a constructor access specifier",
+                        },
                     },
                 },
             },
@@ -299,7 +277,7 @@ return {
         {
             name = "Placement",
             implements = { "Node" },
-            doc = "Which values have a member: the class or trait it's declared in (`own`), implementing classes' values (`classes`), their objects (`objects`) and traits that need this one (`traits`). A member that writes none has the language's default, and `source()` gives \"\".",
+            doc = "Which values have a member: the class or trait it's declared in (`own`), implementing classes' values (`classes`), their objects (`objects`), traits that need this one (`traits`), and the tags that implement the trait (`tags`). A member that writes none has the language's default, and `source()` gives \"\".",
             fields = {
                 { name = "spelling", type = "PlacementSpelling?", doc = "how it's written; nil when the member writes none" },
                 { name = "words", type = "{ PlacementWord }", doc = "the readers, `inherit(...)`'s in the order written, a keyword's expanded" },
@@ -604,7 +582,7 @@ return {
 
     stringletons = {
         { luwu = "PlacementSpelling", values = { "inherit", "shared", "static", "own" } },
-        { luwu = "PlacementWord", values = { "own", "classes", "objects", "traits" } },
+        { luwu = "PlacementWord", values = { "own", "classes", "objects", "traits", "tags" } },
         { luwu = "Implementer", values = { "class", "trait" } },
         { luwu = "VariantMarker", values = { "variant", "associated" } },
     },
@@ -621,10 +599,10 @@ return {
             "initSelf",
             -- every `inherit(...)` in the body for editors; each member's `placement` gives its own
             "inheritPatterns",
-            -- the list's Tag holds every name of `tag A, B`
-            "continuesTagList",
-            -- where a bodyless tag is declared already says it
-            "isLocalTag",
+            -- the list's Tag holds every name of `tag A, B` and the members of its `with` body
+            "tagStatement",
+            -- where the class is declared already says it
+            "scope",
             -- the NestedDeclaration around a nested class holds what these say
             "outerClass",
             "variantOf",
@@ -633,8 +611,8 @@ return {
             -- the name `@classbinding` gives the binding
             "writtenName",
         },
-        -- `isVariantOf` marks the unwritten entry `@traitrefs` leaves out
-        AstClassTraitRef = { "argsLocation", "isVariantOf" },
+        -- `isVariantOf` and `isTagBody` mark the unwritten entries `@traitrefs` leaves out
+        AstClassTraitRef = { "argsLocation", "isVariantOf", "isTagBody", "isCopy" },
         AstExprSelfClass = { "classOf" },
     },
 }

@@ -4,6 +4,7 @@
 #include "Luau/CodeAllocator.h"
 #include "Luau/CodeBlockUnwind.h"
 #include "Luau/CodeGen.h"
+#include "Luau/PageSize.h"
 #include "Luau/UnwindBuilder.h"
 #include "Luau/UnwindBuilderDwarf2.h"
 #include "Luau/UnwindBuilderWin.h"
@@ -113,10 +114,10 @@ TEST_CASE("CodeAllocationProtectData")
     std::vector<uint8_t> data(8);
     CodeAllocationData result2 = allocator.allocate(data.data(), data.size(), code.data(), code.size());
     CHECK(result2.start != nullptr);
-    CHECK(result2.size == CodeAllocator::alignToPageSize(data.size()) + code.size());
+    CHECK(result2.size == Luau::alignToPageSize(data.size()) + code.size());
     CHECK(result2.codeStart != nullptr);
     // Code must start on a page boundary
-    CHECK(uintptr_t(result2.codeStart) == CodeAllocator::alignToPageSize(uintptr_t(result2.codeStart)));
+    CHECK(uintptr_t(result2.codeStart) == Luau::alignToPageSize(uintptr_t(result2.codeStart)));
     // Data is placed immediately before code
     CHECK(result2.codeStart - data.size() >= result2.start);
 
@@ -171,10 +172,10 @@ TEST_CASE("CodeAllocationProtectDataWithUnwindCallbacks")
 
         CodeAllocationData result = allocator.allocate(data.data(), data.size(), code.data(), code.size());
         CHECK(result.start != nullptr);
-        CHECK(result.size == CodeAllocator::alignToPageSize(data.size()) + code.size());
+        CHECK(result.size == Luau::alignToPageSize(data.size()) + code.size());
         CHECK(result.codeStart != nullptr);
         // Code must start on a page boundary as data is non zero size
-        CHECK(uintptr_t(result.codeStart) == CodeAllocator::alignToPageSize(uintptr_t(result.codeStart)));
+        CHECK(uintptr_t(result.codeStart) == Luau::alignToPageSize(uintptr_t(result.codeStart)));
         CHECK(result.start == info.block + kCodeAlignment);
 
         allocator.deallocate(result);

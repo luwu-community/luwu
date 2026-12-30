@@ -211,7 +211,7 @@ return {
                 "--- several values.",
                 "initializer(self): Expr?",
                 "--- The node that declares the binding: its Local (an `if const` link's included),",
-                "--- LocalFunction, ForStat, Class, Trait, Enum, TagClass or Tag, the Function whose parameter or receiver it is,",
+                "--- LocalFunction, ForStat, Class, Trait, Enum or Tag, the Function whose parameter or receiver it is,",
                 "--- or the Pattern that binds it in an `is` pattern or a `case` arm",
                 "declaration(self): Node?",
                 "--- Every Identifier in the document that reads the binding: `#binding:uses():all()` counts them",
@@ -315,6 +315,12 @@ return {
                     spell = "@localkeyword",
                     doc = "`export name = value`. Exports are always const: set `isconst` too.",
                 },
+                {
+                    name = "isfinal",
+                    type = "boolean",
+                    readonly = true,
+                    doc = "`final name = value`. Functions above the declaration can use the name. `isconst` is true for it too.",
+                },
                 { name = "attributes", type = "NodeList<Attribute>?" },
             },
             sources = {
@@ -326,6 +332,7 @@ return {
                         values = "node->values",
                         isconst = "node->isConst",
                         isexported = "node->isExported",
+                        isfinal = "node->vars.size > 0 && node->vars.data[0]->isFinal",
                         attributes = "node->attributes",
                     },
                     write = {
@@ -372,16 +379,22 @@ return {
         {
             name = "LocalFunction",
             implements = { "Declaration" },
-            doc = "`local function f() end`, `const function f() end`",
+            doc = "`local function f() end`, `const function f() end`, `final function f() end`",
             fields = {
                 { name = "binding", type = "Binding" },
                 { name = "func", type = "Function" },
                 { name = "isconst", type = "boolean", spell = { ["true"] = "const", ["false"] = "local" } },
+                {
+                    name = "isfinal",
+                    type = "boolean",
+                    readonly = true,
+                    doc = "`final function`. Functions above the declaration can call it. `isconst` is true for it too.",
+                },
             },
             sources = {
                 {
                     cpp = "AstStatLocalFunction",
-                    set = { binding = "node->name", func = "node->func", isconst = "node->isConst" },
+                    set = { binding = "node->name", func = "node->func", isconst = "node->isConst", isfinal = "node->name->isFinal" },
                     write = {
                         isconst = {
                             -- `export function f()` writes `export` where the keyword goes
@@ -1662,7 +1675,20 @@ return {
         AstStat = { "hasSemicolon" },
         AstStatBlock = { "hasEnd" },
         -- the compiler's and type checker's view of names
-        AstLocal = { "location", "functionDepth", "loopDepth", "isCaseBinding", "hasPatternKeyword", "isComprehensionTable" },
+        AstLocal = {
+            "location",
+            "functionDepth",
+            "loopDepth",
+            "isCaseBinding",
+            "hasPatternKeyword",
+            "isComprehensionTable",
+            "hoistedUntil",
+            "classStat",
+            -- the declaration's `isfinal` says it
+            "isFinal",
+        },
+        -- an earlier expression that reads the same hidden local or condition of a pattern
+        AstExprDo = { "declarationOwner" },
         AstExprLocal = { "upvalue" },
         -- `sourceName()` picks one of them: a nested declaration's name is its path, and `writtenName` is the source's
         AstExprGlobal = { "name", "writtenName" },
@@ -1685,7 +1711,7 @@ return {
         AstAttr = { "type", "refinedParam", "refinedParamLocation", "refinedType", "comment", "bare" },
         -- keyword positions, and `if`s the parser writes for a loop's `when` chain (ForStat.conditions)
         AstStatIf = { "thenLocation", "elseLocation", "ifLocation", "isWhenGuard" },
-        AstExprIfElse = { "hasThen", "hasElse", "ifLocation", "thenLocation", "elseLocation" },
+        AstExprIfElse = { "conditionOwner", "hasThen", "hasElse", "ifLocation", "thenLocation", "elseLocation" },
         AstStatWhile = { "hasDo", "doLocation", "whileLocation" },
         AstStatRepeat = { "DEPRECATED_hasUntil", "repeatLocation", "untilLocation" },
         AstStatFor = { "hasDo", "doLocation", "forLocation" },

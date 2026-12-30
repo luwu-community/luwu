@@ -248,7 +248,7 @@ struct lua_UdataDirectAccessData
 // Luwu bundles: the most values a bundle holds. Comparing and hashing a bundle walks its values.
 #define LUWU_BUNDLE_LIMIT 1024
 
-// Luwu builtin classes: the classes the VM builds in C++ (luaR_newnativeclass), one slot each in global_State
+// Luwu builtin classes: the classes the VM builds in C++ (luaR_newbuiltinclass), one slot each in global_State
 enum LuwuBuiltinClass
 {
     // Luwu bundles: one class per size up to LUWU_BUNDLE_FIXED_MAX, LUWU_BUILTIN_BUNDLE0 + n holding n values, then
@@ -306,6 +306,11 @@ enum LuwuBuiltinClass
     LUWU_BUILTIN_ERR_INVALIDSTATE,
     LUWU_BUILTIN_ERR_INTERRUPT,
     LUWU_BUILTIN_ERR_TIMEDOUT,
+    LUWU_BUILTIN_ERR_CONTRACTBROKEN,
+    LUWU_BUILTIN_ERR_DISCONNECTED,
+    LUWU_BUILTIN_ERR_FULL,
+    LUWU_BUILTIN_ERR_EMPTY,
+    LUWU_BUILTIN_ERR_UNAVAILABLE,
     // Luwu Integers (rfcs/integers.md): `integer.Mode`
     LUWU_BUILTIN_INTEGERMODE,
     // Luwu Text: `collections.Text`
@@ -314,35 +319,25 @@ enum LuwuBuiltinClass
     LUWU_BUILTIN__COUNT
 };
 
-// Luwu structured runtime errors: whose fault an error is, `Error.Blame`
+// Luwu structured runtime errors: whose fault an error is, `Error.Blame`. The numbers are lua_ErrorBlame's.
 enum LuwuErrorBlame
 {
     // an expected failure
-    LUWU_BLAME_FAILURE,
+    LUWU_BLAME_FAILURE = LUA_BLAME_FAILURE,
     // the caller's bug
-    LUWU_BLAME_MISUSE,
+    LUWU_BLAME_MISUSE = LUA_BLAME_MISUSE,
     // a bug in the code that raises the error
-    LUWU_BLAME_DEFECT,
+    LUWU_BLAME_DEFECT = LUA_BLAME_DEFECT,
     // nobody's: something outside the program asked it to stop
-    LUWU_BLAME_INTERRUPT,
+    LUWU_BLAME_INTERRUPT = LUA_BLAME_INTERRUPT,
 
     LUWU_BLAME__COUNT
 };
 
+static_assert(int(LUWU_BLAME__COUNT) == int(LUA_BLAME_COUNT), "lua_ErrorBlame has every blame");
+
 #define LUWU_BUILTIN_ERR_FIRST LUWU_BUILTIN_ERR_RUNTIME
-#define LUWU_BUILTIN_ERR_LAST LUWU_BUILTIN_ERR_TIMEDOUT
-
-// Luwu structured runtime errors: the `kind` of an `Error.Runtime`, the errors that have no variant of their own yet.
-// Their names are kRuntimeKindNames in lresultlib.cpp.
-enum LuwuRuntimeKind
-{
-    LUWU_RUNTIME_OTHER,
-    LUWU_RUNTIME_TYPE,
-    LUWU_RUNTIME_MEMBER,
-    LUWU_RUNTIME_LIBRARY,
-
-    LUWU_RUNTIME__COUNT
-};
+#define LUWU_BUILTIN_ERR_LAST LUWU_BUILTIN_ERR_UNAVAILABLE
 
 // Luwu structured runtime errors: how the value a NotIndexable or NotCallable error is about was reached, read from the
 // bytecode that loaded it. Their names are kNameKindNames in lresultlib.cpp.
@@ -358,17 +353,19 @@ enum LuwuNameKind
     LUWU_NAME_RESULT,
 };
 
-// Luwu structured runtime errors: the fields of an `Error.Context`, in order
+// Luwu structured runtime errors: the fields of an `Error.Context`, in order. The numbers are lua_ErrorContext's.
 enum LuwuContextField
 {
-    LUWU_CONTEXT_OPERATION,
-    LUWU_CONTEXT_SUBJECT,
-    LUWU_CONTEXT_KIND,
-    LUWU_CONTEXT_VALUE,
-    LUWU_CONTEXT_LABEL,
+    LUWU_CONTEXT_OPERATION = LUA_ERRORCONTEXT_OPERATION,
+    LUWU_CONTEXT_SUBJECT = LUA_ERRORCONTEXT_SUBJECT,
+    LUWU_CONTEXT_KIND = LUA_ERRORCONTEXT_KIND,
+    LUWU_CONTEXT_VALUE = LUA_ERRORCONTEXT_VALUE,
+    LUWU_CONTEXT_LABEL = LUA_ERRORCONTEXT_LABEL,
 
     LUWU_CONTEXT__COUNT
 };
+
+static_assert(int(LUWU_CONTEXT__COUNT) == int(LUA_ERRORCONTEXT_COUNT), "lua_ErrorContext has every field of a context");
 
 // Luwu structured runtime errors: marks the value of an error's context as not given. The marker is a light userdata with
 // an address that no program can get. It never equals a value that caused an error.
@@ -388,7 +385,7 @@ inline bool luaR_isnovalue(const TValue* o)
 
 // Luwu structured runtime errors: an error the VM or a library raised, recorded instead of formatted. The raise site
 // fills it and throws a sentinel (luaG_iserrorrecord). The catch decides what the error becomes: `try` builds the
-// variant (luaR_newerrorvariant), and so do `pcall` and the other protected calls, unless `stringified` is set. There's
+// variant (luaR_newerrorvariant), and `pcall` and the other protected calls get its message, unless `onpurpose` is set. There's
 // one per global state: at most one recorded error is in flight, from its raise to the first catch, and no Luwu code
 // runs in between. Its values are GC roots.
 struct LuwuErrorRecord
@@ -397,12 +394,14 @@ struct LuwuErrorRecord
     bool active;
     // the variant, a LUWU_BUILTIN_ERR_* class
     uint8_t variant;
-    // what the variant's positions don't say (see luaR_fillerrorsubkind): a Runtime's LuwuRuntimeKind, the LuwuNameKind
+    // what the variant's positions don't say (see luaR_fillerrorsubkind): the LuwuNameKind
     // of a NotIndexable or a NotCallable, an InvalidOperation's TMS, and which message a few others give
     uint8_t subkind;
-    // whether `pcall` and the other protected calls get the message instead of the variant: Luau code expects a string from
-    // the errors that Luau raises itself
-    bool stringified;
+    // whether code asked for the error by calling a function like `unreachable`. `pcall` and the other protected calls get
+    // the variant then, like any value that code raises. They get the message of an error that the language raises.
+    bool onpurpose;
+    // whose fault the error is, a LuwuErrorBlame
+    uint8_t blame;
     // the number of values in `fields`
     uint8_t count;
     // The fields of the error's context, then the values the variant holds besides them: a NotFound's `subject` is the
@@ -417,6 +416,55 @@ struct LuwuErrorRecord
     int line;
     // what `coroutine.wrap` adds in front of the message, NULL for nothing
     TString* prefix;
+    // the message, when it was written at the raise. NULL is the variant's usual message.
+    TString* message;
+};
+
+// Luwu Tags (rfcs/tags.md): the tag declarations of one kind. A freed entry has no name.
+template<typename Info>
+struct LuwuTagArray
+{
+    Info* infos;
+    uint32_t* marks; // one bit per entry, set once this cycle's marking reached it
+    int markwords;   // how many words `marks` has
+    int count;
+    int capacity;
+    int firstfree; // the first freed entry, or -1
+
+    bool has(int index) const
+    {
+        return unsigned(index) < unsigned(count) && infos[index].name;
+    }
+
+    bool ismarked(int index) const
+    {
+        return (marks[index >> 5] >> (index & 31)) & 1;
+    }
+
+    // Returns false when the entry was marked already
+    bool mark(int index)
+    {
+        LUAU_ASSERT(has(index));
+        if (ismarked(index))
+            return false;
+
+        marks[index >> 5] |= 1u << (index & 31);
+        return true;
+    }
+};
+
+// Luwu Tags (rfcs/tags.md): the tag declarations of a state. The id in a tag's `extra` says which array its declaration is in
+// (LUAY_PLAIN_ID). A tag value doesn't reference its declaration. The GC marks the tag's id instead (luaC_marktag), and the
+// atomic phase frees the ids it didn't reach.
+struct LuwuTagRegistry
+{
+    LuwuTagArray<struct LuwuPlainTagInfo> plain;
+    LuwuTagArray<struct LuwuTagInfo> full;
+    // The ids of the builtin tags `Some` and `Ok`, -1 while they're classes. The traits with their methods are in
+    // global_State::builtinclasses.
+    int some;
+    int ok;
+    TValue construct; // the function a call on any constructor (`Some` of `tag Some(value: T)`) runs, nil until the first
 };
 
 typedef struct global_State
@@ -461,24 +509,16 @@ typedef struct global_State
     TString* integermodename[IntegerMode_U64 + 1]; // Luwu Integers (rfcs/integers.md): "int", "u8", ..., which typeof() gives
     // Luwu builtin classes: each builtin class once its library has built it, NULL until then. A GC root, so a class
     // lives as long as the state even when no library table holds it. Native methods check `self` against these.
-    struct LuauClass* builtinclasses[LUWU_BUILTIN__COUNT];
+    struct Class* builtinclasses[LUWU_BUILTIN__COUNT];
     // Luwu Integers (rfcs/integers.md): the `integer.Mode` object of each mode once the integer library has built them,
     // NULL until then. A GC root, like builtinclasses.
-    struct LuauObject* integermodes[IntegerMode_U64 + 1];
-    // Luwu Tags (rfcs/tags.md): the tag declarations, indexed by the id in a tag's `extra`. A tag value
-    // doesn't reference its declaration, so the GC marks an id when it reaches a value, class or constant of it
-    // (luaC_marktag), and the atomic phase frees the ids it didn't reach.
-    struct LuwuTagInfo* tags;
-    uint32_t* tagmarks; // one bit per id, set once this cycle's marking reached it
-    int tagcount;
-    int tagcapacity;
-    int tagfree; // the first freed id, or -1
-    TValue tagconstruct; // the function a call on any constructor (`Some` of `tag Some(value: T)`) runs, nil until the first
+    struct Object* integermodes[IntegerMode_U64 + 1];
+    LuwuTagRegistry tags; // Luwu Tags (rfcs/tags.md)
     LuwuErrorRecord errorrecord; // Luwu structured runtime errors: the error in flight, see LuwuErrorRecord
     // Luwu structured runtime errors: the value of each `Error.Blame`, nil until the result library is open. GC roots.
     TValue errorblames[LUWU_BLAME__COUNT];
-    LuauClass* errortrait; // Luwu structured runtime errors: the trait `Error`, NULL until the result library is open. GC root.
-    LuauClass* uncatchabletrait; // Luwu try expressions: the trait `Error.Uncatchable`, NULL until the result library is open. GC root.
+    Class* errortrait; // Luwu structured runtime errors: the trait `Error`, NULL until the result library is open. GC root.
+    Class* uncatchabletrait; // Luwu try expressions: the trait `Error.Uncatchable`, NULL until the result library is open. GC root.
     LuaTable* opaqueplaceholder; // Luwu opaque values: what an error record holds in place of an opaque value
     TString* tmname[TM_N]; // array with tag-method names
 
@@ -610,8 +650,8 @@ union GCObject
     struct UpVal uv;
     struct lua_State th; // thread
     struct LuauBuffer buf;
-    struct LuauClass lclass;
-    struct LuauObject lobject;
+    struct Class lclass;
+    struct Object lobject;
     struct HeapInteger integer;
     struct LuauVector vec;
 };

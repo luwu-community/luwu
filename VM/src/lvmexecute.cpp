@@ -145,7 +145,7 @@ LUAU_FASTFLAGVARIABLE(LuauPromoteProto)
         VM_DISPATCH_OP(LOP_JUMPXTYPE), VM_DISPATCH_OP(LOP_JUMPXMATCH), VM_DISPATCH_OP(LOP_GETTABLEBUNDLE), VM_DISPATCH_OP(LOP_SETTABLEBUNDLE), \
         VM_DISPATCH_OP(LOP_SETQUALIFIED), VM_DISPATCH_OP(LOP_GETPOSITIONAL), VM_DISPATCH_OP(LOP_PUSH), VM_DISPATCH_OP(LOP_POP), \
         VM_DISPATCH_OP(LOP_OKTEST), VM_DISPATCH_OP(LOP_TAILCALL), VM_DISPATCH_OP(LOP_SETPOSITIONAL), \
-        VM_DISPATCH_OP(LOP_NEWTAG), VM_DISPATCH_OP(LOP_DECLARETAG), VM_DISPATCH_OP(LOP_MAKETAG), VM_DISPATCH_OP(LOP_GETCLOSUREUPVAL), \
+        VM_DISPATCH_OP(LOP_DECLARETAG), VM_DISPATCH_OP(LOP_MAKETAG), VM_DISPATCH_OP(LOP_GETCLOSUREUPVAL), \
         VM_DISPATCH_OP(LOP_GLOBDESTRUCTURE),
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -728,8 +728,8 @@ reentry:
                         // fast-path: the "hash line" is an offset that points
                         // to the class member with the same name.
                         uint8_t slot = LUAU_INSN_C(insn);
-                        LuauObject* inst = objectvalue(rb);
-                        if (LUAU_LIKELY(slot < inst->lclass->numberofobjectmembers && tsvalue(kv) == inst->lclass->offsettomember[slot]))
+                        Object* inst = objectvalue(rb);
+                        if (LUAU_LIKELY(slot < inst->lclass->objectmembercount && tsvalue(kv) == inst->lclass->members[slot].name))
                         {
                             if (LUAU_UNLIKELY(inst->lclass->hasprivatemembers))
                                 luaR_checkobjectreadfast(L, kv, inst, cl, slot, pc);
@@ -739,9 +739,9 @@ reentry:
                         // slow-er path: the slot mismatched so we fall back to looking up the offset from the string.
                         else
                         {
-                            const TValue* offset = luaH_getstr(inst->lclass->memberstooffset, tsvalue(kv));
+                            const TValue* offset = luaH_getstr(inst->lclass->offsetsbyname, tsvalue(kv));
                             // Luwu Traits (rfcs/classes/traits.md): a member only the class value reads is missing here
-                            if (ttisnil(offset) || uint32_t(nvalue(offset)) >= inst->lclass->numberofobjectmembers)
+                            if (ttisnil(offset) || uint32_t(nvalue(offset)) >= inst->lclass->objectmembercount)
                             {
                                 VM_PROTECT_PC();
                                 setobj2s(L, ra, luaR_objectmiss(L, rb, kv, cl));
@@ -759,42 +759,41 @@ reentry:
                         // fast-path: the "hash line" is an offset that points to the static class
                         // member with the same name (classes are const, so this never goes stale)
                         uint8_t slot = LUAU_INSN_C(insn);
-                        LuauClass* lco = classvalue(rb);
+                        Class* lco = classvalue(rb);
                         if (LUAU_LIKELY(
-                                slot < lco->numberofallmembers && slot >= lco->numberofinstancemembers && tsvalue(kv) == lco->offsettomember[slot] &&
+                                slot < lco->membercount && slot >= lco->fieldcount && tsvalue(kv) == lco->members[slot].name &&
                                 !luaR_readsshadowedslot(lco, slot)
                             ))
                         {
                             if (LUAU_UNLIKELY(lco->hasprivatemembers))
                                 luaR_checkclassvalueaccessfast(L, kv, lco, cl, slot, pc);
-                            setobj2s(L, ra, &lco->staticmembers[slot - lco->numberofinstancemembers]);
+                            setobj2s(L, ra, &lco->slots[slot - lco->fieldcount]);
                             VM_NEXT();
                         }
                         // slow-er path: the slot mismatched so we fall back to looking up the offset from the string.
                         else
                         {
-                            const TValue* offset = luaR_classvalueoffset(lco, tsvalue(kv));
+                            const uint32_t offsetnum = luaR_classvalueoffset(lco, tsvalue(kv));
                             // Luwu Traits (rfcs/classes/traits.md): a trait's copies of needed traits' members are read
                             // through the slow path, which may run code to resolve them (luaR_traitcopy)
-                            if (ttisnil(offset) && lco->istrait)
+                            if (offsetnum == LUAR_NOMEMBER && lco->istrait)
                             {
                                 VM_PROTECT(luaV_gettable(L, rb, kv, ra));
                                 VM_NEXT();
                             }
-                            if (ttisnil(offset))
+                            if (offsetnum == LUAR_NOMEMBER)
                             {
                                 VM_PROTECT_PC();
                                 luaG_missingmembererror(L, rb, kv);
                             }
-                            const uint32_t offsetnum = uint32_t(nvalue(offset));
                             // accessing an instance member (field) through the class object itself is an error
-                            if (offsetnum < lco->numberofinstancemembers)
+                            if (offsetnum < lco->fieldcount)
                             {
                                 VM_PROTECT_PC();
                                 luaG_instancefieldonclasserror(L, rb, kv);
                             }
                             luaR_checkclassvalueaccessfast(L, kv, lco, cl, offsetnum, pc);
-                            setobj2s(L, ra, &lco->staticmembers[offsetnum - lco->numberofinstancemembers]);
+                            setobj2s(L, ra, &lco->slots[offsetnum - lco->fieldcount]);
                             VM_PATCH_MEMBER_SLOT(pc - 2, offsetnum);
                             VM_NEXT();
                         }
@@ -878,11 +877,11 @@ reentry:
                     else if (LUAU_UNLIKELY(FFlag::LuwuClasses && ttisobject(rb)))
                     {
                         // fast-path: the "hash line" is an offset that points to the instance field
-                        // with the same name. Only instance members (offset < numberofinstancemembers)
+                        // with the same name. Only instance members (offset < fieldcount)
                         // are valid SETTABLEKS targets; static members and methods are read-only here.
                         uint8_t slot = LUAU_INSN_C(insn);
-                        LuauObject* inst = objectvalue(rb);
-                        if (LUAU_LIKELY(slot < inst->lclass->numberofinstancemembers && tsvalue(kv) == inst->lclass->offsettomember[slot]))
+                        Object* inst = objectvalue(rb);
+                        if (LUAU_LIKELY(slot < inst->lclass->fieldcount && tsvalue(kv) == inst->lclass->members[slot].name))
                         {
                             if (LUAU_UNLIKELY(inst->lclass->hasprivatemembers || inst->lclass->hasconstmembers))
                             {
@@ -898,19 +897,19 @@ reentry:
                         // slow-er path: the slot mismatched so we fall back to looking up the offset from the string.
                         else
                         {
-                            const TValue* offset = luaH_getstr(inst->lclass->memberstooffset, tsvalue(kv));
-                            if (ttisnil(offset) || uint32_t(nvalue(offset)) >= inst->lclass->numberofobjectmembers)
+                            const TValue* offset = luaH_getstr(inst->lclass->offsetsbyname, tsvalue(kv));
+                            if (ttisnil(offset) || uint32_t(nvalue(offset)) >= inst->lclass->objectmembercount)
                             {
                                 VM_PROTECT_PC();
                                 luaG_missingmembererror(L, rb, kv);
                             }
                             const uint32_t offsetnum = uint32_t(nvalue(offset));
-                            if (offsetnum >= inst->lclass->numberofinstancemembers && (inst->lclass->memberflags[offsetnum] & LBC_CLASSMEMBER_FIELD))
+                            if (offsetnum >= inst->lclass->fieldcount && (inst->lclass->members[offsetnum].flags & LBC_CLASSMEMBER_FIELD))
                             {
                                 VM_PROTECT_PC();
                                 luaR_sharedfieldwriteerror(L, inst, kv);
                             }
-                            if (offsetnum >= inst->lclass->numberofinstancemembers)
+                            if (offsetnum >= inst->lclass->fieldcount)
                             {
                                 VM_PROTECT_PC();
                                 luaG_indexerror(L, rb, kv);
@@ -1162,12 +1161,12 @@ reentry:
                 else if (LUAU_UNLIKELY(FFlag::LuwuClasses && ttisobject(rb)))
                 {
                     // Objects are dispatched on their own: they don't use L->global->mt[ttype]
-                    // like userdata/vectors do (each class has its own instancemetatable), and
+                    // like userdata/vectors do (each class has its own objectmetatable), and
                     // they don't support __index/__newindex at all, so none of the generic
                     // metatable machinery below applies to them.
                     uint8_t slot = LUAU_INSN_C(insn);
-                    LuauObject* inst = objectvalue(rb);
-                    if (slot < inst->lclass->numberofobjectmembers && tsvalue(kv) == inst->lclass->offsettomember[slot])
+                    Object* inst = objectvalue(rb);
+                    if (slot < inst->lclass->objectmembercount && tsvalue(kv) == inst->lclass->members[slot].name)
                     {
                         if (LUAU_UNLIKELY(inst->lclass->hasprivatemembers))
                             luaR_checkobjectreadfast(L, kv, inst, cl, slot, pc);
@@ -1198,8 +1197,8 @@ reentry:
                     // slow-er path: try to fetch the field manually.
                     else
                     {
-                        const TValue* offset = luaH_getstr(inst->lclass->memberstooffset, tsvalue(kv));
-                        if (ttisnil(offset) || uint32_t(nvalue(offset)) >= inst->lclass->numberofobjectmembers)
+                        const TValue* offset = luaH_getstr(inst->lclass->offsetsbyname, tsvalue(kv));
+                        if (ttisnil(offset) || uint32_t(nvalue(offset)) >= inst->lclass->objectmembercount)
                         {
                             VM_PROTECT_PC();
                             const TValue* value = luaR_objectmiss(L, rb, kv, cl);
@@ -2877,7 +2876,8 @@ reentry:
 
                         // Luwu Traits (rfcs/classes/traits.md): a class or trait value's `__iter` is its own (`static
                         // function __iter(Self)`), in the value's metatable
-                        if (LUAU_UNLIKELY(fn == NULL && (ttisobject(ra) || ttisclass(ra))))
+                        // Luwu Tags (rfcs/tags.md): a tag's comes from its traits
+                        if (LUAU_UNLIKELY(fn == NULL && (ttisobject(ra) || ttisclass(ra) || ttistag(ra))))
                         {
                             // a `v:groups(n)` loop raises when its container doesn't split into whole groups
                             VM_PROTECT_PC();
@@ -3976,24 +3976,33 @@ reentry:
                 VM_CASE_STKID ra = VM_REG(LUAU_INSN_A(insn));
                 VM_CASE_STKID rc = VM_REG(LUAU_INSN_C(insn));
 
+                // Luwu Classes (rfcs/classes): the class of this run of the statement
+                if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_NEWCLASS)
+                {
+                    VM_PROTECT_PC();
+                    setclassvalue(L, ra, luaR_newclassfor(L, classvalue(rc)));
+                    VM_PROTECT(luaC_checkGC(L));
+                    VM_NEXT();
+                }
+
                 // Luwu Traits (rfcs/classes/traits.md): the class's `implements` list
                 if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_IMPLEMENTS)
                 {
-                    VM_PROTECT(luaR_implementtraits(L, classvalue(ra), rc, aux));
+                    VM_PROTECT(luaR_implementlisted(L, ra, rc, LBC_IMPLEMENTS_COUNT(aux), aux));
                     VM_NEXT();
                 }
 
                 // Luwu Traits (rfcs/classes/traits.md): the trait's copies of the `inherit(traits)` members of the traits it needs
                 if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_RESOLVETRAITCOPIES)
                 {
-                    VM_PROTECT(luaR_resolvetraitcopies(L, classvalue(ra)));
+                    VM_PROTECT(luaR_resolvetraitcopies(L, luaR_astrait(classvalue(ra))));
                     VM_NEXT();
                 }
 
                 // Luwu Traits (rfcs/classes/traits.md): the `__implemented` hooks of the class's traits
                 if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_IMPLEMENTED)
                 {
-                    VM_PROTECT(luaR_runimplementedhooks(L, classvalue(ra)));
+                    VM_PROTECT(luaR_runimplementedhooks(L, ra));
                     VM_NEXT();
                 }
 
@@ -4021,7 +4030,7 @@ reentry:
                 {
                     TValue* name = VM_KV(aux);
                     LUAU_ASSERT(ttisstring(name));
-                    luaR_addvaluemetamethod(L, classvalue(ra), tsvalue(name), rc, LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_PRIVATEVALUEMETAMETHOD);
+                    luaR_addvaluemetamethod(L, classvalue(ra), tsvalue(name), rc, LBC_NEWCLASSMEMBER_VALUEMETAMETHODFLAGS(LUAU_INSN_B(insn)));
                     VM_NEXT();
                 }
 
@@ -4046,7 +4055,7 @@ reentry:
 
                 TValue* membername = VM_KV(aux);
                 LUAU_ASSERT(ttisstring(membername));
-                LUAU_ASSERT(LUAU_INSN_B(insn) == 0 || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_SCOPED || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_OBJECTS);
+                LUAU_ASSERT(LBC_NEWCLASSMEMBER_ISFUNCTION(LUAU_INSN_B(insn)));
                 VM_PROTECT_PC();
                 luaR_addclassmember(L, classvalue(ra), tsvalue(membername), rc, luaR_newmemberlookup(LUAU_INSN_B(insn)));
                 VM_NEXT();
@@ -4099,7 +4108,7 @@ reentry:
                 // GETUPVAL per call plus a forced upvalue capture (see LBC_SELFCLASS_OWNER). An
                 // inlined copy of the body still passes a register, because it runs under the
                 // *caller's* proto, whose ownerclass is a different class or none.
-                LuauClass* classdef;
+                Class* classdef;
 
                 if (LUAU_INSN_B(insn) == LBC_SELFCLASS_OWNER)
                 {
@@ -4126,13 +4135,17 @@ reentry:
                 {
                     VM_NEXT();
                 }
-                // Luwu Tags (rfcs/tags.md): a constructor stands for its tag's hidden class
-                else if (classmethod && ttistagconstructor(self) && tagid(self) == classdef->tagid)
+
+                // Luwu Classes (rfcs/classes): the runs of a class statement share protos, whose owner is the class constant
+                if (LUAU_INSN_B(insn) == LBC_SELFCLASS_OWNER)
+                    classdef = const_cast<Class*>(luaR_ownerof(cl));
+
+                if (classmethod && ttisclass(self) && classvalue(self) == classdef)
                 {
                     VM_NEXT();
                 }
-                // Luwu Tags (rfcs/tags.md): a tag class's values are tags
-                else if (!classmethod && ttistag(self) && tagid(self) == classdef->tagid)
+                // Luwu Tags (rfcs/tags.md): a tag runs the functions written in the trait. A constructor stands for the class value.
+                else if (ttistag(self) && classdef->istrait && luaY_canreceive(self, classmethod) && luaY_implements(L->global, self, classdef))
                 {
                     VM_NEXT();
                 }
@@ -4171,7 +4184,7 @@ reentry:
                 // class whose `__init` came from a primary constructor. That `__init` does nothing but
                 // assign fields from its parameters, which the construction site has already done. Any
                 // other custom `__init` has to actually run, which is why the asserts below require the
-                // form to agree with `hascustominit`.
+                // form to agree with `luaR_hasinit`.
                 //
                 // Luwu Traits (rfcs/classes/traits.md): the ALLOC form is the FIELDS form's counterpart for a class
                 // that implements traits, with the site storing the fields after INITTRAITS. A class that
@@ -4182,20 +4195,13 @@ reentry:
                 bool applyform = form == LBC_NEWOBJECT_APPLY;
                 LUAU_ASSERT(ttisclass(classReg));
 
-                LuauClass* classdef = classvalue(classReg);
-
-                // Luwu Tags (rfcs/tags.md): see LBC_NEWOBJECT_TAG
-                if (form == LBC_NEWOBJECT_TAG)
-                {
-                    VM_PROTECT(luaY_newclasstag(L, classdef, ra, form, aux));
-                    VM_NEXT();
-                }
+                Class* classdef = classvalue(classReg);
 
                 // The APPLY form finishes a POD object the ALLOC form started: the site has stored its trait fields and
                 // defaults since, and the argument, when there is one, is in the register above the object.
                 if (applyform)
                 {
-                    LUAU_ASSERT(ttisobject(ra) && objectvalue(ra)->lclass == classdef && !classdef->hascustominit && aux <= 1);
+                    LUAU_ASSERT(ttisobject(ra) && objectvalue(ra)->lclass == classdef && !luaR_hasinit(classdef) && aux <= 1);
 
                     if (aux == 1)
                         VM_PROTECT(luaR_applyobjectargument(L, classdef, objectvalue(ra), ra + 1));
@@ -4203,21 +4209,20 @@ reentry:
                     VM_NEXT();
                 }
 
-                bool onlyprimaryinit = !(classdef->hascustominit && !classdef->hasprimaryinit);
-                LUAU_ASSERT((fieldsform || allocform) ? onlyprimaryinit : classdef->hascustominit == custominit);
+                bool onlyprimaryinit = !luaR_hasinit(classdef) || (classdef->members[classdef->initoffset].flags & LBC_CLASSMEMBER_PRIMARYINIT);
+                LUAU_ASSERT((fieldsform || allocform) ? onlyprimaryinit : luaR_hasinit(classdef) == custominit);
                 // a class with computed field defaults is only constructed by a site that evaluates them (ALLOC, then APPLY)
-                LUAU_ASSERT(custominit || allocform || !classdef->haspoddefaultsfn);
+                LUAU_ASSERT(custominit || allocform || classdef->poddefaultsoffset == LUAR_NOMEMBER);
                 LUAU_ASSERT(!classdef->istrait);
-                // Luwu Tags (rfcs/tags.md): a tag class builds its values without the ALLOC form, traits or not
-                LUAU_ASSERT(custominit || allocform || classdef->numtraits == 0 || classdef->tagid >= 0);
-                LUAU_ASSERT(!fieldsform || classdef->numberofinstancemembers == aux);
+                LUAU_ASSERT(custominit || allocform || classdef->traitcount == 0);
+                LUAU_ASSERT(!fieldsform || classdef->fieldcount == aux);
                 LUAU_ASSERT(!allocform || aux == 0);
                 // the POD form takes at most one argument; more compile to a call, which raises
                 LUAU_ASSERT(form != LBC_NEWOBJECT_DEFAULT || aux <= 1);
 
                 // Luwu Traits (rfcs/classes/traits.md): a class whose statement hasn't implemented its traits yet can't
-                // be constructed (see LuauClass::traitspending)
-                if (LUAU_UNLIKELY(classdef->traitspending))
+                // be constructed (ClassStage::AwaitingTraits)
+                if (LUAU_UNLIKELY(classdef->stage == ClassStage::AwaitingTraits))
                 {
                     VM_PROTECT_PC();
                     luaR_checktraitsimplemented(L, classdef);
@@ -4234,7 +4239,7 @@ reentry:
                 // `pcall(SomeClass, ...)`. Inside the class's constructor, `cl` belongs to the class,
                 // so this always passes there: the call that ran the constructor checked its caller.
                 //
-                // The INIT form needs this too: it reads `__init` straight out of staticmembers, with
+                // The INIT form needs this too: it reads `__init` straight out of slots, with
                 // no per-member check of its own.
                 if (LUAU_UNLIKELY(luaR_hasprivateconstructor(classdef)))
                 {
@@ -4244,22 +4249,14 @@ reentry:
 
                 VM_PROTECT_PC(); // the allocation below may fail due to OOM
 
-                // Luwu Tags (rfcs/tags.md): a tag class's value is a tag holding its field. With `__init`, the
-                // INIT form builds an object for it to fill in, and the TAG form after its call takes the field.
-                if (LUAU_UNLIKELY(classdef->tagid >= 0 && !custominit))
-                {
-                    VM_PROTECT(luaY_newclasstag(L, classdef, ra, form, aux));
-                    VM_NEXT();
-                }
-
                 // When the construction site supplies every member (the FIELDS form) and the class has
                 // no constant defaults to preserve, the members are written here from registers -- so
                 // the nil-fill luaR_newobject would do first is dead, and so is the per-member nil test
                 // below. Nothing between the allocation and the fill can collect, and the object isn't
                 // reachable until after it.
-                if (fieldsform && !classdef->memberdefaults)
+                if (fieldsform && !classdef->fielddefaults)
                 {
-                    LuauObject* object = luaR_newobjectuninit(L, classdef);
+                    Object* object = luaR_newobjectuninit(L, classdef);
 
                     for (uint32_t idx = 0; idx < aux; idx++)
                         setobj(L, &luaR_members(object)[idx], ra + 1 + idx);
@@ -4272,7 +4269,7 @@ reentry:
                     VM_NEXT();
                 }
 
-                LuauObject* object = luaR_newobject(L, classdef);
+                Object* object = luaR_newobject(L, classdef);
 
                 // Anchor the object on the stack before anything else: applying fields can run an
                 // __index metamethod, which can run the collector, and until the object is stored
@@ -4283,8 +4280,8 @@ reentry:
                 {
                     // Lay out `__init`'s frame for the CALL that follows; __init's offset is fixed when
                     // the class is created, and the arguments are already in place above `self`.
-                    LUAU_ASSERT(classdef->initoffset >= classdef->numberofinstancemembers);
-                    setobj2s(L, ra + 1, &classdef->staticmembers[classdef->initoffset - classdef->numberofinstancemembers]);
+                    LUAU_ASSERT(classdef->initoffset >= classdef->fieldcount);
+                    setobj2s(L, ra + 1, &classdef->slots[classdef->initoffset - classdef->fieldcount]);
                     setobjectvalue(L, ra + 2, object);
                 }
                 else if (fieldsform)
@@ -4351,7 +4348,7 @@ reentry:
 
                 LUAU_ASSERT(ttisobject(rb) && aux < objectvalue(rb)->numberofmembers);
 
-                LuauObject* inst = objectvalue(rb);
+                Object* inst = objectvalue(rb);
                 setobj2class(L, &luaR_members(inst)[aux], ra);
                 luaC_barrier(L, inst, ra);
                 VM_NEXT();
@@ -4638,41 +4635,17 @@ reentry:
                 VM_NEXT();
             }
 
-            VM_CASE(LOP_NEWTAG)
+            VM_CASE(LOP_GLOBDESTRUCTURE)
             {
+                // Luwu Destructuring (rfcs/destructuring.md): `.{ * }` always raises
                 Instruction insn = *pc++;
+                uint32_t aux = *pc++;
                 StkId ra = VM_REG(LUAU_INSN_A(insn));
-                StkId classReg = VM_REG(LUAU_INSN_B(insn));
-                StkId rc = VM_REG(LUAU_INSN_C(insn));
+                TValue* kv = VM_KV(aux);
+                LUAU_ASSERT(ttisstring(kv));
 
-                // as with NEWOBJECT, the compiler emits this for a tag class it resolved statically
-                LUAU_ASSERT(ttisclass(classReg) && classvalue(classReg)->tagid >= 0);
-                LuauClass* classdef = classvalue(classReg);
-
-                // Luwu Traits (rfcs/classes/traits.md): see VM_CASE(LOP_NEWOBJECT)
-                if (LUAU_UNLIKELY(classdef->traitspending))
-                {
-                    VM_PROTECT_PC();
-                    luaR_checktraitsimplemented(L, classdef);
-                }
-
-                // a private constructor: see VM_CASE(LOP_NEWOBJECT)
-                if (LUAU_UNLIKELY(luaR_hasprivateconstructor(classdef)))
-                {
-                    VM_PROTECT_PC();
-                    luaR_checkprivateconstructor(L, classdef, cl);
-                }
-
-                if (LUAU_LIKELY(!ttisnil(rc) && !luaY_needsbox(ttype(rc))))
-                {
-                    luaY_settagdirect(ra, classdef->tagid, rc);
-                    VM_NEXT();
-                }
-
-                // a nil value takes the field's default, and a boxed payload allocates
-                VM_PROTECT(luaY_newtag(L, classdef, ra, rc));
-                VM_PROTECT(luaC_checkGC(L));
-                VM_NEXT();
+                VM_PROTECT_PC();
+                luaG_globdestructureerror(L, ra, tsvalue(kv));
             }
 
             VM_CASE(LOP_DECLARETAG)
@@ -4710,19 +4683,6 @@ reentry:
                 VM_NEXT();
             }
 
-            VM_CASE(LOP_GLOBDESTRUCTURE)
-            {
-                // Luwu Destructuring (rfcs/destructuring.md): `.{ * }` always raises
-                Instruction insn = *pc++;
-                uint32_t aux = *pc++;
-                StkId ra = VM_REG(LUAU_INSN_A(insn));
-                TValue* kv = VM_KV(aux);
-                LUAU_ASSERT(ttisstring(kv));
-
-                VM_PROTECT_PC();
-                luaG_globdestructureerror(L, ra, tsvalue(kv));
-            }
-
             VM_CASE(LOP_JUMPXISA)
             {
                 // Luwu Classes (rfcs/classes): fused class.isinstance(value, class) test-and-branch.
@@ -4734,11 +4694,11 @@ reentry:
                 if (aux & LBC_JUMPXISA_CHECKCLASS)
                 {
                     // a class the compiler couldn't resolve: raise exactly what the builtin would. Luwu Tags
-                    // (rfcs/tags.md): a tag without a class tests like one.
-                    if (LUAU_UNLIKELY(!ttisclass(classReg) && !luaY_istype(L->global, classReg)))
+                    // (rfcs/tags.md): a tag tests like one.
+                    if (LUAU_UNLIKELY(!ttisclass(classReg) && !luaY_istype(classReg)))
                     {
                         VM_PROTECT_PC();
-                        luaG_runerror(L, "invalid argument #2 to 'isinstance' (class expected, got %s)", luaT_objtypename(L, classReg));
+                        luaG_isinstanceerror(L, classReg);
                     }
                 }
                 else
@@ -4748,9 +4708,9 @@ reentry:
 
                 bool isInstance;
                 if (LUAU_LIKELY(ttisclass(classReg)))
-                    isInstance = ttisobject(ra) ? objectvalue(ra)->lclass == classvalue(classReg) : luaY_istagof(ra, classvalue(classReg));
+                    isInstance = ttisobject(ra) && objectvalue(ra)->lclass == classvalue(classReg);
                 else
-                    isInstance = luaY_isinstance(L->global, ra, classReg);
+                    isInstance = luaY_isinstance(ra, classReg);
                 bool jumpIfInstance = (aux & LBC_JUMPXISA_JUMPIFINSTANCE) != 0;
 
                 pc += isInstance == jumpIfInstance ? LUAU_INSN_D(insn) : 1;
@@ -4783,13 +4743,12 @@ reentry:
                 int matches = 0;
                 if (ttisclass(rb))
                 {
-                    // Luwu Tags (rfcs/tags.md): a tag class's values are tags
-                    matches = ttisobject(ra) ? objectvalue(ra)->lclass == classvalue(rb) : luaY_istagof(ra, classvalue(rb));
+                    matches = ttisobject(ra) && objectvalue(ra)->lclass == classvalue(rb);
                 }
                 else if (ttistagconstructor(rb))
                 {
                     // Luwu Tags (rfcs/tags.md): `Some` of `tag Some(value: T)` matches the tags it makes
-                    matches = luaY_isinstance(L->global, ra, rb);
+                    matches = luaY_isinstance(ra, rb);
                 }
                 else if (ttisinteger(ra) && ttisobject(rb))
                 {

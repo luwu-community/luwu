@@ -243,7 +243,7 @@ export type MatchArmKind = "case" | "when" | "else" | "catch" | "then"
 
 export type PlacementSpelling = "inherit" | "shared" | "static" | "own"
 
-export type PlacementWord = "own" | "classes" | "objects" | "traits"
+export type PlacementWord = "own" | "classes" | "objects" | "traits" | "tags"
 
 export type Implementer = "class" | "trait"
 
@@ -363,7 +363,7 @@ end
 trait type Exit needs Rule<Exit>, Stat, Expr
 end
 
---- What classes, traits, enums and tag classes share. `doc:query(ast.ClassLike)` finds all four, nested ones included.
+--- What classes, traits, and enums share. `doc:query(ast.ClassLike)` finds all three, nested ones included.
 trait type ClassLike needs Rule<ClassLike>, Declaration
     public binding: Binding
     public isexported: boolean
@@ -443,7 +443,7 @@ class type Binding implements Rule<Binding>, Node
     --- several values.
     public function initializer(self): Expr?
     --- The node that declares the binding: its Local (an `if const` link's included),
-    --- LocalFunction, ForStat, Class, Trait, Enum, TagClass or Tag, the Function whose parameter or receiver it is,
+    --- LocalFunction, ForStat, Class, Trait, Enum or Tag, the Function whose parameter or receiver it is,
     --- or the Pattern that binds it in an `is` pattern or a `case` arm
     public function declaration(self): Node?
     --- Every Identifier in the document that reads the binding: `#binding:uses():all()` counts them
@@ -498,6 +498,8 @@ class type Local implements Rule<Local>, Declaration
     public isconst: boolean
     --- `export name = value`. Exports are always const: set `isconst` too.
     public isexported: boolean
+    --- `final name = value`. Functions above the declaration can use the name. `isconst` is true for it too.
+    public isfinal: boolean
     public attributes: NodeList<Attribute>?
 end
 
@@ -517,11 +519,13 @@ class type CompoundAssignment implements Rule<CompoundAssignment>, Stat
     public static function isop(name: string): boolean
 end
 
---- `local function f() end`, `const function f() end`
+--- `local function f() end`, `const function f() end`, `final function f() end`
 class type LocalFunction implements Rule<LocalFunction>, Declaration
     public binding: Binding
     public func: Function
     public isconst: boolean
+    --- `final function`. Functions above the declaration can call it. `isconst` is true for it too.
+    public isfinal: boolean
 end
 
 --- `function f() end`, `function a.b:c() end`
@@ -1193,12 +1197,7 @@ end
 class type Enum implements Rule<Enum>, Implementable
 end
 
---- `tag class Name(value: T) ... end`: a class whose values are tags
-class type TagClass implements Rule<TagClass>, ClassLike
-    public implemented: NodeList<TraitRef>?
-end
-
---- `tag Name`, `tag A, B implements C`, or `tag Name(value: T)`: tags declared without a body
+--- `tag Name`, `tag A, B implements C`, or `tag Name(value: T) with ... end`
 class type Tag implements Rule<Tag>, Declaration
     --- every tag it declares, in order
     public bindings: NodeList<Binding>
@@ -1207,6 +1206,10 @@ class type Tag implements Rule<Tag>, Declaration
     public generics: NodeList<Generic>?
     --- the value `tag Name(value: T)` holds: its name, annotation, and default. Nil for a tag that holds no value.
     public value: Param?
+    --- the access written before `(value: T)`; nil for a tag that holds no value
+    public constructoraccess: Access?
+    --- what the `with ... end` after the last name declares, for every tag in the list; nil without one
+    public members: NodeList<MemberNode>?
     public attributes: NodeList<Attribute>?
     --- the traits written after the last name; every tag in the list implements them
     public implemented: NodeList<TraitRef>?
@@ -1220,7 +1223,7 @@ class type TraitRef implements Rule<TraitRef>, Node
     public generics: NodeList<Node>?
 end
 
---- Which values have a member: the class or trait it's declared in (`own`), implementing classes' values (`classes`), their objects (`objects`) and traits that need this one (`traits`). A member that writes none has the language's default, and `source()` gives "".
+--- Which values have a member: the class or trait it's declared in (`own`), implementing classes' values (`classes`), their objects (`objects`), traits that need this one (`traits`), and the tags that implement the trait (`tags`). A member that writes none has the language's default, and `source()` gives "".
 class type Placement implements Rule<Placement>, Node
     --- how it's written; nil when the member writes none
     public spelling: PlacementSpelling?
@@ -1443,7 +1446,6 @@ declare ast: {
     Class: class<Class>,
     Trait: class<Trait>,
     Enum: class<Enum>,
-    TagClass: class<TagClass>,
     Tag: class<Tag>,
     TraitRef: class<TraitRef>,
     Placement: class<Placement>,

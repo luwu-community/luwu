@@ -212,6 +212,15 @@ static int arrayindex(double key)
     return luai_numeq(cast_num(i), key) ? i : -1;
 }
 
+// Luwu structured runtime errors: `next` was called with a `key` that isn't in `t`
+static l_noret invalidnextkey(lua_State* L, LuaTable* t, const TValue* key)
+{
+    TValue fields[2];
+    sethvalue(L, &fields[0], t);
+    setobj(L, &fields[1], key);
+    luaG_raisewithvalues(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDKEY, 0, fields, 2, luaG_errortext(L, "invalid key to 'next'"));
+}
+
 /*
 ** returns the index of a `key' for table traversals. First goes all
 ** elements in the array part, then elements in the hash part. The
@@ -245,7 +254,7 @@ static int findindex(lua_State* L, LuaTable* t, StkId key)
                 break;
             n += gnext(n);
         }
-        luaG_runerror(L, "invalid key to 'next'"); // key not found
+        invalidnextkey(L, t, key);
     }
 }
 
@@ -271,6 +280,86 @@ int luaH_next(lua_State* L, LuaTable* t, StkId key)
         }
     }
     return 0; // no more elements
+}
+
+// Searches the array part from `startpos` up to the first nil for an element of type `valuetag` that `equals` accepts.
+template<typename Equals>
+static LUAU_FORCEINLINE int rawfindarray(
+    const LuaTable* t,
+    int startpos,
+    int valuetag,
+    Equals equals
+)
+{
+    for (int i = startpos - 1; i < t->sizearray; ++i)
+    {
+        const TValue* e = &t->array[i];
+
+        if (ttisnil(e))
+            break;
+
+        if (ttype(e) == valuetag && equals(e))
+            return i + 1;
+    }
+
+    return 0;
+}
+
+static LUAU_NOINLINE int rawfindnode(LuaTable* t, int startpos, const TValue* value)
+{
+    // cast to unsigned to avoid a signed integer overflow
+    for (unsigned i = unsigned(startpos); int(i) > 0; ++i)
+    {
+        const TValue* e = luaH_getnum(t, int(i));
+
+        if (ttisnil(e))
+            break;
+
+        if (luaO_rawequalObj(e, value))
+            return int(i);
+    }
+
+    return 0;
+}
+
+/*
+** returns the first index from `startpos' on whose element is raw-equal to
+** `value', or 0 when a nil element comes first.
+*/
+int luaH_rawfind(LuaTable* t, int startpos, const TValue* value)
+{
+    LUAU_ASSERT(startpos >= 1);
+
+    // Only a search that starts past the array part has to look at the hash part. When the array part is full, the table
+    // never stores the next index in the hash part (the boundary invariant), and a search inside the array part ends there.
+    if (startpos > t->sizearray)
+        return t->node == dummynode ? 0 : rawfindnode(t, startpos, value);
+
+    switch (ttype(value))
+    {
+    case LUA_TNIL:
+        return 0;
+    case LUA_TBOOLEAN:
+    {
+        int b = bvalue(value);
+        return rawfindarray(t, startpos, LUA_TBOOLEAN, [b](const TValue* e) { return bvalue(e) == b; });
+    }
+    case LUA_TNUMBER:
+    {
+        double n = nvalue(value);
+        return rawfindarray(t, startpos, LUA_TNUMBER, [n](const TValue* e) { return luai_numeq(nvalue(e), n); });
+    }
+    case LUA_TSTRING:
+    case LUA_TTABLE:
+    case LUA_TFUNCTION:
+    case LUA_TUSERDATA:
+    {
+        const GCObject* o = gcvalue(value);
+        return rawfindarray(t, startpos, ttype(value), [o](const TValue* e) { return gcvalue(e) == o; });
+    }
+    default:
+        return rawfindarray(t, startpos, ttype(value), [value](const TValue* e) { return luaO_rawequalObj(e, value) != 0; });
+    }
 }
 
 /*
@@ -372,10 +461,17 @@ static int numusehash(const LuaTable* t, int* nums, int* pnasize)
     return totaluse;
 }
 
+// Luwu structured runtime errors: a table would have more slots than it can. The error leaves the table out because it may be one
+// that only C code can reach, like the registry.
+static l_noret tableoverflow(lua_State* L)
+{
+    luaG_raiseabout(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_OVERFLOW, NULL, luaG_errortext(L, "table overflow"));
+}
+
 static void setarrayvector(lua_State* L, LuaTable* t, int size)
 {
     if (size > MAXSIZE)
-        luaG_runerror(L, "table overflow");
+        tableoverflow(L);
     luaM_reallocarray(L, t->array, t->sizearray, size, TValue, t->memcat);
     TValue* array = t->array;
     for (int i = t->sizearray; i < size; i++)
@@ -396,7 +492,7 @@ static void setnodevector(lua_State* L, LuaTable* t, int size)
         int i;
         lsize = ceillog2(size);
         if (lsize > MAXBITS)
-            luaG_runerror(L, "table overflow");
+            tableoverflow(L);
         size = twoto(lsize);
         t->node = luaM_newarray(L, size, LuaNode, t->memcat);
         for (i = 0; i < size; i++)
@@ -437,7 +533,7 @@ static TValue* arrayornewkey(lua_State* L, LuaTable* t, const TValue* key)
 static void resize(lua_State* L, LuaTable* t, int nasize, int nhsize)
 {
     if (nasize > MAXSIZE || nhsize > MAXSIZE)
-        luaG_runerror(L, "table overflow");
+        tableoverflow(L);
 
     // check for node size bit mask overflow and round up requested hash size
     int lsizenode = 0;
@@ -447,7 +543,7 @@ static void resize(lua_State* L, LuaTable* t, int nasize, int nhsize)
     {
         lsizenode = ceillog2(nhsize);
         if (lsizenode > MAXBITS)
-            luaG_runerror(L, "table overflow");
+            tableoverflow(L);
 
         nhsize = twoto(lsizenode);
     }
@@ -573,7 +669,7 @@ void luaH_resizearray(lua_State* L, LuaTable* t, int nasize)
     // Luwu: from upstream's LuauTableArrayAdjustCheck (0.739). An array past MAXSIZE overflows the size computations below, as
     // `table.move({}, 1, maxinteger, 1)` asked for.
     if (nasize > MAXSIZE)
-        luaG_runerror(L, "table overflow");
+        tableoverflow(L);
 
     int nsize = (t->node == dummynode) ? 0 : sizenode(t);
     int asize = adjustasize(t, nasize, NULL);

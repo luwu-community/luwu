@@ -17,6 +17,8 @@
 #include "lbytecode.h"
 #include "lapi.h"
 
+#include "Luau/BytecodeWire.h"
+
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -98,47 +100,25 @@ void luaV_getimport(lua_State* L, LuaTable* env, TValue* k, StkId res, uint32_t 
         luaV_gettable(L, res, &k[id2], res);
 }
 
+// Luau::read, readVarInt, and readVarInt64 with an assert that valid bytecode never reads past the end of the data
 template<typename T>
 static T read(const char* data, size_t size, size_t& offset)
 {
-    T result;
-    memcpy(&result, data + offset, sizeof(T));
-    offset += sizeof(T);
-
-    return result;
+    LUAU_ASSERT(sizeof(T) <= size - offset);
+    return Luau::read<T>(data, offset);
 }
 
 static unsigned int readVarInt(const char* data, size_t size, size_t& offset)
 {
-    unsigned int result = 0;
-    unsigned int shift = 0;
-
-    uint8_t byte;
-
-    do
-    {
-        byte = read<uint8_t>(data, size, offset);
-        result |= (byte & 127) << shift;
-        shift += 7;
-    } while (byte & 128);
-
+    unsigned int result = Luau::readVarInt(data, offset);
+    LUAU_ASSERT(offset <= size);
     return result;
 }
 
 static uint64_t readVarInt64(const char* data, size_t size, size_t& offset)
 {
-    uint64_t result = 0;
-    unsigned int shift = 0;
-
-    uint8_t byte;
-
-    do
-    {
-        byte = read<uint8_t>(data, size, offset);
-        result |= ((uint64_t)(byte & 127)) << shift;
-        shift += 7;
-    } while (byte & 128);
-
+    uint64_t result = Luau::readVarInt64(data, offset);
+    LUAU_ASSERT(offset <= size);
     return result;
 }
 
@@ -830,6 +810,7 @@ static int loadsafe(
                 uint32_t numMethods = readVarInt(data, size, offset);
                 uint32_t numMembers = numMethods + numProperties;
                 uint32_t shapeFlags = readVarInt(data, size, offset);
+                uint32_t linedefined = readVarInt(data, size, offset);
 
                 TString* initName = luaS_newlstr(L, "__init", 6);
                 bool hasCustomInit = false;
@@ -863,17 +844,21 @@ static int loadsafe(
                 uint32_t numStaticWithInit = hasCustomInit ? numMethods : numMethods + 1;
 
                 // The class owns its shape buffers from here on, so nothing leaks if a later allocation fails.
-                LuauClass* lco = luaR_newclass(L, tsvalue(classname), numProperties, numStaticWithInit, hasConstDefaults);
-                // Luwu Traits (rfcs/classes/traits.md): read by luaR_sealclassshape below
-                lco->istrait = (shapeFlags & LBC_CLASSSHAPE_TRAIT) != 0;
-                lco->traitspending = (shapeFlags & LBC_CLASSSHAPE_IMPLEMENTS) != 0;
+                bool isTrait = (shapeFlags & LBC_CLASSSHAPE_TRAIT) != 0;
+                Class* lco = luaR_newclass(L, tsvalue(classname), numProperties, numStaticWithInit, hasConstDefaults, isTrait, /* declaration= */ NULL);
+                if (shapeFlags & LBC_CLASSSHAPE_IMPLEMENTS)
+                    lco->stage = ClassStage::AwaitingTraits;
                 // Luwu Enums (rfcs/nested-declarations.md): read by luaR_collecttraits
-                lco->isenum = (shapeFlags & LBC_CLASSSHAPE_ENUM) != 0;
-                lco->issealed = (shapeFlags & LBC_CLASSSHAPE_SEALED) != 0;
+                if (isTrait)
+                    luaR_astrait(lco)->isenum = (shapeFlags & LBC_CLASSSHAPE_ENUM) != 0;
                 lco->isvariant = (shapeFlags & LBC_CLASSSHAPE_VARIANT) != 0;
+                lco->origin.source = source;
+                lco->origin.line = int(linedefined);
+                lco->origin.isinloop = (shapeFlags & LBC_CLASSSHAPE_INLOOP) != 0;
+                lco->origin.istagbody = (shapeFlags & LBC_CLASSSHAPE_TAGBODY) != 0;
 
 
-                // A reserved `__init` goes before the members only the class value can read (luaR_isclassonly),
+                // A reserved `__init` goes before the members only the class value can read (Placement::isValueOnly),
                 // which the compiler writes last, so those stay at the end.
                 uint32_t memberOffset = 0;
                 bool initPlaced = hasCustomInit;
@@ -883,9 +868,9 @@ static int loadsafe(
 
                 auto placeReservedInit = [&]()
                 {
-                    lco->offsettomember[memberOffset] = initName;
-                    lco->memberflags[memberOffset] = 0;
-                    TValue* val = luaH_setstr(L, lco->memberstooffset, initName);
+                    lco->members[memberOffset].name = initName;
+                    lco->members[memberOffset].flags = 0;
+                    TValue* val = luaH_setstr(L, lco->offsetsbyname, initName);
                     setnvalue(val, memberOffset);
                     memberOffset++;
                     initPlaced = true;
@@ -900,7 +885,7 @@ static int loadsafe(
                     LUAU_ASSERT(ttisstring(memberName));
                     uint32_t flags = uint32_t(readVarInt(data, size, offset));
 
-                    if (!initPlaced && luaR_isclassonly(flags))
+                    if (!initPlaced && luaR_placement(flags).isValueOnly())
                     {
                         reservedInitIdx = idx;
                         placeReservedInit();
@@ -910,23 +895,23 @@ static int loadsafe(
                     // field has no name, so no read by name reaches it (LBC_NEWCLASSMEMBER_QUALIFIEDFIELD)
                     bool unnamed = idx < numProperties && (flags & LBC_CLASSMEMBER_SCOPED);
 
-                    lco->offsettomember[memberOffset] = unnamed ? NULL : tsvalue(memberName);
-                    lco->memberflags[memberOffset] = flags;
+                    lco->members[memberOffset].name = unnamed ? NULL : tsvalue(memberName);
+                    lco->members[memberOffset].flags = flags;
 
                     if (idx < numProperties && (flags & LBC_CLASSMEMBER_CONSTDEFAULT))
                     {
                         uint32_t did = readVarInt(data, size, offset);
-                        LUAU_ASSERT(lco->memberdefaults && idx < numProperties);
+                        LUAU_ASSERT(lco->fielddefaults && idx < numProperties);
                         // a constant field default; its own constant is written before the shape, so it's
                         // already loaded
-                        setobj(L, &lco->memberdefaults[memberOffset], &p->k[did]);
+                        setobj(L, &lco->fielddefaults[memberOffset], &p->k[did]);
                     }
 
                     if (idx < numProperties && (flags & LBC_CLASSMEMBER_POSITIONAL))
                     {
                         uint32_t position = readVarInt(data, size, offset);
                         LUAU_ASSERT(position < 255);
-                        luaR_setmemberposition(L, lco, memberOffset, int(position) + 1);
+                        luaR_setmemberposition(lco, memberOffset, int(position) + 1);
                     }
 
                     // Luwu Traits (rfcs/classes/traits.md): a static member may share an object field's name, and a scoped
@@ -934,12 +919,11 @@ static int loadsafe(
                     if (!unnamed)
                         luaR_mapmembername(
                             L,
-                            lco->memberstooffset,
-                            &lco->staticshadows,
-                            &lco->scopedtooffset,
+                            lco->offsetsbyname,
+                            isTrait ? &luaR_astrait(lco)->scopedoffsetsbyname : NULL,
                             tsvalue(memberName),
                             memberOffset,
-                            lco->memberflags,
+                            lco->members,
                             numProperties
                         );
                     memberOffset++;
@@ -951,17 +935,14 @@ static int loadsafe(
                 // Luwu Traits (rfcs/classes/traits.md): who may provide the trait's expected members
                 if (shapeFlags & LBC_CLASSSHAPE_EXPECTTARGETS)
                 {
-                    lco->expecttargets = luaM_newarray(L, lco->numberofallmembers, uint8_t, lco->memcat);
-                    memset(lco->expecttargets, 0, lco->numberofallmembers * sizeof(uint8_t));
-
                     uint32_t numTargets = readVarInt(data, size, offset);
                     for (uint32_t t = 0; t < numTargets; t++)
                     {
                         uint32_t idx = readVarInt(data, size, offset);
                         uint8_t target = read<uint8_t>(data, size, offset);
                         uint32_t memberOff = idx >= reservedInitIdx ? idx + 1 : idx;
-                        LUAU_ASSERT(memberOff < lco->numberofallmembers);
-                        lco->expecttargets[memberOff] = target;
+                        LUAU_ASSERT(memberOff < lco->membercount);
+                        lco->members[memberOff].expectedfrom = target;
                     }
                 }
 
@@ -970,15 +951,15 @@ static int loadsafe(
                 if (shapeFlags & LBC_CLASSSHAPE_PARAMETERS)
                 {
                     int numParameters = int(readVarInt(data, size, offset));
-                    lco->numberofparameters = numParameters;
+                    lco->parametercount = numParameters;
                     if (numParameters > 0)
-                        lco->parametermembers = luaM_newarray(L, numParameters, uint32_t, lco->memcat);
+                        lco->parameterfields = luaM_newarray(L, numParameters, uint32_t, lco->memcat);
 
                     for (int i = 0; i < numParameters; i++)
                     {
                         uint32_t idx = readVarInt(data, size, offset);
                         LUAU_ASSERT(idx < numProperties);
-                        lco->parametermembers[i] = idx >= reservedInitIdx ? idx + 1 : idx;
+                        lco->parameterfields[i] = idx >= reservedInitIdx ? idx + 1 : idx;
                     }
                 }
 
@@ -992,20 +973,12 @@ static int loadsafe(
                         uint32_t idx = readVarInt(data, size, offset);
                         uint32_t position = readVarInt(data, size, offset);
                         uint32_t memberOff = idx >= reservedInitIdx ? idx + 1 : idx;
-                        LUAU_ASSERT(memberOff < lco->numberofallmembers && position < 255);
-                        luaR_setmemberposition(L, lco, memberOff, int(position) + 1);
+                        LUAU_ASSERT(memberOff < lco->membercount && position < 255);
+                        luaR_setmemberposition(lco, memberOff, int(position) + 1);
                     }
                 }
 
                 luaR_buildpositions(L, lco, hasPrimaryInit && !lco->istrait);
-
-                // Luwu Tags (rfcs/tags.md): its field is the first property, when it has one
-                if (shapeFlags & LBC_CLASSSHAPE_TAG)
-                {
-                    TString* field = numProperties > 0 ? lco->offsettomember[0] : NULL;
-                    lco->tagid = luaY_register(L, lco->name, field, lco, /* pinned= */ false);
-                    L->global->tags[lco->tagid].hidden = (shapeFlags & LBC_CLASSSHAPE_HIDDENTAG) != 0;
-                }
 
                 luaR_sealclassshape(L, lco);
                 setclassvalue(L, &p->k[j], lco);
@@ -1046,10 +1019,23 @@ static int loadsafe(
                 // block, the constant is what LOP_DECLARETAG makes new tags like.
                 uint32_t nameid = readVarInt(data, size, offset);
                 uint32_t fieldid = readVarInt(data, size, offset);
+                uint32_t flags = readVarInt(data, size, offset);
                 LUAU_ASSERT(nameid >= 1 && nameid <= strings.count && fieldid <= strings.count);
 
-                TString* field = fieldid ? strings.data[fieldid - 1] : NULL;
-                int id = luaY_register(L, strings.data[nameid - 1], field, NULL, /* pinned= */ false);
+                TString* name = strings.data[nameid - 1];
+                int id;
+                if (flags & LBC_TAG_PLAIN)
+                {
+                    LUAU_ASSERT(flags == LBC_TAG_PLAIN && fieldid == 0);
+                    id = luaY_registerplain(L, name);
+                }
+                else
+                {
+                    id = luaY_register(L, name, fieldid ? strings.data[fieldid - 1] : NULL, /* pinned= */ false);
+                    LuwuTagInfo* info = luaY_info(L->global, id);
+                    info->privatefield = (flags & LBC_TAG_PRIVATEFIELD) != 0;
+                    info->privateconstructor = (flags & LBC_TAG_PRIVATECONSTRUCTOR) != 0;
+                }
                 luaY_settag(L, &p->k[j], id, NULL);
                 break;
             }

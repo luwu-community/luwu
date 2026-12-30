@@ -40,6 +40,8 @@ LUAU_FASTFLAG(DebugLuwuMatchExpressions)
 LUAU_FASTFLAG(LuwuTableComprehensions)
 LUAU_FASTFLAG(LuwuTableFunctionFields)
 LUAU_FASTFLAG(DebugLuwuTags)
+LUAU_FASTFLAG(DebugLuwuClassesInFunctions)
+LUAU_FASTFLAG(DebugLuwuFinalBindings)
 LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuwuAttributesEverywhere)
 LUAU_FASTFLAG(LuwuDestructuring)
@@ -6336,7 +6338,7 @@ TEST_CASE_FIXTURE(Fixture, "reassigned_class")
 class Animal end
 Animal = nil
         )",
-        "'Animal' refers to a class and cannot be used as a variable name (defined on line 2)" // const reassignment msg
+        "'Animal' is final and can't be reassigned (declared on line 2)" // const reassignment msg
     );
 }
 
@@ -6409,6 +6411,12 @@ TEST_CASE_FIXTURE(Fixture, "class_extends_is_rejected")
     CHECK_NE(result.errors[1].getMessage().find("'m.Base'"), std::string::npos);
     CHECK_EQ(result.errors[2].getLocation(), Location{{6, 22}, {6, 39}});
     CHECK_EQ(result.errors[3].getLocation(), Location{{7, 22}, {7, 36}});
+
+    // a base that's still being typed isn't quoted
+    ParseResult unfinished = tryParse("local m = {}\nclass Derived extends m.\nend");
+    REQUIRE(!unfinished.errors.empty());
+    for (const ParseError& error : unfinished.errors)
+        CHECK_EQ(error.getMessage().find(kParseNameError), std::string::npos);
 
     REQUIRE_EQ(result.root->body.size, 5);
     AstStatClass* derived = result.root->body.data[1]->as<AstStatClass>();
@@ -6843,32 +6851,37 @@ TEST_CASE_FIXTURE(Fixture, "large_classes_example")
     REQUIRE_EQ(result.errors.size(), 0);
 }
 
-TEST_CASE_FIXTURE(Fixture, "classes_only_work_at_top_level")
+TEST_CASE_FIXTURE(Fixture, "a_class_in_a_function_or_loop_is_new_each_run")
 {
-    ScopedFastFlag _{FFlag::LuwuClasses, true};
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuClassesInFunctions, true}};
 
-    matchParseError(
-        R"(
-            return function ()
-                class DynamicPlayer
-                    public level: number
-                end
-                return DynamicPlayer
+    ParseResult result = tryParse(R"(
+        do
+            class Once
             end
-        )",
-        "Cannot declare class 'DynamicPlayer' inside another statement or expression"
-    );
+        end
+        for _ = 1, 2 do
+            class EachIteration
+            end
+        end
+        function make()
+            class EachCall
+            end
+        end
+    )");
+    REQUIRE(result.errors.empty());
 
-    matchParseError(
-        R"(
-            if math.random() > 0.5 then
-                class DynamicPlayer
-                    public level: number
-                end
-            end
-        )",
-        "Cannot declare class 'DynamicPlayer' inside another statement or expression"
-    );
+    auto isNewEachRun = [](AstStatBlock* block)
+    {
+        AstStatClass* cls = block->body.data[0]->as<AstStatClass>();
+        REQUIRE(cls);
+        CHECK(cls->isBlockScoped());
+        return cls->isNewEachRun();
+    };
+    AstArray<AstStat*>& body = result.root->body;
+    CHECK(!isNewEachRun(body.data[0]->as<AstStatBlock>()));
+    CHECK(isNewEachRun(body.data[1]->as<AstStatFor>()->body));
+    CHECK(isNewEachRun(body.data[2]->as<AstStatFunction>()->func->body));
 }
 
 TEST_CASE_FIXTURE(Fixture, "classes_work_after_other_statements")
@@ -6955,7 +6968,7 @@ TEST_CASE_FIXTURE(Fixture, "trait_scoped_functions_and_qualified_reads_parse")
         const AstClassMethod* method = member.get_if<AstClassMethod>();
         REQUIRE(method);
         CHECK(method->scopedLocation);
-        CHECK(method->placement == AstClassMemberPlacement::Default);
+        CHECK(!method->placementLocation);
         CHECK(!method->qualifiedTrait);
     }
 
@@ -7186,7 +7199,7 @@ TEST_CASE_FIXTURE(Fixture, "value_metamethods_parse")
             static function __tostring(Self) return "Dog" end
         end
         trait Json
-            own function __tostring(trait) return "Json" end
+            own function __tostring(Self) return "Json" end
             function __tostring(self) return "json" end
         end
     )");
@@ -7213,20 +7226,76 @@ TEST_CASE_FIXTURE(Fixture, "value_metamethods_parse")
     matchParseError(
         "class C function __call(Self) end end", "'__call' can't take 'Self': calling a class value constructs an object; write '__init' instead"
     );
-    matchParseError("trait T own function __lt(self, other) end end", "Rename 'self': an 'own' metamethod is passed the trait, not an object");
-    // objects pass themselves first, so their metamethods take `self`; values' metamethods take any name
+    matchParseError("trait T own function __lt(self, other) end end", "A trait value's '__lt' takes the trait as 'Self': name its first parameter 'Self'");
+    // objects pass themselves as `self`, and class and trait values as `Self`
     matchParseError("class C function __lt(cls) end end", "'__lt' takes the object first: name its first parameter 'self'");
     matchParseError("trait T inherit(objects) function __concat(a, b) end end", "'__concat' takes the object first: name its first parameter 'self'");
     matchParseError("class C function __len() end end", "'__len' takes the object first: name its first parameter 'self'");
-    CHECK_EQ(parse("trait T inherit(classes) function __len(cls) return 0 end end")->body.size, 1);
-    matchParseError("trait T own function __lt(Self, other) end end", "Rename 'Self': an 'own' metamethod is passed the trait, not a class");
+    CHECK_EQ(parse("trait T inherit(classes) function __len(Self) return 0 end end")->body.size, 1);
+    CHECK_EQ(parse("trait T own function __lt(Self, other) end end")->body.size, 1);
+    matchParseError(
+        "trait T inherit(classes) function __len(cls) end end", "A class value's '__len' takes the class as 'Self': name its first parameter 'Self'"
+    );
+    matchParseError("trait T static function __lt(a, b) end end", "A class value's '__lt' takes the class as 'Self': name its first parameter 'Self'");
+    matchParseError("trait T own function __len() end end", "A trait value's '__len' takes the trait as 'Self': name its first parameter 'Self'");
     matchParseError(
         "class C function __tostring(Self) end static function __tostring(Self) end end", "Duplicate class member 'Self.__tostring'"
     );
 }
 
-// Luwu Traits (rfcs/classes/traits.md): a trait's metamethod goes to every value its placement names, whatever its first
-// parameter is called, and without a placement it's its objects'
+// Luwu Traits (rfcs/classes/traits.md): an `own` function with a `self` parameter is an error because objects can't call it
+TEST_CASE_FIXTURE(Fixture, "own_function_cannot_take_self")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    matchParseError(
+        "class C own function f(self) end end", "Write 'own function f(Self)' to take the class, or remove 'self': objects can't call an own function"
+    );
+    matchParseError(
+        "trait T own function f(self) end end", "Write 'own function f(Self)' to take the trait, or remove 'self': objects can't call an own function"
+    );
+    matchParseError(
+        "trait T inherit(own) function f(self) end end",
+        "'inherit(own)' can't take 'self': objects can't call it. Write 'function f(Self)' for a class method, or add 'objects'"
+    );
+    CHECK_EQ(parse("trait T own function f(Self) end own function g() end end")->body.size, 1);
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a trait can give class values and objects each a metamethod of one name. Only objects
+// read theirs by name then.
+TEST_CASE_FIXTURE(Fixture, "trait_value_and_object_metamethods_share_a_name")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    for (const char* placement : {"static", "inherit(classes)"})
+    {
+        std::string valueForm = std::string(placement) + " function __lt(Self, other) end ";
+        std::string objectForm = "function __lt(self, other) end ";
+        for (const std::string& body : {valueForm + objectForm, objectForm + valueForm})
+        {
+            AstStatBlock* block = parse("trait T " + body + "end");
+            REQUIRE(block);
+            AstStatClass* trait = block->body.data[0]->as<AstStatClass>();
+            REQUIRE(trait);
+            REQUIRE(trait->members.size == 2);
+            for (const AstClassMember& member : trait->members)
+            {
+                const AstClassMethod* method = member.get_if<AstClassMethod>();
+                REQUIRE(method);
+                CHECK_EQ(method->placement.isObjectsOnly(), hasSelfParameter(*method->function));
+            }
+        }
+    }
+
+    matchParseError(
+        "trait T static function __lt(Self, b) end shared function __lt(self, b) end end",
+        "Duplicate trait member '__lt': 'T.__lt' would read both members. Write 'inherit(objects)' in place of 'shared' to put the shared one on "
+        "objects only"
+    );
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a placement gives a trait's metamethod to every value it names. Without one, objects
+// get it.
 TEST_CASE_FIXTURE(Fixture, "trait_metamethods_follow_their_placement")
 {
     ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
@@ -7234,9 +7303,9 @@ TEST_CASE_FIXTURE(Fixture, "trait_metamethods_follow_their_placement")
     AstStatBlock* block = parse(R"(
         trait Ord
             function __lt(self, other) return true end
-            static function __le(a, b) return true end
-            own function __tostring(trait) return "Ord" end
-            inherit(classes) function __len(cls) return 0 end
+            static function __le(Self, b) return true end
+            own function __tostring(Self) return "Ord" end
+            inherit(classes) function __len(Self) return 0 end
             shared function __unm(self) return self end
             inherit(objects) function __concat(self, other) return "" end
             function __add(Self, other) return Self end
@@ -7249,14 +7318,14 @@ TEST_CASE_FIXTURE(Fixture, "trait_metamethods_follow_their_placement")
     REQUIRE(ord);
     REQUIRE(ord->members.size == 7);
 
-    const uint8_t own = AstClassInherit_Own;
-    const uint8_t classes = AstClassInherit_Classes;
-    const uint8_t expected[] = {0, own | classes, own, classes, own | classes, 0, own | classes};
+    const Placement none;
+    const Placement classes = PlacementWord::Classes;
+    const Placement expected[] = {none, kStaticPlacement, kOwnPlacement, classes, kStaticPlacement, none, kStaticPlacement};
     for (size_t i = 0; i < ord->members.size; ++i)
     {
         const AstClassMethod* method = ord->members.data[i].get_if<AstClassMethod>();
         REQUIRE(method);
-        CHECK_EQ(valueMetamethodBits(*method), expected[i]);
+        CHECK(valueMetamethodPlacement(*method) == expected[i]);
         // only `own` keeps it off implementing classes, so only it needs no member slot
         CHECK_EQ(isValueMetamethod(*method, /* inTrait */ true), i == 2);
     }
@@ -7496,14 +7565,14 @@ TEST_CASE_FIXTURE(Fixture, "trait_syntax_errors")
     matchParseError("trait T final const x = 1 end", "'final' fields are already const");
     matchParseError("trait T(x: number) final x = 1 end", "Final field 'x' can't be a trait parameter");
     matchParseError("class C final x = 1 end", "Only trait members can be 'final'");
-    matchParseError("trait A end trait T needs A(1) end", "Traits in a 'needs' list can't take arguments; the implementing class passes them");
+    matchParseError("trait A end trait T needs A(1) end", "Remove these arguments: only a class's 'implements' list can pass arguments to a trait");
     matchParseError("class A end trait A end", "A class or trait named 'A' has already been declared in this module");
     matchParseError("class C function __create() end end", "Only traits can define '__create'; did you mean '__init'?");
     // A class implements its traits as its statement runs, so they come first, and so do the traits they need. The error
     // spans the class's header and a note the trait's.
     ParseResult later = matchParseError(
         "class C implements Later end\ntrait Later end",
-        "Move this class below trait 'Later' (line 2): class 'C' relies on 'Later' being fully initialized before its declaration",
+        "Move this class below trait 'Later' (line 2): 'C' relies on 'Later' being fully initialized before its declaration",
         Location{{0, 0}, {0, 7}}
     );
     REQUIRE(!later.errors.empty());
@@ -7513,12 +7582,12 @@ TEST_CASE_FIXTURE(Fixture, "trait_syntax_errors")
 
     matchParseError(
         "trait A needs B end\nclass C implements A end\ntrait B end",
-        "Move this class below trait 'B' (line 3): class 'C' relies on 'B' (needed by trait 'A') being fully initialized before its "
+        "Move this class below trait 'B' (line 3): 'C' relies on 'B' (needed by trait 'A') being fully initialized before its "
         "declaration"
     );
     matchParseError(
         "trait A needs B end\ntrait B needs Z end\nclass C implements A end\ntrait Z end",
-        "Move this class below trait 'Z' (line 4): class 'C' relies on 'Z' (needed by trait 'B') being fully initialized before its "
+        "Move this class below trait 'Z' (line 4): 'C' relies on 'Z' (needed by trait 'B') being fully initialized before its "
         "declaration"
     );
     CHECK_EQ(parse("trait A needs B end trait B needs A end trait D end class C implements A, D end")->body.size, 4);
@@ -7576,7 +7645,7 @@ TEST_CASE_FIXTURE(Fixture, "member_placement_modifiers_parse")
     CHECK(species->expectLocation);
     CHECK(species->expectTarget == AstClassExpectTarget::Class);
     CHECK(species->expectTargetLocation);
-    CHECK(species->placement == AstClassMemberPlacement::Shared);
+    CHECK(species->placement == kSharedPlacement);
 
     const AstClassMethod* encode = animal->members.data[1].get_if<AstClassMethod>();
     REQUIRE(encode);
@@ -7585,11 +7654,11 @@ TEST_CASE_FIXTURE(Fixture, "member_placement_modifiers_parse")
 
     const AstClassProperty* hooks = animal->members.data[5].get_if<AstClassProperty>();
     REQUIRE(hooks);
-    CHECK(hooks->placement == AstClassMemberPlacement::TraitOnly);
+    CHECK(hooks->placement == kOwnPlacement);
 
     const AstClassMethod* describe = animal->members.data[7].get_if<AstClassMethod>();
     REQUIRE(describe);
-    CHECK(describe->placement == AstClassMemberPlacement::Shared);
+    CHECK(describe->placement == kSharedPlacement);
     CHECK(describe->finalLocation);
 
     AstStatClass* cat = block->body.data[1]->as<AstStatClass>();
@@ -7598,14 +7667,15 @@ TEST_CASE_FIXTURE(Fixture, "member_placement_modifiers_parse")
 
     const AstClassProperty* max = cat->members.data[1].get_if<AstClassProperty>();
     REQUIRE(max);
-    CHECK(max->placement == AstClassMemberPlacement::Static);
+    CHECK(max->placement == kStaticPlacement);
     CHECK(max->isConst);
 
     // a modifier word is a member's name where no member follows it
     const AstClassProperty* namedShared = cat->members.data[5].get_if<AstClassProperty>();
     REQUIRE(namedShared);
     CHECK_EQ(std::string(namedShared->name.value), "shared");
-    CHECK(namedShared->placement == AstClassMemberPlacement::Default);
+    CHECK(namedShared->placement == PlacementWord::Objects);
+    CHECK(!namedShared->placementLocation);
 
     const AstClassProperty* namedStatic = cat->members.data[6].get_if<AstClassProperty>();
     REQUIRE(namedStatic);
@@ -7625,7 +7695,7 @@ class Registry
     function __eq(Self, other) return true end
 end
 trait Things
-    own function __len(trait) return 1 end
+    own function __len(Self) return 1 end
 end
     )");
     CHECK(ok.errors.empty());
@@ -7701,7 +7771,7 @@ TEST_CASE_FIXTURE(Fixture, "member_modifier_exclusions")
     matchParseError("class C(n: number) shared n = 1 end", "'n' is a parameter, so it's a field of each object and can't be 'shared'");
 
     // the VM finds metamethods and constructors where they always are
-    matchParseError("class C static function __tostring(self) end end", "A class value's '__tostring' takes the class as 'Self': write 'function __tostring(Self)'");
+    matchParseError("class C static function __tostring(self) end end", "A class value's '__tostring' takes the class as 'Self': name its first parameter 'Self'");
     matchParseError("class C shared function __init(self) end end", "'__init' can't be 'shared': Luwu always looks it up in the same place");
     CHECK_EQ(parse("trait T own function __create() end end")->body.size, 1);
 }
@@ -7737,26 +7807,27 @@ TEST_CASE_FIXTURE(Fixture, "inherit_patterns_parse")
     const AstClassProperty* count = counter->members.data[0].get_if<AstClassProperty>();
     REQUIRE(count);
     REQUIRE(count->inheritPattern);
-    CHECK(count->inheritPattern->bits == (AstClassInherit_Own | AstClassInherit_Classes));
+    CHECK(count->inheritPattern->placement == kStaticPlacement);
     REQUIRE(count->inheritPattern->words.size == 2);
     CHECK(count->inheritPattern->words.data[1].ampersandLocation);
-    CHECK(count->placement == AstClassMemberPlacement::Static);
+    CHECK(count->placement == kStaticPlacement);
     CHECK(count->placementLocation == count->inheritPattern->location);
 
     const AstClassProperty* kind = counter->members.data[1].get_if<AstClassProperty>();
     REQUIRE(kind);
-    CHECK(kind->placement == AstClassMemberPlacement::Shared);
+    CHECK(kind->placement == kSharedPlacement);
 
     const AstClassMethod* registry = counter->members.data[2].get_if<AstClassMethod>();
     REQUIRE(registry);
-    CHECK(registry->placement == AstClassMemberPlacement::TraitOnly);
+    CHECK(registry->placement == kOwnPlacement);
 
     // `inherit(objects)` is a field's default placement
     const AstClassProperty* total = counter->members.data[3].get_if<AstClassProperty>();
     REQUIRE(total);
     REQUIRE(total->inheritPattern);
-    CHECK(total->placement == AstClassMemberPlacement::Default);
-    CHECK(!total->placementLocation);
+    CHECK(total->placement == PlacementWord::Objects);
+    CHECK(total->placementKeyword == PlacementKeyword::None);
+    CHECK(total->placementLocation == total->inheritPattern->location);
 
     const AstClassProperty* namedInherit = counter->members.data[4].get_if<AstClassProperty>();
     REQUIRE(namedInherit);
@@ -7771,11 +7842,11 @@ TEST_CASE_FIXTURE(Fixture, "inherit_patterns_parse")
 
     const AstClassProperty* catCount = cat->members.data[0].get_if<AstClassProperty>();
     REQUIRE(catCount);
-    CHECK(catCount->placement == AstClassMemberPlacement::Static);
+    CHECK(catCount->placement == kStaticPlacement);
 
     const AstClassProperty* label = cat->members.data[1].get_if<AstClassProperty>();
     REQUIRE(label);
-    CHECK(label->placement == AstClassMemberPlacement::Shared);
+    CHECK(label->placement == kSharedPlacement);
 
     const AstClassMethod* inheritMethod = cat->members.data[2].get_if<AstClassMethod>();
     REQUIRE(inheritMethod);
@@ -7808,7 +7879,6 @@ TEST_CASE_FIXTURE(Fixture, "inherit_pattern_errors")
         "trait T inherit(objects) function f(Self) end end",
         "Remove 'objects': an object calling a class method would be passed as 'Self' in place of the class"
     );
-    CHECK_EQ(parse("trait T inherit(own) function f(self) end end")->body.size, 1);
 
     // `inherit(...)` mistaken for inheritance or a parameter list, joined wrongly, or written without its parentheses
     const std::string placementWords = " one or more placement words 'own', 'classes', 'objects' or 'traits' separated by '&'";
@@ -8014,7 +8084,7 @@ TEST_CASE_FIXTURE(Fixture, "scoped_fields_parse")
     REQUIRE(kingdom->qualifiedTrait);
     CHECK(kingdom->qualifiedTrait->is<AstExprIndexName>());
     CHECK(kingdom->ty);
-    CHECK(catSpecies->placement == AstClassMemberPlacement::Default);
+    CHECK(catSpecies->placement == PlacementWord::Objects);
 
     // the class spells the placement of a value on the class
     AstStatBlock* placed = parse(R"(
@@ -8031,10 +8101,10 @@ TEST_CASE_FIXTURE(Fixture, "scoped_fields_parse")
     const AstClassProperty* registry = placedCat->members.data[1].get_if<AstClassProperty>();
     REQUIRE(kind);
     REQUIRE(registry);
-    CHECK(kind->placement == AstClassMemberPlacement::Shared);
+    CHECK(kind->placement == kSharedPlacement);
     CHECK(kind->placementLocation);
     CHECK(kind->qualifiedTrait);
-    CHECK(registry->placement == AstClassMemberPlacement::Static);
+    CHECK(registry->placement == kStaticPlacement);
 
     matchParseError("trait T end class C implements T T.x end", "'T.x' needs a value: write 'T.x = value'");
     matchParseError("trait T end class C implements T T.x = 1 T.x = 2 end", "Duplicate class member 'T.x'");
@@ -8204,6 +8274,19 @@ end
     CHECK_EQ(next->members.size, 1);
 }
 
+// Luwu Tags (rfcs/tags.md): a trait may have a member for objects and one for tags with the same name, but not two for tags
+TEST_CASE_FIXTURE(Fixture, "trait_members_of_one_name_for_tags_and_objects")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
+
+    AstStatBlock* block = parse("trait T inherit(objects) function f(self) end inherit(tags) function f(self) end static function f() end end");
+    REQUIRE(block);
+
+    matchParseError("trait T inherit(tags) function f(self) end inherit(tags) function f(self) end end", "Duplicate trait member 'f'");
+    matchParseError("trait T inherit(objects & tags) function f(self) end inherit(tags) function f(self) end end", "Duplicate trait member 'f'");
+    matchParseError("tag T(x: number) with inherit(classes & tags) function f(self) end inherit(tags) function f(self) end end", "Duplicate tag member 'f'");
+}
+
 TEST_CASE_FIXTURE(Fixture, "trait_parse_errors_say_trait")
 {
     ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
@@ -8248,6 +8331,8 @@ TEST_CASE_FIXTURE(Fixture, "classes_cannot_be_shadowed_by_classes")
 TEST_CASE_FIXTURE(Fixture, "classes_cannot_be_shadowed_by_classes_with_local_between")
 {
     ScopedFastFlag _{FFlag::LuwuClasses, true};
+    // a local with a class's name is a syntax error with this flag
+    ScopedFastFlag finalBindings{FFlag::DebugLuwuFinalBindings, false};
 
     matchParseError(
         R"(
@@ -8266,6 +8351,8 @@ TEST_CASE_FIXTURE(Fixture, "classes_cannot_be_shadowed_by_classes_with_local_bet
 TEST_CASE_FIXTURE(Fixture, "classes_can_be_shadowed_by_locals")
 {
     ScopedFastFlag _{FFlag::LuwuClasses, true};
+    // a local with a class's name is a syntax error with this flag
+    ScopedFastFlag finalBindings{FFlag::DebugLuwuFinalBindings, false};
 
     ParseResult result = tryParse(R"(
         class Foobar
@@ -8300,7 +8387,7 @@ TEST_CASE_FIXTURE(Fixture, "classes_cannot_have_members_named_public")
 
 TEST_CASE_FIXTURE(Fixture, "classes_nested_and_repeated")
 {
-    ScopedFastFlag _{FFlag::LuwuClasses, true};
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuClassesInFunctions, true}};
 
     ParseResult result = tryParse(R"(
         class Foo
@@ -8311,10 +8398,174 @@ TEST_CASE_FIXTURE(Fixture, "classes_nested_and_repeated")
         end
     )");
 
-    // We only report one error per location, so even though "two" errors
-    // occur here (repeat name, nested), we'll only get one message.
+    // a class in a block is a local of the block, which shadows the top-level one
+    CHECK_EQ(result.errors.size(), 0);
+}
+
+// The declaration still parses. The code after it gets no errors.
+TEST_CASE_FIXTURE(Fixture, "a_class_in_a_block_needs_its_flag")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}, {FFlag::DebugLuwuClassesInFunctions, false}
+    };
+
+    for (const char* source : {
+             "do\n    class Foo\n    end\n    print(Foo())\nend",
+             "do\n    trait Foo\n    end\n    print(Foo)\nend",
+             "local function f()\n    tag Foo with\n    end\n    return Foo\nend",
+         })
+    {
+        CAPTURE(source);
+        ParseResult result = tryParse(source);
+        REQUIRE_EQ(result.errors.size(), 1);
+        CHECK_EQ(result.errors[0].getLocation().begin.line, 1);
+        CHECK(result.errors[0].getMessage().find("DebugLuwuClassesInFunctions") != std::string::npos);
+    }
+
+    CHECK(tryParse("local function f()\n    tag Foo\n    return Foo\nend").errors.empty());
+}
+
+TEST_CASE_FIXTURE(Fixture, "a_block_declares_a_class_name_once")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuClassesInFunctions, true}};
+
+    ParseResult result = tryParse(R"(
+        do
+            class Foo
+            end
+            class Foo
+            end
+        end
+    )");
+
     REQUIRE(result.errors.size() == 1);
-    CHECK_EQ("Cannot declare class 'Foo' inside another statement or expression", result.errors[0].getMessage());
+    CHECK_EQ(4, result.errors[0].getLocation().begin.line);
+}
+
+TEST_CASE_FIXTURE(Fixture, "a_class_in_a_block_is_read_through_its_local")
+{
+    ScopedFastFlag finalBindings{FFlag::DebugLuwuFinalBindings, false};
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuClassesInFunctions, true}};
+
+    ParseResult result = tryParse(R"(
+        do
+            local before = Foo
+            class Foo
+            end
+            local after = Foo
+        end
+    )");
+
+    REQUIRE(result.errors.empty());
+    AstStatBlock* block = result.root->body.data[0]->as<AstStatBlock>();
+    REQUIRE(block);
+    AstStatClass* cls = block->body.data[1]->as<AstStatClass>();
+    REQUIRE(cls);
+    CHECK(cls->isBlockScoped());
+
+    for (size_t i : {0, 2})
+    {
+        AstStatLocal* stat = block->body.data[i]->as<AstStatLocal>();
+        REQUIRE(stat);
+        AstExprLocal* read = stat->values.data[0]->as<AstExprLocal>();
+        REQUIRE(read);
+        CHECK(read->local == cls->name);
+    }
+}
+
+/// Every pair of declarations with one name in one block is refused. An inner block may reuse the name.
+TEST_CASE_FIXTURE(Fixture, "a_block_declares_a_name_once_whatever_its_kind")
+{
+    ScopedFastFlag finalBindings{FFlag::DebugLuwuFinalBindings, false};
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuTags, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuClassesInFunctions, true},
+    };
+
+    const std::vector<std::string> declarations = {
+        "class Pip end",
+        "trait Pip end",
+        "enum Pip tag Only end",
+        "tag Pip",
+        "tag Pip(value: number)",
+        "tag Pip with end",
+        "tag First, Pip",
+        "tag Pip, Last",
+    };
+
+    for (const std::string& first : declarations)
+    {
+        for (const std::string& second : declarations)
+        {
+            CAPTURE(first);
+            CAPTURE(second);
+            // "First" and "Last" would be declared twice too
+            bool sameList = first == second && first.find(',') != std::string::npos;
+
+            for (const char* opener : {"do", "local function f()", "for _ = 1, 2 do", "if f() then"})
+            {
+                ParseResult result = tryParse(std::string(opener) + "\n" + first + "\n" + second + "\nend");
+                REQUIRE_EQ(result.errors.size(), sameList ? 2 : 1);
+                for (const ParseError& error : result.errors)
+                {
+                    CHECK_EQ(error.getLocation().begin.line, 2);
+                    CHECK(error.getMessage().find("is also declared on line 2") != std::string::npos);
+                }
+            }
+
+            CHECK(tryParse("do\n" + first + "\ndo\n" + second + "\nend\nend").errors.empty());
+            CHECK(tryParse("do\n" + first + "\nend\ndo\n" + second + "\nend").errors.empty());
+        }
+    }
+
+    ParseResult list = tryParse("do\ntag Pip, Other, Pip\nend");
+    REQUIRE_EQ(list.errors.size(), 1);
+    CHECK(list.errors[0].getMessage().find("('Pip' is also declared on line 2)") != std::string::npos);
+
+    // variables may share the name
+    CHECK(tryParse("do\nlocal Pip = 1\ntag Pip\nend").errors.empty());
+    CHECK(tryParse("do\ntag Pip\nlocal Pip = 1\nend").errors.empty());
+}
+
+/// Code above a tag reads the tag's local, and the parser records whether any does.
+TEST_CASE_FIXTURE(Fixture, "a_tag_in_a_block_is_read_through_its_local")
+{
+    ScopedFastFlag finalBindings{FFlag::DebugLuwuFinalBindings, false};
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}};
+
+    ParseResult result = tryParse(R"(
+        do
+            local before = Foo
+            tag Foo, Bar
+            local after = Bar
+        end
+    )");
+
+    REQUIRE(result.errors.empty());
+    AstStatBlock* block = result.root->body.data[0]->as<AstStatBlock>();
+    REQUIRE(block);
+    REQUIRE_EQ(block->body.size, 4);
+    AstStatClass* foo = block->body.data[1]->as<AstStatClass>();
+    AstStatClass* bar = block->body.data[2]->as<AstStatClass>();
+    REQUIRE(foo);
+    REQUIRE(bar);
+    AstExprLocal* read = block->body.data[0]->as<AstStatLocal>()->values.data[0]->as<AstExprLocal>();
+    REQUIRE(read);
+    CHECK(read->local == foo->name);
+    CHECK(foo->name->hoistedUntil);
+    CHECK(!bar->name->hoistedUntil);
+}
+
+/// Typing a second declaration reports nothing in the code around it.
+TEST_CASE_FIXTURE(Fixture, "typing_a_tag_below_the_code_that_reads_it")
+{
+    ScopedFastFlag finalBindings{FFlag::DebugLuwuFinalBindings, false};
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}};
+
+    checkTypewriting(*this, "do\n    local _ = Stop\n    tag Stop\n", "    tag Stopped, Go", "\nend\nreturn 1\n");
 }
 
 // Luwu: `obj:` with no method name yet reports only the missing name, not the missing arguments too. Found by the
@@ -11317,6 +11568,8 @@ TEST_CASE_FIXTURE(Fixture, "explicit_type_instantiation_errors")
 // declarations (`export local f, g`) are locals exported once they're assigned
 TEST_CASE_FIXTURE(Fixture, "export_value_rfc")
 {
+    // Final bindings make some of these lines errors
+    ScopedFastFlag noFinalBindings{FFlag::DebugLuwuFinalBindings, false};
     ScopedFastFlag sffs[] = {{FFlag::LuauExportValueSyntax, true}};
 
     AstStatBlock* block = parse(R"(
@@ -11571,6 +11824,8 @@ export a, b: number = 1, 2
 // and only a Luwu module can export values
 TEST_CASE_FIXTURE(Fixture, "export_local_and_const_are_errors")
 {
+    // Final bindings make some of these lines errors
+    ScopedFastFlag noFinalBindings{FFlag::DebugLuwuFinalBindings, false};
     ScopedFastFlag sffs[] = {{FFlag::LuauExportValueSyntax, true}};
 
     const std::string exportLocal =
@@ -11649,7 +11904,7 @@ end
         ParseResult replaced = tryParse(source);
         REQUIRE_EQ(1, replaced.errors.size());
         CHECK_EQ(
-            format("'K' refers to a class and cannot be used as a variable name (defined on line %d)", line), replaced.errors[0].getMessage()
+            format("'K' is final and can't be reassigned (declared on line %d)", line), replaced.errors[0].getMessage()
         );
     }
 
@@ -11659,7 +11914,7 @@ end
         "local f\nlocal function set() f = nil end\nclass K\nend\n",
         "export function fib() end\nexport function Kind() end\n",
         "",
-        {"is constant and may not be reassigned", "refers to a class"}
+        {"is constant and may not be reassigned", "is final and can't be reassigned"}
     );
 
     // One error each, and the code after still parses
@@ -14762,12 +15017,12 @@ TEST_CASE_FIXTURE(Fixture, "class_and_trait_keywords_in_an_extern_type")
         CHECK_EQ(errors[0], message);
     };
 
-    const std::string accessSpecifier = "Extern types have no access specifiers; every member is public. For a class's type, use 'class type'";
-    onlyError("declare extern type Cat\n    public function meow(self)\nend", accessSpecifier);
-    onlyError("declare extern type Cat\n    private name: string\nend", accessSpecifier);
-    onlyError("declare extern type Cat\n    const name: string\nend", "Extern types have no 'const'; write 'read' for a read-only property");
+    const std::string accessSpecifier = "': every member of an extern type is public. For a class's type, use 'class type'";
+    onlyError("declare extern type Cat\n    public function meow(self)\nend", "Remove 'public" + accessSpecifier);
+    onlyError("declare extern type Cat\n    private name: string\nend", "Remove 'private" + accessSpecifier);
+    onlyError("declare extern type Cat\n    const name: string\nend", "Write 'read' to make a property read-only: extern types have no 'const'");
     onlyError("declare extern type Cat\n    expect function meow(self)\nend", "'expect' belongs in a trait, not an extern type");
-    onlyError("declare extern type Cat\n    age = number\nend", "Extern type properties have no defaults; write 'name: T'");
+    onlyError("declare extern type Cat\n    age = number\nend", "Write 'name: T' here: extern type properties have no defaults");
 
     // Names that happen to be those keywords are still properties
     CHECK(sourceParseErrors("declare extern type Cat\n    public: number\n    const: string\nend").empty());
@@ -14777,7 +15032,7 @@ TEST_CASE_FIXTURE(Fixture, "declarations_have_no_value")
 {
     ScopedFastFlag luwuDeclareStatements{FFlag::LuwuDeclareStatements, true};
 
-    const std::string message = "declare may only be used to initialize globals; assign to 'cat' on a new line to assign to the global variable";
+    const std::string message = "Assign to 'cat' on a new line: 'declare' can't give a global its value";
     for (const char* source : {"declare cat = 2\nprint(cat)", "declare cat: number = 2\nprint(cat)"})
     {
         INFO(std::string(source));
@@ -15070,32 +15325,32 @@ TEST_CASE_FIXTURE(Fixture, "comment_attributes_typewriting")
 }
 
 // Luwu Tags (rfcs/tags.md)
-TEST_CASE_FIXTURE(Fixture, "typing_the_end_of_a_declared_tag_class_reports_no_second_field")
+TEST_CASE_FIXTURE(Fixture, "typing_a_declared_tag_reports_nothing")
 {
     ScopedFastFlag _[4]{
         {FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}, {FFlag::LuwuDeclareStatements, true}
     };
+    ScopedFastFlag nestedDeclarations{FFlag::DebugLuwuNestedDeclarations, true};
 
-    checkTypewriting(*this, "", "declare tag class Ptr(to: unknown) end", "\nreturn 1\n");
+    checkTypewriting(*this, "", "declare trait Memory\n    tag Ptr(to: unknown)\nend", "\nreturn 1\n");
 }
 
 // Luwu Tags (rfcs/tags.md)
 TEST_CASE_FIXTURE(Fixture, "tag_declarations_parse")
 {
-    ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}, {FFlag::LuauExportValueSyntax, true}};
+    ScopedFastFlag _[4]{
+        {FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}, {FFlag::LuauExportValueSyntax, true}
+    };
 
     AstStatBlock* block = parse(R"(
         tag Continue
-        tag class Wins(count: number) end
+        tag Wins(count: number)
         tag Cats, Dogs
         export tag Shared
-        tag class Meters(value: number)
+        tag Meters(value: number) with
             function __add(self, other: Meters): Meters
                 return Meters(self.value + other.value)
             end
-        end
-        tag class Celsius
-            value: number
         end
     )");
 
@@ -15108,36 +15363,39 @@ TEST_CASE_FIXTURE(Fixture, "tag_declarations_parse")
 
     AstStatClass* wins = block->body.data[1]->as<AstStatClass>();
     REQUIRE(wins);
-    CHECK(wins->tagKind == AstTagKind::Class);
+    CHECK(wins->tagKind == AstTagKind::OneValue);
     REQUIRE(wins->primaryConstructor);
     CHECK_EQ(wins->primaryConstructor->args.size, 1);
 
     AstStatClass* dogs = block->body.data[3]->as<AstStatClass>();
     REQUIRE(dogs);
     CHECK_EQ(std::string(dogs->name->name.value), "Dogs");
-    CHECK(dogs->continuesTagList);
+    CHECK(dogs->tagStatement.continuesList);
 
     AstStatClass* shared = block->body.data[4]->as<AstStatClass>();
     REQUIRE(shared);
     CHECK(shared->exported);
 
-    AstStatClass* meters = block->body.data[5]->as<AstStatClass>();
+    // the body is a trait before its tag
+    AstStatClass* body = block->body.data[5]->as<AstStatClass>();
+    REQUIRE(body);
+    CHECK(body->tagStatement.isBody);
+    CHECK_EQ(body->members.size, 1);
+
+    AstStatClass* meters = block->body.data[6]->as<AstStatClass>();
     REQUIRE(meters);
-    CHECK(meters->tagKind == AstTagKind::Class);
-    CHECK_EQ(meters->members.size, 1);
+    CHECK(meters->tagKind == AstTagKind::OneValue);
+    CHECK(meters->tagStatement.body == body);
 
-    AstStatClass* celsius = block->body.data[6]->as<AstStatClass>();
-    REQUIRE(celsius);
-    CHECK(celsius->tagKind == AstTagKind::Class);
-    CHECK(!celsius->primaryConstructor);
-
-    // A singleton tag can be declared in a function or block, where its name is a const local. A tag class can't.
+    // A tag can be declared in a function or block. Its name is a const local there.
     ParseResult local = tryParse("local function f()\n    tag Ready, Done\n    return Ready, Done\nend");
     CHECK(local.errors.empty());
-    CHECK(tryParse("local function f()\n    tag Ready\n    Ready = 1\nend").errors.at(0).getMessage().find("Variable 'Ready' is constant") == 0);
-    CHECK(
-        tryParse("local function f()\n    tag class Wins(count: number) end\nend").errors.at(0).getMessage().find("Cannot declare tag 'Wins' inside") == 0
-    );
+    CHECK(tryParse("local function f()\n    tag Ready\n    Ready = 1\nend").errors.at(0).getMessage().find("'Ready' is final and can't be reassigned") == 0);
+    {
+        ScopedFastFlag inFunctions{FFlag::DebugLuwuClassesInFunctions, true};
+        ParseResult withBody = tryParse("local function f()\n    tag Wins(count: number) with end\n    return Wins\nend");
+        CHECK(withBody.errors.empty());
+    }
 
     // `tag` is only a keyword where a declaration starts
     CHECK(tryParse("local tag = 1\ntag = tag + 1\nprint(tag)").errors.empty());
@@ -15161,19 +15419,17 @@ TEST_CASE_FIXTURE(Fixture, "inherit_tags_word")
     REQUIRE(moody);
     REQUIRE(moody->members.size == 4);
 
-    const uint8_t values = AstClassInherit_Objects | AstClassInherit_Tags;
-    const uint8_t shared = AstClassInherit_Own | AstClassInherit_Classes | values;
-    const uint8_t expected[] = {values, shared, shared, shared};
+    const Placement expected[] = {PlacementWord::Objects | PlacementWord::Tags, kSharedPlacement, kSharedPlacement, kSharedPlacement};
     for (size_t i = 0; i < moody->members.size; ++i)
     {
         const AstClassMethod* method = moody->members.data[i].get_if<AstClassMethod>();
         REQUIRE(method);
-        CHECK_EQ(classPlacementBits(*method), expected[i]);
+        CHECK(method->placement == expected[i]);
     }
 
     matchParseError("trait T inherit(own & bogus) x = 1 end", "Expected 'own', 'classes', 'objects', 'traits' or 'tags' in 'inherit(...)', got 'bogus'");
     matchParseError(
-        "tag class Meters(value: number)\n    inherit(Animal)\nend",
+        "tag Meters(value: number) with\n    inherit(Animal)\nend",
         "Did you mean 'Meters implements Animal'? The 'inherit' modifier is mostly for traits and enums and accepts one or more placement words "
         "'own', 'classes', 'objects', 'traits' or 'tags' separated by '&'"
     );
@@ -15193,63 +15449,116 @@ TEST_CASE_FIXTURE(Fixture, "tag_declaration_errors")
         return result.errors[0].getMessage();
     };
 
-    CHECK(onlyError("tag class Point(x: number, y: number) end").find("A tag holds at most one field") == 0);
-    CHECK(onlyError("tag class Point(x: number)\n    y: number\nend").find("A tag holds at most one field") == 0);
-    CHECK(onlyError("tag class Weird(x: number)\n    function __eq(self, other) return true end\nend").find("Tag classes can't define '__eq'") == 0);
+    CHECK(onlyError("tag Point(x: number, y: number) with end").find("A tag holds at most one field") == 0);
+    CHECK(onlyError("tag Weird(x: number) with\n    function __eq(self, other) return true end\nend").find("'__eq'") != std::string::npos);
     CHECK(tryParse("tag Wins implements Thing, Other").errors.empty());
     CHECK(onlyError("tag Wins implements Thing(1)").find("Tags can't pass trait arguments") == 0);
-    CHECK(onlyError("do\n    tag Wins implements Thing\nend").find("Move tag 'Wins' to the top level of the file") == 0);
+    CHECK(tryParse("do\n    tag Wins implements Thing\nend").errors.empty());
     CHECK(onlyError("tag Cats, Dogs(n: number)").find("Declare 'tag Dogs(...)' on a separate line") == 0);
     CHECK(onlyError("tag Cats(n: number), Dogs, Birds(n: number)").find("Declare 'tag Cats(...)' on a separate line") == 0);
     CHECK(onlyError("tag Point(x: number, y: number)").find("A tag holds at most one field") == 0);
     CHECK(onlyError("tag Ping()").find("Write 'tag Ping' without parentheses") == 0);
-    CHECK(onlyError("tag Pin private (digits: number)").find("Write 'tag class Pin' here") == 0);
-    CHECK(onlyError("tag Pin private (digits: number) end").find("Write 'tag class Pin' here") == 0);
-    CHECK_EQ(onlyError("tag class Ping() end"), "Write 'tag Ping' instead: a tag class without a field can only make one value");
-    CHECK_EQ(onlyError("tag class Ping end"), "Write 'tag Ping' instead: a tag class without a field can only make one value");
+    CHECK(onlyError("tag Pin private (digits: number)").find("Write 'tag Pin private (...) with ... end'") == 0);
+    CHECK(onlyError("tag Pin private (digits: number) end").find("Write 'tag Pin private (...) with ... end'") == 0);
+    CHECK(onlyError("tag Ping() with function f(self) end end").find("Write 'tag Ping' without parentheses") == 0);
 
-    // Luwu Tags (rfcs/tags.md): a tag class constructs through `__wrap`, which has no `self`
-    CHECK_EQ(
-        onlyError("tag class Celsius\n    value: number\n    function __init(self, d) self.value = d end\nend"),
-        "Tag classes can't define '__init': define '__wrap', which takes the call's arguments and returns the value the tag holds"
-    );
-    CHECK(onlyError("tag class Celsius\n    value: number\n    function __wrap(self, d) return d end\nend").find("'__wrap' can't take 'self'") == 0);
-    CHECK(onlyError("tag class Celsius(value: number)\n    function __wrap(d) return d end\nend").find("A tag class with '__wrap' declares its field") == 0);
-    CHECK_EQ(onlyError("class Celsius\n    value: number\n    function __wrap(d) return d end\nend"), "Only tag classes can define '__wrap'");
-    CHECK(tryParse("tag class Celsius\n    value: number\n    function __wrap(d) return d end\nend").errors.empty());
+    // Luwu Tags (rfcs/tags.md): a tag constructs through the `__wrap` of its body. It has no `self`.
+    CHECK(onlyError("tag Celsius(value: number) with\n    function __init(self, d) end\nend").find("tags can't define '__init'") != std::string::npos);
+    CHECK(onlyError("tag Celsius(value: number) with\n    function __wrap(self, d) return d end\nend").find("'__wrap' can't take 'self'") == 0);
+    CHECK(onlyError("class Celsius\n    value: number\n    function __wrap(d) return d end\nend").find("Only tags can define '__wrap'") == 0);
+    CHECK(tryParse("tag Celsius(value: number) with\n    function __wrap(d) return d end\nend").errors.empty());
 
-    // Static members and restated parameters aren't fields
-    CHECK(tryParse("tag class Meters(value: number)\n    value: number\n    static unit = \"m\"\nend").errors.empty());
+    // Static members aren't fields
+    CHECK(tryParse("tag Meters(value: number) with\n    static unit = \"m\"\nend").errors.empty());
+}
+
+// Luwu Tags (rfcs/tags.md): `tag class` isn't a declaration. Its header and members still parse as a tag's.
+TEST_CASE_FIXTURE(Fixture, "tag_class_recovers_as_a_tag")
+{
+    ScopedFastFlag _[4]{
+        {FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}, {FFlag::DebugLuwuNestedDeclarations, true}
+    };
+
+    auto parseTagClass = [&](const std::string& code, size_t statements) -> AstStatBlock*
+    {
+        ParseResult result = tryParse(code);
+        REQUIRE_MESSAGE(result.errors.size() == 1, code);
+        CHECK(result.errors[0].getMessage().find("Remove 'class'") == 0);
+        CHECK(result.errors[0].getMessage().find(" with ... end'") != std::string::npos);
+        REQUIRE(result.root);
+        CHECK_MESSAGE(result.root->body.size == statements, code);
+        return result.root;
+    };
+
+    parseTagClass("tag class Wins(count: number) end\nlocal x = 1", 2);
+    parseTagClass("tag class Wins(count: number)\nend\nlocal x = 1", 2);
+    parseTagClass("tag class Ping end\nlocal x = 1", 2);
+    parseTagClass("tag class Pin private (private digits: string)\n    function show(self) return 1 end\nend\nlocal x = 1", 3);
+    parseTagClass("tag class Celsius\n    value: number\n    function __wrap(d) return d end\nend\nlocal x = 1", 3);
+    parseTagClass("tag class Wins(count: number) with\n    function f(self) end\nend\nlocal x = 1", 3);
+
+    // a body is a second error in a block
+    ParseResult inBlock = tryParse("do\n    tag class Wins(count: number)\n        function f(self) end\n    end\nend\nlocal x = 1");
+    CHECK_EQ(inBlock.errors.size(), 2);
+    CHECK_EQ(inBlock.root->body.size, 2);
+
+    // the `end` and the other declarations stay in the enclosing body
+    AstStatBlock* nested = parseTagClass("enum E\n    tag class Start(date: number) end\n    tag B\nend\nlocal x = 1", 2);
+    CHECK_EQ(nested->body.data[0]->as<AstStatClass>()->nestedDeclarations.size, 2);
+    AstStatBlock* unfinished = parseTagClass("enum E\n    tag class Start(date: number)\nend\nlocal x = 1", 2);
+    CHECK_EQ(unfinished->body.data[0]->as<AstStatClass>()->nestedDeclarations.size, 1);
+    parseTagClass("do\n    tag class Start(date: number)\nend\nlocal x = 1", 2);
+
+    // each step of writing a finished header has the one error, and the code after it parses
+    std::string header = "tag class Wins(count: number)";
+    for (size_t length = std::string("tag class W").size(); length <= header.size(); length++)
+    {
+        ParseResult result = tryParse(header.substr(0, length) + "\nlocal x = 1\n");
+        bool complete = length < std::string("tag class Wins(").size() || length == header.size();
+        if (complete)
+            CHECK_MESSAGE(result.errors.size() == 1, header.substr(0, length));
+        CHECK_MESSAGE(result.root->body.size == 2, header.substr(0, length));
+    }
+
+    checkParseFix("Replace 'class A(x: number) end' with 'A(x: number)'", "tag class A(x: number) end", "tag A(x: number)");
+}
+
+TEST_CASE_FIXTURE(Fixture, "typing_a_tag_with_a_body")
+{
+    ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
+
+    checkTypewriting(*this, "", "tag Meters(value: number) with\n    function add(self, other) return 1 end\nend", "\nreturn 1\n");
 }
 
 TEST_CASE("tag_error_fixes")
 {
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag luwuTraits{FFlag::LuwuTraits, true};
     ScopedFastFlag luwuTags{FFlag::DebugLuwuTags, true};
 
     checkParseFix("Remove 'end'", "tag A end", "tag A");
     checkParseFix("Remove '()'", "tag A()", "tag A");
     checkParseFix(
-        "Insert 'class'",
+        "Insert 'with'",
         R"(
         tag A(x: number)
             function f(self) end
         end
     )",
         R"(
-        tag class A(x: number)
+        tag A(x: number) with
             function f(self) end
         end
     )"
     );
     checkParseFix(
-        "Insert 'class'",
+        "Insert 'with'",
         R"(
         tag A(private x: number)
         end
     )",
         R"(
-        tag class A(private x: number)
+        tag A(private x: number) with
         end
     )"
     );
@@ -15264,13 +15573,40 @@ TEST_CASE("tag_error_fixes")
     )"
     );
     checkParseFix(
-        "Replace 'tag class A...' with 'tag A'",
+        "Insert 'with'",
         R"(
-        tag class A
+        tag A
+            function f(self) end
         end
     )",
         R"(
-        tag A
+        tag A with
+            function f(self) end
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'class A(x: number)' with 'A(x: number) with'",
+        R"(
+        tag class A(x: number)
+            function f(self) end
+        end
+    )",
+        R"(
+        tag A(x: number) with
+            function f(self) end
+        end
+    )"
+    );
+    checkParseFix(
+        "Remove 'class'",
+        R"(
+        tag class A(x: number) with
+        end
+    )",
+        R"(
+        tag A(x: number) with
+        end
     )"
     );
 }
@@ -15343,7 +15679,7 @@ TEST_CASE_FIXTURE(Fixture, "tag_stray_end_recovery")
 
     ParseResult sameLine = tryParse("tag Name end");
     REQUIRE_EQ(sameLine.errors.size(), 1);
-    CHECK_EQ(sameLine.errors[0].getMessage(), "Remove this 'end' for a tag, or write 'tag class Name' for a class that creates tags");
+    CHECK_EQ(sameLine.errors[0].getMessage(), "Remove this 'end': tag 'Name' has no body to end");
     CHECK_EQ(sameLine.errors[0].getLocation(), Location({0, 9}, {0, 12}));
 
     // The functions were meant to be its methods
@@ -15351,8 +15687,8 @@ TEST_CASE_FIXTURE(Fixture, "tag_stray_end_recovery")
     function foo(self) end
 end)");
     REQUIRE_EQ(functions.errors.size(), 1);
-    CHECK_EQ(functions.errors[0].getMessage(), "Write 'tag class Name' here to give the tag class a body and functions");
-    CHECK_EQ(functions.errors[0].getLocation(), Location({0, 4}, {0, 4}));
+    CHECK_EQ(functions.errors[0].getMessage(), "Write 'with' here to give tag 'Name' a body for its functions");
+    CHECK_EQ(functions.errors[0].getLocation(), Location({0, 8}, {0, 8}));
 
     // An `end` that isn't after a bodyless tag keeps the usual error
     ParseResult other = tryParse("tag Name\nlocal x = 1\nend");
@@ -15397,7 +15733,7 @@ TEST_CASE_FIXTURE(Fixture, "tag_shorthand_parses")
         AstStatClass* tag = block->body.data[i]->as<AstStatClass>();
         REQUIRE(tag);
         CHECK(tag->tagKind == AstTagKind::OneValue);
-        CHECK(!tag->isLocalTag);
+        CHECK(!tag->tagStatement.isLocal);
         CHECK(tag->hasEnd);
         REQUIRE(tag->primaryConstructor);
         CHECK(tag->primaryConstructor->argsQualifiers.data[0].isConst);
@@ -15417,7 +15753,7 @@ TEST_CASE_FIXTURE(Fixture, "tag_shorthand_parses")
     REQUIRE(function);
     AstStatClass* step = function->func->body->body.data[0]->as<AstStatClass>();
     REQUIRE(step);
-    CHECK(step->isLocalTag);
+    CHECK(step->tagStatement.isLocal);
 
     // code after it is the enclosing body's, however it's laid out
     for (const char* source : {
@@ -15444,7 +15780,7 @@ TEST_CASE_FIXTURE(Fixture, "tag_shorthand_with_a_body_recovers")
         {FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}, {FFlag::DebugLuwuNestedDeclarations, true}
     };
 
-    const std::string body = "Write 'tag class Wins(...)' here to give the tag a body: 'tag Wins(...)' ends at its ')'";
+    const std::string body = "Write 'with' here to give the tag a body: 'tag Wins(...)' ends at its ')'";
     const std::string extraEnd = "Remove this 'end': 'tag Wins(...)' has no body and ends at its ')'";
 
     auto parseWithError = [&](const std::string& code, const std::string& message, size_t statements) -> AstStatBlock*
@@ -15460,19 +15796,21 @@ TEST_CASE_FIXTURE(Fixture, "tag_shorthand_with_a_body_recovers")
     AstStatBlock* top = parseWithError(
         "tag Wins(count: number)\n    function a(self)\n        if a then return 1 end\n    end\n    static function b() return 1 end\nend\nlocal x = 1",
         body,
-        2
+        3
     );
-    AstStatClass* wins = top->body.data[0]->as<AstStatClass>();
+    AstStatClass* wins = top->body.data[1]->as<AstStatClass>();
     REQUIRE(wins);
-    CHECK(wins->tagKind == AstTagKind::Class);
-    CHECK_EQ(wins->members.size, 2);
+    CHECK(wins->tagKind == AstTagKind::OneValue);
+    REQUIRE(wins->tagStatement.body);
+    CHECK_EQ(wins->tagStatement.body->members.size, 2);
 
     AstStatBlock* nested = parseWithError(
         "enum E\n    tag Wins(count: number)\n        function a(self) end\n    end\n    tag B\n    tag C(x: number)\nend\nlocal x = 1", body, 2
     );
     AstStatClass* e = nested->body.data[0]->as<AstStatClass>();
     REQUIRE(e);
-    CHECK_EQ(e->nestedDeclarations.size, 3);
+    // the body is a separate declaration before `Wins`
+    CHECK_EQ(e->nestedDeclarations.size, 4);
 
     // as the last declaration of the enum
     parseWithError("enum E\n    tag Wins(count: number)\n        function a(self) end\n    end\nend\nlocal x = 1", body, 2);
@@ -15483,12 +15821,73 @@ TEST_CASE_FIXTURE(Fixture, "tag_shorthand_with_a_body_recovers")
     CHECK_EQ(oldSyntax->body.data[0]->as<AstStatClass>()->nestedDeclarations.size, 2);
     parseWithError("local function f()\n    tag Wins(count: number) end\n    return Wins\nend\nlocal x = 1", extraEnd, 2);
 
-    parseWithError(
-        "local function f()\n    tag Wins(count: number)\n        function a(self) end\n    end\n    return 1\nend\nlocal x = 1",
-        "Move tag 'Wins' to the top level of the file and write 'tag class Wins(...)' to give the tag a body: a tag in a function or block can't "
-        "have one",
-        2
-    );
+    ScopedFastFlag inFunctions{FFlag::DebugLuwuClassesInFunctions, true};
+    parseWithError("local function f()\n    tag Wins(count: number)\n        function a(self) end\n    end\n    return 1\nend\nlocal x = 1", body, 2);
+}
+
+// Luwu Tags (rfcs/tags.md): a `with` body is a trait declared before the tags that share it
+TEST_CASE_FIXTURE(Fixture, "tag_bodies_parse_as_a_trait")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
+
+    AstStatBlock* block = parse("tag A, B implements C<number> with\n    function f(self) end\nend\nlocal with = 1\n");
+    REQUIRE_EQ(block->body.size, 4);
+
+    AstStatClass* body = block->body.data[0]->as<AstStatClass>();
+    AstStatClass* first = block->body.data[1]->as<AstStatClass>();
+    AstStatClass* second = block->body.data[2]->as<AstStatClass>();
+    REQUIRE(body);
+    REQUIRE(first);
+    REQUIRE(second);
+
+    CHECK(body->isTrait);
+    CHECK(body->tagStatement.isBody);
+    CHECK_EQ(body->needs.size, 1);
+    CHECK_EQ(second->tagStatement.body, body);
+    for (AstStatClass* tag : {first, second})
+    {
+        REQUIRE_EQ(tag->implements.size, 2);
+        CHECK(tag->implements.data[1].isTagBody);
+    }
+
+    AstStatClass* single = parse("tag A with\n    function f(self) end\nend\n")->body.data[0]->as<AstStatClass>();
+    REQUIRE(single);
+    REQUIRE(single->tagStatement.bodyOf);
+    CHECK_EQ(std::string(single->tagStatement.bodyOf->name->name.value), "A");
+}
+
+// Luwu Tags (rfcs/tags.md): the names a body can't declare, each reported once on the member
+TEST_CASE_FIXTURE(Fixture, "tag_body_errors")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
+
+    auto errorLine = [&](const std::string& source)
+    {
+        ParseResult result = tryParse(source);
+        CHECK_MESSAGE(result.errors.size() == 1, source);
+        return result.errors.empty() ? -1 : int(result.errors[0].getLocation().begin.line);
+    };
+
+    for (const char* name : {"__init", "__create", "__eq"})
+        CHECK_EQ(errorLine("tag A(x: number) with\n    function " + std::string(name) + "(self) end\nend\n"), 1);
+
+    // no value to wrap
+    CHECK_EQ(errorLine("tag A with\n    function __wrap() end\nend\n"), 1);
+    // the tag's one field is in its header
+    CHECK_EQ(errorLine("tag A with\n    y: number\nend\n"), 1);
+    CHECK_EQ(errorLine("tag A(x: number) with\n    function x(self) end\nend\n"), 1);
+    CHECK_EQ(errorLine("local function f()\n    tag A with\n        function a(self) end\n    end\n    return A\nend\n"), 1);
+}
+
+// Luwu Tags (rfcs/tags.md): typing a body keeps the code below it apart from the tag
+TEST_CASE_FIXTURE(Fixture, "tag_bodies_typewriting")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
+    const std::string after = "\nlocal with: number = 1\nreturn with\n";
+    const std::string get = "    function get(self): number\n        return self.value\n    end\nend\n";
+
+    checkTypewriting(*this, "", "tag Meters(value: number) with\n" + get, after);
+    checkTypewriting(*this, "tag Before\n", "tag Start, Finish with\n    static function zero(): number\n        return 0\n    end\nend\n", after);
 }
 
 // Luwu Tags (rfcs/tags.md): a default is any expression. A tag declared in a function can be read in its default.
@@ -15516,15 +15915,15 @@ TEST_CASE_FIXTURE(Fixture, "tag_defaults_are_any_expression")
 // Luwu Tags (rfcs/tags.md): no code outside a tag's body could read the field
 TEST_CASE_FIXTURE(Fixture, "a_tag_without_a_body_has_no_private_field")
 {
-    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}};
+    ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
 
     ParseResult result = tryParse("tag Wins(private count: number)\nlocal x = 1");
     REQUIRE_EQ(result.errors.size(), 1);
     CHECK_EQ(result.errors[0].getLocation().begin.line, 0);
-    CHECK(result.errors[0].getMessage().find("tag class Wins") != std::string::npos);
+    CHECK(result.errors[0].getMessage().find("with ... end") != std::string::npos);
     CHECK_EQ(result.root->body.size, 2);
 
-    CHECK(tryParse("tag class Wins(private count: number)\nend").errors.empty());
+    CHECK(tryParse("tag Wins(private count: number) with\nend").errors.empty());
 }
 
 // Luwu Tags (rfcs/tags.md): a default nests like any other expression and has the parser's depth limit
@@ -15541,13 +15940,13 @@ TEST_CASE_FIXTURE(Fixture, "deeply_nested_tag_defaults_hit_the_recursion_limit")
     CHECK(result.errors[0].getMessage().find("recursion depth") != std::string::npos);
 }
 
-TEST_CASE_FIXTURE(Fixture, "tag_class_trait_arguments_are_refused")
+TEST_CASE_FIXTURE(Fixture, "tag_trait_arguments_are_refused")
 {
     ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
 
-    ParseResult result = tryParse("trait Tagged(tag: string)\nend\ntag class Meters(value: number) implements Tagged(\"m\")\nend");
+    ParseResult result = tryParse("trait Tagged(tag: string)\nend\ntag Meters(value: number) implements Tagged(\"m\") with\nend");
     REQUIRE_EQ(result.errors.size(), 1);
-    CHECK(result.errors[0].getMessage().find("Tag classes can't pass trait arguments") == 0);
+    CHECK(result.errors[0].getMessage().find("Tags can't pass trait arguments") == 0);
 }
 
 TEST_CASE_FIXTURE(Fixture, "tags_nest_in_class_bodies")
@@ -15556,7 +15955,7 @@ TEST_CASE_FIXTURE(Fixture, "tags_nest_in_class_bodies")
 
     AstStatBlock* block = parse(R"(
         class Status
-            tag class Start(date: number) end
+            tag Start(date: number)
             tag InProgress
             tag Paused, Cancelled
         end
@@ -15566,44 +15965,45 @@ TEST_CASE_FIXTURE(Fixture, "tags_nest_in_class_bodies")
     AstStatClass* status = block->body.data[0]->as<AstStatClass>();
     REQUIRE(status);
     REQUIRE_EQ(status->nestedDeclarations.size, 4);
-    CHECK(status->nestedDeclarations.data[0].classDecl->tagKind == AstTagKind::Class);
+    CHECK(status->nestedDeclarations.data[0].classDecl->tagKind == AstTagKind::OneValue);
     CHECK(status->nestedDeclarations.data[1].classDecl->tagKind == AstTagKind::Bodyless);
     CHECK_EQ(std::string(status->nestedDeclarations.data[3].classDecl->declaredName()), "Cancelled");
-    CHECK(status->nestedDeclarations.data[3].classDecl->continuesTagList);
+    CHECK(status->nestedDeclarations.data[3].classDecl->tagStatement.continuesList);
 }
 
 TEST_CASE_FIXTURE(Fixture, "an_access_specifier_on_the_next_line_starts_a_member")
 {
-    ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+    ScopedFastFlag _[4]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
 
     AstStatBlock* block = parse(R"(
-        tag class P(public x: number)
+        tag P(public x: number) with
             public tag Q
             public function f(self)
                 return 1
             end
         end
-        tag class Color private (
+        tag Color private (
             public bits: number
-        ) end
+        ) with end
         print(P.Q)
     )");
 
-    REQUIRE_EQ(block->body.size, 3);
+    // each tag comes after the trait made from its body
+    REQUIRE_EQ(block->body.size, 5);
     AstStatClass* p = block->body.data[0]->as<AstStatClass>();
     REQUIRE(p);
     REQUIRE_EQ(p->nestedDeclarations.size, 1);
     CHECK(p->nestedDeclarations.data[0].classDecl->tagKind == AstTagKind::Bodyless);
-    AstStatClass* color = block->body.data[1]->as<AstStatClass>();
+    AstStatClass* color = block->body.data[3]->as<AstStatClass>();
     REQUIRE(color);
-    CHECK(color->tagKind == AstTagKind::Class);
+    CHECK(color->tagKind == AstTagKind::OneValue);
 }
 
 TEST_CASE_FIXTURE(Fixture, "tags_need_their_flag")
 {
     ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, false}};
 
-    ParseResult result = tryParse("tag class Wins(count: number) end");
+    ParseResult result = tryParse("tag Wins(count: number)");
     REQUIRE_EQ(result.errors.size(), 1);
     CHECK(result.errors[0].getMessage().find("DebugLuwuTags") != std::string::npos);
 }
@@ -15682,7 +16082,7 @@ end
     const AstClassNestedDeclaration& cached = list->nestedDeclarations.data[1];
     REQUIRE(cached.typeAlias);
     CHECK(cached.visibility == AstClassMemberVisibility::Private);
-    CHECK(cached.placement == AstClassMemberPlacement::Static);
+    CHECK(cached.placement == kStaticPlacement);
 
     AstStatClass* node = list->nestedDeclarations.data[2].classDecl;
     REQUIRE(node);
@@ -15767,18 +16167,18 @@ end
     AstStatClass* health = block->body.data[0]->as<AstStatClass>();
     REQUIRE(health);
     REQUIRE_EQ(health->nestedDeclarations.size, 4);
-    CHECK_EQ(classPlacementBits(health->nestedDeclarations.data[0]), AstClassInherit_Own);
-    CHECK_EQ(classPlacementBits(health->nestedDeclarations.data[1]), AstClassInherit_Traits);
-    CHECK_EQ(classPlacementBits(health->nestedDeclarations.data[2]), AstClassInherit_Own | AstClassInherit_Classes | AstClassInherit_Objects);
-    CHECK(health->nestedDeclarations.data[3].placement == AstClassMemberPlacement::Static);
+    CHECK(health->nestedDeclarations.data[0].placement == PlacementWord::Own);
+    CHECK(health->nestedDeclarations.data[1].placement == PlacementWord::Traits);
+    CHECK(health->nestedDeclarations.data[2].placement == kSharedPlacement);
+    CHECK(health->nestedDeclarations.data[3].placement == kStaticPlacement);
     CHECK(reachesImplementingClasses(health->nestedDeclarations.data[3]));
     CHECK(!reachesImplementingClasses(health->nestedDeclarations.data[0]));
 
     AstStatClass* npc = block->body.data[1]->as<AstStatClass>();
     REQUIRE(npc);
     REQUIRE_EQ(npc->nestedDeclarations.size, 2);
-    CHECK(npc->nestedDeclarations.data[0].placement == AstClassMemberPlacement::TraitOnly);
-    CHECK_EQ(classPlacementBits(npc->nestedDeclarations.data[1]), AstClassInherit_Objects);
+    CHECK(npc->nestedDeclarations.data[0].placement == kOwnPlacement);
+    CHECK(npc->nestedDeclarations.data[1].placement == PlacementWord::Objects);
 }
 
 // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class is `own const` by default, and a written placement
@@ -15869,7 +16269,6 @@ end
     REQUIRE(shape);
     CHECK(shape->isEnum);
     CHECK(shape->isTrait);
-    CHECK(shape->isSealed());
     REQUIRE_EQ(shape->nestedDeclarations.size, 3);
 
     AstStatClass* circle = shape->nestedDeclarations.data[0].classDecl;
@@ -15898,7 +16297,6 @@ end
     AstStatClass* error = block->body.data[1]->as<AstStatClass>();
     REQUIRE(error);
     CHECK(!error->isEnum);
-    CHECK(!error->isSealed());
     REQUIRE_EQ(error->nestedDeclarations.size, 2);
     CHECK_EQ(error->nestedDeclarations.data[0].classDecl->variantOf, nullptr);
     AstStatClass* io = error->nestedDeclarations.data[1].classDecl;
@@ -15957,10 +16355,10 @@ TEST_CASE_FIXTURE(Fixture, "enum_and_variant_errors")
     );
     matchParseError(
         "trait T\n    associated class A implements B end\n    associated trait B end\nend",
-        "Move this class below trait 'T.B' (line 3): class 'T.A' relies on 'T.B' being fully initialized before its declaration"
+        "Move this class below trait 'T.B' (line 3): 'T.A' relies on 'T.B' being fully initialized before its declaration"
     );
     matchParseError(
-        "class T\n    class A end\n    function f() A = 1 end\nend", "'A' refers to a class and cannot be used as a variable name (defined on line 2)"
+        "class T\n    class A end\n    function f() A = 1 end\nend", "'A' is final and can't be reassigned (declared on line 2)"
     );
     matchParseError("enum E variant associated class A end end", "Remove 'associated': this member is already 'variant'");
     matchParseError("enum E own variant const Short = class A end end", "Write 'variant own const' instead: " + std::string("modifiers go in the order expect, 'class to implement' or 'trait to implement', public or private, variant or associated, scoped, shared, static or own, final, const, position(n)"));
@@ -15983,7 +16381,7 @@ TEST_CASE_FIXTURE(Fixture, "a_nested_class_that_takes_the_enclosing_end_is_repor
     CHECK(tryParse("enum Option\n    class Some\n        public x: number\nend\nend\n").errors.empty());
 }
 
-TEST_CASE_FIXTURE(Fixture, "a_tag_class_needs_a_name")
+TEST_CASE_FIXTURE(Fixture, "a_tag_needs_a_name")
 {
     ScopedFastFlag flags[] = {
         {FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}, {FFlag::DebugLuwuTags, true}
@@ -15993,7 +16391,7 @@ TEST_CASE_FIXTURE(Fixture, "a_tag_class_needs_a_name")
     {
         ParseResult result = tryParse(source);
         REQUIRE(1 == result.errors.size());
-        CHECK_EQ(result.errors[0].getMessage(), "Expected a name after 'tag class'");
+        CHECK_EQ(result.errors[0].getMessage(), "Expected a name after 'tag', got 'class'");
     }
 }
 
@@ -16029,7 +16427,6 @@ declare enum: number
     REQUIRE(shape);
     CHECK(shape->declareLocation);
     CHECK(shape->shape->isEnum);
-    CHECK(shape->shape->isSealed());
     REQUIRE_EQ(shape->shape->nestedDeclarations.size, 2);
     CHECK_EQ(shape->shape->nestedDeclarations.data[0].classDecl->variantOf, shape->shape);
     CHECK_EQ(shape->shape->nestedDeclarations.data[1].classDecl->variantOf, nullptr);
@@ -16103,10 +16500,10 @@ TEST_CASE_FIXTURE(Fixture, "deeply_nested_tag_declarations_hit_the_recursion_lim
     };
     ScopedFastInt sfis{FInt::LuauRecursionLimit, 10};
 
-    // each nested tag class is indented one column more than the one it's in
+    // each nested tag is indented one column more than the one it's in
     std::string code;
     for (int i = 0; i < 20; i++)
-        code += std::string(i, ' ') + "tag class S" + std::to_string(i) + "(x: number)\n";
+        code += std::string(i, ' ') + "tag S" + std::to_string(i) + "(x: number) with\n";
     for (int i = 19; i >= 0; i--)
         code += std::string(i, ' ') + "end\n";
 
@@ -18421,13 +18818,16 @@ TEST_CASE_FIXTURE(Fixture, "declarations_inside_control_flow_expressions_are_err
         {FFlag::LuauExportValueSyntax, true},
     };
 
+    const char* kDisabled =
+        "attempt to use disabled Luwu feature classes in blocks and functions; enable via FFlag 'DebugLuwuClassesInFunctions'";
+
     matchParseError(
         R"(
             local y = do
                 class Q end
                 give 1
         )",
-        "Cannot declare class 'Q' inside another statement or expression"
+        kDisabled
     );
 
     matchParseError(
@@ -18439,7 +18839,7 @@ TEST_CASE_FIXTURE(Fixture, "declarations_inside_control_flow_expressions_are_err
             else
             end
         )",
-        "Cannot declare class 'Q' inside another statement or expression"
+        kDisabled
     );
 
     matchParseError(
@@ -18448,7 +18848,7 @@ TEST_CASE_FIXTURE(Fixture, "declarations_inside_control_flow_expressions_are_err
                 trait T end
                 give 1
         )",
-        "Cannot declare trait 'T' inside another statement or expression"
+        kDisabled
     );
 
     matchParseError(

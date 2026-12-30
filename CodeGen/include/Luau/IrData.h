@@ -519,8 +519,8 @@ enum class IrCmd : uint16_t
     // Luwu Classes (rfcs/classes): compute class.isinstance(value, class) as an int 0/1 --
     // true iff the value is an object whose class is exactly the given class.
     // A: tag (of the value)
-    // B: pointer (the value's gc pointer, LuauObject; only dereferenced when A == LUA_TOBJECT)
-    // C: pointer (the expected LuauClass)
+    // B: pointer (the value's gc pointer, Object; only dereferenced when A == LUA_TOBJECT)
+    // C: pointer (the expected Class)
     CLASS_ISINSTANCE,
 
     // Allocate new table
@@ -755,25 +755,18 @@ enum class IrCmd : uint16_t
     CHECK_NODE_VALUE,
 
     // Guard against a Luwu Classes object not being an instance of a specific class (see rfcs/classes)
-    // A: pointer (LuauObject)
-    // B: pointer (LuauClass, the expected class)
+    // A: pointer (Object)
+    // B: pointer (Class, the expected class)
     // C: block/vmexit/undef
     // When undef is specified instead of a block, execution is aborted on check failure
     CHECK_OBJECT_CLASS,
-
-    // Luwu Tags (rfcs/tags.md): guard against a tag not being a value of a specific tag class
-    // A: int (the tag's `extra`, which holds its declaration's id)
-    // B: pointer (LuauClass, the expected class)
-    // C: block/vmexit/undef
-    // When undef is specified instead of a block, execution is aborted on check failure
-    CHECK_TAG_CLASS,
 
     // Try to get the address of an instance member (field) on a Luwu Classes object using the cached
     // member slot at the given bytecode position, or jump if the slot is stale (out of range for
     // instance members, or doesn't name the expected member) -- see rfcs/classes. Also jumps if
     // the member is private/const and this access isn't authorized from inside the owning class's
     // own methods (see emitClassMemberAuthX64); the interpreter fallback then raises the error.
-    // A: pointer (LuauObject)
+    // A: pointer (Object)
     // B: unsigned int (pcpos, used to read the live cached slot from bytecode)
     // C: Kn (expected member name)
     // D: block/undef
@@ -788,19 +781,19 @@ enum class IrCmd : uint16_t
     // Nothing is re-checked here -- no slot cache, no name compare, no private/const authorization, and
     // no bounds check either: the offset is inside the instance for any bytecode the compiler produced,
     // and invalid bytecode is the embedder's contract to keep. Not a guard, so it never branches.
-    // A: pointer (LuauObject)
+    // A: pointer (Object)
     // B: unsigned int (member offset)
     OBJECT_MEMBER_ADDR,
 
     // Luwu collections: guard against an object not being a `Vec` or `VecDeque` with a storage block (LuauStorage)
-    // A: pointer (LuauObject)
+    // A: pointer (Object)
     // B: int (LuwuStorageKind, or LUAR_STORAGE_CONTAINER for either)
     // C: block/vmexit/undef
     // When undef is specified instead of a block, execution is aborted on check failure
     CHECK_STORAGE,
 
     // Luwu collections: load the storage block of an object CHECK_STORAGE accepted
-    // A: pointer (LuauObject)
+    // A: pointer (Object)
     LOAD_STORAGE,
 
     // Luwu collections: load or store a uint32 field of a storage block
@@ -840,7 +833,7 @@ enum class IrCmd : uint16_t
 
     // Luwu collections: run a builtin class's fast method for a NAMECALL and its CALL (invokeFastMethod). Gives the number of
     // results, or -1 when there is none to run and the call has to be made.
-    // A: pointer (LuauObject, the receiver)
+    // A: pointer (Object, the receiver)
     // B: unsigned int (pcpos of the NAMECALL)
     // C: Rn (result start; the arguments start two registers later)
     // D: int (argument count, `self` not included)
@@ -858,7 +851,7 @@ enum class IrCmd : uint16_t
     // Luwu Text: append the strings in `C` registers from `B` to the Text `A` in place, or jump to `D` having written
     // nothing. Every string must be valid UTF-8 by its cached text state (and ASCII without a carriage return while the
     // Text is simple), not external, and all of them must fit in the block, which must exist and have no views.
-    // A: pointer (LuauObject, a Text with a block: CHECK_STORAGE)
+    // A: pointer (Object, a Text with a block: CHECK_STORAGE)
     // B: Rn
     // C: int
     // D: block/vmexit/undef
@@ -867,53 +860,36 @@ enum class IrCmd : uint16_t
     // Luwu Classes (rfcs/classes): guard that NEWOBJECT's FIELDS form can construct this class
     // natively, as a plain member-by-member copy. The compiler guarantees the class's shape (see
     // VM_CASE(LOP_NEWOBJECT)). Two things are left to check at runtime:
-    //  - the class isn't a tag class (Luwu Tags, rfcs/tags.md), whose values aren't objects,
     //  - the class has no constant defaults to preserve, and
     //  - if its `__init` is private, the construction happens inside the class
     //    (luaR_checkprivateconstructor's rule).
     // Jumps if either check fails. For a private constructor used from outside the class, the fallback
     // then raises the error.
-    // A: pointer (LuauClass)
+    // A: pointer (Class)
     // B: block/vmexit/undef
     // When undef is specified instead of a block, execution is aborted on check failure
     CHECK_CLASS_FIELDS_CONSTRUCTIBLE,
 
     // Luwu Classes (rfcs/classes): allocate an object of a class with its members uninitialized
     // (luaR_newobjectuninit). Every member must be stored before anything can collect or observe it.
-    // A: pointer (LuauClass)
+    // A: pointer (Class)
     NEW_OBJECT,
 
     // Luwu Traits (rfcs/classes/traits.md): guard that NEWOBJECT's ALLOC form can construct this class natively. The
     // private constructor rule is CHECK_CLASS_FIELDS_CONSTRUCTIBLE's. Constant defaults are fine, since
     // NEW_OBJECT_DEFAULTS copies them, but the class's statement has to have implemented its traits
-    // (LuauClass::traitspending). Jumps if a check fails; the fallback then raises the error.
-    // A: pointer (LuauClass)
+    // (ClassStage::AwaitingTraits). Jumps if a check fails; the fallback then raises the error.
+    // A: pointer (Class)
     // B: block/vmexit/undef
     CHECK_CLASS_ALLOCATABLE,
 
     // Luwu Traits (rfcs/classes/traits.md): allocate an object of a class with its members set to their constant
     // defaults (luaR_newobject), for NEWOBJECT's ALLOC form.
-    // A: pointer (LuauClass)
+    // A: pointer (Class)
     NEW_OBJECT_DEFAULTS,
 
-    // Luwu Tags (rfcs/tags.md): guard that NEWTAG can build a tag of this class natively: the class is a tag class whose
-    // statement has implemented its traits (LuauClass::traitspending), and a private constructor is the running
-    // closure's class's (CHECK_CLASS_FIELDS_CONSTRUCTIBLE's rule). Jumps if a check fails; the VM then raises the error.
-    // A: pointer (LuauClass)
-    // B: block/vmexit/undef
-    CHECK_CLASS_TAG_CONSTRUCTIBLE,
-
-    // Luwu Tags (rfcs/tags.md): the `extra` word of a tag of a tag class holding one payload (luaY_settag): the class's
-    // declaration id, the payload's integer mode and the payload's tag. Jumps when the payload is nil, which takes the
-    // field's default, or one that's boxed.
-    // A: pointer (LuauClass)
-    // B: tag (the payload's)
-    // C: int (the payload's extra)
-    // D: block/vmexit
-    NEW_TAG_EXTRA,
-
-    // Luwu Tags (rfcs/tags.md): NEW_TAG_EXTRA for a tag made by a constructor (`Some` of `tag Some(value: T)`), whose
-    // `extra` holds the declaration id. Jumps when the payload is one that's boxed. A nil payload is stored.
+    // Luwu Tags (rfcs/tags.md): the `extra` word of a tag that a constructor makes (luaY_settag). It holds the payload's
+    // integer mode and tag. The declaration id comes from the `extra` of the constructor (`Some` of `tag Some(value: T)`). Jumps when the payload is one that's boxed. A nil payload is stored.
     // A: int (the constructor's extra)
     // B: tag (the payload's)
     // C: int (the payload's extra)
@@ -921,8 +897,8 @@ enum class IrCmd : uint16_t
     MAKE_TAG_EXTRA,
 
     // Luwu Tags (rfcs/tags.md): the TValue of a tag holding the unboxed payload A: its value, the `extra` word B
-    // (NEW_TAG_EXTRA) and LUA_TGCTAG when the payload is a GC object, LUA_TTAG otherwise. It's stored whole, so a
-    // later load of the register isn't stalled by narrower stores.
+    // (MAKE_TAG_EXTRA) and LUA_TGCTAG when the payload is a GC object, LUA_TTAG otherwise. Storing it whole
+    // keeps a later load of the register from stalling on narrower stores.
     // A: TValue (the payload)
     // B: int (extra)
     // C: tag (the payload's)
@@ -931,7 +907,7 @@ enum class IrCmd : uint16_t
     // Try to get the address of a static member on a Luwu Classes class object using the cached
     // member slot at the given bytecode position, or jump if the slot is stale (out of range for
     // static members, or doesn't name the expected member) -- see rfcs/classes
-    // A: pointer (LuauClass)
+    // A: pointer (Class)
     // B: unsigned int (pcpos, used to read the live cached slot from bytecode)
     // C: Kn (expected member name)
     // D: block/undef
@@ -941,7 +917,7 @@ enum class IrCmd : uint16_t
     // Try to get the address of any member (instance field or static method) on a Luwu Classes
     // object using the cached member slot at the given bytecode position, or jump if the slot is
     // stale -- used for method resolution on NAMECALL, see rfcs/classes
-    // A: pointer (LuauObject)
+    // A: pointer (Object)
     // B: unsigned int (pcpos, used to read the live cached slot from bytecode)
     // C: Kn (expected member name)
     // D: block/undef

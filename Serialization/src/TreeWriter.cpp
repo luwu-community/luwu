@@ -450,7 +450,7 @@ private:
         int id;
         // the name of the declared field, or ""
         std::string field;
-        // false for a tag class because a data file can't declare one
+        // false for a tag that holds a value and implements a trait or has a `with` body: a data file can't declare its functions
         bool declarable;
     };
 
@@ -1578,7 +1578,8 @@ private:
     }
 
     // Luwu Tags (rfcs/tags.md): writes a tag the way Luwu code makes one: `Common`, or `Score(3)` with a value. The file
-    // declares every tag in the text except the ones from a tag class. A decode gets a tag class from `options.classes`.
+    // declares every tag in the text except the ones that hold a value and have functions. A decode gets those tags from
+    // `options.classes`.
     bool writeLuwuTag(int idx)
     {
         const char* name = lua_gettagname(L, idx);
@@ -1586,17 +1587,17 @@ private:
             return fail(std::string("can't write the tag '") + name + "' as Luwon: its name isn't a name a data file can declare");
 
         const char* field = lua_gettagfield(L, idx);
-        bool hasClass = lua_classof(L, idx) != 0;
-        if (hasClass)
-            lua_pop(L, 1);
-        WrittenTag tag = {lua_tagid(L, idx), field ? field : "", /* declarable= */ !hasClass};
+        int top = lua_gettop(L);
+        int hasfunctions = 0;
+        lua_getclassdatashape(L, idx, &hasfunctions);
+        lua_settop(L, top);
+        WrittenTag tag = {lua_tagid(L, idx), field ? field : "", /* declarable= */ !field || !hasfunctions};
         auto [found, added] = writtenTags.try_emplace(name, tag);
         if (!added && found->second.id != tag.id)
             return fail(std::string("two tags in this value are named '") + name + "'; rename one of them");
         takenNames.insert(name);
         out += name;
 
-        int top = lua_gettop(L);
         if (lua_gettagpayload(L, idx) == LUA_TNONE)
             return true;
         if (depth() >= size_t(kJsonMaxDepth))

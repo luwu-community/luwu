@@ -31,12 +31,18 @@ AstArray<AstStatClass*> taglist(DocumentState& state, AstStatClass* tag);
 // Whether `node` is a tag after the first in a `tag A, B` list. The first one's Tag holds it.
 bool islatertag(DocumentState& state, AstStatClass* node);
 
+// The `with ... end` body of the list `tag` is in, or NULL. In the C++ tree the body is a separate trait before the tags.
+AstStatClass* tagbody(DocumentState& state, AstStatClass* tag);
+
+// Whether another tag's Tag holds `node`: a later tag of a list, or a `with` body
+bool isintag(DocumentState& state, AstStatClass* node);
+
 // Where a class, trait, enum or tag declaration is in the source. One declared in a body starts at its keyword. The
 // modifiers before that belong to the NestedDeclaration.
 Location classlocation(DocumentState& state, AstStatClass* node);
 
 // The key a statement of `body` is built under, or NULL for one that blocks leave out: the locals a destructuring
-// declaration desugars to, the global a `declare class` declares, and the later tags of a `tag A, B` list. A `do ... end`
+// declaration desugars to, the global a `declare class` declares, and what a Tag holds (isintag). A `do ... end`
 // statement is keyed by its slot: its block is the DoStat's body.
 const void* statementkey(DocumentState& state, const AstArray<AstStat*>& body, size_t index);
 
@@ -144,6 +150,7 @@ Location typequalifierlocation(const AstTypeReferenceQualifier& qualifier);
 void classbinding(Builder& b, AstStatClass* node, AstLocal* local);
 void tagbindings(Builder& b, AstStatClass* node);
 void tagtraits(Builder& b, AstStatClass* node);
+void tagmembers(Builder& b, AstStatClass* node);
 // The Param of the value `tag Name(value: T)` holds, or nil
 void tagvalue(Builder& b, AstStatClass* node);
 void classparams(Builder& b, AstClassPrimaryConstructor* constructor);

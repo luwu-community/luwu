@@ -7,6 +7,7 @@
 #include "Luau/BuiltinDefinitions.h"
 #include "Luau/Helpifier.h"
 #include "Luau/IntegerBuiltins.h"
+#include "Luau/IntegerCalls.h"
 #include "Luau/IntegerModes.h"
 #include "Luau/LinterConfig.h"
 #include "Luau/LuwuOnlyApi.h"
@@ -37,6 +38,7 @@ LUAU_FASTFLAGVARIABLE(LuauFunctionUnusedRecursiveLinting)
 LUAU_FASTFLAG(LuwuDoExpr)
 LUAU_FASTFLAG(LuwuIfLocal)
 LUAU_FASTFLAG(DebugLuwuCompilerTrustsTypeAnnotations)
+LUAU_FASTFLAG(DebugLuwuFinalBindings)
 LUAU_FASTFLAGVARIABLE(LuwuTableRemoveFootgunLint)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
@@ -177,6 +179,12 @@ static LintWarning* emitWarning(LintContext& context, LintWarning::Code code, co
     LintWarning warning = {code, location, std::move(message)};
     context.result.push_back(warning);
     return &context.result.back();
+}
+
+// Luwu try expressions: a help bullet with the address of a section on the website's Error Handling page
+static std::string errorHandlingLink(const char* section)
+{
+    return std::string("Read more: https://luwu.org/guide/error-handling.html#") + section;
 }
 
 // Luwu: offers `replacement` for the code at `range`, which reads `written`, as a quick fix for `warning`
@@ -419,7 +427,7 @@ private:
     DenseHashMap<AstName, Global> globals;
     std::vector<AstExprGlobal*> globalRefs;
     std::vector<FunctionInfo> functionStack;
-
+    DenseHashSet<AstLocal*> reportedExports{nullptr};
 
     LintGlobalLocal()
         : globals(AstName())
@@ -444,7 +452,9 @@ private:
                     continue;
                 if (!unknownVariables)
                 {
-                    unknownVariables = std::make_unique<UnknownVariableExplainer>(context->root->as<AstStatBlock>());
+                    unknownVariables = std::make_unique<UnknownVariableExplainer>(
+                        context->root->as<AstStatBlock>(), context->module ? context->module->language : Language::Luwu
+                    );
                     for (const auto& [name, global] : globals)
                     {
                         if (global.assigned || global.builtin)
@@ -558,6 +568,7 @@ private:
                 *context, LintWarning::Code_PlaceholderRead, node->location, "Placeholder value '_' is read here; consider using a named variable"
             );
 
+        reportHoistedBuiltin(node);
         return true;
     }
 
@@ -579,6 +590,27 @@ private:
     bool visit(AstStatLocal* node) override
     {
         return !node->isDesugaredField();
+    }
+
+    // Luwu Final Bindings (rfcs/final-bindings.md): exporting a built-in's name changes what the functions above the export call
+    void reportHoistedBuiltin(const AstExprLocal* read)
+    {
+        AstLocal* local = read->local;
+        const Global* global = globals.find(local->name);
+        bool replacesBuiltin = global && global->builtin && local->isFinal && local->isExported;
+        bool isReadAbove = read->location.begin < local->location.begin;
+        if (!replacesBuiltin || !isReadAbove || reportedExports.contains(local))
+            return;
+
+        reportedExports.insert(local);
+        emitWarning(
+            *context,
+            LintWarning::Code_BuiltinGlobalWrite,
+            local->location,
+            "Line %d uses this export instead of the built-in '%s'. Rename the export if that line needs the built-in",
+            read->location.begin.line + 1,
+            local->name.value
+        );
     }
 
     bool visit(AstStatAssign* node) override
@@ -911,7 +943,10 @@ private:
                 continue;
 
             // Luwu Tags (rfcs/tags.md): `tag Cats, Dogs` is one statement in the source, parsed as one declaration per name
-            if (const AstStatClass* cls = node->body.data[i]->as<AstStatClass>(); cls && cls->continuesTagList)
+            if (const AstStatClass* cls = node->body.data[i]->as<AstStatClass>(); cls && cls->tagStatement.continuesList)
+                continue;
+            // the parser puts a tag's `with` body before the tag
+            if (const AstStatClass* cls = node->body.data[i - 1]->as<AstStatClass>(); cls && cls->tagStatement.isBody)
                 continue;
 
             // Luwu: a half-typed statement (`local t =`) ends on the next statement's line because the parser gave up
@@ -1616,7 +1651,7 @@ private:
         return true;
     }
 
-    // Luwu Classes (rfcs/classes): classes are declared at the top level and a class binding is
+    // Luwu Classes (rfcs/classes): a class at the top level is a global that hoists, and its binding is
     // const, so a `local` or `local function` with a class's name anywhere in its module (before or
     // after the class, at any depth) hides the class from the code that follows it.
     bool reportClassShadow(AstLocal* local)
@@ -2054,7 +2089,9 @@ private:
 
     bool visit(AstStatClass* node) override
     {
-        classes[node->name->name] = node;
+        // AstLocal::shadow covers hiding the local that a class in a block binds
+        if (!node->bindsLocal())
+            classes[node->name->name] = node;
 
         // Luwu Classes (rfcs/classes): a primary constructor's parameters are parameters of every function it builds
         if (node->primaryConstructor)
@@ -3952,7 +3989,10 @@ private:
             // global rather than a local. Its type name is scoped like an alias's.
             if (std::optional<AstAttr::DeprecatedInfo> info = findDeprecatedInfo(node->attributes))
             {
-                outer->deprecatedGlobals[node->name->name.value] = AttributeDeprecation{*info, "Class"};
+                if (node->bindsLocal())
+                    outer->deprecatedLocals[node->name] = AttributeDeprecation{*info, "Class"};
+                else
+                    outer->deprecatedGlobals[node->name->name.value] = AttributeDeprecation{*info, "Class"};
                 outer->anyDeprecatedTypeName = true;
             }
 
@@ -7157,12 +7197,6 @@ private:
         return op == AstExprBinary::CompareNe || op == AstExprBinary::CompareEq;
     }
 
-    static bool isComparison(AstExprBinary::Op op)
-    {
-        return op == AstExprBinary::CompareNe || op == AstExprBinary::CompareEq || op == AstExprBinary::CompareLt || op == AstExprBinary::CompareLe ||
-               op == AstExprBinary::CompareGt || op == AstExprBinary::CompareGe;
-    }
-
     static bool isNot(AstExpr* node)
     {
         AstExprUnary* expr = node->as<AstExprUnary>();
@@ -7569,21 +7603,6 @@ struct AssignmentTargetVisitor : AstVisitor
     }
 };
 
-// A short name for a value in a lint message (`x`, `t.value`, `obj:method`), or nullopt when it has none.
-static std::optional<std::string> shortExprName(AstExpr* expr)
-{
-    if (AstExprLocal* local = expr->as<AstExprLocal>())
-        return std::string(local->local->name.value);
-    if (AstExprGlobal* global = expr->as<AstExprGlobal>())
-        return std::string(global->name.value);
-    if (AstExprIndexName* index = expr->as<AstExprIndexName>())
-    {
-        if (std::optional<std::string> base = shortExprName(index->expr))
-            return *base + index->op + index->index.value;
-    }
-    return std::nullopt;
-}
-
 // Luwu: `x ~= nil` where `x` can be `none` but never `nil` is always true, and almost certainly meant
 // `x ~= none`; likewise `x ~= none` where `x` can be `nil` but never `none`. Both are falsy, so the two
 // are easy to mix up, and the comparison silently lets the other one through.
@@ -7697,7 +7716,7 @@ private:
         bool notEqual = node->op == AstExprBinary::CompareNe;
         const char* op = notEqual ? "~=" : "==";
         const char* always = notEqual ? "true" : "false";
-        std::optional<std::string> name = shortExprName(value);
+        std::optional<std::string> name = spellMemberChain(value);
 
         // In a condition, testing the value itself is the other fix, when `false` can't slip through it.
         std::string truthiness;
@@ -7782,7 +7801,7 @@ private:
     // The functions a call can be resolved to in this file, for the hint about calls whose values are all passed on:
     // local functions, the classes declared here, and the class each method's `self` belongs to
     DenseHashMap<AstLocal*, AstExprFunction*> localFunctions{nullptr};
-    std::unordered_map<std::string, AstStatClass*> declaredClasses;
+    DenseHashMap<Symbol, AstStatClass*> declaredClasses{Symbol{}};
     DenseHashMap<AstLocal*, AstStatClass*> selfClasses{nullptr};
 
     struct DefinitionCollector : AstVisitor
@@ -7815,7 +7834,7 @@ private:
             if (!FFlag::LuwuClasses)
                 return true;
 
-            pass->declaredClasses[node->name->name.value] = node;
+            pass->declaredClasses[symbolOf(*node)] = node;
             for (const AstClassMember& member : node->members)
             {
                 const AstClassMethod* method = member.get_if<AstClassMethod>();
@@ -8209,6 +8228,14 @@ private:
         return selfFirst ? func->args.data[0] : nullptr;
     }
 
+    // The class declared in this file that `name` reads, or nullptr
+    AstStatClass* declaredClassOf(const AstExpr* name) const
+    {
+        Symbol symbol = symbolRead(name);
+        AstStatClass* const* cls = symbol ? declaredClasses.find(symbol) : nullptr;
+        return cls ? *cls : nullptr;
+    }
+
     // The function a call always runs, when the compiler can know it: a local function, a static function of a class in
     // this file (`Self.f` too) and a method called on a method's `self`
     AstExprFunction* calleeFunction(AstExprCall* call)
@@ -8232,9 +8259,8 @@ private:
             return cls ? findClassFunction(*cls, index->index, /* takesSelf= */ true) : nullptr;
         }
 
-        AstExprGlobal* global = object->as<AstExprGlobal>();
-        auto cls = global ? declaredClasses.find(global->name.value) : declaredClasses.end();
-        return cls != declaredClasses.end() ? findClassFunction(cls->second, index->index, /* takesSelf= */ false) : nullptr;
+        AstStatClass* cls = declaredClassOf(object);
+        return cls ? findClassFunction(cls, index->index, /* takesSelf= */ false) : nullptr;
     }
 
     // Does the compiler know this value is one value? It does for anything but a call or `...`, and for a call it can
@@ -8247,12 +8273,14 @@ private:
             return !value->is<AstExprVarargs>();
 
         AstExpr* callee = unwrapGroup(call->func);
-        if (AstExprGlobal* global = callee->as<AstExprGlobal>())
-            return declaredClasses.count(global->name.value) > 0 || typedToGiveOneValue(call);
+        if (declaredClassOf(callee))
+            return true;
+        if (callee->is<AstExprGlobal>())
+            return typedToGiveOneValue(call);
 
         AstExprIndexName* index = callee->as<AstExprIndexName>();
         AstExprGlobal* library = index ? unwrapGroup(index->expr)->as<AstExprGlobal>() : nullptr;
-        bool libraryCall = !call->self && library && !declaredClasses.count(library->name.value);
+        bool libraryCall = !call->self && library && !declaredClassOf(library);
         if (libraryCall)
             return typedToGiveOneValue(call);
 
@@ -8538,7 +8566,7 @@ static bool sameTarget(AstExpr* a, AstExpr* b)
 // Luwu: `expr` quoted for a message, or `fallback` when it has no short name
 static std::string describe(AstExpr* expr, const char* fallback)
 {
-    std::optional<std::string> name = shortExprName(unwrapGroup(expr));
+    std::optional<std::string> name = spellMemberChain(unwrapGroup(expr));
     return name ? "'" + *name + "'" : std::string(fallback);
 }
 
@@ -8835,7 +8863,7 @@ private:
             return true;
 
         // The table's name in the help's code, or a stand-in
-        std::string name = shortExprName(unwrapGroup(target)).value_or("t");
+        std::string name = spellMemberChain(unwrapGroup(target)).value_or("t");
         size_t warningsBefore = context->result.size();
 
         if (tableInsert && function->index == "insert" && node->args.size == 3 &&
@@ -9098,7 +9126,7 @@ private:
             what = "'...'";
         else if (AstExprCall* call = operand->as<AstExprCall>(); call && returnsSeveralValues(call))
         {
-            std::optional<std::string> name = shortExprName(call->func);
+            std::optional<std::string> name = spellMemberChain(call->func);
             what = name ? "'" + *name + "()'" : std::string("this call");
             unit = "result";
         }
@@ -9859,7 +9887,7 @@ private:
 
             std::string fix = "write through the table instead";
             Iterated iterated = iteratedTable(forIn);
-            std::optional<std::string> tableName = iterated.table ? shortExprName(unwrapGroup(iterated.table)) : std::nullopt;
+            std::optional<std::string> tableName = iterated.table ? spellMemberChain(unwrapGroup(iterated.table)) : std::nullopt;
             bool namedKey = forIn->vars.size >= 2 && std::string_view(forIn->vars.data[0]->name.value) != "_";
             std::string element;
             if (tableName && namedKey && local == forIn->vars.data[1])
@@ -10218,9 +10246,9 @@ private:
                 LintWarning::Code_TableTruthiness,
                 condition->location,
                 "'not %s' is always false: a table is truthy even when it's empty; to check whether %s is empty, use 'next(%s) == nil'",
-                shortExprName(tested).value_or("t").c_str(),
+                spellMemberChain(tested).value_or("t").c_str(),
                 name.c_str(),
-                shortExprName(tested).value_or("t").c_str()
+                spellMemberChain(tested).value_or("t").c_str()
             );
         else
             emitWarning(
@@ -10230,8 +10258,8 @@ private:
                 "%s is a table, which is truthy even when it's empty; to check whether it has entries, use 'next(%s) ~= nil' (or "
                 "'#%s > 0' for an array)",
                 name.c_str(),
-                shortExprName(tested).value_or("t").c_str(),
-                shortExprName(tested).value_or("t").c_str()
+                spellMemberChain(tested).value_or("t").c_str(),
+                spellMemberChain(tested).value_or("t").c_str()
             );
     }
 
@@ -10340,7 +10368,7 @@ private:
     // `const _ = ...`, how to discard a result on purpose
     static std::string discardOnPurpose(AstExprCall* call)
     {
-        return "const _ = " + shortExprName(call->func).value_or("f") + "(...)";
+        return "const _ = " + spellMemberChain(call->func).value_or("f") + "(...)";
     }
 
     bool visit(AstStatExpr* node) override
@@ -10359,7 +10387,7 @@ private:
 
             // `s:upper()` on its own line: strings can't be changed in place
             AstExprIndexName* method = call->self ? call->func->as<AstExprIndexName>() : nullptr;
-            std::optional<std::string> receiver = method ? shortExprName(unwrapGroup(method->expr)) : std::nullopt;
+            std::optional<std::string> receiver = method ? spellMemberChain(unwrapGroup(method->expr)) : std::nullopt;
             if (receiver)
                 emitWarning(
                     *context,
@@ -10540,15 +10568,9 @@ private:
         if (!hints)
             return true;
 
-        std::string callee = describe(node->func, "This call");
-        emitWarning(
-            *context,
-            LintWarning::Code_UncaughtErrors,
-            node->location,
-            "%s can raise %s; write 'try' before the call to handle it",
-            callee.c_str(),
-            hints->c_str()
-        );
+        std::string message = describe(node->func, "This call") + " can raise " + *hints + "; write 'try' before the call to handle it";
+        Helpifier{}.appendTo(message, "uncaught errors", {errorHandlingLink("catching-failures")});
+        emitWarning(*context, LintWarning::Code_UncaughtErrors, node->location, "%s", message.c_str());
         return true;
     }
 
@@ -10665,12 +10687,6 @@ private:
     // The `any`s a part that is on covers, so the group's own check leaves them to it, and the exempt ones
     DenseHashSet<AstType*> covered{nullptr};
 
-    static bool isAny(AstType* type)
-    {
-        AstTypeReference* reference = type ? type->as<AstTypeReference>() : nullptr;
-        return reference && !reference->prefix && !reference->hasParameterList && reference->name == "any";
-    }
-
     // Whether the part reports in this module; the group's check reports what a part that is off would have
     bool partOn(LintWarning::Code part)
     {
@@ -10703,15 +10719,6 @@ private:
         return ret && ret->list.size == 1 && ret->list.data[0] == cast && cast->expr->is<AstExprConstantNil>();
     }
 
-    static std::string nameOf(AstExpr* expr)
-    {
-        if (AstExprLocal* local = expr->as<AstExprLocal>())
-            return local->local->name.value;
-        if (AstExprGlobal* global = expr->as<AstExprGlobal>())
-            return global->name.value;
-        return "";
-    }
-
     // The innermost function the cast is in
     std::vector<AstExprFunction*> functions;
 
@@ -10739,7 +10746,7 @@ private:
 
     bool visit(AstExprTypeAssertion* node) override
     {
-        if (!isAny(node->annotation) || !partOn(LintWarning::Code_AnyCast))
+        if (!isTypeNamed(node->annotation, "any") || !partOn(LintWarning::Code_AnyCast))
             return true;
 
         covered.insert(node->annotation);
@@ -10748,8 +10755,8 @@ private:
         if (isStubReturn(function, node) || hasReasonComment(node->location))
             return true;
 
-        std::string name = nameOf(node->expr);
-        if (name.empty())
+        std::optional<std::string> name = spellMemberChain(node->expr);
+        if (!name)
             emitWarning(
                 *context,
                 LintWarning::Code_AnyCast,
@@ -10762,14 +10769,14 @@ private:
                 LintWarning::Code_AnyCast,
                 node->location,
                 "'%s :: any' bypasses type checking; add a comment explaining why, or cast to 'unknown'",
-                name.c_str()
+                name->c_str()
             );
         return true;
     }
 
     void checkAnnotation(const char* name, AstType* annotation)
     {
-        if (!isAny(annotation))
+        if (!isTypeNamed(annotation, "any"))
             return;
 
         // `self` and `this` are exempt from the group too
@@ -10822,7 +10829,7 @@ private:
 
     bool visit(AstTypeReference* node) override
     {
-        if (isAny(node) && !covered.contains(node) && context->warningEnabled(LintWarning::Code_Any))
+        if (isTypeNamed(node, "any") && !covered.contains(node) && context->warningEnabled(LintWarning::Code_Any))
             emitWarning(
                 *context,
                 LintWarning::Code_Any,
@@ -10846,113 +10853,37 @@ private:
 // Luwu Integers (rfcs/integers.md): `UnprovenInteger` reports a bit method call passed as the last argument of another
 // bit function when the compiler can't prove the inner call's receiver is an integer. Then the inner call might return
 // several values, and the outer call can't run as a builtin. Code that calls these functions wants every bit of speed, so
-// the hint asks for locals and asserts even where writing them is tedious. The rules for what's proven follow
-// Compiler.cpp's isIntegerExpr, findIntegerLocals and matchIntegerTypeTest.
+// the hint asks for locals and asserts even where writing them is tedious. The compiler's findIntegerCalls says what's
+// proven.
 class LintUnprovenInteger : AstVisitor
 {
 public:
-    LUAU_NOINLINE static void process(LintContext& context)
+    LUAU_NOINLINE static void process(LintContext& context, AstNameTable& names)
     {
         LintUnprovenInteger pass;
         pass.context = &context;
-        pass.findIntegerLocals();
         context.root->visit(&pass);
+
+        // the compiler's analysis only runs for a module that has such a call, and most don't
+        AstStatBlock* module = context.root->as<AstStatBlock>();
+        if (pass.nestedCalls.empty() || !module)
+            return;
+
+        IntegerCalls calls = findIntegerCalls(module, names);
+        for (const NestedCall& nested : pass.nestedCalls)
+            pass.report(nested, calls);
     }
 
 private:
+    // A bit method call passed as the last argument of `outer`
+    struct NestedCall
+    {
+        AstExprCall* outer;
+        AstExprCall* inner;
+    };
+
     LintContext* context;
-
-    // a write to a local, as Compiler.cpp's IntegerWrite: `value` is null for a write that gives no value to follow
-    struct Write
-    {
-        AstLocal* local = nullptr;
-        AstExpr* value = nullptr;
-        AstExprBinary::Op op = AstExprBinary::Add;
-        bool compound = false;
-    };
-
-    struct WriteCollector : AstVisitor
-    {
-        std::vector<Write> writes;
-        // locals a nested function writes, which no region of the declaring function rules out
-        DenseHashSet<AstLocal*> upvalueWrites{nullptr};
-        DenseHashMap<AstLocal*, AstExpr*> inits{nullptr};
-
-        void add(AstExprLocal* target, AstExpr* value, AstExprBinary::Op op = AstExprBinary::Add, bool compound = false)
-        {
-            writes.push_back({target->local, value, op, compound});
-            if (target->upvalue)
-                upvalueWrites.insert(target->local);
-        }
-
-        bool visit(AstStatLocal* node) override
-        {
-            for (size_t i = 0; i < node->vars.size && i < node->values.size; ++i)
-                inits[node->vars.data[i]] = node->values.data[i];
-            return true;
-        }
-
-        bool visit(AstStatAssign* node) override
-        {
-            for (size_t i = 0; i < node->vars.size; ++i)
-            {
-                if (AstExprLocal* target = node->vars.data[i]->as<AstExprLocal>())
-                    add(target, i < node->values.size ? node->values.data[i] : nullptr);
-            }
-            return true;
-        }
-
-        bool visit(AstStatCompoundAssign* node) override
-        {
-            if (AstExprLocal* target = node->var->as<AstExprLocal>())
-                add(target, node->value, node->op, true);
-            return true;
-        }
-
-        bool visit(AstStatFunction* node) override
-        {
-            if (AstExprLocal* target = node->name->as<AstExprLocal>())
-                add(target, nullptr);
-            return true;
-        }
-    };
-
-    WriteCollector collected;
-    // locals that hold an integer from their declaration on
-    DenseHashMap<AstLocal*, bool> integerLocals{nullptr};
-    // locals an enclosing `if type(x) == "integer"` or a preceding `assert` proves. False means "not proven".
-    DenseHashMap<AstLocal*, bool> provenLocals{nullptr};
-
-    bool isProven(AstLocal* local)
-    {
-        const bool* proven = provenLocals.find(local);
-        return proven && *proven;
-    }
-
-    static bool isIntegerArithmetic(AstExprBinary::Op op)
-    {
-        switch (op)
-        {
-        case AstExprBinary::Add:
-        case AstExprBinary::Sub:
-        case AstExprBinary::Mul:
-        case AstExprBinary::Div:
-        case AstExprBinary::FloorDiv:
-        case AstExprBinary::Mod:
-        case AstExprBinary::Pow:
-            return true;
-        default:
-            return false;
-        }
-    }
-
-    // the bit function `integer.name(...)` calls, or null
-    static const IntegerBitBuiltin* integerLibraryBits(AstExprCall* call)
-    {
-        AstExprIndexName* function = call->self ? nullptr : call->func->as<AstExprIndexName>();
-        AstExprGlobal* library = function ? function->expr->as<AstExprGlobal>() : nullptr;
-        return library && library->name == "integer" ? findIntegerBitBuiltin(function->index.value) : nullptr;
-    }
+    std::vector<NestedCall> nestedCalls;
 
     // the bit method `call` names, whatever its receiver, or null
     static const IntegerBitBuiltin* methodBits(AstExprCall* call)
@@ -10962,226 +10893,6 @@ private:
             return nullptr;
 
         return findIntegerBitBuiltin(method->index.value);
-    }
-
-    bool isIntegerExpr(AstExpr* node)
-    {
-        node = unwrapGroup(node);
-
-        if (node->is<AstExprConstantInteger>())
-            return true;
-
-        if (AstExprLocal* le = node->as<AstExprLocal>())
-        {
-            const bool* holds = integerLocals.find(le->local);
-            return (holds && *holds) || (!le->upvalue && isProven(le->local));
-        }
-
-        if (AstExprUnary* unary = node->as<AstExprUnary>())
-            return unary->op == AstExprUnary::Op::Minus && isIntegerExpr(unary->expr);
-
-        if (AstExprBinary* binary = node->as<AstExprBinary>())
-            return isIntegerArithmetic(binary->op) && isIntegerExpr(binary->left) && isIntegerExpr(binary->right);
-
-        AstExprCall* call = node->as<AstExprCall>();
-        if (!call)
-            return false;
-
-        if (const IntegerBitBuiltin* bits = methodBits(call))
-            return bits->bfid != LBF_INTEGER_BTEST && isIntegerExpr(call->func->as<AstExprIndexName>()->expr);
-
-        if (const IntegerBitBuiltin* bits = integerLibraryBits(call))
-            return bits->bfid != LBF_INTEGER_BTEST;
-
-        AstExprIndexName* function = call->func->as<AstExprIndexName>();
-        AstExprGlobal* library = function ? function->expr->as<AstExprGlobal>() : nullptr;
-        return !call->self && library && library->name == "integer" && function->index == "cast";
-    }
-
-    bool isIntegerWrite(const Write& write)
-    {
-        bool arithmetic = !write.compound || isIntegerArithmetic(write.op);
-        return write.value && arithmetic && isIntegerExpr(write.value);
-    }
-
-    void findIntegerLocals()
-    {
-        context->root->visit(&collected);
-
-        for (auto& [local, init] : collected.inits)
-            integerLocals[local] = true;
-
-        for (const Write& write : collected.writes)
-        {
-            if (!write.value)
-                integerLocals[write.local] = false;
-        }
-
-        const int kMaxPasses = 16;
-        bool dropped = true;
-        for (int pass = 0; dropped; ++pass)
-        {
-            if (pass == kMaxPasses)
-            {
-                integerLocals.clear();
-                return;
-            }
-
-            dropped = false;
-            for (auto& [local, holds] : integerLocals)
-            {
-                AstExpr** init = collected.inits.find(local);
-                if (holds && (!init || !isIntegerExpr(*init)))
-                {
-                    holds = false;
-                    dropped = true;
-                }
-            }
-
-            for (const Write& write : collected.writes)
-            {
-                bool* holds = integerLocals.find(write.local);
-                if (holds && *holds && !isIntegerWrite(write))
-                {
-                    *holds = false;
-                    dropped = true;
-                }
-            }
-        }
-    }
-
-    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the value `value is integer` or `value is integer.u8`
-    // checks is an integer, as Compiler.cpp's integerPatternValue reads it
-    static AstExpr* integerPatternValue(AstExprMatchPattern* pattern)
-    {
-        if (pattern->negated || pattern->implements || !pattern->value || pattern->subject || pattern->alternatives.size == 0)
-            return nullptr;
-
-        for (const AstPatternAlternative& alternative : pattern->alternatives)
-        {
-            AstExprIndexName* path = alternative.operand ? unwrapGroup(alternative.operand)->as<AstExprIndexName>() : nullptr;
-            AstExprGlobal* library = path ? path->expr->as<AstExprGlobal>() : nullptr;
-            bool mode = alternative.kind == AstPatternAlternative::Class && library && library->name == "integer" &&
-                        integerModeNamed(path->index.value);
-            bool tag = alternative.kind == AstPatternAlternative::Tag && !alternative.tagIsTypeof && alternative.tag == "integer";
-            if (alternative.fields || (!tag && !mode))
-                return nullptr;
-        }
-
-        return pattern->value;
-    }
-
-    // the value `expr` checks is an integer when it's `type(value) == "integer"` or an integer pattern, or null
-    static AstExpr* integerTestedValue(AstExpr* expr)
-    {
-        if (AstExprMatchPattern* pattern = expr->as<AstExprMatchPattern>())
-            return integerPatternValue(pattern);
-
-        AstExprBinary* compare = expr->as<AstExprBinary>();
-        if (!compare || compare->op != AstExprBinary::CompareEq)
-            return nullptr;
-
-        AstExprCall* call = compare->left->as<AstExprCall>();
-        AstExprConstantString* name = compare->right->as<AstExprConstantString>();
-        if (!call)
-        {
-            call = compare->right->as<AstExprCall>();
-            name = compare->left->as<AstExprConstantString>();
-        }
-
-        AstExprGlobal* callee = call ? call->func->as<AstExprGlobal>() : nullptr;
-        if (!callee || callee->name != "type" || call->args.size != 1 || !name)
-            return nullptr;
-
-        if (std::string_view(name->value.data, name->value.size) != "integer")
-            return nullptr;
-
-        return call->args.data[0];
-    }
-
-    // the local `expr` proves holds an integer (integerTestedValue), or null
-    AstLocal* integerTypeTest(AstExpr* expr)
-    {
-        AstExpr* value = integerTestedValue(unwrapGroup(expr));
-        AstExprLocal* le = value ? unwrapGroup(value)->as<AstExprLocal>() : nullptr;
-        if (!le || le->upvalue || collected.upvalueWrites.contains(le->local))
-            return nullptr;
-
-        return le->local;
-    }
-
-    // whether every write to `local` in `statements` gives an integer, given that `local` holds one as they start
-    bool writesKeepInteger(AstStat* const* statements, size_t count, AstLocal* local)
-    {
-        WriteCollector region;
-        for (size_t i = 0; i < count; ++i)
-            statements[i]->visit(&region);
-
-        bool wasProven = isProven(local);
-        provenLocals[local] = true;
-
-        bool keeps = true;
-        for (const Write& write : region.writes)
-        {
-            if (write.local == local && !isIntegerWrite(write))
-            {
-                keeps = false;
-                break;
-            }
-        }
-
-        if (!wasProven)
-            provenLocals[local] = false;
-        return keeps;
-    }
-
-    bool visit(AstStatIf* node) override
-    {
-        node->condition->visit(this);
-
-        AstLocal* local = integerTypeTest(node->condition);
-        AstStat* thenbody = node->thenbody;
-        bool proves = local && !isProven(local) && writesKeepInteger(&thenbody, 1, local);
-        if (proves)
-            provenLocals[local] = true;
-
-        node->thenbody->visit(this);
-
-        if (proves)
-            provenLocals[local] = false;
-
-        if (node->elsebody)
-            node->elsebody->visit(this);
-        return false;
-    }
-
-    bool visit(AstStatBlock* node) override
-    {
-        std::vector<AstLocal*> proofs;
-        for (size_t i = 0; i < node->body.size; ++i)
-        {
-            AstStat* stat = node->body.data[i];
-            stat->visit(this);
-
-            AstStatExpr* statement = stat->as<AstStatExpr>();
-            AstExprCall* call = statement ? statement->expr->as<AstExprCall>() : nullptr;
-            AstExprGlobal* callee = call ? call->func->as<AstExprGlobal>() : nullptr;
-            if (!callee || callee->name != "assert" || call->args.size == 0)
-                continue;
-
-            AstLocal* local = integerTypeTest(call->args.data[0]);
-            bool proves = local && !isProven(local) &&
-                          writesKeepInteger(node->body.data + i + 1, node->body.size - i - 1, local);
-            if (!proves)
-                continue;
-
-            provenLocals[local] = true;
-            proofs.push_back(local);
-        }
-
-        for (AstLocal* local : proofs)
-            provenLocals[local] = false;
-        return false;
     }
 
     // Whether a value of type `ty` could be an integer that `method` is called on. Only a type that's known not to be one
@@ -11216,34 +10927,36 @@ private:
         return !notInteger;
     }
 
-    // whether `call`, a bit function or method, runs as a builtin when its last argument gives one value
-    static bool canRunAsBuiltin(AstExprCall* call)
-    {
-        const IntegerBitBuiltin* bits = methodBits(call);
-        if (bits)
-            return int(call->args.size) >= bits->minArgs && int(call->args.size) <= bits->maxArgs;
-
-        return integerLibraryBits(call) && call->args.size >= 1 && call->args.size <= 3;
-    }
-
     bool visit(AstExprCall* node) override
     {
-        if (node->args.size == 0 || !canRunAsBuiltin(node))
-            return true;
+        AstExprCall* inner = node->args.size > 0 ? node->args.data[node->args.size - 1]->as<AstExprCall>() : nullptr;
+        if (inner && methodBits(inner))
+            nestedCalls.push_back({node, inner});
 
-        AstExprCall* inner = node->args.data[node->args.size - 1]->as<AstExprCall>();
-        if (!inner || !methodBits(inner))
-            return true;
+        return true;
+    }
+
+    void report(const NestedCall& nested, const IntegerCalls& calls)
+    {
+        AstExprCall* inner = nested.inner;
+        if (calls.methods.contains(inner))
+            return;
+
+        // whether the outer call runs as a builtin when its last argument gives one value
+        const IntegerBitBuiltin* method = methodBits(nested.outer);
+        const IntegerBitBuiltin* const* function = calls.functions.find(nested.outer);
+        int argCount = int(nested.outer->args.size);
+        bool canRunAsBuiltin = method ? argCount >= method->minArgs && argCount <= method->maxArgs : function && argCount <= 3;
+        if (!canRunAsBuiltin)
+            return;
 
         AstExprIndexName* innerMethod = inner->func->as<AstExprIndexName>();
         AstExpr* receiver = unwrapGroup(innerMethod->expr);
-        const char* method = innerMethod->index.value;
         std::optional<TypeId> receiverType = context->getType(receiver);
-        if (isIntegerExpr(receiver) || (receiverType && !mayBeInteger(*receiverType, method)))
-            return true;
+        if (receiverType && !mayBeInteger(*receiverType, innerMethod->index.value))
+            return;
 
-        AstExprIndexName* outerMethod = node->self ? node->func->as<AstExprIndexName>() : nullptr;
-        std::string outer = outerMethod ? outerMethod->index.value : std::string("integer.") + node->func->as<AstExprIndexName>()->index.value;
+        std::string outer = method ? method->name : std::string("integer.") + (*function)->name;
 
         // the assert that proves `name` is an integer, as a pattern where patterns are on
         auto proof = [](const char* name)
@@ -11299,8 +11012,6 @@ private:
                 outer.c_str()
             );
         }
-
-        return true;
     }
 };
 
@@ -11341,8 +11052,8 @@ private:
     }
 };
 
-// Luwu Tags (rfcs/tags.md): a class member indented under a bodyless tag declared in the class body, which reads
-// as the tag's own when only a tag class (`tag class Name ... end`) has a body
+// Luwu Tags (rfcs/tags.md): a class member indented under a tag declared in the class body. The layout says
+// it's a member of the tag, but only a `with` body gives a tag members.
 class LintMisleadingIndentation : AstVisitor
 {
 public:
@@ -11377,7 +11088,7 @@ private:
         for (const AstClassNestedDeclaration& nested : node->nestedDeclarations)
         {
             const AstStatClass* tag = nested.classDecl;
-            bool hasNoBody = tag && (tag->tagKind == AstTagKind::Bodyless || tag->tagKind == AstTagKind::OneValue);
+            bool hasNoBody = tag && tag->isTag();
             if (!hasNoBody)
                 continue;
 
@@ -11389,7 +11100,8 @@ private:
                     *context,
                     LintWarning::Code_MisleadingIndentation,
                     tag->name->location,
-                    "Did you mean to make '%s' a tag class?",
+                    // prose: left for integration
+                    "Did you mean to give tag '%s' a 'with' body?",
                     tag->declaredName()
                 );
         }
@@ -11535,12 +11247,12 @@ private:
     // `expr` as the message quotes it (`b`, `t.x`, `1`, `"a"`, `two()`, `string.find(...)`), or nullopt when it's too long
     static std::optional<std::string> quoted(AstExpr* expr)
     {
-        if (std::optional<std::string> name = shortExprName(expr))
+        if (std::optional<std::string> name = spellMemberChain(expr))
             return name;
 
         if (AstExprCall* call = expr->as<AstExprCall>())
         {
-            std::optional<std::string> function = shortExprName(call->func);
+            std::optional<std::string> function = spellMemberChain(call->func);
             if (!function)
                 return std::nullopt;
 
@@ -12317,6 +12029,7 @@ private:
             message += message.empty() ? "" : " ";
             message += std::string("'") + (negated ? "not " : "") + "try " + shown(tried->expr) + "' is always " + (negated ? "false." : "truthy.");
         }
+        Helpifier{}.appendTo(message, "try in a condition", {errorHandlingLink("keeping-the-outcome-as-a-value")});
         emitWarning(*context, LintWarning::Code_TryTruthiness, condition->location, "%s", message.c_str());
     }
 
@@ -12645,7 +12358,7 @@ private:
         bool couldBeOneArray = takes == 1 && !unwrapGroup(first)->is<AstExprTable>() && acceptsArray(parameters[callee->implicitParameters]);
         if (couldBeOneArray)
         {
-            std::string wrapped = shortExprName(unwrapGroup(call->func)).value_or("f") + "({ ... })";
+            std::string wrapped = spellMemberChain(unwrapGroup(call->func)).value_or("f") + "({ ... })";
             emitWarning(
                 *context,
                 LintWarning::Code_ExtraArguments,
@@ -13559,10 +13272,10 @@ private:
             const AstClassProperty* prop = member.get_if<AstClassProperty>();
             const AstClassMethod* method = member.get_if<AstClassMethod>();
             const AstClassInheritPattern* pattern = prop ? prop->inheritPattern : method->inheritPattern;
-            if (!pattern || pattern->bits == 0)
+            if (!pattern || pattern->placement.empty())
                 continue;
 
-            const bool takesSelf = method && method->function->args.size > 0 && method->function->args.data[0]->name == "self";
+            const bool takesSelf = method && hasSelfParameter(*method->function);
             check(node, *pattern, prop != nullptr, takesSelf, prop ? wordAfter(*prop, *pattern) : wordAfter(*method, *pattern));
         }
 
@@ -13598,17 +13311,11 @@ private:
         Position nextWord
     )
     {
-        const uint8_t onValue = AstClassInherit_Own | AstClassInherit_Classes;
+        const Placement placement = pattern.placement.in(decl->isTrait);
+        std::string written = classInheritPatternText(pattern);
 
-        // in a class, `own` and `classes` both mean the class value
-        uint8_t bits = pattern.bits;
-        if (!decl->isTrait && (bits & onValue))
-            bits |= onValue;
-
-        std::string written = toString(pattern);
-
-        bool fieldDefault = isField && bits == AstClassInherit_Objects;
-        bool methodDefault = !isField && takesSelf && bits == (onValue | AstClassInherit_Objects);
+        bool fieldDefault = isField && placement == PlacementWord::Objects;
+        bool methodDefault = !isField && takesSelf && placement == kSharedPlacement;
         if (fieldDefault || methodDefault)
         {
             const char* kind = isField ? "a field" : "a method";
@@ -13625,33 +13332,13 @@ private:
             return;
         }
 
-        const char* keyword = nullptr;
-        if (bits == onValue)
-            keyword = "static";
-        else if (bits == (onValue | AstClassInherit_Objects))
-            keyword = "shared";
-        else if (decl->isTrait && bits == AstClassInherit_Own)
-            keyword = "own";
-
-        if (keyword)
+        if (const char* keyword = toString(keywordOf(placement)))
         {
             LintWarning* warning = emitWarning(
                 *context, LintWarning::Code_PlacementKeyword, pattern.location, "Write '%s' here: '%s' is the same placement", keyword, written.c_str()
             );
             suggestReplacing(warning, pattern.location, written, keyword);
         }
-    }
-
-    static std::string toString(const AstClassInheritPattern& pattern)
-    {
-        std::string text = "inherit(";
-        for (const AstClassInheritWordAt& word : pattern.words)
-        {
-            if (word.ampersandLocation)
-                text += " & ";
-            text += Luau::toString(word.word);
-        }
-        return text + ")";
     }
 };
 
@@ -14228,7 +13915,10 @@ private:
             {"'catch' is for catching specific failures, and doesn't catch misuses or defects (bugs)",
              "Consider naming explicit variants instead, like 'catch err is Error.NotFound' or 'catch err is string'",
              "If you absolutely must catch bugs, use 'debug.rescue'",
-             "Use 'pcall', not 'try', if you must ensure code does not raise"}
+             "Use 'pcall', not 'try', if you must ensure code does not raise",
+             "Failures: https://luwu.org/guide/error-handling.html#failures-and-bugs",
+             "Misuses and defects: https://luwu.org/guide/error-handling/failures-and-bugs.html#misuses-and-defects",
+             "Catching bugs: https://luwu.org/guide/error-handling/failures-and-bugs.html#catching-bugs"}
         );
 
         Location head(arm.keywordLocation.begin, name->location.end);
@@ -14255,7 +13945,8 @@ private:
             message,
             "catch not exhaustive",
             {"Luau code often raises strings which 'catch err implements Error' does not catch",
-             "Wrap this in 'pcall' if you must ensure code does not raise"}
+             "Wrap this in 'pcall' if you must ensure code does not raise",
+             errorHandlingLink("catching-every-failure")}
         );
 
         Position headEnd = arm.pattern()->location.end;
@@ -14289,6 +13980,12 @@ private:
         const ExternType* uncatchable = nullptr;
         const std::vector<const ExternType*>* bugErrors = nullptr;
 
+        void report(LintWarning::Code code, const Location& location, std::string message)
+        {
+            Helpifier{}.appendTo(message, "catch bugs", {"Read more: https://luwu.org/guide/error-handling/failures-and-bugs.html#arms-that-never-run"});
+            emitWarning(*context, code, location, "%s", message.c_str());
+        }
+
         bool visit(AstExprFunction*) override
         {
             return false;
@@ -14305,26 +14002,24 @@ private:
                 if (pattern->negated || !named)
                     continue;
 
+                std::string name = toString(follow(object->ty));
                 if (uncatchable && isSubclass(named, uncatchable))
                 {
-                    emitWarning(
-                        *context,
+                    report(
                         LintWarning::Code_CatchUncatchable,
                         alternative.location,
-                        "This arm never runs because errors of '%s' can't be caught. Report the bug to the maintainer of the code that raised it, "
-                        "or use 'pcall' if this code can't stop",
-                        toString(follow(object->ty)).c_str()
+                        "This arm never runs because errors of '" + name +
+                            "' can't be caught. Report the bug to the maintainer of the code that raised it, or use 'pcall' if this code can't stop"
                     );
                 }
                 else if (std::find(bugErrors->begin(), bugErrors->end(), named) != bugErrors->end())
                 {
-                    emitWarning(
-                        *context,
+                    report(
                         LintWarning::Code_CatchBug,
                         alternative.location,
-                        "This arm almost never runs because '%s' is nearly always a bug, and 'catch' only takes failures. Fix the code that "
-                        "raises it, or use 'debug.rescue' if this code has to keep running",
-                        toString(follow(object->ty)).c_str()
+                        "This arm almost never runs because '" + name +
+                            "' is nearly always a bug, and 'catch' only takes failures. Fix the code that raises it, or use 'debug.rescue' if this "
+                            "code has to keep running"
                     );
                 }
             }
@@ -15798,9 +15493,270 @@ static void filterByLintScopes(std::vector<LintWarning>& warnings, std::vector<L
     warnings.erase(std::remove_if(warnings.begin(), warnings.end(), disabledAt), warnings.end());
 }
 
+// Luwu Final Bindings (rfcs/final-bindings.md): whether the function's first parameter is `self` or `Self`
+static bool takesSelf(const AstExprFunction* function)
+{
+    return function->args.size > 0 && (function->args.data[0]->name == "self" || function->args.data[0]->name == "Self");
+}
+
+// Luwu Final Bindings (rfcs/final-bindings.md): reports functions that `final function` would hoist:
+// - a global function that the module's top level declares and nothing assigns to again
+// - a function assigned once to a local declared above it (`local foo` ... `foo = function() end`)
+class LintFinalFunction : AstVisitor
+{
+public:
+    LUAU_NOINLINE static void process(LintContext& context)
+    {
+        if (!context.module || context.module->language != Language::Luwu)
+            return;
+
+        LintFinalFunction pass;
+        pass.context = &context;
+        context.root->visit(&pass);
+        pass.report();
+    }
+
+private:
+    struct Candidate
+    {
+        Symbol name;
+        Location location;
+        AstStatBlock* block;
+    };
+
+    struct Usage
+    {
+        int writes = 0;
+        // Reading a final binding here is a syntax error
+        bool isReadAbove = false;
+    };
+
+    LintContext* context = nullptr;
+    std::vector<Candidate> candidates;
+    DenseHashMap<Symbol, Usage> usages{Symbol{}};
+    DenseHashMap<AstLocal*, AstStatBlock*> declaredWithoutValue{nullptr};
+    int functionDepth = 0;
+    AstNode* deferred = nullptr;
+
+    void report()
+    {
+        for (const Candidate& candidate : candidates)
+        {
+            const Usage& usage = usages[candidate.name];
+            bool canBeFinal = usage.writes == 1 && !usage.isReadAbove && !sharesName(candidate);
+            if (!canBeFinal)
+                continue;
+
+            const char* name = candidate.name.c_str();
+            if (AstLocal* local = candidate.name.local)
+                emitWarning(
+                    *context,
+                    LintWarning::Code_FinalFunction,
+                    candidate.location,
+                    "Use 'final function %s' here and remove 'local %s' on line %d",
+                    name,
+                    name,
+                    local->location.begin.line + 1
+                );
+            else
+                emitWarning(
+                    *context,
+                    LintWarning::Code_FinalFunction,
+                    candidate.location,
+                    "Use 'final function %s' unless another script needs the global function '%s'",
+                    name,
+                    name
+                );
+        }
+    }
+
+    // Whether the block has another binding with the candidate's name
+    static bool sharesName(const Candidate& candidate)
+    {
+        auto conflicts = [&](AstLocal* local)
+        {
+            return local != candidate.name.local && local->name == candidate.name.c_str();
+        };
+
+        for (AstStat* stat : candidate.block->body)
+        {
+            if (AstStatLocal* declaration = stat->as<AstStatLocal>())
+            {
+                if (std::any_of(declaration->vars.begin(), declaration->vars.end(), conflicts))
+                    return true;
+            }
+            else if (AstStatLocalFunction* function = stat->as<AstStatLocalFunction>(); function && conflicts(function->name))
+                return true;
+            else if (AstStatClass* decl = stat->as<AstStatClass>(); decl && conflicts(decl->name))
+                return true;
+        }
+
+        return false;
+    }
+
+    // The variable `expr` names, or an empty symbol
+    static Symbol variableOf(AstExpr* expr)
+    {
+        if (AstExprLocal* local = expr->as<AstExprLocal>())
+            return local->local;
+        if (AstExprGlobal* global = expr->as<AstExprGlobal>())
+            return global->name;
+        return {};
+    }
+
+    void addCandidate(AstStatBlock* block, AstExpr* target, AstExprFunction* function)
+    {
+        Symbol name = variableOf(target);
+        // `final function` with `self` would get a MisplacedTraitFunction warning
+        if (!name || takesSelf(function))
+            return;
+
+        bool isHoistable = false;
+        if (name.local)
+        {
+            AstStatBlock** declaredIn = declaredWithoutValue.find(name.local);
+            isHoistable = declaredIn && *declaredIn == block && !name.local->isExported;
+        }
+        else
+            isHoistable = block == context->root && !context->builtinGlobals.contains(name.global);
+
+        if (isHoistable)
+            candidates.push_back({name, target->location, block});
+    }
+
+    void write(AstExpr* target)
+    {
+        if (Symbol name = variableOf(target))
+            usages[name].writes++;
+        else
+            target->visit(this);
+    }
+
+    void read(Symbol name)
+    {
+        Usage& usage = usages[name];
+        if (functionDepth == 0 && usage.writes == 0)
+            usage.isReadAbove = true;
+    }
+
+    bool visit(AstStatBlock* block) override
+    {
+        for (AstStat* stat : block->body)
+        {
+            if (AstStatLocal* declaration = stat->as<AstStatLocal>(); declaration && declaration->values.size == 0)
+            {
+                for (AstLocal* local : declaration->vars)
+                    declaredWithoutValue[local] = block;
+            }
+            else if (AstStatFunction* function = stat->as<AstStatFunction>())
+                addCandidate(block, function->name, function->func);
+            else if (AstStatAssign* assign = stat->as<AstStatAssign>(); assign && assign->vars.size == 1 && assign->values.size == 1)
+            {
+                AstExprFunction* function = assign->values.data[0]->as<AstExprFunction>();
+                if (function && assign->vars.data[0]->is<AstExprLocal>())
+                    addCandidate(block, assign->vars.data[0], function);
+            }
+        }
+
+        return true;
+    }
+
+    bool visit(AstStatFunction* node) override
+    {
+        write(node->name);
+        node->func->visit(this);
+        return false;
+    }
+
+    bool visit(AstStatAssign* node) override
+    {
+        for (AstExpr* target : node->vars)
+            write(target);
+        for (AstExpr* value : node->values)
+            value->visit(this);
+        return false;
+    }
+
+    bool visit(AstStatCompoundAssign* node) override
+    {
+        write(node->var);
+        node->value->visit(this);
+        return false;
+    }
+
+    // Visits the children of a node whose code runs later
+    bool visitDeferred(AstNode* node)
+    {
+        if (deferred == node)
+            return true;
+
+        deferred = node;
+        functionDepth++;
+        node->visit(this);
+        functionDepth--;
+        return false;
+    }
+
+    bool visit(AstExprFunction* node) override
+    {
+        return visitDeferred(node);
+    }
+
+    // Field defaults run when an object is made
+    bool visit(AstStatClass* node) override
+    {
+        return visitDeferred(node);
+    }
+
+    bool visit(AstExprLocal* node) override
+    {
+        read(node->local);
+        return false;
+    }
+
+    bool visit(AstExprGlobal* node) override
+    {
+        read(node->name);
+        return false;
+    }
+};
+
+// Luwu Final Bindings (rfcs/final-bindings.md): `final function` with a `self` parameter outside a trait. In a trait it
+// declares a function that classes can't override.
+class LintMisplacedTraitFunction : AstVisitor
+{
+public:
+    LUAU_NOINLINE static void process(LintContext& context)
+    {
+        LintMisplacedTraitFunction pass;
+        pass.context = &context;
+        context.root->visit(&pass);
+    }
+
+private:
+    LintContext* context = nullptr;
+
+    bool visit(AstStatLocalFunction* node) override
+    {
+        // `export` can't be in a trait
+        if (node->name->isFinal && !node->name->isExported && takesSelf(node->func))
+            emitWarning(
+                *context,
+                LintWarning::Code_MisplacedTraitFunction,
+                node->name->location,
+                "'%s' looks like a trait's final function outside its trait. Move '%s' into the trait or use 'const function %s' here",
+                node->name->name.value,
+                node->name->name.value,
+                node->name->name.value
+            );
+
+        return true;
+    }
+};
+
 std::vector<LintWarning> lint(
     AstStat* root,
-    const AstNameTable& names,
+    AstNameTable& names,
     const ScopePtr& env,
     const Module* module,
     const std::vector<HotComment>& hotcomments,
@@ -16032,7 +15988,7 @@ std::vector<LintWarning> lint(
         LintLuaIntegerUse::process(context);
 
     if (FFlag::DebugLuwuIntegers && context.warningEnabled(LintWarning::Code_UnprovenInteger))
-        LintUnprovenInteger::process(context);
+        LintUnprovenInteger::process(context, names);
 
     if (context.warningEnabled(LintWarning::Code_Pairs) || context.warningEnabled(LintWarning::Code_Ipairs))
         LintLuaIterators::process(context);
@@ -16093,6 +16049,12 @@ std::vector<LintWarning> lint(
     {
         LintLoopHints::process(context);
     }
+
+    if (FFlag::DebugLuwuFinalBindings && context.warningEnabled(LintWarning::Code_FinalFunction))
+        LintFinalFunction::process(context);
+
+    if (FFlag::DebugLuwuFinalBindings && context.warningEnabled(LintWarning::Code_MisplacedTraitFunction))
+        LintMisplacedTraitFunction::process(context);
 
     if (context.warningEnabled(LintWarning::Code_RedundantNativeAttribute))
     {

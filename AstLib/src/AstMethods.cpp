@@ -29,7 +29,7 @@ static const int kConstantDepth = 32;
 
 // Whether `self` is an Identifier. A helper builds some Identifiers (`module` in `module.Type`) with no C++ expression
 // of their own, so Identifier methods read its fields, never its origin.
-static bool isidentifier(Builder& b, LuauObject* self)
+static bool isidentifier(Builder& b, Object* self)
 {
     return self->lclass == b.classof(kClass_Identifier);
 }
@@ -289,7 +289,7 @@ int node_assignments(lua_State* L)
     }
 
     Builder b(L, -1);
-    LuauObject* self = objectvalue(L->base);
+    Object* self = objectvalue(L->base);
     const AstLocal* local = nullptr;
     const char* name = nullptr;
     if (self->lclass == b.classof(kClass_Binding))
@@ -410,7 +410,7 @@ int expr_constant(lua_State* L)
     }
 
     Builder b(L, -1);
-    LuauObject* self = objectvalue(L->base);
+    Object* self = objectvalue(L->base);
     bool known = false;
     if (isidentifier(b, self))
     {
@@ -460,7 +460,7 @@ int expr_module(lua_State* L)
     }
 
     Builder b(L, -1);
-    LuauObject* self = objectvalue(L->base);
+    Object* self = objectvalue(L->base);
     const AstExprConstantString* path = nullptr;
     if (isidentifier(b, self))
         path = modulepath(*b.state, trustedlocal(L, &luaR_members(self)[kSlot_Identifier_binding]), 0);
@@ -890,7 +890,7 @@ int expr_path(lua_State* L)
     }
 
     Builder b(L, -1);
-    LuauObject* self = objectvalue(L->base);
+    Object* self = objectvalue(L->base);
     PathIndex index;
     index.root = rootof(b);
     PathValue path;

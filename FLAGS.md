@@ -1,8 +1,8 @@
 # Fast flags
 
-Luwu has 202 fast flags. This page lists every one of them with where it came from, what it does, and whether upstream
-Luau still has it. Most are upstream's, inherited when Luwu last merged upstream at 0.731 or ported since. The rest are
-Luwu's own.
+Luwu has 204 fast flags. This page lists every one of them with where it came from, what it does, and whether upstream
+Luau still has it. Most are upstream's, inherited when Luwu last merged upstream at 0.731 or ported since. The rest were
+added by Luwu.
 
 A boolean `FFlag` defaults to off, as does a `DFFlag` whose row gives no default. An `FInt` or `DFInt` row gives the
 number it defaults to. Luwu's command-line tools turn on every flag whose name starts with `Luau` or `Luwu`. Embedders
@@ -39,7 +39,7 @@ type solver flags, or the features still under heavy work: integers, builtin cla
 buffer comparison, batched buffer reads and writes, and luwon. Each branch puts the flags it defines in their preset, so
 a build of `integration` has every preset flag of every branch.
 
-## Luwu's flags (71)
+## Luwu's flags (73)
 
 Flags upstream Luau never had. A few have `Luau` names because they started as upstream pull requests or fixes that
 upstream hasn't taken.
@@ -52,9 +52,11 @@ upstream hasn't taken.
 | `DebugLuwuBufferComparison` | FFlag | VM | Feature | Lolekic | 2026-11-17 |  | `buffer-memcmp` | Adds `buffer.order` and `buffer.equals` for comparing buffer contents, plus their type definitions (in progress, so a Debug flag). |
 | `DebugLuwuBuiltinClasses` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-11-16 |  | `native-and-builtin-classes` | Opens the `collections` library (`OrderedMap`, `Vec`, `VecDeque`), written as builtin C++ classes, and declares its types (a prototype). |
 | `DebugLuwuBundles` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-11-08 |  | `native-and-builtin-classes` | Opens the `bundle` library and enables `.(a, b)` bundle values, with the compiler's bundle fastcalls and unfolding (a prototype). |
+| `DebugLuwuClassesInFunctions` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-12-28 |  | `classes-in-functions` | Enables classes, traits, enums and tags with `with` bodies in `do` blocks, control flow and functions. Each run of the declaration makes a new one (in progress). |
 | `DebugLuwuCompilerTrustsTypeAnnotations` | FFlag | Compiler | Debug | Dev Chrysalis Dalal | 2026-09-21 |  | master | Permits the `--!trust` directive, so in trusted files class type annotations pick the methods to inline at `-O2` (guarded by runtime class checks). |
 | `DebugLuwuEncourageInline` | FFlag | Compiler | Feature | Dev Chrysalis Dalal | 2026-11-23 | WorkInProgress | `adjust-inlining-model` | Enables `@[inline(reason)]`, which weighs a function at a third of its size and makes a call that still can't be inlined a compile error. |
 | `DebugLuwuFFlagsReflection` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-12-06 |  | `types-at-runtime` | Adds `debug.fflags`, which lists the boolean fast flags that are on, off or all of them (a prototype). |
+| `DebugLuwuFinalBindings` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-12-29 | WorkInProgress | `hoisted-final-bindings` | Enables `final x = v` and `final function f()`, bindings that are visible in their whole block and whose name can't be declared again there, and gives classes, traits, enums and tags the same rules (in progress). |
 | `DebugLuwuIntegers` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-11-24 |  | `integers` | Enables integer literals such as `7int` and `255u8`, integer arithmetic and the `integer` library (in progress). |
 | `DebugLuwuLiteralTypes` | FFlag | Analysis | Feature | Dev Chrysalis Dalal | 2026-10-07 | WorkInProgress | `type-function-validators` | Enables `literal<T>` in parameter and local annotations, `literal` generics and `V<literal<T>>` validators (in progress). |
 | `DebugLuwuLuauClassCompat` | FFlag | Analysis | Feature | Dev Chrysalis Dalal | 2026-10-12 |  | `luau-class-compat` | Lets `.luau` modules use upstream Luau's class syntax and `class.classof`, with Luwu classes running underneath. |

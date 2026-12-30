@@ -27,6 +27,7 @@ std::vector<std::string_view> split(std::string_view s, char delimiter);
 size_t editDistance(std::string_view a, std::string_view b);
 
 bool startsWith(std::string_view haystack, std::string_view needle);
+bool endsWith(std::string_view haystack, std::string_view needle);
 bool equalsLower(std::string_view lhs, std::string_view rhs);
 
 size_t hashRange(const char* data, size_t size);
@@ -34,6 +35,12 @@ size_t hashRange(const char* data, size_t size);
 std::string escape(std::string_view s, bool escapeForInterpString = false);
 bool isIdentifier(std::string_view s);
 
+// Whether `s` has no control characters. A dump can show it unescaped then.
+bool isPrintable(std::string_view s);
+
 std::string_view strip(std::string_view s);
+
+// Adds spaces to `text` until the line that starts at `lineStart` is `column` characters long
+void padToColumn(std::string& text, size_t lineStart, int column);
 
 } // namespace Luau

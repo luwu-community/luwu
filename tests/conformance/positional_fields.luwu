@@ -212,6 +212,28 @@ do
     assert(not ok and string.find(tostring(err), "can't destructure class 'Feline' at position 3: it has 2 positions", 1, true))
 end
 
+--- a private static member's position can only be read by the class's functions
+class Vault
+    private static position(1) code: number = 7
+    public static position(2) label: string = "vault"
+
+    public static function open()
+        const .(code, label) = Vault
+        return Vault.1, code, label
+    end
+end
+
+do
+    const code, matched, label = Vault.open()
+    assert(code == 7 and matched == 7 and label == "vault")
+
+    -- allow(any): the type checker refuses the private read that this block tests
+    const value: any = Vault
+    assert(value.2 == "vault")
+    const ok, err = pcall(function() return value.1 end)
+    assert(not ok and string.find(tostring(err), "'code' is a private member of 'Vault'", 1, true))
+end
+
 -- a shared field's position is read through objects and the class value alike
 class Tally
     shared position(1) count = 0
@@ -223,6 +245,44 @@ do
     assert(t.1 == 0 and t.2 == "tally" and Tally.1 == 0)
     Tally.1 = 5
     assert(t.1 == 5)
+end
+
+--- reading or writing a member by its position gives the value or the error that using its name gives
+class Locker
+    private position(1) code: number = 1
+    public const position(2) owner: string = "dev"
+    public position(3) size: number = 3
+    public shared position(4) uses: number = 0
+    private static position(1) master: number = 9
+    public static const position(2) maker: string = "luwu"
+    public static position(3) color: string = "red"
+end
+
+do
+    const function outcome(action: () -> unknown): string
+        const ok, result = pcall(action)
+        return `{ok} {result}`
+    end
+
+    -- allow(any): the type checker refuses the private and const access that this block tests
+    const locker: any, class_value: any = Locker {}, Locker
+    const cases = {
+        { "private field", function() return locker.code end, function() return locker.1 end },
+        { "private field write", function() locker.code = 2 return locker end, function() locker.1 = 2 return locker end },
+        { "const field write", function() locker.owner = "x" return locker end, function() locker.2 = "x" return locker end },
+        { "field write", function() locker.size = 4 return locker.size end, function() locker.3 = 4 return locker.size end, "^true 4" },
+        { "shared field write", function() locker.uses = 1 return locker end, function() locker.4 = 1 return locker end },
+        { "private static", function() return class_value.master end, function() return class_value.1 end },
+        { "private static write", function() class_value.master = 2 return 1 end, function() class_value.1 = 2 return 1 end },
+        { "const static write", function() class_value.maker = "x" return 1 end, function() class_value.2 = "x" return 1 end },
+        { "static write", function() class_value.color = "blue" return Locker.color end, function() class_value.3 = "blue" return Locker.color end, "^true blue" },
+    }
+
+    for _, case in cases do
+        const by_name, by_position = outcome(case[2]), outcome(case[3])
+        assert(by_name == by_position, `{case[1]}: {by_name} by name, {by_position} by position`)
+        assert(string.find(by_name, case[4] or "^false"), `{case[1]}: {by_name}`)
+    end
 end
 
 -- a trait's own positions are its value's; the ones it gives go where their placement puts them
@@ -299,5 +359,29 @@ reports("class Row(1: unknown) end", "Give the numerical field '1' an access spe
 reports("trait Animal own 1 = 'Cat' 2 = 'Walrus' own 3 = 'Dog' end", "This trait skips its own position 2")
 reports("trait T(position(1) a) end", "Remove 'position(n)': a trait's parameters have no positions")
 reports("const 1 = 2", "Expected identifier")
+
+-- each run of a class statement in a function makes a class with the same positions
+local function cat_class(sound: string)
+    class LoudCat(name: string, age: number)
+        static 1 = sound
+    end
+    class QuietCat
+        position(2) name: string
+        position(1) lives: number
+    end
+    return LoudCat, QuietCat
+end
+
+for _, sound in { "meow", "mrrp" } do
+    const LoudCat, QuietCat = cat_class(sound)
+
+    const loud = LoudCat("Taz", 14)
+    const .(name, age) = loud
+    assert(name == "Taz" and age == 14 and loud.2 == 14 and LoudCat.1 == sound)
+
+    const quiet = QuietCat { name = "Nanuk", lives = 9 }
+    const .(lives, quiet_name) = quiet
+    assert(lives == 9 and quiet_name == "Nanuk" and quiet.1 == 9)
+end
 
 return "OK"

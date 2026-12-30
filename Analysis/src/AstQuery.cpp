@@ -834,6 +834,10 @@ static bool isFailureVariant(const AstName& name)
         "AlreadyExists",
         "PermissionDenied",
         "TimedOut",
+        "Disconnected",
+        "Full",
+        "Empty",
+        "Unavailable",
     };
     for (const char* failure : kFailures)
     {
