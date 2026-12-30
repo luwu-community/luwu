@@ -113,6 +113,7 @@ LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(DebugLuwuBundles)
+LUAU_FASTFLAG(DebugLuwuOkOperators)
 LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuwuBufferIsFrozen)
 LUAU_FASTFLAG(DebugLuwuBufferComparison)
@@ -6005,6 +6006,28 @@ return v:concat(",")
     CHECK(calls == 1);
 }
 
+TEST_CASE("OkOperators")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuOkOperators, true},
+    };
+
+    {
+        const int previousLevel = optimizationLevel;
+        optimizationLevel = 2;
+        runConformance("ok_operators.luwu");
+        optimizationLevel = previousLevel;
+    }
+
+    runConformance("ok_operators.luwu");
+}
+
 // Luwu structured runtime errors: `pusherror(variant, ...)` gives the error that lua_pusherror builds
 static int pusherror(lua_State* L)
 {
@@ -6117,6 +6140,7 @@ TEST_CASE("ErrorVariants")
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuBundles, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuOkOperators, true},
     };
 
     const int previouslevel = optimizationLevel;
