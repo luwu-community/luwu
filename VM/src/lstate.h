@@ -297,6 +297,7 @@ enum LuwuBuiltinClass
     LUWU_BUILTIN_ERR_INTERRUPT,
     LUWU_BUILTIN_ERR_TIMEDOUT,
     LUWU_BUILTIN_ERR_CONTRACTBROKEN,
+    LUWU_BUILTIN_ERR_DISCONNECTED,
     // Luwu Integers (rfcs/integers.md): `integer.Mode`
     LUWU_BUILTIN_INTEGERMODE,
 
@@ -321,7 +322,7 @@ enum LuwuErrorBlame
 static_assert(int(LUWU_BLAME__COUNT) == int(LUA_BLAME_COUNT), "lua_ErrorBlame has every blame");
 
 #define LUWU_BUILTIN_ERR_FIRST LUWU_BUILTIN_ERR_RUNTIME
-#define LUWU_BUILTIN_ERR_LAST LUWU_BUILTIN_ERR_CONTRACTBROKEN
+#define LUWU_BUILTIN_ERR_LAST LUWU_BUILTIN_ERR_DISCONNECTED
 
 // Luwu structured runtime errors: how the value a NotIndexable or NotCallable error is about was reached, read from the
 // bytecode that loaded it. Their names are kNameKindNames in lresultlib.cpp.

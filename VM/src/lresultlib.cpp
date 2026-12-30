@@ -1856,6 +1856,11 @@ static bool addmisusemessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const Varian
         addcontextthing(b, fields);
         luaL_addstring(b, " must meet its requirements, but it doesn't");
         break;
+    case LUWU_BUILTIN_ERR_DISCONNECTED:
+        addoperation(b, fields, true, ": ");
+        addcontextthing(b, fields);
+        luaL_addstring(b, " must stay connected, but it disconnected");
+        break;
     default:
         return false;
     }
@@ -1935,6 +1940,12 @@ static bool adddefectmessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const Varian
         luaL_addstring(b, "expected ");
         addcontextthing(b, fields);
         luaL_addstring(b, " to meet its requirements but it unexpectedly doesn't");
+        break;
+    case LUWU_BUILTIN_ERR_DISCONNECTED:
+        addoperation(b, fields, true, " ");
+        luaL_addstring(b, "expected ");
+        addcontextthing(b, fields);
+        luaL_addstring(b, " to stay connected but it unexpectedly disconnected");
         break;
     default:
         return false;
@@ -2073,6 +2084,9 @@ static void addvariantmessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const Varia
         break;
     case LUWU_BUILTIN_ERR_CONTRACTBROKEN:
         addsubjectmessage(b, fields, "requirements not met", " doesn't meet its requirements");
+        break;
+    case LUWU_BUILTIN_ERR_DISCONNECTED:
+        addsubjectmessage(b, fields, "disconnected", " disconnected");
         break;
     case LUWU_BUILTIN_ERR_INTERRUPT:
         luaL_addstring(b, "interrupted");
@@ -2872,6 +2886,12 @@ static const luaR_NativeMember kContractBrokenMembers[] = {
     LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_CONTRACTBROKEN),
 };
 
+static const luaR_NativeMember kDisconnectedMembers[] = {
+    {"subject", NULL, kPayloadField},
+    {"reason", NULL, kPayloadField},
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_DISCONNECTED),
+};
+
 #undef LUWU_VARIANT_MEMBERS
 
 // The members of `Error.Context`, in LuwuContextField order. Code builds a context by passing the fields in a table:
@@ -2949,6 +2969,7 @@ static constexpr ErrorVariant kErrorVariants[] = {
     LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_INTERRUPT, LUA_ERROR_INTERRUPT, "Interrupt", kInterruptMembers, 1, -1, -1, LUWU_BLAME_INTERRUPT),
     LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_TIMEDOUT, LUA_ERROR_TIMEDOUT, "TimedOut", kTimedOutMembers, 1, -1, -1, LUWU_BLAME_FAILURE),
     LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_CONTRACTBROKEN, LUA_ERROR_CONTRACTBROKEN, "ContractBroken", kContractBrokenMembers, 2, -1, 0, LUWU_BLAME_MISUSE),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_DISCONNECTED, LUA_ERROR_DISCONNECTED, "Disconnected", kDisconnectedMembers, 2, -1, 0, LUWU_BLAME_FAILURE),
 };
 
 #undef LUWU_ERROR_VARIANT
