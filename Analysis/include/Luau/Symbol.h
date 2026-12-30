@@ -80,6 +80,13 @@ struct Symbol
 
 std::string toString(const Symbol& name);
 
+// Luwu Classes (rfcs/classes): the name `declaration` binds: a local for one in a block or function, and a global at the top
+// level. Two declarations with the same name have different symbols unless both are at the top level.
+Symbol symbolOf(const AstStatClass& declaration);
+
+// The local or global `expr` reads, or an empty symbol for any other expression
+Symbol symbolRead(const AstExpr* expr);
+
 } // namespace Luau
 
 namespace std
