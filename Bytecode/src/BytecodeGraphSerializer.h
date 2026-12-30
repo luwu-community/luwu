@@ -599,6 +599,15 @@ struct BytecodeGraphSerializer
             bcb.emitAux(getImmInt(insn, 2));
             break;
 
+        case LOP_GETPOSITIONAL:
+            bcb.emitABC(LOP_GETPOSITIONAL, getRegister(insnOp), getRegInput(insn, 0), getImmInt(insn, 1));
+            break;
+
+        case LOP_GLOBDESTRUCTURE:
+            bcb.emitABC(LOP_GLOBDESTRUCTURE, getRegInput(insn, 0), 0, 0);
+            bcb.emitAux(getVmConstInputAux(insn, 1));
+            break;
+
         // Luwu Traits (rfcs/classes/traits.md): BytecodeGraphParser doesn't build a graph for a function using INITTRAITS
         case LOP_INITTRAITS:
         case LOP__COUNT:
