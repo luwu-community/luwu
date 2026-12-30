@@ -200,6 +200,22 @@ LUAI_FUNC bool luaR_isvminternalfunction(lua_State* L, const Closure* cl);
  */
 LUAI_FUNC bool luaR_closureownsprivateaccess(const Class* classdef, const Closure* cl);
 
+// Luwu Traits (rfcs/classes/traits.md): whether the private member at `offset` of `classdef` is one that the trait `cl` was written in
+// declares. A trait's functions may use its private members on any value implementing it. A member that a class declares itself is
+// still private to the class.
+LUAI_FUNC bool luaR_traitownsprivateaccess(const Class* classdef, const Closure* cl, uint32_t offset);
+
+// Whether a trait's member at `off` is scoped to the trait (`scoped function name`, `scoped name = value`). Implementing
+// classes don't get a scoped member.
+LUAI_FUNC bool luaR_isscoped(const Class* trait, uint32_t off);
+
+// Luwu Traits (rfcs/classes/traits.md): who may provide a trait's expected member at `off`, a LuauClassExpectTarget, or 0
+// when anyone may
+LUAI_FUNC uint8_t luaR_expecttarget(const Class* trait, uint32_t off);
+
+// Luwu Classes (rfcs/classes): the closure of the Luwu code a VM-internal C function acts for, or NULL
+LUAI_FUNC const Closure* luaR_callinglua(lua_State* L);
+
 // Luwu opaque values: the metafield that marks a table or userdata opaque when its value is truthy. The name isn't
 // final, so nothing else spells it.
 #define LUWU_OPAQUE_MARK "__opaque"
@@ -217,9 +233,6 @@ inline const char* luaR_kindname(const Class* cls)
 
     return luaR_astrait(cls)->isenum ? "enum" : "trait";
 }
-
-// Luwu Classes (rfcs/classes): the closure of the Luwu code a VM-internal C function acts for, or NULL
-LUAI_FUNC const Closure* luaR_callinglua(lua_State* L);
 
 /**
  * Errors when code in `cl` can't read the member at `offset` of `classdef`. `key` is only used for the error message.
@@ -271,6 +284,16 @@ LUAI_FUNC bool luaR_prepareclasscall(lua_State* L, StkId func, StkId argtop);
  */
 LUAI_FUNC void luaR_checkconstassign(lua_State* L, const TValue* key, const Object* object, const Closure* cl, uint32_t offset);
 
+// Whether reading or writing the member at `offset` has to pass luaR_checkprivateaccess
+LUAU_FORCEINLINE bool luaR_needsaccesscheck(const Class* classdef, uint32_t offset)
+{
+    return (classdef->members[offset].flags & (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_UNREADABLE)) != 0;
+}
+
+// luaR_checkprivateaccess for code that knows the member's offset but not its name, like a read by position. Loads the name
+// for the error. Call it only when luaR_needsaccesscheck is true.
+LUAI_FUNC void luaR_checkprivateaccessat(lua_State* L, const Class* classdef, uint32_t offset);
+
 // Every member read that resolved its offset by name runs this. So does a read from a cached slot on a
 // class with `hasprivatemembers`. It tests the member's own flag bits first, so the out-of-line
 // authorization call only happens for members that are actually private, or for `__init`. `__init` is
@@ -286,7 +309,7 @@ LUAU_FORCEINLINE void luaR_checkprivateaccessfast(
     const Instruction* pc = NULL
 )
 {
-    if (LUAU_UNLIKELY((classdef->members[offset].flags & (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_UNREADABLE)) != 0))
+    if (LUAU_UNLIKELY(luaR_needsaccesscheck(classdef, offset)))
     {
         if (pc)
             L->ci->savedpc = pc;

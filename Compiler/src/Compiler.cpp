@@ -2578,6 +2578,91 @@ struct Compiler
         }
     };
 
+    // Luwu Classes (rfcs/classes): finds code that may list a class's private members. Such code can't be inlined outside
+    // its class. `class.fields`, `class.members`, and `class.children` raise when a function outside the class passes
+    // `true` as their second argument, even for a class with no private members. Visit a call before its callee.
+    struct PrivateListingCheck
+    {
+        Compiler* self;
+        // callees of calls that only say what to list
+        DenseHashSet<AstExpr*> publicCallees{nullptr};
+
+        static bool isListingName(AstName name)
+        {
+            return name == "fields" || name == "members" || name == "children";
+        }
+
+        // Whether `expr` is `class`, in parentheses or a cast included
+        bool isClassLibrary(AstExpr* expr)
+        {
+            for (;;)
+            {
+                if (AstExprGroup* group = expr->as<AstExprGroup>())
+                    expr = group->expr;
+                else if (AstExprTypeAssertion* cast = expr->as<AstExprTypeAssertion>())
+                    expr = cast->expr;
+                else
+                    return getBuiltin(expr, self->globals, self->variables).isGlobal("class");
+            }
+        }
+
+        bool isListing(AstExpr* expr)
+        {
+            // `class[key]` can be any of the three
+            if (AstExprIndexExpr* index = expr->as<AstExprIndexExpr>())
+                return isClassLibrary(index->expr);
+            if (AstExprIndexName* index = expr->as<AstExprIndexName>(); index && isListingName(index->index) && isClassLibrary(index->expr))
+                return true;
+
+            Builtin builtin = getBuiltin(expr, self->globals, self->variables);
+            return builtin.object == "class" && isListingName(builtin.method);
+        }
+
+        // `lib.fields(x, true)` where `lib` may hold the class library
+        bool callsListingName(AstExprCall* call)
+        {
+            AstExprIndexName* index = call->func->as<AstExprIndexName>();
+            return !call->self && index && isListingName(index->index);
+        }
+
+        bool mayListPrivate(AstNode* node)
+        {
+            if (AstExprCall* call = node->as<AstExprCall>())
+            {
+                bool oneArgument = !call->self && call->args.size == 1;
+
+                // `...` or a call may expand to the second argument too
+                if (oneArgument && !call->args.data[0]->is<AstExprCall>() && !call->args.data[0]->is<AstExprVarargs>())
+                    publicCallees.insert(call->func);
+
+                return callsListingName(call) && !publicCallees.contains(call->func);
+            }
+
+            // any other use, like `pcall(class.fields, x, true)`, may pass true
+            AstExpr* expr = node->asExpr();
+            return expr && !publicCallees.contains(expr) && isListing(expr);
+        }
+    };
+
+    bool classBodyMayListPrivate(AstExprFunction* method)
+    {
+        PrivateListingCheck listing{this};
+        bool lists = false;
+        auto check = [&](AstNode* node, bool isWriteTarget)
+        {
+            lists = lists || listing.mayListPrivate(node);
+            return true;
+        };
+
+        moduleIndex.forEachNodeIn(method->body, check);
+
+        for (AstExpr* argDefault : method->argsDefaults)
+            if (argDefault)
+                moduleIndex.forEachNodeIn(argDefault, check);
+
+        return lists;
+    }
+
     // Luwu Classes (rfcs/classes): if `method` of `cls` is inlined into code outside `cls`, does it still
     // behave exactly as the call would, as far as `accessClass`'s private members go?
     //
@@ -2738,9 +2823,6 @@ struct Compiler
                 // Luwu Nested Declarations (rfcs/nested-declarations.md): compiled to a read of the class's variable
                 else if (self->privateNestedReads.contains(idx))
                     return false;
-                // `class.children(cls, true)` checks that the running function is the class's
-                else if (idx->index == "children")
-                    keeps = false;
                 else
                     checkNamedAccess(idx->expr, idx->index, isWriteTarget);
             }
@@ -3648,8 +3730,9 @@ struct Compiler
         }
 
         bool bodyLosesAccess = !sameClass && classesWithPrivateMembers.contains(cls) && !classInlinedBodyKeepsPrivateAccess(cls, cls, func, sameClass);
+        bool bodyListsPrivate = !sameClass && classBodyMayListPrivate(func);
 
-        if (bodyLosesAccess)
+        if (bodyLosesAccess || bodyListsPrivate)
         {
             bytecode.addDebugRemark("inlining failed: body needs %s's private access at runtime", cls->name->name.value);
             refuseEncouragedInline(call, func, "it would leak private access");
@@ -3903,6 +3986,7 @@ struct Compiler
         bool changesTrait;
         bool checksPrivacy;
         bool inlinable = true;
+        PrivateListingCheck listing;
 
         PrimaryInitInlineCheck(Compiler* self, const DenseHashSet<AstLocal*>& params, AstStatClass* decl, AstStatClass* siteClass)
             : PodConstructionCheck(self)
@@ -3912,6 +3996,7 @@ struct Compiler
             , siteTrait(self->traitWrittenIn(self->currentFunction))
             , changesTrait(siteTrait != (decl->isTrait ? decl : nullptr))
             , checksPrivacy(siteClass != decl || changesTrait)
+            , listing{self}
         {
         }
 
@@ -3948,6 +4033,9 @@ struct Compiler
         // Returns whether to look at the node's children
         bool check(AstNode* node)
         {
+            if (checksPrivacy && listing.mayListPrivate(node))
+                inlinable = false;
+
             if (AstExprLocal* local = node->as<AstExprLocal>())
             {
                 if (!params.contains(local->local) && !inClassConstructor())
@@ -6897,10 +6985,12 @@ struct Compiler
             }
 
             // Luwu Destructuring (rfcs/destructuring.md): a positional pattern reads the parameters' fields in parameter
-            // order, which differs from member order when the body restates a parameter
+            // order, which differs from member order when the body restates a parameter.
+            // Luwu Traits (rfcs/classes/traits.md): only a class has positions. A trait's parameters become fields of the
+            // classes implementing it, which have their own constructors.
             shape.propertyPositions.assign(shape.propertyNames.size(), -1);
 
-            for (size_t i = 0; i < decl->primaryConstructor->args.size; ++i)
+            for (size_t i = 0; i < decl->primaryConstructor->args.size && !decl->isTrait; ++i)
             {
                 int offset = classInstanceMemberOffset(decl, decl->primaryConstructor->args.data[i]->name, /* forWrite= */ false);
                 LUAU_ASSERT(offset >= 0 && size_t(offset) < shape.propertyNames.size());
@@ -6932,6 +7022,10 @@ struct Compiler
 
             shape.propertyFlags.emplace_back(flags);
             shape.propertyDefaults.emplace_back(defaultCid);
+
+            // Luwu Destructuring (rfcs/destructuring.md): a scoped value is no constructor parameter's field
+            if (!shape.propertyPositions.empty())
+                shape.propertyPositions.emplace_back(-1);
         }
 
         if (AstExprFunction* const* primaryInitFn = classPrimaryInitFn.find(decl))
