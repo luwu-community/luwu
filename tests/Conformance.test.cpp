@@ -6165,7 +6165,8 @@ return f
     struct EnumContext
     {
         Luau::DenseHashMap<void*, Node> nodes{nullptr};
-        Luau::DenseHashMap<void*, void*> edges{nullptr};
+        Luau::DenseHashMap<void*, std::vector<void*>> edges{nullptr};
+        void* registry = nullptr;
 
         bool seenTargetString = false;
     } ctx;
@@ -6199,18 +6200,50 @@ return f
                 CHECK(size > 100000);
             }
 
+            if (name && std::string_view{name} == "registry")
+                context.registry = gco;
+
             context.nodes[gco] = {gco, tt, memcat, size, name ? name : ""};
         },
         [](void* ctx, void* s, void* t, const char*)
         {
             EnumContext& context = *(EnumContext*)ctx;
-            context.edges[s] = t;
+            context.edges[s].push_back(t);
         }
     );
 
     CHECK(!ctx.nodes.empty());
     CHECK(!ctx.edges.empty());
     CHECK(ctx.seenTargetString);
+
+    // Everything alive after a full collection is reachable from the registry or the main thread
+    REQUIRE(ctx.registry);
+    REQUIRE(ctx.nodes.find(L));
+
+    Luau::DenseHashSet<void*> reached{nullptr};
+    std::vector<void*> pending{ctx.registry, L};
+
+    while (!pending.empty())
+    {
+        void* object = pending.back();
+        pending.pop_back();
+
+        if (reached.contains(object))
+            continue;
+        reached.insert(object);
+
+        CHECK(ctx.nodes.find(object));
+
+        if (const std::vector<void*>* targets = ctx.edges.find(object))
+            pending.insert(pending.end(), targets->begin(), targets->end());
+    }
+
+    for (const auto& entry : ctx.nodes)
+    {
+        const Node& node = entry.second;
+        INFO("type ", int(node.tag), " size ", node.size, " name ", node.name);
+        CHECK(reached.contains(node.ptr));
+    }
 }
 
 TEST_CASE("Interrupt")
@@ -10403,10 +10436,12 @@ YieldingDefault_ = YieldingDefault
 
         struct HeapContext
         {
+            void* frozenObject = nullptr;
             size_t frozenObjectSize = 0;
             bool ownerclass = false;
             bool memberdefaults = false;
             bool instancemetatable = false;
+            bool objectclass = false;
         } ctx;
 
         luaC_enumheap(
@@ -10415,7 +10450,10 @@ YieldingDefault_ = YieldingDefault
             [](void* ctx, void* gco, uint8_t tt, uint8_t memcat, size_t size, const char* name)
             {
                 if (tt == LUA_TOBJECT && name && strcmp(name, "object Frozen") == 0)
+                {
+                    static_cast<HeapContext*>(ctx)->frozenObject = gco;
                     static_cast<HeapContext*>(ctx)->frozenObjectSize = size;
+                }
             },
             [](void* ctx, void* from, void* to, const char* name)
             {
@@ -10424,6 +10462,7 @@ YieldingDefault_ = YieldingDefault
                 context.ownerclass |= sv == "ownerclass";
                 context.memberdefaults |= sv == "memberdefaults";
                 context.instancemetatable |= sv == "instancemetatable";
+                context.objectclass |= from == context.frozenObject && sv == "class";
             }
         );
 
@@ -10432,6 +10471,7 @@ YieldingDefault_ = YieldingDefault
         CHECK(ctx.ownerclass);
         CHECK(ctx.memberdefaults);    // Plain's constant default for `tag`
         CHECK(ctx.instancemetatable); // Frozen's `__add`
+        CHECK(ctx.objectclass);
     }
 
     SUBCASE("loading classes survives an allocation failure at any point, and leaks nothing")
