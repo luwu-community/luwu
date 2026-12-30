@@ -1861,6 +1861,21 @@ static bool addmisusemessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const Varian
         addcontextthing(b, fields);
         luaL_addstring(b, " must stay connected, but it disconnected");
         break;
+    case LUWU_BUILTIN_ERR_FULL:
+        addoperation(b, fields, true, ": ");
+        addcontextthing(b, fields);
+        luaL_addstring(b, " must have room, but it's full");
+        break;
+    case LUWU_BUILTIN_ERR_EMPTY:
+        addoperation(b, fields, true, ": ");
+        addcontextthing(b, fields);
+        luaL_addstring(b, " must not be empty, but it is");
+        break;
+    case LUWU_BUILTIN_ERR_UNAVAILABLE:
+        addoperation(b, fields, true, ": ");
+        addcontextthing(b, fields);
+        luaL_addstring(b, " must be available, but it's temporarily unavailable");
+        break;
     default:
         return false;
     }
@@ -1946,6 +1961,24 @@ static bool adddefectmessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const Varian
         luaL_addstring(b, "expected ");
         addcontextthing(b, fields);
         luaL_addstring(b, " to stay connected but it unexpectedly disconnected");
+        break;
+    case LUWU_BUILTIN_ERR_FULL:
+        addoperation(b, fields, true, " ");
+        luaL_addstring(b, "expected ");
+        addcontextthing(b, fields);
+        luaL_addstring(b, " to have room but it's unexpectedly full");
+        break;
+    case LUWU_BUILTIN_ERR_EMPTY:
+        addoperation(b, fields, true, " ");
+        luaL_addstring(b, "expected ");
+        addcontextthing(b, fields);
+        luaL_addstring(b, " not to be empty but it unexpectedly is");
+        break;
+    case LUWU_BUILTIN_ERR_UNAVAILABLE:
+        addoperation(b, fields, true, " ");
+        luaL_addstring(b, "expected ");
+        addcontextthing(b, fields);
+        luaL_addstring(b, " to be available but it's unexpectedly unavailable");
         break;
     default:
         return false;
@@ -2087,6 +2120,15 @@ static void addvariantmessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const Varia
         break;
     case LUWU_BUILTIN_ERR_DISCONNECTED:
         addsubjectmessage(b, fields, "disconnected", " disconnected");
+        break;
+    case LUWU_BUILTIN_ERR_FULL:
+        addsubjectmessage(b, fields, "full", " is full");
+        break;
+    case LUWU_BUILTIN_ERR_EMPTY:
+        addsubjectmessage(b, fields, "empty", " is empty");
+        break;
+    case LUWU_BUILTIN_ERR_UNAVAILABLE:
+        addsubjectmessage(b, fields, "temporarily unavailable", " is temporarily unavailable");
         break;
     case LUWU_BUILTIN_ERR_INTERRUPT:
         luaL_addstring(b, "interrupted");
@@ -2892,6 +2934,24 @@ static const luaR_NativeMember kDisconnectedMembers[] = {
     LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_DISCONNECTED),
 };
 
+static const luaR_NativeMember kFullMembers[] = {
+    {"subject", NULL, kPayloadField},
+    {"reason", NULL, kPayloadField},
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_FULL),
+};
+
+static const luaR_NativeMember kEmptyMembers[] = {
+    {"subject", NULL, kPayloadField},
+    {"reason", NULL, kPayloadField},
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_EMPTY),
+};
+
+static const luaR_NativeMember kUnavailableMembers[] = {
+    {"subject", NULL, kPayloadField},
+    {"reason", NULL, kPayloadField},
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_UNAVAILABLE),
+};
+
 #undef LUWU_VARIANT_MEMBERS
 
 // The members of `Error.Context`, in LuwuContextField order. Code builds a context by passing the fields in a table:
@@ -2970,6 +3030,9 @@ static constexpr ErrorVariant kErrorVariants[] = {
     LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_TIMEDOUT, LUA_ERROR_TIMEDOUT, "TimedOut", kTimedOutMembers, 1, -1, -1, LUWU_BLAME_FAILURE),
     LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_CONTRACTBROKEN, LUA_ERROR_CONTRACTBROKEN, "ContractBroken", kContractBrokenMembers, 2, -1, 0, LUWU_BLAME_MISUSE),
     LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_DISCONNECTED, LUA_ERROR_DISCONNECTED, "Disconnected", kDisconnectedMembers, 2, -1, 0, LUWU_BLAME_FAILURE),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_FULL, LUA_ERROR_FULL, "Full", kFullMembers, 2, -1, 0, LUWU_BLAME_FAILURE),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_EMPTY, LUA_ERROR_EMPTY, "Empty", kEmptyMembers, 2, -1, 0, LUWU_BLAME_FAILURE),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_UNAVAILABLE, LUA_ERROR_UNAVAILABLE, "Unavailable", kUnavailableMembers, 2, -1, 0, LUWU_BLAME_FAILURE),
 };
 
 #undef LUWU_ERROR_VARIANT

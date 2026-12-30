@@ -436,6 +436,9 @@ typedef enum lua_ErrorVariant
     LUA_ERROR_TIMEDOUT,
     LUA_ERROR_CONTRACTBROKEN,
     LUA_ERROR_DISCONNECTED,
+    LUA_ERROR_FULL,
+    LUA_ERROR_EMPTY,
+    LUA_ERROR_UNAVAILABLE,
 
     LUA_ERROR_COUNT, // the number of variants
 } lua_ErrorVariant;

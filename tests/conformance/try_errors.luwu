@@ -445,6 +445,9 @@ do
     assert(tostring(Error.InvalidState("closed")) == "can't be used in this state: closed")
     assert(tostring(Error.TimedOut()) == "timed out")
     assert(tostring(Error.Disconnected()) == "disconnected")
+    assert(tostring(Error.Full()) == "full")
+    assert(tostring(Error.Empty()) == "empty")
+    assert(tostring(Error.Unavailable()) == "temporarily unavailable")
     -- the subject can be any value, and the error is a failure
     const player = { name = "Meow" }
     const left = (try error(Error.Disconnected(player, "left during the trade"))).error
@@ -1002,6 +1005,24 @@ do
         "load: \"example.com\" disconnected: connection reset",
         "'load': \"example.com\" must stay connected, but it disconnected: connection reset",
         "'load' expected \"example.com\" to stay connected but it unexpectedly disconnected: connection reset" .. bug
+    )
+    check(
+        Error.Full("cats", "try tomorrow"),
+        "load: \"cats\" is full: try tomorrow",
+        "'load': \"cats\" must have room, but it's full: try tomorrow",
+        "'load' expected \"cats\" to have room but it's unexpectedly full: try tomorrow" .. bug
+    )
+    check(
+        Error.Empty("cats", "try tomorrow"),
+        "load: \"cats\" is empty: try tomorrow",
+        "'load': \"cats\" must not be empty, but it is: try tomorrow",
+        "'load' expected \"cats\" not to be empty but it unexpectedly is: try tomorrow" .. bug
+    )
+    check(
+        Error.Unavailable("cats", "try tomorrow"),
+        "load: \"cats\" is temporarily unavailable: try tomorrow",
+        "'load': \"cats\" must be available, but it's temporarily unavailable: try tomorrow",
+        "'load' expected \"cats\" to be available but it's unexpectedly unavailable: try tomorrow" .. bug
     )
     assert(tostring(Error.ContractBroken():failure()) == "requirements not met")
 
