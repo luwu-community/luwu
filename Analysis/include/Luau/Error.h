@@ -697,16 +697,7 @@ struct NoTypeUse
 struct LoopVariableMistake
 {
     // The edit the message suggests, for tools to offer as a quick fix
-    struct Fix
-    {
-        // What the fix does, leading with the action: "Remove the placeholder"
-        std::string title;
-        // The code the fix replaces: empty for an insertion
-        Location range;
-        std::string replacement;
-
-        bool operator==(const Fix& rhs) const;
-    };
+    using Fix = ParseError::Fix;
 
     std::string message;
     // Unset when no single edit fits: removing every variable, or rewriting one with an annotation
