@@ -176,8 +176,7 @@ static BytecodeBuilder::StringRef sref(AstArray<const char> data)
 // needs to be a subset of what folding will later recognize (see getConstantIndex).
 static bool isConstantClassDefault(AstExpr* expr)
 {
-    while (AstExprGroup* group = expr->as<AstExprGroup>())
-        expr = group->expr;
+    expr = unwrapGroup(expr);
 
     if (expr->is<AstExprConstantNil>() || expr->is<AstExprConstantBool>() || expr->is<AstExprConstantNumber>() ||
         expr->is<AstExprConstantInteger>() || expr->is<AstExprConstantString>())
@@ -189,8 +188,7 @@ static bool isConstantClassDefault(AstExpr* expr)
     {
         AstExpr* operand = unary->expr;
 
-        while (AstExprGroup* group = operand->as<AstExprGroup>())
-            operand = group->expr;
+        operand = unwrapGroup(operand);
 
         return operand->is<AstExprConstantNumber>() || operand->is<AstExprConstantInteger>();
     }
@@ -2098,12 +2096,6 @@ struct Compiler
             return false;
         }
 
-        static bool isComparison(AstExprBinary::Op op)
-        {
-            return op == AstExprBinary::CompareEq || op == AstExprBinary::CompareNe || op == AstExprBinary::CompareLt ||
-                   op == AstExprBinary::CompareLe || op == AstExprBinary::CompareGt || op == AstExprBinary::CompareGe;
-        }
-
         bool isKnownNonObject(AstExpr* expr, int depth = 0)
         {
             for (;;)
@@ -2243,8 +2235,7 @@ struct Compiler
 
         bool isProvenSelf(AstExpr* expr)
         {
-            while (AstExprGroup* g = expr->as<AstExprGroup>())
-                expr = g->expr;
+            expr = unwrapGroup(expr);
 
             AstExprLocal* le = expr->as<AstExprLocal>();
             return selfLocal && le && !le->upvalue && le->local == selfLocal;
@@ -2291,12 +2282,13 @@ struct Compiler
             return idx && isProvenSelf(idx->expr) && self->findInstanceMethod(cls, idx->index);
         }
 
+        // May `call` construct accessClass through its private constructor? A callee the compiler can't identify may be the class
         bool isPrivatelyConstructed(AstExprCall* call)
         {
-            AstExpr* callee = call->func;
+            if (!self->classConstructorIsPrivate(accessClass))
+                return false;
 
-            while (AstExprGroup* g = callee->as<AstExprGroup>())
-                callee = g->expr;
+            AstExpr* callee = unwrapGroup(call->func);
 
             AstName name;
 
@@ -2304,10 +2296,13 @@ struct Compiler
                 name = global->name;
             else if (AstExprLocal* local = callee->as<AstExprLocal>())
                 name = local->local->name;
-            else
-                return false;
 
-            return name == accessClass->name->name && self->classConstructorIsPrivate(accessClass);
+            if (name == accessClass->name->name)
+                return true;
+
+            const int* bfid = self->builtins.find(call);
+            bool callsBuiltin = bfid && *bfid != LBF_NONE;
+            return !callsBuiltin && !self->classBindingOf(callee) && !self->getFunctionExpr(callee);
         }
 
         // Returns whether to look at the node's children
@@ -2909,8 +2904,7 @@ struct Compiler
 
         AstExpr* callee = call->func;
 
-        while (AstExprGroup* group = callee->as<AstExprGroup>())
-            callee = group->expr;
+        callee = unwrapGroup(callee);
 
         AstExprGlobal* global = callee->as<AstExprGlobal>();
 
@@ -3273,8 +3267,7 @@ struct Compiler
 
         AstExpr* callee = expr->func;
 
-        while (AstExprGroup* group = callee->as<AstExprGroup>())
-            callee = group->expr;
+        callee = unwrapGroup(callee);
 
         uint8_t classReg = compileClassOperand(callee, rs);
 
@@ -3523,8 +3516,7 @@ struct Compiler
 
         AstExpr* callee = expr->func;
 
-        while (AstExprGroup* group = callee->as<AstExprGroup>())
-            callee = group->expr;
+        callee = unwrapGroup(callee);
 
         // Which parameters are read by an initializer other than their own field's?
         // A parameter that isn't used in evaluating a different field can be
@@ -3767,8 +3759,7 @@ struct Compiler
 
         AstExpr* callee = expr->func;
 
-        while (AstExprGroup* group = callee->as<AstExprGroup>())
-            callee = group->expr;
+        callee = unwrapGroup(callee);
 
         AstExprGlobal* global = callee->as<AstExprGlobal>();
         if (!global)
@@ -4658,8 +4649,7 @@ struct Compiler
     // The class a known class expression names (see isKnownClassExpr), or null.
     AstStatClass* classBindingOf(AstExpr* node)
     {
-        while (AstExprGroup* group = node->as<AstExprGroup>())
-            node = group->expr;
+        node = unwrapGroup(node);
 
         AstExprGlobal* global = node->as<AstExprGlobal>();
 
@@ -4733,8 +4723,7 @@ struct Compiler
             return nullptr;
 
         AstExpr* condition = call->args.data[0];
-        while (AstExprGroup* group = condition->as<AstExprGroup>())
-            condition = group->expr;
+        condition = unwrapGroup(condition);
 
         AstExprCall* isinstance = condition->as<AstExprCall>();
         if (!isinstance || isinstance->args.size != 2)
@@ -4742,8 +4731,7 @@ struct Compiler
 
         auto isRereadable = [&](AstExpr* arg)
         {
-            while (AstExprGroup* group = arg->as<AstExprGroup>())
-                arg = group->expr;
+            arg = unwrapGroup(arg);
 
             return arg->is<AstExprLocal>() || isConstant(arg) || isKnownClassExpr(arg);
         };
@@ -4867,8 +4855,7 @@ struct Compiler
         if (!FFlag::LuwuClasses || !currentFunction)
             return nullptr;
 
-        while (AstExprGroup* group = expr->as<AstExprGroup>())
-            expr = group->expr;
+        expr = unwrapGroup(expr);
 
         AstExprCall* call = expr->as<AstExprCall>();
         if (!call || call->args.size != 2)
@@ -4879,8 +4866,7 @@ struct Compiler
             return nullptr;
 
         AstExpr* value = call->args.data[0];
-        while (AstExprGroup* group = value->as<AstExprGroup>())
-            value = group->expr;
+        value = unwrapGroup(value);
 
         AstExprLocal* le = value->as<AstExprLocal>();
         if (!isFrameLocal(le))
@@ -4899,8 +4885,7 @@ struct Compiler
             return nullptr;
 
         AstExpr* classExpr = call->args.data[1];
-        while (AstExprGroup* group = classExpr->as<AstExprGroup>())
-            classExpr = group->expr;
+        classExpr = unwrapGroup(classExpr);
 
         AstStatClass** decl = classByName.find(classExpr->as<AstExprGlobal>()->name);
         if (!decl)
@@ -5068,8 +5053,7 @@ struct Compiler
     // doesn't run at -O0 -- a class must get the same defaults at every optimization level.
     int32_t addClassDefaultConstant(AstExpr* expr, bool negate = false)
     {
-        while (AstExprGroup* group = expr->as<AstExprGroup>())
-            expr = group->expr;
+        expr = unwrapGroup(expr);
 
         if (AstExprUnary* unary = expr->as<AstExprUnary>(); unary && unary->op == AstExprUnary::Op::Minus)
             return addClassDefaultConstant(unary->expr, !negate);
