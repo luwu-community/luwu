@@ -1052,6 +1052,15 @@ TraitFieldTypes TraitResolver::implementTraits(
         }
     }
 
+    // Luwu ok operators: whether the class or one of its traits declares a static `__ok` and none for objects
+    bool getsStaticOk = ownStatics.count("__ok") && !own.count("__ok");
+    for (const auto& [trait, _] : traits)
+    {
+        const ExternType* traitType = get<ExternType>(trait);
+        const ExternType* traitValueType = traitType ? declaringValueOf(traitType) : nullptr;
+        getsStaticOk |= traitValueType && traitValueType->props().count("__ok") && !traitType->props().count("__ok");
+    }
+
     for (const auto& traitEntry : traits)
     {
         TypeId trait = traitEntry.first;
@@ -1091,6 +1100,19 @@ TraitFieldTypes TraitResolver::implementTraits(
                 return false;
 
             const ExternType* first = clash->second.first;
+
+            // defining a final member in the class wouldn't settle the clash
+            for (const ExternType* provider : {first, traitType})
+            {
+                const ExternType::Member* clashing =
+                    provider->traitInfo->find(name, provided.second ? Placement(PlacementWord::Classes) : Placement(PlacementWord::Objects));
+                if (clashing && clashing->hasModifiers(ExternType::Member::Final))
+                {
+                    constraints->reportError(location, finalMemberError(name, provider));
+                    return false;
+                }
+            }
+
             std::string message = format(
                 "Traits '%s' and '%s' both provide '%s' and neither needs the other; define '%s' in class '%s' to choose",
                 first->name.c_str(),
@@ -1103,6 +1125,11 @@ TraitFieldTypes TraitResolver::implementTraits(
             constraints->reportError(location, GenericError{std::move(message)});
             return false;
         };
+
+        // Luwu ok operators: a trait with a final `__ok` for objects refuses a static one too (luaR_implementtraits)
+        const ExternType::Member* objectsOk = info.find("__ok", PlacementWord::Objects);
+        if (getsStaticOk && objectsOk && objectsOk->hasModifiers(ExternType::Member::Final))
+            reportOnMember("__ok", location, finalMemberError("__ok", traitType).message);
 
         // The trait's member `name` that the class's objects get, or nullptr after reporting a clash when they can't
         auto provide = [&](const Name& name, const Property& traitProp) -> const ExternType::Member*
@@ -1118,10 +1145,10 @@ TraitFieldTypes TraitResolver::implementTraits(
                 bool classDeclaresField = classFields && classFields->count(name);
                 bool overridesField = isTraitField(name) && classDeclaresField;
 
-                if (isTraitField(name) != classDeclaresField)
-                    reportOnMember(name, location, format("'%s' is already provided by trait '%s'", name.c_str(), traitType->name.c_str()));
-                else if (member->hasModifiers(ExternType::Member::Final))
+                if (member->hasModifiers(ExternType::Member::Final))
                     reportOnMember(name, location, finalMemberError(name, traitType).message);
+                else if (isTraitField(name) != classDeclaresField)
+                    reportOnMember(name, location, format("'%s' is already provided by trait '%s'", name.c_str(), traitType->name.c_str()));
                 else if (overridesField)
                     checkFieldOverride(name, traitProp, trait, traitType, location);
                 else
