@@ -3880,6 +3880,42 @@ local 4: reg 0, start pc 0 line 4, end pc 5 line 8
 )");
 }
 
+TEST_CASE("DebugLocalsDefaultArguments")
+{
+    ScopedFastFlag sff{FFlag::LuwuDefaultArguments, true};
+
+    // an error in a default has to name the value that was read, and the parameter therefore counts as a local
+    // only after its default is computed
+    const char* source = R"(
+function f(a, b = missing.n, c = b.n)
+    return a, b, c
+end
+)";
+
+    Luau::BytecodeBuilder bcb;
+    bcb.setDumpFlags(Luau::BytecodeBuilder::Dump_Code | Luau::BytecodeBuilder::Dump_Locals);
+    bcb.setDumpSource(source);
+
+    Luau::CompileOptions options;
+    options.optimizationLevel = 0;
+    options.debugLevel = 2;
+
+    Luau::compileOrThrow(bcb, source, options);
+
+    CHECK_EQ("\n" + bcb.dumpFunction(0), R"(
+local 0: reg 0, start pc 0 line 2, end pc 12 line 3
+local 1: reg 1, start pc 6 line 2, end pc 12 line 3
+local 2: reg 2, start pc 12 line 3, end pc 12 line 3
+JUMPXEQKNIL R1 L0 NOT
+GETGLOBAL R1 K0 ['missing']
+GETTABLEKS R1 R1 K1 ['n']
+L0: JUMPXEQKNIL R2 L1 NOT
+GETGLOBAL R2 K2 ['b']
+GETTABLEKS R2 R2 K1 ['n']
+L1: RETURN R0 3
+)");
+}
+
 TEST_CASE("DebugRemarks")
 {
     Luau::BytecodeBuilder bcb;
