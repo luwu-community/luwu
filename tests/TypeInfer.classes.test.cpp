@@ -10450,6 +10450,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "error_blame_and_raise")
         end
         local kept = Error.NotFound("a.txt"):defect()
         local dropped = Error.Disconnected("example.com", "connection reset")
+        local full, empty, unavailable = Error.Full("bag"), Error.Empty("deck"), Error.Unavailable("saves")
         local blame: Error.Blame = kept.blame
         local function check(n: number): number
             if n > 0 then
@@ -10462,6 +10463,9 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "error_blame_and_raise")
     LUAU_REQUIRE_NO_ERRORS(result);
     CHECK_EQ(toString(requireType("kept")), "NotFound<string>");
     CHECK_EQ(toString(requireType("dropped")), "Disconnected<string>");
+    CHECK_EQ(toString(requireType("full")), "Full<string>");
+    CHECK_EQ(toString(requireType("empty")), "Empty<string>");
+    CHECK_EQ(toString(requireType("unavailable")), "Unavailable<string>");
 
     CheckResult wrongReason = check(R"(
         --!strict
