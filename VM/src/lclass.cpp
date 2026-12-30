@@ -449,8 +449,8 @@ static void luaR_initpodobjectny(
 // Initializes the object without letting `__defaults` or an argument's `__index` yield: neither lua_newobject nor
 // luaR_createobject has a continuation that finishes the object after one.
 //
-// A yield doesn't stop the C code that made the call: the call returns early. The C code then reads its results out of
-// whatever the stack holds, as if the call had finished. One C call level more than the thread was resumed with makes
+// A yield doesn't stop the C code that made the call: the call returns early. The C code then treats whatever the stack holds
+// as the results of a finished call. One C call level more than the thread was resumed with makes
 // lua_yield refuse; an error unwinds that level with the rest (luaD_pcall and resume restore nCcalls).
 // allow(copied-code): the guard the traits branch has, moved down to master; the two merge into one definition
 void luaR_initpodobject(lua_State* L, LuauClass* classdef, LuauObject* object, StkId args, int nargs, const Closure* accessor)
