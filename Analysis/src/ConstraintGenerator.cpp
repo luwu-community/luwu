@@ -4560,7 +4560,7 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
     for (const AstClassTraitRef& ref : statClass->implements)
         implemented.push_back(lookupTraitRef(bodyScope, ref));
 
-    std::map<Name, TypeId> traitFieldTypes;
+    TraitFieldTypes traitFieldTypes;
     if (FFlag::LuwuTraits && statClass->implements.size > 0)
         traitFieldTypes = traitResolver().implementTraits(bodyScope, statClass, classDeclRecord, implemented);
 
@@ -4597,7 +4597,7 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
             TypeId paramTy;
             std::optional<InferredClassParameter> inferred;
             if (!param->annotation)
-                inferred = inferClassParameter(statClass, classDeclRecord, param, implemented, traitFieldTypes);
+                inferred = inferClassParameter(statClass, classDeclRecord, param, implemented, traitFieldTypes.onObjects);
 
             if (param->annotation)
             {
@@ -4744,12 +4744,13 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                     }
                     else if (classProp.defaultValue)
                     {
-                        // Luwu Traits (rfcs/classes/traits.md): a field a trait expects is inferred against the trait's type
-                        // a static or `inherit(traits)` field is never one of a trait's object fields, even when it shares a name
-                        // with one
-                        auto traitFieldType = traitFieldTypes.find(classProp.name.value);
+                        // Luwu Traits (rfcs/classes/traits.md): a field a trait expects is inferred against the trait's type.
+                        // A static field can share its name with one of the objects' fields. An `inherit(traits)` field is neither.
+                        const std::map<Name, TypeId>& fieldTypes =
+                            classProp.placement.isValueOnly() ? traitFieldTypes.onClassValue : traitFieldTypes.onObjects;
+                        auto traitFieldType = fieldTypes.find(classProp.name.value);
                         std::optional<TypeId> expectedType;
-                        if (traitFieldType != traitFieldTypes.end() && !classProp.placement.isValueOnly() && classProp.placement != PlacementWord::Traits)
+                        if (traitFieldType != fieldTypes.end() && classProp.placement != PlacementWord::Traits)
                             expectedType = traitFieldType->second;
 
                         target = check(fieldScope, classProp.defaultValue, expectedType).ty;
