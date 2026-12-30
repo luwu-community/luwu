@@ -291,6 +291,7 @@ private:
     DataFlowResult visitExpr(AstExprUnary* u);
     DataFlowResult visitExpr(AstExprPop* p);
     DataFlowResult visitExpr(AstExprBinary* b);
+    DataFlowResult visitExpr(AstExprCompareChain* c);
     DataFlowResult visitExpr(AstExprTypeAssertion* t);
     DataFlowResult visitExpr(AstExprIfElse* i);
     DataFlowResult visitExpr(AstExprDo* d);
