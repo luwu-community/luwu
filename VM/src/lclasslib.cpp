@@ -500,17 +500,6 @@ static const luaR_NativeMember kClassMemberMembers[] = {
     {"__tostring", classmember_tostring, 0, nullptr},
 };
 
-// The position of the member at `offset` of `cls` among its primary constructor's parameters, from 1, or 0 when it isn't
-// one of them
-static int positionof(const Class* cls, uint32_t offset)
-{
-    for (int i = 0; i < cls->objectpositioncount; i++)
-        if (cls->objectpositions[i] == offset)
-            return i + 1;
-
-    return 0;
-}
-
 // The number of positions class reflection lists for `cls`, read through `object` when it's set, or -1 when `cls` isn't
 // a bundle class. Through the class only the fixed sizes have positions: a BigBundle's size is its object's.
 static int bundlepositions(lua_State* L, const Class* cls, const Object* object)
@@ -618,7 +607,7 @@ static void pushnewclassmember(lua_State* L, Class* cls, uint32_t offset, Object
     info.name = cls->members[offset].name;
     info.isprivate = (flags & LBC_CLASSMEMBER_PRIVATE) != 0;
     info.isfunction = !isfield && !isclassfield;
-    info.position = isfield ? positionof(cls, offset) : 0;
+    info.position = isfield ? cls->members[offset].position : 0;
     info.offset = offset;
     // Luwu Traits (rfcs/classes/traits.md): an expected member has no value in its trait
     if (flags & LBC_CLASSMEMBER_EXPECTED)
@@ -828,12 +817,16 @@ static void pushfieldlist(lua_State* L, Class* cls, Object* object, bool withpri
         lua_rawseti(L, list, ++count);
     };
 
+    // the object fields with positions first, in order; a `shared` one isn't in each object, and a trait's gaps are empty
     for (int i = 0; i < cls->objectpositioncount; i++)
-        add(cls->objectpositions[i]);
+    {
+        if (cls->objectpositions[i] < cls->fieldcount)
+            add(cls->objectpositions[i]);
+    }
 
     for (uint32_t offset = 0; offset < cls->fieldcount; offset++)
     {
-        if (positionof(cls, offset) == 0)
+        if (cls->members[offset].position == 0)
             add(offset);
     }
 
