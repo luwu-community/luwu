@@ -3,6 +3,7 @@
 #include "Luau/Type.h"
 #include "lua.h"
 #include "lapix.h"
+#include "lgc.h"
 #include "lobject.h"
 #include "lstate.h"
 #include "lualib.h"
@@ -1790,6 +1791,83 @@ TEST_CASE("RuntimeInliningOutOfMemory")
 
     // at least the code and the line table
     CHECK(failures >= 2);
+}
+
+// A closure the collector has already marked can be pointed at an inlined copy it hasn't marked yet. The heap check must accept
+// that while the original function waits to be marked, and the copy must be marked by the time the cycle ends.
+TEST_CASE("RuntimeInliningDuringMarking")
+{
+    // internal function, declared in lgc.h - not exposed via lua.h
+    extern void luaC_validate(lua_State * L);
+
+    ScopedFastFlag luauCIProto{FFlag::LuauCIProto, true};
+    ScopedFastFlag luauPromoteProto{FFlag::LuauPromoteProto, true};
+    ScopedFastInt hitsThreshold{FInt::LuauInlineHitsThreshold, 32};
+    ScopedFastInt noCompilerInlining{FInt::LuauCompileInlineDepth, 0};
+
+    // the collector marks a closure's upvalues before its function, so the long list keeps the function waiting
+    const std::string source = R"(
+        local list = {}
+        for i = 1, 1000 do
+            list = { list }
+        end
+        local function called(a)
+            return a + 1
+        end
+        local function caller(x)
+            if x == 0 then
+                return list
+            end
+            return called(x)
+        end
+        return caller
+    )";
+    size_t bytecodeSize = 0;
+    luwu_CompileOptions options = runtimeInliningOptions();
+    std::unique_ptr<char, decltype(&free)> bytecode(luwu_compile(source.data(), source.size(), &options, &bytecodeSize), free);
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    // runtime inlining needs a sandboxed environment
+    luaL_openlibs(L);
+    luaL_sandbox(L);
+    luaL_sandboxthread(L);
+    REQUIRE(luau_load(L, "=RuntimeInliningDuringMarking", bytecode.get(), bytecodeSize, 0) == 0);
+    REQUIRE(lua_pcall(L, 0, 1, 0) == LUA_OK);
+
+    const Closure* caller = static_cast<const Closure*>(lua_topointer(L, -1));
+    const Proto* original = caller->l.p;
+
+    // one object is marked in each step
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    lua_gc(L, LUA_GCSETSTEPMUL, 1);
+
+    while (!isblack(obj2gco(caller)))
+        lua_gc(L, LUA_GCSTEP, 0);
+
+    REQUIRE(isgray(obj2gco(original)));
+
+    // the last call enters the inlined copy
+    for (int i = 0; i <= 32; i++)
+    {
+        lua_pushvalue(L, -1);
+        lua_pushnumber(L, 1);
+        REQUIRE(lua_pcall(L, 1, 1, 0) == LUA_OK);
+        lua_pop(L, 1);
+    }
+
+    REQUIRE(caller->l.p != original);
+    REQUIRE(isblack(obj2gco(caller)));
+    REQUIRE(iswhite(obj2gco(caller->l.p)));
+    luaC_validate(L);
+
+    while (keepinvariant(L->global))
+    {
+        lua_gc(L, LUA_GCSTEP, 0);
+        luaC_validate(L);
+    }
+
+    CHECK(!isdead(L->global, obj2gco(caller->l.p)));
 }
 
 TEST_CASE("RuntimeInliningEncouraged")
