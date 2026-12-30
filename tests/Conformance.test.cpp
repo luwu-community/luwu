@@ -5675,7 +5675,7 @@ TEST_CASE("ErrorCApi")
                 "StackOverflow", "InvalidValue",  "InvalidType", "AssertionFailed",  "Overflow",      "Underflow",    "CannotBeParsed",   "Fractional",
                 "NaN",           "Infinite",      "Negative",    "Positive",         "Unreachable",   "Unimplemented", "Unsupported",     "NotFound",
                 "AlreadyExists", "PermissionDenied", "OutOfRange", "InvalidState",   "Interrupt",     "TimedOut",
-                "ContractBroken",
+                "ContractBroken", "Disconnected",
             };
             REQUIRE(variants.size() == LUA_ERROR_COUNT);
             setenumglobal(L, "VARIANTS", variants);
