@@ -1,7 +1,7 @@
 -- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 print("testing errors that C functions build with lua_pusherror")
 
-class AppError(blame: Error.Blame = Error.NotFound().blame) implements Error end
+class AppError() implements Error end
 
 -- Values for the longest constructor. A shorter one takes the first few.
 const ARGS = { "count", "a number", 12, "a reason" }

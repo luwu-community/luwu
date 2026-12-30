@@ -52,6 +52,24 @@ class Corrupted(what: string, blame: Error.Blame = FAILURE) implements Error, Er
     end
 end
 
+--- An error class that leaves out `blame`.
+class Offline(host: string) implements Error end
+
+--- An error class that leaves out `blame` and has no constructor.
+class Closed implements Error
+    reason: string
+end
+
+--- An error class that gives `blame` a constant value.
+class Misused implements Error
+    blame: Error.Blame = MISUSE
+end
+
+--- An error class that computes the blame of each object.
+class Computed(is_bug: boolean) implements Error
+    blame: Error.Blame = if is_bug then DEFECT else FAILURE
+end
+
 -- failures
 do
     assert(failure(try error("a")).error ~= nil)
@@ -60,6 +78,32 @@ do
     assert(class.isinstance(failure(try error(Error.NotFound("a"))).error, Error.NotFound))
     assert(class.isinstance(failure(try error(Error.InvalidState("a"):failure())).error, Error.InvalidState))
     assert(class.isinstance(failure(try error(AppError("a", FAILURE))).error, AppError))
+end
+
+-- a class that implements `Error` without a `blame` makes failures
+do
+    for _, err in { Offline("example.com"), Closed { reason = "done" } } do
+        assert(err.blame == FAILURE, tostring(err.blame))
+        assert(failure(try error(err)).error == err)
+
+        -- each object has its own blame
+        assert(err:defect() == err and err.blame == DEFECT)
+        assert(Offline("example.com").blame == FAILURE)
+        assert(passes(function()
+            error(err)
+        end) ~= nil)
+        assert(failure(try error(err:failure())).error == err)
+    end
+end
+
+-- a class gives `blame` another value with a field or with a constructor parameter
+do
+    assert(Misused {}.blame == MISUSE)
+    assert(Computed(true).blame == DEFECT and Computed(false).blame == FAILURE)
+    assert(AppError("a", INTERRUPT).blame == INTERRUPT)
+    assert(Corrupted("disk").blame == FAILURE and Corrupted("disk", DEFECT).blame == DEFECT)
+    -- a builtin variant keeps its own
+    assert(Error.InvalidState("a").blame == MISUSE and Error.InvalidState.with(Error.Context {}, "a").blame == MISUSE)
 end
 
 -- bugs
