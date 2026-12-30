@@ -1165,7 +1165,7 @@ end
     LUAU_REQUIRE_ERROR_COUNT(2, result);
     auto err = get<SyntaxError>(result.errors[0]);
     REQUIRE(err);
-    CHECK_EQ("'Animal' refers to a class and cannot be used as a variable name (defined on line 2)", err->message);
+    CHECK_EQ("'Animal' is final and can't be reassigned (declared on line 2)", err->message);
     auto err2 = get<ClassTypeofSpelling>(result.errors[1]);
     REQUIRE(err2);
     CHECK_EQ("Animal", err2->className);

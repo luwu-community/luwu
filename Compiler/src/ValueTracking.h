@@ -42,6 +42,16 @@ struct Variable
     bool writtenByNestedFunction = false;
 };
 
+// The expression whose value `read` always gets, or null when that isn't known: the initializer of a variable that nothing
+// assigns to. A final binding can still be nil in a function above its declaration (rfcs/final-bindings.md).
+inline AstExpr* getKnownInit(const DenseHashMap<AstLocal*, Variable>& variables, const AstExprLocal* read)
+{
+    const Variable* v = variables.find(read->local);
+    bool alwaysInit = v && !v->written && !read->local->mayBeNilAt(read->location);
+
+    return alwaysInit ? v->init : nullptr;
+}
+
 void assignMutable(DenseHashMap<AstName, Global>& globals, const AstNameTable& names, const char* const* mutableGlobals);
 class ErasedFact;
 
