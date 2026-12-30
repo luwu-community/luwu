@@ -4,6 +4,8 @@
 
 #include "lapi.h"
 #include "linteger.h"
+#include "ldo.h"
+#include "lstate.h"
 #include "lstring.h"
 #include "ldo.h"
 #include "ldebug.h"
@@ -2475,6 +2477,8 @@ static void createmetatable(lua_State* L)
 */
 int luaopen_string(lua_State* L)
 {
+    LuaOpeningBuiltins opening(L);
+
     luaL_register(L, LUA_STRLIBNAME, strlib);
     if (FFlag::LuwuStringExtensions)
         luaL_register(L, NULL, strlibextensions);

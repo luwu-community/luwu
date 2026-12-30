@@ -234,4 +234,15 @@ for p, c in string.gmatch(x, "()(" .. utf8.charpattern .. ")") do
   end
 end
 
+-- a lead byte with more continuation bytes than a sequence can have
+assert(utf8.len("\xFF" .. string.rep("\x80", 7)) == nil)
+
+-- the iterator of utf8.codes accepts the smallest int as a position
+do
+  local iterate = utf8.codes("a")
+  local position, code = iterate("a", -2147483648)
+  assert(position == 1 and code == 97)
+end
+
+
 return 'OK'
