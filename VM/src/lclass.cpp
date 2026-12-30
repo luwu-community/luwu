@@ -467,14 +467,15 @@ static void luaR_fillpositions(lua_State* L, Class* classdef, uint32_t** members
 {
     int largest = luaR_largestposition(classdef, reads);
 
-    if (*members)
-        luaM_freearray(L, *members, *count, uint32_t, classdef->memcat);
-    *members = NULL;
-    *count = largest > 0 || always ? largest : -1;
     if (largest == 0)
+    {
+        *count = always ? 0 : -1;
         return;
+    }
 
+    // `*count` must only be set once `*members` holds an array of that length, since readers index up to it
     *members = luaM_newarray(L, largest, uint32_t, classdef->memcat);
+    *count = largest;
     for (int i = 0; i < largest; i++)
         (*members)[i] = UINT32_MAX;
 
@@ -486,8 +487,25 @@ static void luaR_fillpositions(lua_State* L, Class* classdef, uint32_t** members
     }
 }
 
+static void luaR_clearpositions(
+    lua_State* L,
+    Class* classdef,
+    uint32_t** members,
+    int* count
+)
+{
+    if (*members)
+        luaM_freearray(L, *members, *count, uint32_t, classdef->memcat);
+    *members = NULL;
+    *count = -1;
+}
+
 void luaR_buildpositions(lua_State* L, Class* classdef, bool hasprimaryconstructor)
 {
+    // Both tables are emptied first: an allocation that raises must leave no offsets from the previous member layout
+    luaR_clearpositions(L, classdef, &classdef->objectpositions, &classdef->objectpositioncount);
+    luaR_clearpositions(L, classdef, &classdef->valuepositions, &classdef->valuepositioncount);
+
     luaR_fillpositions(
         L, classdef, &classdef->objectpositions, &classdef->objectpositioncount, hasprimaryconstructor, luaR_positiononobjects
     );

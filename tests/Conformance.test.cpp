@@ -10206,6 +10206,86 @@ TEST_CASE("PositionalFields")
     runConformance("positional_fields.luwu");
 }
 
+// Reading a class by position must work or raise after its statement ran out of memory building the position tables
+TEST_CASE("PositionalFieldsOutOfMemory")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+    };
+
+    struct Heap
+    {
+        // Growing allocations left before one fails, or -1 when none fail
+        long allocationsleft = -1;
+        bool failed = false;
+    };
+
+    lua_Alloc alloc = [](void* ud, void* ptr, size_t osize, size_t nsize) -> void*
+    {
+        Heap* heap = static_cast<Heap*>(ud);
+
+        if (nsize == 0)
+        {
+            free(ptr);
+            return nullptr;
+        }
+
+        if (nsize > osize && heap->allocationsleft >= 0)
+        {
+            if (heap->allocationsleft == 0)
+            {
+                heap->failed = true;
+                return nullptr;
+            }
+
+            heap->allocationsleft--;
+        }
+
+        return realloc(ptr, nsize);
+    };
+
+    // 200 positions make each position table too large to share a page of the allocator
+    std::string source = "function K_ref() return K end\ntrait T\n";
+    for (int i = 1; i <= 200; i++)
+        source += "    inherit(classes) position(" + std::to_string(i) + ") f" + std::to_string(i) + " = " + std::to_string(i) + "\n";
+    source += "end\nclass K implements T\n    name = 'x'\nend\n";
+    const std::string read = "local k = K_ref()\nreturn k.3\n";
+
+    size_t sourcesize = 0;
+    char* bytecode = luwu_compile(source.c_str(), source.size(), nullptr, &sourcesize);
+    size_t readsize = 0;
+    char* readbytecode = luwu_compile(read.c_str(), read.size(), nullptr, &readsize);
+
+    for (long allocation = 0;; allocation++)
+    {
+        Heap heap;
+        StateRef globalState(lua_newstate(alloc, &heap), lua_close);
+        lua_State* L = globalState.get();
+        luaL_openlibs(L);
+        REQUIRE(luau_load(L, "=PositionalFieldsOutOfMemory", bytecode, sourcesize, 0) == 0);
+
+        heap.allocationsleft = allocation;
+        int status = lua_pcall(L, 0, 0, 0);
+        heap.allocationsleft = -1;
+
+        // the read either finds the position or raises, whichever step of the class statement failed
+        REQUIRE(luau_load(L, "=read", readbytecode, readsize, 0) == 0);
+        int readstatus = lua_pcall(L, 0, 1, 0);
+
+        if (!heap.failed)
+        {
+            CHECK(status == LUA_OK);
+            CHECK(readstatus == LUA_OK);
+            break;
+        }
+    }
+
+    free(bytecode);
+    free(readbytecode);
+}
+
 // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): C code reads a class's
 // positions and its primary constructor's parameters by name, and they needn't agree
 TEST_CASE("PositionsFromC")
