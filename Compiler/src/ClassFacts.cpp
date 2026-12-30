@@ -197,7 +197,7 @@ void ValueTags::resolve()
         bool reachedElsewhere = decl->exported || decl->outerClass || decl->implements.size > 0;
         bool read = false;
 
-        if (decl->tagStatement.isLocal)
+        if (decl->bindsLocal())
         {
             byLocal[decl->name] = decl;
             read = localsRead.contains(decl->name);
@@ -218,10 +218,10 @@ void ValueTags::resolve()
         if (!found)
             continue;
 
-        // Code above a top-level declaration can run before it, when the tag is still nil. A default compiled into itself
+        // Code above a declaration can run before it, when the tag is still nil. A default compiled into itself
         // wouldn't end, and tags whose defaults use each other would grow with every level.
         AstStatClass* decl = *found;
-        bool above = !decl->tagStatement.isLocal && call.call->location.begin < decl->location.begin;
+        bool above = call.call->location.begin < decl->location.begin;
         bool expands = call.inDefault && defaultOf(decl);
 
         // the constructor checks who may call it

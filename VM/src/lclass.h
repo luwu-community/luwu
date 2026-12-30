@@ -103,14 +103,23 @@ inline Luau::Placement luaR_placement(uint32_t flags)
  * @param fieldcount The number of instance members (fields) this class has.
  * @param numberofstaticmembers The number of static members (methods, including `__init`) this class has.
  * @param istrait Whether to create a Trait.
+ * @param declaration The class constant this class is a run of (luaR_newclassfor). Both use one `offsetsbyname`. NULL for
+ * any other class.
  */
+/**
+ * Creates the class of one run of a class statement: a copy of the class constant `declaration`, whose members the statement
+ * then fills in.
+ */
+LUAI_FUNC Class* luaR_newclassfor(lua_State* L, Class* declaration);
+
 LUAI_FUNC Class* luaR_newclass(
     lua_State* L,
     TString* name,
     uint32_t fieldcount,
     uint32_t numberofstaticmembers,
     bool hasmemberdefaults,
-    bool istrait
+    bool istrait,
+    const Class* declaration
 );
 
 /**
@@ -188,12 +197,19 @@ LUAI_FUNC bool luaR_closureistraitinit(const Class* classdef, const Closure* cl)
 // their code trusts that construction called them on a new object of their class.
 LUAI_FUNC bool luaR_isvminternalfunction(lua_State* L, const Closure* cl);
 
+// The class whose code `cl` is, or NULL. When a class statement runs again it makes another class, and the code of one run
+// doesn't own the classes of the others.
+LUAI_FUNC const Class* luaR_ownerof(const Closure* cl);
+
+// Whether two different classes come from two runs of one class statement
+LUAI_FUNC bool luaR_isfromanotherrun(const Class* a, const Class* b);
+
 /**
  * Returns true if `cl` is one of `classdef`'s own method closures (including `__init`), or a
  * closure lexically nested anywhere inside one -- ie code that is lexically part of the class's
  * own definition block. Used to authorize private-member access and private constructors.
  *
- * The check reads `cl`'s Proto::ownerclass rather than anything about the call. A class's method
+ * The check reads `cl`'s class (luaR_ownerof) rather than anything about the call. A class's method
  * protos, and every proto nested inside them, are stamped with the owning class exactly once, when
  * the class statement runs (see luaR_addclassmember and luaR_stampownerclass). Calling a method with
  * `.` syntax and a mismatched `self` (`SomeClass.method(notAnInstance)`) can't spoof it: the field
@@ -371,7 +387,7 @@ LUAI_FUNC void luaR_runimplementedhooks(lua_State* L, const TValue* target);
 /**
  * Luwu Traits (rfcs/classes/traits.md): luaR_implementtraits for the class or tag `target` (LBC_NEWCLASSMEMBER_IMPLEMENTS).
  * Luwu Tags (rfcs/tags.md): the traits of a tag go in LuwuTagInfo::traits. Nothing is allocated when that table already has
- * the same traits and field values. `tagflags` holds LBC_IMPLEMENTS_TAGVARIANT and LBC_IMPLEMENTS_TAGBODY.
+ * the same traits and field values. `tagflags` holds LBC_IMPLEMENTS_TAG* flags.
  */
 LUAI_FUNC void luaR_implementlisted(
     lua_State* L,
