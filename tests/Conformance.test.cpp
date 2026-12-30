@@ -9686,3 +9686,41 @@ TEST_CASE("CollectionsHostCApi")
         CHECK(!lua_vecview(L, -1, LUA_VECNUMBER, &empty));
     }
 }
+
+// Luwu Native Classes: lua_implementtraits has nothing that finishes the class after an `__implemented` hook yields
+TEST_CASE("ImplementedHookCannotYieldOutOfImplementTraits")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::LuwuNonePrimitive, true}};
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    const char* source = "trait Hooked\n    final function __implemented(cls)\n        coroutine.yield()\n    end\nend\nHooked_ = Hooked\n";
+    size_t bytecodeSize = 0;
+    char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
+    int loadResult = luau_load(L, "=YieldingConstruction", bytecode, bytecodeSize, 0);
+    free(bytecode);
+    REQUIRE(loadResult == 0);
+    REQUIRE(lua_pcall(L, 0, 0, 0) == LUA_OK);
+
+    lua_State* T = lua_newthread(L);
+    lua_pushcclosurek(
+        T,
+        [](lua_State* T)
+        {
+            lua_newclass(T, "@test/yield", "Gadget", nullptr, 0, 0);
+            lua_getglobal(T, "Hooked_");
+            lua_implementtraits(T, -2, 1);
+            return 1;
+        },
+        "construct",
+        0,
+        [](lua_State* T, int)
+        {
+            return 1;
+        }
+    );
+    CHECK(lua_resume(T, nullptr, 0) == LUA_ERRRUN);
+    CHECK(strstr(lua_tostring(T, -1), "yield") != nullptr);
+}

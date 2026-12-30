@@ -2414,8 +2414,11 @@ void lua_implementtraits(lua_State* L, int idx, int n)
     L->top -= 2 * n;
 
     // A class statement runs the traits' `__implemented` hooks once its class value's fields have their values
-    // (LBC_NEWCLASSMEMBER_IMPLEMENTED); a native class's fields have theirs by now
+    // (LBC_NEWCLASSMEMBER_IMPLEMENTED); a native class's fields have theirs by now. A hook can't yield: nothing here
+    // finishes after one, and the extra C call level makes lua_yield refuse
+    L->nCcalls++;
     luaR_runimplementedhooks(L, classdef);
+    L->nCcalls--;
 }
 
 void lua_setqualified(lua_State* L, int idx, int traitidx, const char* name)
