@@ -23,7 +23,7 @@ declare enum c
     tag DataCFunction, RawFunction, ThreadStateChangeCb
     tag CategoryName, DumpCategoryName
     tag VecView, ClassMember
-    tag ErrorVariant, ErrorContext, ErrorBlame
+    tag Scalar, ErrorVariant, ErrorContext, ErrorBlame
     tag UserdataMark, EmbedderMark, EmbedderGc
     tag UserdataDirectAccess, UserdataDirectNamecall, UserdataDirectFieldGet
     tag Debug, Hook, Coverage, CounterFunction, CounterValue, Callbacks
@@ -1537,6 +1537,74 @@ const lua_compat = {
         params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("iter", c.int) },
         returns = c.int,
     },
+    Struct {
+        docs = [[
+            Luwu: a value read from a table without pushing it, for walking big tables without a stack push per entry. `type` is its
+            LUA_T* type, and a boolean, number, integer or string also gives its value. A string's bytes stay valid while the table
+            holds it.
+        ]],
+        code = [[
+            typedef struct lua_Scalar
+            {
+                int type;
+                int boolean;
+                double number;
+                int64_t integer;
+                const char* string;
+                size_t length;
+            } lua_Scalar;
+        ]],
+    },
+    Function {
+        name = "lua_rawiterscalars",
+        docs = [[
+            Luwu: lua_rawiter that reads the key and the value into `key` and `value` instead of pushing them. `lua_rawiter(L, idx,
+            iter - 1)` pushes the entry it returned `iter` for, when a value needs the stack.
+        ]],
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("idx", c.int),
+            Param("iter", c.int),
+            Param("key", c.Ptr(c.Scalar)),
+            Param("value", c.Ptr(c.Scalar)),
+        },
+        returns = c.int,
+        contract = {
+            index_in_frame,
+            Precondition("the value at `idx` is a table"),
+            Precondition("`iter` is at least 0"),
+            Precondition("`key` and `value` aren't NULL"),
+        },
+    },
+    Function {
+        name = "lua_rawgetiscalar",
+        docs = [[
+            Luwu: reads `t[n]` of the table at `idx` into `value` without pushing it, and returns its type. Raw: metatables aren't
+            consulted.
+        ]],
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("idx", c.int),
+            Param("n", c.int),
+            Param("value", c.Ptr(c.Scalar)),
+        },
+        returns = c.int,
+        contract = {
+            index_in_frame,
+            Precondition("the value at `idx` is a table"),
+            Precondition("`value` isn't NULL"),
+        },
+    },
+    Function {
+        name = "lua_arraylength",
+        docs = [[
+            Luwu: `n` when the keys of the table at `idx` are exactly 1 to `n`, so it's an array with no holes, and -1 otherwise. An
+            empty table gives 0. Raw: metatables aren't consulted.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = { index_in_frame, Precondition("the value at `idx` is a table") },
+    },
     BlankLine,
     Function {
         name = "lua_concat",
@@ -2710,6 +2778,36 @@ const lua_compat = {
         params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
         returns = c.int,
         contract = { index_in_frame },
+    },
+    BlankLine,
+    Enum {
+        docs = [[
+            Luwu object notation: how objects of the class (or the object's class) at `idx` can be written as data. Returns the
+            form the constructor takes, and for LUA_CLASSDATA_POSITIONAL and LUA_CLASSDATA_TABLE pushes an array of the field names
+            in constructor order (nothing for LUA_CLASSDATA_NONE). Sets `hasmethods` when the class has methods or metamethods.
+        ]],
+        code = [[
+            enum lua_ClassDataShape
+            {
+                LUA_CLASSDATA_NONE = 0,   // a constructor that runs code of its own, or a primary constructor that doesn't set every field
+                LUA_CLASSDATA_POSITIONAL, // a primary constructor whose parameters are all the fields: `Point(1, 2)`
+                LUA_CLASSDATA_TABLE,      // the default constructor, which takes a table of fields: `Point { x = 1, y = 2 }`
+            };
+        ]],
+    },
+    Function {
+        name = "lua_getclassdatashape",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("hasmethods", c.Ptr(c.int)) },
+        returns = c.int,
+        contract = {
+            index_in_frame,
+            Precondition("`hasmethods` isn't NULL"),
+            Pushes("a table of strings, unless it returns LUA_CLASSDATA_NONE"),
+            Raises("the value at `idx` isn't a class or object"),
+            stack_full,
+            out_of_memory,
+            collects_garbage,
+        },
     },
     BlankLine,
     Function {
@@ -4749,6 +4847,81 @@ const lua_compat = {
         params = { Param("L", c.Ptr(c.LuwuState)) },
         returns = c.Ptr(c.Analysis),
         contract = {
+            stack_full,
+            out_of_memory,
+            collects_garbage,
+        },
+    },
+
+    -- luwon.h
+    Code {
+        header = "luwon.h",
+        code = [[
+            // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+            #pragma once
+
+            #include <stddef.h>
+
+            // Luwu Serialization (rfcs/serialization.md): loading `.luwon` data files for `require`.
+        ]],
+    },
+    BlankLine,
+    Typedef {
+        header = "luwon.h",
+        code = [[ typedef struct lua_State lua_State; ]],
+    },
+    BlankLine,
+    Code {
+        header = "luwon.h",
+        code = [[
+            #ifdef __cplusplus
+            extern "C"
+            {
+            #endif
+
+            // Pushes the value of a data file's source, evaluated without compiling or running anything, as `Luwon.decode` reads it
+            // without classes: a call reads as a `serialization.Tagged` once the library is open. Returns 0 on success. On failure,
+            // pushes an error message prefixed with the chunk's name and line ("settings.luwon:3: ...") and returns 1. Like
+            // `luau_load`, `chunkname` may start with '@' or '='.
+            int luwon_load(lua_State* L, const char* chunkname, const char* source, size_t size);
+
+            #ifdef __cplusplus
+            }
+            #endif
+        ]],
+    },
+
+    -- luwuserialization.h
+    Code {
+        header = "luwuserialization.h",
+        code = [[
+            // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+            #pragma once
+
+            #include "lua.h"
+
+            // Luwu Serialization (rfcs/serialization.md): the `serialization` library, written against the public C API like any
+            // embedder's formats. luaopen_require opens it, so every runtime that can require modules can read data files.
+        ]],
+    },
+    BlankLine,
+    Macro {
+        header = "luwuserialization.h",
+        code = [[ #define LUA_SERIALIZATIONLIBNAME "serialization" ]],
+    },
+    BlankLine,
+    Function {
+        header = "luwuserialization.h",
+        name = "luaopen_serialization",
+        docs = [[
+            Opens the `serialization` library as a global and returns 1, with the library table pushed. Call it after
+            luaL_openlibs and before luaL_sandbox. Does nothing and returns 0 unless DebugLuwuSerialization is on.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+        contract = {
+            Precondition("the libraries `luaL_openlibs` opens are open, and `luaL_sandbox` hasn't run"),
+            Pushes("the library's table, unless it returns 0"),
             stack_full,
             out_of_memory,
             collects_garbage,
