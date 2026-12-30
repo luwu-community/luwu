@@ -595,10 +595,10 @@ LUAI_FUNC bool luaR_collectionprep(lua_State* L, StkId ra);
 LUAI_FUNC bool luaR_collectionnext(lua_State* L, StkId ra, int aux);
 
 /**
- * Luwu collections: the builtin `bfid` (LBF_VEC_PUSH to LBF_COLLECTION_BACK) for a method call on `arg0`, with the
- * builtin's usual arguments. It runs the method's fast method when `arg0` is an object of the builtin class that has
- * it, and returns -1 for anything else, so the call falls back to the method lookup. An `OrderedMap` has `get`, `set`,
- * and `at`. The caller saves the pc first because adding a key allocates.
+ * Luwu collections: runs the builtin `bfid` (LBF_VEC_PUSH to LBF_COLLECTION_BACK) for a method call on `arg0`. The other
+ * parameters are the ones every builtin takes. When `arg0` is an object of a builtin class that has the method, this runs
+ * the fast method. For anything else it returns -1, and the caller looks the method up and calls it. An `OrderedMap` has
+ * `get`, `set`, and `at`. The caller saves the pc first because adding a key allocates.
  */
 LUAI_FUNC int luaR_collectionfastcall(lua_State* L, int bfid, StkId res, TValue* arg0, int nresults, StkId args, int nparams);
 
@@ -757,8 +757,8 @@ LUAU_FORCEINLINE bool luaR_storagenext(lua_State* L, Object* container, StkId ra
     return true;
 }
 
-// Luwu collections: the length `#` gives `object` without calling `__len`, or -1 when its class has no such length. A
-// builtin container reads its storage block.
+// Luwu collections: the length `#` gives `object` without calling `__len`, or -1 when its class has no such length. The
+// length of a builtin container is the count in the container's storage block.
 LUAU_FORCEINLINE double luaR_objectlength(const Object* object)
 {
     if (object->storagekind & LUAR_STORAGE_CONTAINER)

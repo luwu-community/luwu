@@ -2129,6 +2129,7 @@ class Model()
     end
 
     function insert(self, position, key, value)
+        -- allow(if-const): this branch doesn't have `if const`
         const from = self:place(key)
         if from then
             table.remove(self.keys, from)
@@ -2138,6 +2139,7 @@ class Model()
     end
 
     function remove(self, key)
+        -- allow(if-const): this branch doesn't have `if const`
         const from = self:place(key)
         if from then
             table.remove(self.keys, from)
@@ -2158,6 +2160,7 @@ do
             assert(found == key and value == model.values[key])
             assert(map:index(key) == position and map:get(key) == value and map:has(key))
         end
+        -- allow(loop-when): this branch doesn't have `when`
         for _, key in pool do
             if model.values[key] == nil then
                 assert(map:get(key) == nil and not map:has(key) and map:index(key) == nil)

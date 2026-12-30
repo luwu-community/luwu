@@ -1550,7 +1550,13 @@ static int orderedmaphasfast(lua_State* L, Object* map, StkId res, StkId args, i
     return 1;
 }
 
-static int orderedmapindexfast(lua_State* L, Object* map, StkId res, StkId args, int nargs)
+static int orderedmapindexfast(
+    lua_State* L,
+    Object* map,
+    StkId res,
+    StkId args,
+    int nargs
+)
 {
     if (nargs < 1)
         return -1;
@@ -1563,7 +1569,13 @@ static int orderedmapindexfast(lua_State* L, Object* map, StkId res, StkId args,
     return 1;
 }
 
-static int orderedmapatfast(lua_State* L, Object* map, StkId res, StkId args, int nargs)
+static int orderedmapatfast(
+    lua_State* L,
+    Object* map,
+    StkId res,
+    StkId args,
+    int nargs
+)
 {
     if (nargs < 1 || !ttisnumber(args))
         return -1;
@@ -1593,7 +1605,13 @@ static int orderedmapsetfast(lua_State* L, Object* map, StkId res, StkId args, i
     return 0;
 }
 
-static int orderedmapremovefast(lua_State* L, Object* map, StkId res, StkId args, int nargs)
+static int orderedmapremovefast(
+    lua_State* L,
+    Object* map,
+    StkId res,
+    StkId args,
+    int nargs
+)
 {
     if (nargs < 1)
         return -1;
@@ -1614,7 +1632,15 @@ static int orderedmapremovefast(lua_State* L, Object* map, StkId res, StkId args
 
 // Runs `get`, `set`, or `at` for luaR_collectionfastcall. `set` adds a new key here too because a builtin may allocate.
 // An invalid key and a full map go to the C method because its errors name the method.
-static int orderedmapfastcall(lua_State* L, int bfid, Object* map, StkId res, StkId args, int nresults, int nargs)
+static int orderedmapfastcall(
+    lua_State* L,
+    int bfid,
+    Object* map,
+    StkId res,
+    StkId args,
+    int nresults,
+    int nargs
+)
 {
     switch (bfid)
     {
@@ -4718,7 +4744,7 @@ LUA_API void lua_releasevecview(lua_State* L, lua_VecView* view)
     view->block = NULL;
 }
 
-// Builds a class, records it as builtin `kind` and stores it in the library table on top of the stack.
+// Builds a class, records it as builtin `kind`, and stores it in the library table on top of the stack.
 // `typeofname` is what `typeof` gives an object of the class
 template<size_t N>
 static void addclass(
