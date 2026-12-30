@@ -986,6 +986,30 @@ declare trait Error
         public static function with<U>(context: Error.Context<U>, reason: string?): Error.Disconnected<U>
     end
 
+    -- Raised when something has no room for more, like an inventory, a queue, or a disk.
+    variant class Full<T = unknown>(public const subject = T, public const reason = string?)
+        public const context: Error.Context<T>?
+        @nodiscard public function message(self, text: string): Error.Full<T>
+        public function __tostring(self): string
+        public static function with<U>(context: Error.Context<U>, reason: string?): Error.Full<U>
+    end
+
+    -- Raised when something has run out, like a deck of cards or a shop's stock.
+    variant class Empty<T = unknown>(public const subject = T, public const reason = string?)
+        public const context: Error.Context<T>?
+        @nodiscard public function message(self, text: string): Error.Empty<T>
+        public function __tostring(self): string
+        public static function with<U>(context: Error.Context<U>, reason: string?): Error.Empty<U>
+    end
+
+    -- Raised when something can't be used right now but may work later, like a locked file or a server that limits requests.
+    variant class Unavailable<T = unknown>(public const subject = T, public const reason = string?)
+        public const context: Error.Context<T>?
+        @nodiscard public function message(self, text: string): Error.Unavailable<T>
+        public function __tostring(self): string
+        public static function with<U>(context: Error.Context<U>, reason: string?): Error.Unavailable<U>
+    end
+
     -- Raised when something doesn't meet requirements that take more to check than its type or its value: a class without a function
     -- that a trait needs, or a function that has to give the same answer each time and doesn't.
     variant class ContractBroken<T = unknown>(public const subject = T, public const reason = string?)
