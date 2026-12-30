@@ -28,6 +28,7 @@ LUAU_FASTFLAG(LuauExportValueTypecheck)
 LUAU_FASTFLAG(LuwuHelpfulSubtypingErrors)
 LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuwuTraits)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTINT(LuauSolverConstraintLimit)
 LUAU_FASTINT(LuauTarjanChildLimit)
 LUAU_FASTFLAG(DebugLuwuUserDefinedRefinements)
@@ -8208,6 +8209,29 @@ TEST_CASE_FIXTURE(ClassesFixture, "expected_member_is_a_field_or_a_function")
     LUAU_REQUIRE_NO_ERRORS(met);
 }
 
+// Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class meets an expected field and not an expected function
+TEST_CASE_FIXTURE(ClassesFixture, "nested_class_provides_an_expected_field")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    CheckResult result = check(R"(
+        trait Built
+            expect static Kind: unknown
+        end
+        class House implements Built
+            static class Kind end
+        end
+        trait Planned
+            expect static function plan(): number
+        end
+        class Shed implements Planned
+            static class plan end
+        end
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(toString(result.errors[0]).find("'plan' must be a function") != std::string::npos);
+}
+
 // Luwu Traits (rfcs/classes/traits.md): `Self` in a trait's `own` function is the trait's value
 TEST_CASE_FIXTURE(ClassesFixture, "own_function_takes_the_trait_as_Self")
 {
@@ -9798,6 +9822,35 @@ TEST_CASE_FIXTURE(ClassesFixture, "trait_method_calls_a_private_constructor")
     LUAU_REQUIRE_ERROR_COUNT(1, result);
     CHECK(get<PrivateConstructorAccess>(result.errors[0]));
     CHECK(result.errors[0].location.begin.line == 8);
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): an enum's methods may be the only code that constructs a variant
+TEST_CASE_FIXTURE(ClassesFixture, "enum_method_calls_a_variants_private_constructor")
+{
+    ScopedFastFlag sffs[]{
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    CheckResult result = check(R"(
+        enum Connection
+            variant class Closed()
+            end
+            variant class Open private (public const host: string)
+            end
+            variant class Lost private (public const host: string)
+            end
+            function connect(self, host: string): Connection
+                return Connection.Open(host)
+            end
+        end
+        local opened = Connection.Open("outside")
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK(get<UninstantiableClass>(result.errors[0]));
+    CHECK(result.errors[0].location.begin.line == 6);
+    CHECK(get<PrivateConstructorAccess>(result.errors[1]));
 }
 
 TEST_SUITE_END();

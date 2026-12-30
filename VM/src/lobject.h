@@ -763,6 +763,9 @@ typedef struct Class
     // Luwu Traits (rfcs/classes/traits.md): this class value is a Trait (luaR_astrait). A trait is never constructed, and only its
     // functions can be read through it (the VM sets LBC_CLASSMEMBER_UNREADABLE on the others): implementing classes get copies.
     bool istrait;
+    // Luwu Enums (rfcs/nested-declarations.md): the class or trait is a variant of the first entry of its `implements` or
+    // `needs` list (LBC_CLASSSHAPE_VARIANT). luaR_collecttraits lets it implement or need that trait when it's an enum
+    bool isvariant;
 
     ClassStage stage;
 
@@ -803,6 +806,15 @@ typedef struct Class
     uint32_t* objectpositions;
     int objectpositioncount;
 
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the class or trait this one is declared in, set when the
+    // outer class gets it as a member (LBC_CLASSMEMBER_NESTED), for `class.parent`. NULL for a class declared at the top
+    // level. Nesting gives no private access either way.
+    struct Class* outerclass;
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the member of `outerclass` that holds this class, for
+    // `class.path`. It differs from the class's name when `as` renames it (`class InvalidArgument as Argument`). NULL
+    // with `outerclass`.
+    TString* nameinouter;
+
 } Class;
 
 /**
@@ -829,17 +841,21 @@ struct Trait : Class
     // luaR_traitcopy checks the declaring trait's flags for who may read the member.
     LuaTable* copyowners;
 
+    // Luwu Enums (rfcs/nested-declarations.md): the trait is an enum (LBC_CLASSSHAPE_ENUM). Only its variants can
+    // implement or need it.
+    bool isenum;
+
     // How far luaR_resolvetraitcopies is with the trait: one of the LUAR_TRAITCOPIES_* constants
     uint8_t resolvestate;
 
     // Set when the trait is resolved: the trait or one it needs has a member that needs an object. That's a field of each
     // object, a function only objects read, or a method taking `self`. A class value that implements a trait without one
-    // implements it as a value too (luaR_valueimplements).
+    // implements it as a value too (luaR_valueimplements). Always set for an enum.
     bool needsobject;
 
     // Set when the trait is resolved: the trait or one it needs has a member that a trait needing it doesn't get on its
     // value. That's any member but `inherit(traits)` and `own` ones, or a method taking `self`. A trait value that needs a
-    // trait without one implements it as a value too (luaR_valueimplements).
+    // trait without one implements it as a value too (luaR_valueimplements). Always set for an enum.
     bool hasnontraitmembers;
 };
 
