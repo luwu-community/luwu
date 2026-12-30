@@ -209,6 +209,18 @@ LUAI_FUNC bool luaR_closureownsprivateaccess(const Class* classdef, const Closur
 // still private to the class.
 LUAI_FUNC bool luaR_traitownsprivateaccess(const Class* classdef, const Closure* cl, uint32_t offset);
 
+/**
+ * The closure whose rights a member access made now has. That is the running Lua function, or the running C function
+ * when an embedder pushed it with the C API. A builtin (Closure::isbuiltin) acts on behalf of the frame below it, and a coroutine on
+ * behalf of the thread that resumed it. When only builtins are running the result is one of them, which may access
+ * nothing private. NULL means native code is using the C API with no function running.
+ */
+LUAI_FUNC const Closure* luaR_accessor(lua_State* L);
+
+// Whether `cl`, a result of luaR_accessor, is native code: an embedder may read any member (see luaR_checkprivateaccess)
+LUAI_FUNC bool luaR_isnativeaccessor(const Closure* cl);
+
+
 // Whether a trait's member at `off` is scoped to the trait (`scoped function name`, `scoped name = value`). Implementing
 // classes don't get a scoped member.
 LUAI_FUNC bool luaR_isscoped(const Class* trait, uint32_t off);
