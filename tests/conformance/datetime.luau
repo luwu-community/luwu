@@ -46,6 +46,13 @@ assert(os.time({ year = 2100, month = 6, day = 100000, hour = 0, min = 0, sec = 
 assert(os.time({ year = 2100, month = -600, day = 10, hour = 0, min = 0, sec = 0}) == 2522707200)
 assert(os.time({ year = 2100, month = 600, day = 10, hour = 0, min = 0, sec = 0}) == 5678380800)
 
+pcall(os.time, { year = -2^31, month = 1, day = 1, hour = 0, min = 0, sec = 0})
+pcall(os.time, { year = 2000, month = -2^31, day = 1, hour = 0, min = 0, sec = 0})
+pcall(os.time, { year = 2000, month = 1, day = -2^31, hour = 0, min = 0, sec = 0})
+pcall(os.time, { year = 2^31 - 1, month = 1, day = 1, hour = 0, min = 0, sec = 0})
+pcall(os.time, { year = 2000, month = 2^31 - 1, day = 1, hour = 0, min = 0, sec = 0})
+pcall(os.time, { year = 2000, month = 1, day = 2^31 - 1, hour = 0, min = 0, sec = 0})
+
 local function checkDateTable (t)
   local D = os.date("!*t", t)
   assert(os.time(D) == t)
@@ -102,5 +109,20 @@ local t2 = os.time{year=2000, month=10, day=1, hour=23, min=10, sec=19}
 assert(os.difftime(t1,t2) == 60*2-19)
 
 assert(os.time({ year = 1970, day = 1, month = 1, hour = 0}) == 0)
+
+-- the year of a distant time doesn't fit in 32 bits
+do
+  local far = os.date("!*t", 67767976233532800)
+  assert(far == nil or far.year == 2147483648)
+end
+
+-- times that no integer type holds
+for _, t in {0 / 0, math.huge, -math.huge, 1e300, -1e300} do
+  assert(os.date("!%Y", t) == nil)
+  assert(type(os.difftime(t, 0)) == "number")
+  assert(type(os.difftime(0, t)) == "number")
+end
+assert(os.difftime(9e18, -9e18) == 1.8e19)
+
 
 return 'OK'
