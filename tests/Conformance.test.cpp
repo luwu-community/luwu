@@ -10081,7 +10081,7 @@ TEST_CASE("PositionalFields")
     runConformance("positional_fields.luwu");
 }
 
-// A class statement that runs out of memory while it builds its position tables must leave the class readable
+// Reading a class by position must work or raise after its statement ran out of memory building the position tables
 TEST_CASE("PositionalFieldsOutOfMemory")
 {
     ScopedFastFlag sffs[] = {
@@ -10121,7 +10121,7 @@ TEST_CASE("PositionalFieldsOutOfMemory")
         return realloc(ptr, nsize);
     };
 
-    // enough positions that each position table is its own allocation
+    // 200 positions make each position table too large to share a page of the allocator
     std::string source = "function K_ref() return K end\ntrait T\n";
     for (int i = 1; i <= 200; i++)
         source += "    inherit(classes) position(" + std::to_string(i) + ") f" + std::to_string(i) + " = " + std::to_string(i) + "\n";

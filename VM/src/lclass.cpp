@@ -473,7 +473,7 @@ static void luaR_fillpositions(lua_State* L, Class* classdef, uint32_t** members
         return;
     }
 
-    // the count is stored after the allocation, so a failed one leaves the table empty
+    // `*count` must only be set once `*members` holds an array of that length, since readers index up to it
     *members = luaM_newarray(L, largest, uint32_t, classdef->memcat);
     *count = largest;
     for (int i = 0; i < largest; i++)
@@ -487,7 +487,12 @@ static void luaR_fillpositions(lua_State* L, Class* classdef, uint32_t** members
     }
 }
 
-static void luaR_clearpositions(lua_State* L, Class* classdef, uint32_t** members, int* count)
+static void luaR_clearpositions(
+    lua_State* L,
+    Class* classdef,
+    uint32_t** members,
+    int* count
+)
 {
     if (*members)
         luaM_freearray(L, *members, *count, uint32_t, classdef->memcat);
@@ -497,7 +502,7 @@ static void luaR_clearpositions(lua_State* L, Class* classdef, uint32_t** member
 
 void luaR_buildpositions(lua_State* L, Class* classdef, bool hasprimaryconstructor)
 {
-    // both tables hold offsets of the layout they were built from, so neither survives a failed rebuild
+    // Both tables are emptied first: an allocation that raises must leave no offsets from the previous member layout
     luaR_clearpositions(L, classdef, &classdef->objectpositions, &classdef->objectpositioncount);
     luaR_clearpositions(L, classdef, &classdef->valuepositions, &classdef->valuepositioncount);
 
