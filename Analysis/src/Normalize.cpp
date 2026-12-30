@@ -22,6 +22,7 @@ LUAU_FASTINTVARIABLE(LuauNormalizeCacheLimit, 100000)
 LUAU_FASTFLAG(LuauSolverV2)
 LUAU_FASTINTVARIABLE(LuauNormalizerInitialFuel, 3000)
 LUAU_FASTFLAG(LuauIntegerType2)
+LUAU_FASTFLAG(LuauTruthyFalsy)
 
 namespace Luau
 {
@@ -3804,11 +3805,150 @@ void makeTableShared(TypeId ty)
 }
 
 // -------- Convert back from a normalized type to a type
+
+// Luwu: A normalized type has one component for each kind of value, such as booleans, strings, tables, or a nominal root.
+// `unknown` minus `Cat` holds nearly all of them, and as a union it names every kind of value there is. This writes
+// such a type as what it leaves out, `~Cat`. Returns nullopt when naming the kinds it holds is shorter.
+std::optional<TypeId> Normalizer::typeFromExclusions(const NormalizedType& norm)
+{
+    if (!norm.tyvars.empty() || !norm.externTypes.shapeExtensions.empty())
+        return std::nullopt;
+
+    // Kinds with at least some of their values in `norm`, and kinds missing from it or present only as `extras`
+    size_t heldKinds = 0;
+    size_t missingKinds = 0;
+
+    std::vector<TypeId> excluded;
+    // What `norm` holds of an excluded kind: `(~function) | (number) -> string`
+    std::vector<TypeId> extras;
+
+    auto addKind = [&](TypeId kind, bool isHeld)
+    {
+        if (isHeld)
+            ++heldKinds;
+        else
+        {
+            ++missingKinds;
+            excluded.push_back(kind);
+        }
+    };
+
+    auto intersectionOf = [&](std::vector<TypeId> parts)
+    {
+        return parts.size() == 1 ? parts.front() : arena->addType(IntersectionType{std::move(parts)});
+    };
+
+    const BuiltinTypes::NominalRoots roots = builtinTypes->nominalRoots();
+    for (TypeId root : roots)
+    {
+        auto it = norm.externTypes.externTypes.find(root);
+        const bool isHeld = it != norm.externTypes.externTypes.end();
+        addKind(root, isHeld);
+        if (isHeld)
+            excluded.insert(excluded.end(), it->second.begin(), it->second.end());
+    }
+
+    for (TypeId ty : norm.externTypes.ordering)
+    {
+        if (std::find(roots.begin(), roots.end(), ty) != roots.end())
+            continue;
+
+        std::vector<TypeId> parts{ty};
+        for (TypeId negation : norm.externTypes.externTypes.at(ty))
+            parts.push_back(arena->addType(NegationType{negation}));
+        extras.push_back(intersectionOf(std::move(parts)));
+    }
+
+    bool leavesOutFalse = false;
+    if (const SingletonType* boolean = get<SingletonType>(norm.booleans))
+    {
+        ++heldKinds;
+        leavesOutFalse = get<BooleanSingleton>(boolean)->value;
+        if (!leavesOutFalse)
+            excluded.push_back(builtinTypes->trueType);
+    }
+    else
+        addKind(builtinTypes->booleanType, !get<NeverType>(norm.booleans));
+
+    // `~false & ~nil & ~none` has a name of its own, `truthy`
+    const bool leavesOutNil = get<NeverType>(norm.nils);
+    const bool leavesOutNone = get<NeverType>(norm.nones);
+    const bool isTruthy = FFlag::LuauTruthyFalsy && leavesOutFalse && leavesOutNil && leavesOutNone;
+    if (isTruthy)
+        missingKinds += 2;
+    else
+    {
+        if (leavesOutFalse)
+            excluded.push_back(builtinTypes->falseType);
+        addKind(builtinTypes->nilType, !leavesOutNil);
+        addKind(builtinTypes->noneType, !leavesOutNone);
+    }
+
+    addKind(builtinTypes->numberType, !get<NeverType>(norm.numbers));
+    if (FFlag::LuauIntegerType2)
+    {
+        addKind(builtinTypes->integerType, !get<NeverType>(norm.integers));
+
+        // Luwu: `~integer.i8` holds the integers of every other mode
+        std::optional<IntegerModeSet> modes = integerModesOf(norm.integers);
+        if (modes && *modes != 0 && *modes != kEveryIntegerMode)
+        {
+            for (int mode = 0; mode < kIntegerModeCount; ++mode)
+            {
+                if (!(*modes & (1 << mode)))
+                    excluded.push_back(builtinTypes->integerModeTypes[mode]);
+            }
+        }
+    }
+    addKind(builtinTypes->threadType, !get<NeverType>(norm.threads));
+    addKind(builtinTypes->bufferType, !get<NeverType>(norm.buffers));
+
+    addKind(builtinTypes->stringType, norm.strings.isCofinite);
+    std::vector<TypeId>& stringDestination = norm.strings.isCofinite ? excluded : extras;
+    for (const auto& [_, singleton] : norm.strings.singletons)
+        stringDestination.push_back(singleton);
+
+    addKind(builtinTypes->functionType, norm.functions.isTop);
+    if (!norm.functions.isTop && !norm.functions.isNever())
+        extras.push_back(intersectionOf(std::vector<TypeId>{norm.functions.parts.begin(), norm.functions.parts.end()}));
+
+    const bool holdsEveryTable = std::find(norm.tables.begin(), norm.tables.end(), builtinTypes->tableType) != norm.tables.end();
+    addKind(builtinTypes->tableType, holdsEveryTable);
+    if (!holdsEveryTable)
+        extras.insert(extras.end(), norm.tables.begin(), norm.tables.end());
+
+    if (missingKinds >= heldKinds)
+        return std::nullopt;
+
+    if (!get<NeverType>(norm.errors))
+        extras.push_back(norm.errors);
+
+    std::vector<TypeId> negations;
+    negations.reserve(excluded.size() + 1);
+    if (isTruthy)
+        negations.push_back(builtinTypes->truthyType);
+    for (TypeId ty : excluded)
+        negations.push_back(arena->addType(NegationType{ty}));
+
+    TypeId result = negations.empty() ? builtinTypes->unknownType : intersectionOf(std::move(negations));
+    if (extras.empty())
+        return result;
+
+    extras.insert(extras.begin(), result);
+    return arena->addType(UnionType{std::move(extras)});
+}
+
 TypeId Normalizer::typeFromNormal(const NormalizedType& norm)
 {
     assertInvariant(norm);
     if (!get<NeverType>(norm.tops))
         return norm.tops;
+
+    if (useNewLuauSolver())
+    {
+        if (std::optional<TypeId> shorter = typeFromExclusions(norm))
+            return *shorter;
+    }
 
     std::vector<TypeId> result;
 
