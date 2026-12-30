@@ -31,6 +31,7 @@ export HEADERS: { Header } = {
     Header("luacode.h", "Compiler/include/luacode.h", "LUACODE_API"),
     Header("luacodegen.h", "CodeGen/include/luacodegen.h", "LUACODEGEN_API"),
     Header("luajitinliner.h", "Inliner/include/luajitinliner.h", "LUAJITINLINER_API"),
+    Header("luaanalysis.h", "AnalysisApi/include/luaanalysis.h", "LUAANALYSIS_API"),
     Header("Require.h", "Require/include/Luau/Require.h", "LUALIB_API"),
 }
 
