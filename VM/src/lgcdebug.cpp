@@ -11,6 +11,7 @@
 #include "ludata.h"
 #include "lbuffer.h"
 #include "lclass.h"
+#include "ltag.h"
 
 #include <string.h>
 #include <stdio.h>
@@ -30,9 +31,13 @@ static void validateobjref(global_State* g, GCObject* f, GCObject* t)
 
 static void validateref(global_State* g, GCObject* f, TValue* v)
 {
+    // Luwu Tags (rfcs/tags.md): a live object's tags keep their declarations registered
+    if (ttistag(v) && !isdead(g, f))
+        LUAU_ASSERT(luaY_isregistered(g, tagid(v)));
+
     if (iscollectable(v))
     {
-        LUAU_ASSERT(ttype(v) == gcvalue(v)->gch.tt);
+        LUAU_ASSERT(gcheadertag(v) == gcvalue(v)->gch.tt);
         validateobjref(g, f, gcvalue(v));
     }
 }
@@ -61,6 +66,8 @@ static void validatetable(global_State* g, LuaTable* h)
             TValue k = {};
             k.tt = gkey(n)->tt;
             k.value = gkey(n)->value;
+            // Luwu Tags (rfcs/tags.md): a tag key's `extra` holds the type tag of the object it points at
+            memcpy(k.extra, gkey(n)->extra, sizeof(k.extra));
 
             validateref(g, obj2gco(h), &k);
             validateref(g, obj2gco(h), gval(n));
@@ -333,6 +340,24 @@ void luaC_validate(lua_State* L)
 
         if (g->udatadirectfields[i])
             LUAU_ASSERT(!isdead(g, obj2gco(g->udatadirectfields[i])));
+    }
+
+    // Luwu Tags (rfcs/tags.md): what the declarations hold, and the function that runs a call on a constructor
+    checkliveness(g, &g->tags.construct);
+    for (int i = 0; i < g->tags.plain.count; i++)
+    {
+        if (TString* name = g->tags.plain.infos[i].name)
+            LUAU_ASSERT(!isdead(g, obj2gco(name)));
+    }
+    for (int i = 0; i < g->tags.full.count; i++)
+    {
+        const LuwuTagInfo& info = g->tags.full.infos[i];
+        if (info.name)
+            LUAU_ASSERT(!isdead(g, obj2gco(info.name)));
+        if (info.name && info.fielddefault)
+            LUAU_ASSERT(!isdead(g, obj2gco(info.fielddefault)));
+        if (info.name && info.traits)
+            LUAU_ASSERT(!isdead(g, obj2gco(info.traits)));
     }
 
     validategraylist(g, g->weak);

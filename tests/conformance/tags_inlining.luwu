@@ -1,0 +1,99 @@
+--!optimize 2
+-- Luwu Tags (rfcs/tags.md): calls on a tag whose declaration the compiler knows are inlined. Each case checks that the
+-- inlined body does what the call does.
+
+trait Named
+    function label(self) return "named" end
+    function both(self) return self:label() .. "!" end
+end
+trait Loud needs Named
+    function label(self) return "loud" end
+end
+trait Quiet needs Named
+    function label(self) return "quiet" end
+end
+trait Secret
+    private function hidden(self) return "hidden" end
+    private shared pin = 7
+    public function show(self) return self:hidden() end
+    public function peek(self, other) return other.pin end
+end
+
+tag Top implements Named
+tag Held(value: number) implements Loud
+
+enum Status
+    tag Working
+    tag Done(at: number)
+    class Ticket private (id: number) end
+    function ticket(self) return Ticket(3) end
+    function is_working(self) return self == Status.Working end
+end
+
+const function raises(fn: () -> ...any, text: string)
+    const ok, err = pcall(fn)
+    assert(not ok and string.find(tostring(err), text, 1, true), tostring(err))
+end
+
+-- Tags of one name in different scopes each run the functions of the trait they implement
+do
+    const function first()
+        tag A implements Named
+        return A:label(), A:both()
+    end
+    const function second()
+        tag A(value: number) implements Loud
+        const outer = A(4)
+        do
+            tag A implements Quiet
+            assert(A:label() == "quiet" and A:both() == "quiet!")
+        end
+        return outer:label(), A(5):both(), outer.value
+    end
+    const label, both = first()
+    assert(label == "named" and both == "named!")
+    const held, held_both, value = second()
+    assert(held == "loud" and held_both == "loud!" and value == 4)
+    assert(Top:label() == "named" and Held(1):label() == "loud" and Held(1):both() == "loud!")
+end
+
+-- A tag reaches an inlined function's parameter, another local, and a closure
+do
+    const function through(value) return value:label(), value:both() end
+    tag A implements Named
+    const alias = A
+    const label, both = through(A)
+    assert(label == "named" and both == "named!" and alias:both() == "named!")
+    do
+        tag A implements Loud
+        const label, both = through(A)
+        assert(label == "loud" and both == "loud!")
+        assert((function() return A:label() end)() == "loud")
+    end
+end
+
+-- A local that code assigns can hold another tag
+do
+    const function pick(other: boolean)
+        tag A implements Named
+        tag B implements Loud
+        local held = A
+        if other then
+            held = B
+        end
+        return held:label()
+    end
+    assert(pick(true) == "loud" and pick(false) == "named")
+end
+
+-- Private members stay private
+do
+    tag A implements Secret
+    assert(A:show() == "hidden" and A:peek(A) == 7)
+    raises(function() return A:hidden() end, "private")
+
+    assert(class.name(Status.Working:ticket()) == class.name(Status.Done(1):ticket()))
+    assert(Status.Working:is_working() and not Status.Done(1):is_working())
+end
+
+return "OK"

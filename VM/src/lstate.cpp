@@ -1,6 +1,7 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 // This code is based on Lua 5.x implementation licensed under MIT License; see lua_LICENSE.txt for details
 #include "lstate.h"
+#include "ltag.h"
 
 #include "ltable.h"
 #include "lstring.h"
@@ -120,6 +121,7 @@ static void close_state(lua_State* L)
     LUAU_ASSERT(g->strt.nuse == 0);
     luaM_freearray(L, L->global->strt.hash, L->global->strt.size, TString*, 0);
     luaM_freearray(L, g->ref_array, g->ref_capacity, TValue, 0);
+    luaY_free(L);
     freestack(L, L);
     for (int i = 0; i < LUA_SIZECLASSES; i++)
     {
@@ -293,6 +295,11 @@ lua_State* lua_newstate(lua_Alloc f, void* ud)
     }
 
     g->nativeclassids = NULL;
+    g->tags.plain = {NULL, NULL, 0, 0, 0, -1};
+    g->tags.full = {NULL, NULL, 0, 0, 0, -1};
+    g->tags.some = -1;
+    g->tags.ok = -1;
+    setnilvalue(&g->tags.construct);
 
     for (i = 0; i < UTAG_INTERNAL_LIMIT; i++)
     {

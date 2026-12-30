@@ -12,6 +12,7 @@
 #include "lclass.h"
 #include "lstring.h"
 #include "ltable.h"
+#include "ltag.h"
 #include "lualib.h"
 
 #include <limits.h>
@@ -1431,6 +1432,7 @@ l_noret luaG_instancefieldonclasserror(lua_State* L, const TValue* p1, const TVa
         L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_MISSINGMEMBER, p1, name,
         luaG_errortext(
             L,
+            // prose: checked
             "'%s' is a field of objects of class '%s', not a member of the class itself; did you mean to access it on an object of '%s' instead?",
             getstr(name),
             className,
@@ -1477,12 +1479,32 @@ l_noret luaG_readonlyerror(lua_State* L, const TValue* target)
     luaG_raiseerror(L, LUWU_BUILTIN_ERR_READONLY, 0, LUWU_ERRORAT_RUNNING, NULL, fields, 1);
 }
 
+// Raises a PermissionDenied for the private member `key` of `owner`, a class, trait, enum, or tag. `kind` says which.
+static l_noret privateaccesserror(
+    lua_State* L,
+    const TValue* key,
+    const TValue* owner,
+    const TString* ownername,
+    const char* kind
+)
+{
+    const char* name = getstr(ownername);
+    TString* message = luaG_errortext(
+        L, "'%s' is a private member of '%s', it cannot be accessed outside %s's %s scope", getstr(tsvalue(key)), name, name, kind
+    );
+    luaG_raiseabout(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_PERMISSIONDENIED, owner, message);
+}
+
 l_noret luaG_privateaccesserror(lua_State* L, const TValue* p2, const Class* classdef)
 {
-    const char* t1 = getstr(classdef->name);
-    TString* message =
-        luaG_errortext(L, "'%s' is a private member of '%s', it cannot be accessed outside %s's class scope", getstr(tsvalue(p2)), t1, t1);
-    luaG_raiseaboutclass(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_PERMISSIONDENIED, classdef, message);
+    TValue owner;
+    setclassvalue(L, &owner, const_cast<Class*>(classdef));
+    privateaccesserror(L, p2, &owner, classdef->name, luaR_kindname(classdef));
+}
+
+l_noret luaG_privatetagaccesserror(lua_State* L, const TValue* p2, const TValue* tag)
+{
+    privateaccesserror(L, p2, tag, luaY_name(L->global, tagid(tag)), "tag");
 }
 
 l_noret luaG_constassignerror(lua_State* L, const TValue* object, const TValue* key)
@@ -1607,12 +1629,12 @@ l_noret luaG_indexerroratlua(lua_State* L, const TValue* p1, const TValue* p2)
 }
 // Luwu Classes (rfcs/classes): raised by construction, which may be running in the class's C
 // constructor (`pcall(C)`), so the location is the Lua code constructing rather than the running frame.
-l_noret luaG_privateconstructorerror(lua_State* L, const Class* classdef)
+l_noret luaG_privateconstructorerror(lua_State* L, const TValue* owner, const TString* name)
 {
-    const char* t1 = getstr(classdef->name);
+    const char* t1 = getstr(name);
     TString* message =
         luaG_errortext(L, "the constructor of '%s' is private; '%s' can only be constructed inside %s's class scope", t1, t1, t1);
-    luaG_raiseaboutclass(L, LUWU_ERRORAT_NEARESTLUA, LUWU_BUILTIN_ERR_PERMISSIONDENIED, classdef, message);
+    luaG_raiseabout(L, LUWU_ERRORAT_NEARESTLUA, LUWU_BUILTIN_ERR_PERMISSIONDENIED, owner, message);
 }
 
 // Luwu Classes (rfcs/classes): raised by CHECKSELFCLASS when `self` isn't an object of the method's class.
@@ -1632,6 +1654,24 @@ l_noret luaG_classmethoderror(lua_State* L, const TValue* self, const Class* exp
     {
         const char* actualName = getstr(classvalue(self)->name);
         message = luaG_errortext(L, "attempt to call class method '%s.%s' with 'Self' of class '%s'", expectedName, method, actualName);
+    }
+    // Luwu Tags (rfcs/tags.md): only the tag itself can be `Self`. A value of the tag can't.
+    else if (ttistag(self))
+    {
+        const char* tagName = getstr(luaY_name(L->global, tagid(self)));
+        bool isvalue = luaY_field(L->global, tagid(self)) && !ttistagconstructor(self) && luaY_implements(L->global, self, expected);
+        if (isvalue)
+            message = luaG_errortext(
+                L,
+                "call '%s:%s()' on the tag: class method '%s.%s' got a value of tag '%s' as 'Self'",
+                tagName,
+                method,
+                expectedName,
+                method,
+                tagName
+            );
+        else
+            message = luaG_errortext(L, "attempt to call class method '%s.%s' with 'Self' of tag '%s'", expectedName, method, tagName);
     }
     else
     {
@@ -1654,9 +1694,30 @@ l_noret luaG_selfclasserror(lua_State* L, const TValue* self, const Class* expec
     const char* method = getstr(methodName);
     char result[LUA_BUFFERSIZE];
 
-    if (!ttisobject(self))
+    int specificIndexingSyntax = selfCall ? ':' : '.';
+
+    // Luwu Tags (rfcs/tags.md): `Some` of `tag Some(value: T)` isn't one of the values that have the method
+    if (ttistag(self))
     {
-        int specificIndexingSyntax = selfCall ? ':' : '.';
+        const char* tagName = getstr(luaY_name(L->global, tagid(self)));
+        if (ttistagconstructor(self) && luaY_implements(L->global, self, expected))
+            snprintf(
+                result,
+                sizeof(result),
+                "attempt to call method '%s%c%s' with tag '%s' itself as 'self'; call it on a value of the tag, like '%s(...)'",
+                expectedName,
+                specificIndexingSyntax,
+                method,
+                tagName,
+                tagName
+            );
+        else
+            snprintf(
+                result, sizeof(result), "attempt to call method '%s%c%s' with 'self' of tag '%s'", expectedName, specificIndexingSyntax, method, tagName
+            );
+    }
+    else if (!ttisobject(self))
+    {
         snprintf(
             result,
             sizeof(result),

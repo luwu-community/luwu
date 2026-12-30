@@ -57,6 +57,10 @@ const char* getTagName(uint8_t tag)
         return "tvector";
     case LUA_TSYMNONE:
         return "tsymnone";
+    case LUA_TTAG:
+        return "ttag";
+    case LUA_TGCTAG:
+        return "tgctag";
     case LUA_TSTRING:
         return "tstring";
     case LUA_TTABLE:
@@ -432,6 +436,10 @@ const char* getCmdName(IrCmd cmd)
         return "CHECK_CLASS_ALLOCATABLE";
     case IrCmd::NEW_OBJECT_DEFAULTS:
         return "NEW_OBJECT_DEFAULTS";
+    case IrCmd::MAKE_TAG_EXTRA:
+        return "MAKE_TAG_EXTRA";
+    case IrCmd::TAG_TVALUE:
+        return "TAG_TVALUE";
     case IrCmd::NEW_OBJECT:
         return "NEW_OBJECT";
     case IrCmd::TRY_OBJECT_NAMECALL_ADDR:
@@ -528,6 +536,8 @@ const char* getCmdName(IrCmd cmd)
         return "OK_TEST";
     case IrCmd::FALLBACK_SETPOSITIONAL:
         return "FALLBACK_SETPOSITIONAL";
+    case IrCmd::FALLBACK_DECLARETAG:
+        return "FALLBACK_DECLARETAG";
     case IrCmd::SUBSTITUTE:
         return "SUBSTITUTE";
     case IrCmd::MARK_USED:
