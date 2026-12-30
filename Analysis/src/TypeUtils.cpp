@@ -914,12 +914,39 @@ bool isRecord(const AstExprTable::Item& item)
         return false;
 }
 
-AstExpr* unwrapGroup(AstExpr* expr)
+std::optional<std::string_view> runtimeTypeName(TypeId ty)
 {
-    while (auto group = expr->as<AstExprGroup>())
-        expr = group->expr;
+    ty = follow(ty);
 
-    return expr;
+    if (const PrimitiveType* pt = get<PrimitiveType>(ty))
+    {
+        switch (pt->type)
+        {
+        case PrimitiveType::NilType:
+            return "nil";
+        case PrimitiveType::Boolean:
+            return "boolean";
+        case PrimitiveType::Number:
+            return "number";
+        case PrimitiveType::String:
+            return "string";
+        case PrimitiveType::Thread:
+            return "thread";
+        case PrimitiveType::Function:
+            return "function";
+        case PrimitiveType::Buffer:
+            return "buffer";
+        case PrimitiveType::Integer:
+        case PrimitiveType::Table:
+        case PrimitiveType::NoneType:
+            return std::nullopt;
+        }
+    }
+    if (const SingletonType* st = get<SingletonType>(ty))
+        return get<BooleanSingleton>(st) ? "boolean" : "string";
+    if (get<FunctionType>(ty))
+        return "function";
+    return std::nullopt;
 }
 
 bool isOptionalType(TypeId ty, NotNull<BuiltinTypes> builtinTypes)
