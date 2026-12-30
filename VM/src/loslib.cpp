@@ -222,7 +222,7 @@ static int os_difftime(lua_State* L)
 {
     time_t end = totime(luaL_checknumber(L, 1));
     time_t start = totime(luaL_optnumber(L, 2, 0));
-    // difftime may subtract in `time_t`, which overflows for times far apart
+    // times far apart would overflow if `difftime` subtracted them as `time_t`
     lua_pushnumber(L, double(end) - double(start));
     return 1;
 }

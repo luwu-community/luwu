@@ -245,7 +245,7 @@ static int iter_aux(lua_State* L)
     size_t len;
     const char* s = luaL_checklstring(L, 1, &len);
     int position = lua_tointeger(L, 2);
-    // the script can pass any position, so don't subtract from the smallest int
+    // subtracting 1 from the smallest int would overflow
     int n = position <= 0 ? -1 : position - 1;
     if (n < 0) // first iteration?
         n = 0; // start from here
