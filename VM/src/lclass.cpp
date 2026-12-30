@@ -386,7 +386,14 @@ void luaR_applyobjectfieldsslow(lua_State* L, LuauClass* classdef, LuauObject* o
 // calls its synthesized `__defaults` closure here, since those have to be re-evaluated on every
 // construction. Only the latter pays for a `lua_call` here.
 // allow(similar-code): the default constructor that was here, renamed so the guard below can wrap it
-static void luaR_initpodobjectny(lua_State* L, LuauClass* classdef, LuauObject* object, StkId args, int nargs, const Closure* accessor)
+static void luaR_initpodobjectny(
+    lua_State* L,
+    LuauClass* classdef,
+    LuauObject* object,
+    StkId args,
+    int nargs,
+    const Closure* accessor
+)
 {
     if (nargs > 1)
         luaL_error(
@@ -442,8 +449,8 @@ static void luaR_initpodobjectny(lua_State* L, LuauClass* classdef, LuauObject* 
 // Initializes the object without letting `__defaults` or an argument's `__index` yield: neither lua_newobject nor
 // luaR_createobject has a continuation that finishes the object after one.
 //
-// A yield doesn't stop the C code that made the call: the call returns, and the C code carries on as if it had finished,
-// reading results out of whatever the stack then holds. One C call level more than the thread was resumed with makes
+// A yield doesn't stop the C code that made the call: the call returns early. The C code then reads its results out of
+// whatever the stack holds, as if the call had finished. One C call level more than the thread was resumed with makes
 // lua_yield refuse; an error unwinds that level with the rest (luaD_pcall and resume restore nCcalls).
 // allow(copied-code): the guard the traits branch has, moved down to master; the two merge into one definition
 void luaR_initpodobject(lua_State* L, LuauClass* classdef, LuauObject* object, StkId args, int nargs, const Closure* accessor)

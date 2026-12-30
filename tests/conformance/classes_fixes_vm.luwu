@@ -366,10 +366,12 @@ do
     end
 end
 -- the default constructor can't yield: neither a field default nor the argument's `__index` suspends it halfway
+--- a class whose field default yields
 class YieldingDefault
     public x: any = coroutine.yield("from default")
 end
 
+--- a class whose argument is read through `__index`
 class Reads
     public x: any
 end
