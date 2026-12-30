@@ -710,4 +710,8 @@ TypeId positionalObjectType(TypeId ty);
 // type is returned unchanged.
 TypeId enumAsUnion(NotNull<TypeArena> arena, TypeId ty);
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): whether a value of type `ty` can be a table whose type
+// doesn't say which keys it has: `unknown`, `table`, or a union with one of those
+bool mayHaveAnyKey(TypeId ty);
+
 } // namespace Luau
