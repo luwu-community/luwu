@@ -48,6 +48,8 @@ inline int getOpLength(LuauOpcode op)
     case LOP_GETOBJECTMEMBER:
     case LOP_SETOBJECTMEMBER:
     case LOP_GETQUALIFIED:
+    case LOP_JUMPXTYPE:
+    case LOP_JUMPXMATCH:
     case LOP_SETQUALIFIED:
     case LOP_GLOBDESTRUCTURE:
         return 2;
@@ -100,6 +102,8 @@ inline bool isJumpD(LuauOpcode op)
     case LOP_CMPPROTO:
     case LOP_JUMPXISA:
     case LOP_INITTRAITS:
+    case LOP_JUMPXTYPE:
+    case LOP_JUMPXMATCH:
         return true;
 
     default:
@@ -210,4 +214,28 @@ inline const char* getBytecodeTypeName(uint8_t type)
     return nullptr;
 }
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the name `type()` gives for an LBC_TYPE_* that JUMPXTYPE
+// tests, or null when JUMPXTYPE can't test it
+// allow(similar-code): it calls getBytecodeTypeName, which also names types JUMPXTYPE can't test
+inline const char* getJumpxTypeName(uint8_t type)
+{
+    switch (type)
+    {
+    case LBC_TYPE_BOOLEAN:
+    case LBC_TYPE_NUMBER:
+    case LBC_TYPE_INTEGER:
+    case LBC_TYPE_STRING:
+    case LBC_TYPE_TABLE:
+    case LBC_TYPE_FUNCTION:
+    case LBC_TYPE_THREAD:
+    case LBC_TYPE_USERDATA:
+    case LBC_TYPE_VECTOR:
+    case LBC_TYPE_BUFFER:
+    case LBC_TYPE_OBJECT:
+    case LBC_TYPE_SYMNONE:
+        return getBytecodeTypeName(type);
+    default:
+        return nullptr;
+    }
+}
 } // namespace Luau
