@@ -110,4 +110,19 @@ assert(os.difftime(t1,t2) == 60*2-19)
 
 assert(os.time({ year = 1970, day = 1, month = 1, hour = 0}) == 0)
 
+-- the year of a distant time doesn't fit in 32 bits
+do
+  local far = os.date("!*t", 67767976233532800)
+  assert(far == nil or far.year == 2147483648)
+end
+
+-- times that no integer type holds
+for _, t in {0 / 0, math.huge, -math.huge, 1e300, -1e300} do
+  assert(os.date("!%Y", t) == nil)
+  assert(type(os.difftime(t, 0)) == "number")
+  assert(type(os.difftime(0, t)) == "number")
+end
+assert(os.difftime(9e18, -9e18) == 1.8e19)
+
+
 return 'OK'
