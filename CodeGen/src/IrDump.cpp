@@ -33,14 +33,6 @@ static void append(std::string& result, const char* fmt, ...)
     result.append(buf);
 }
 
-static void padToDetailColumn(std::string& result, size_t lineStart)
-{
-    int pad = kDetailsAlignColumn - int(result.size() - lineStart);
-
-    if (pad > 0)
-        result.append(pad, ' ');
-}
-
 const char* getTagName(uint8_t tag)
 {
     switch (tag)
@@ -384,6 +376,8 @@ const char* getCmdName(IrCmd cmd)
         return "CONCAT";
     case IrCmd::GET_UPVALUE:
         return "GET_UPVALUE";
+    case IrCmd::GET_CLOSURE_UPVALUE:
+        return "GET_CLOSURE_UPVALUE";
     case IrCmd::SET_UPVALUE:
         return "SET_UPVALUE";
     case IrCmd::CHECK_TAG:
@@ -1010,7 +1004,7 @@ void toStringDetailed(IrToStringContext& ctx, const IrBlock& block, uint32_t blo
 
     if (includeUseInfo == IncludeUseInfo::Yes)
     {
-        padToDetailColumn(ctx.result, start);
+        padToColumn(ctx.result, start, kDetailsAlignColumn);
 
         if (inst.useCount == 0 && hasSideEffects(inst.cmd))
         {
@@ -1104,7 +1098,7 @@ void toStringDetailed(
 
     if (includeUseInfo == IncludeUseInfo::Yes)
     {
-        padToDetailColumn(ctx.result, start);
+        padToColumn(ctx.result, start, kDetailsAlignColumn);
 
         append(ctx.result, "; useCount: %d\n", block.useCount);
     }

@@ -75,6 +75,18 @@ static void validatetable(global_State* g, LuaTable* h)
     }
 }
 
+// Luwu: luaF_promoteproto points a closure at the inlined copy of its function without a write barrier, so a black closure
+// can point at a white copy. The collector still reaches the copy when a function it was made from is gray, because marking
+// that function marks its copy.
+static bool isawaitedcopy(Proto* p)
+{
+    for (Proto* original = p->deoptimized; original; original = original->deoptimized)
+        if (isgray(obj2gco(original)))
+            return true;
+
+    return false;
+}
+
 static void validateclosure(global_State* g, Closure* cl)
 {
     validateobjref(g, obj2gco(cl), obj2gco(cl->env));
@@ -88,7 +100,10 @@ static void validateclosure(global_State* g, Closure* cl)
     {
         LUAU_ASSERT(cl->nupvalues == cl->l.p->nups);
 
-        validateobjref(g, obj2gco(cl), obj2gco(cl->l.p));
+        if (isawaitedcopy(cl->l.p))
+            LUAU_ASSERT(!isdead(g, obj2gco(cl->l.p)));
+        else
+            validateobjref(g, obj2gco(cl), obj2gco(cl->l.p));
 
         for (int i = 0; i < cl->nupvalues; ++i)
             validateref(g, obj2gco(cl), &cl->l.uprefs[i]);
@@ -152,6 +167,9 @@ static void validateproto(global_State* g, Proto* f)
 
     if (f->trait)
         validateobjref(g, obj2gco(f), obj2gco(f->trait));
+
+    if (f->optimized)
+        validateobjref(g, obj2gco(f), obj2gco(f->optimized));
 }
 
 // Luwu Classes (rfcs/classes): a class whose construction failed with LUA_ERRMEM (luaR_newclass) stays
