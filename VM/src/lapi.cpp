@@ -1841,7 +1841,17 @@ static uint32_t findclassmember(lua_State* L, int idx, const char* membername, C
 
 void lua_setclassopaque(lua_State* L, int idx)
 {
-    checkclassofvalue(L, index2addr(L, idx))->isopaque = true;
+    const TValue* o = index2addr(L, idx);
+    Class* classdef = checkclassofvalue(L, o);
+
+    // every opaque class implements an opaque trait (luaR_implements) and none of them has the trait's members
+    if (classdef->istrait)
+        luaG_raiseexpected(
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDTYPE, "the value", "class or object", o,
+            luaG_errortext(L, "lua_setclassopaque expects a class or object, got the trait '%s'", getstr(classdef->name))
+        );
+
+    classdef->isopaque = true;
 }
 
 int lua_istrait(lua_State* L, int idx)
@@ -1907,7 +1917,11 @@ void lua_newobject(lua_State* L, int idx)
     // Luwu Tags (rfcs/tags.md): `Some` of `tag Some(value: T)`
     if (ttistagconstructor(cls))
     {
+        // The constructor runs `__wrap` or a field default. Neither can yield because nothing here finishes the
+        // construction after one. The extra C call level makes lua_yield refuse (see luaR_initpodobject)
+        L->nCcalls++;
         lua_call(L, nargs, 1);
+        L->nCcalls--;
         return;
     }
 
@@ -1925,7 +1939,11 @@ void lua_newobject(lua_State* L, int idx)
     if (classdef->istrait)
     {
         setobj2s(L, cls, luaR_traitcreate(L, classdef));
+        // `__create` can't yield: a yield returns from lua_call early and the host carries on as if it had finished.
+        // The extra C call level makes lua_yield refuse (see luaR_initpodobject)
+        L->nCcalls++;
         lua_call(L, nargs, 1);
+        L->nCcalls--;
         return;
     }
 
@@ -2754,8 +2772,11 @@ void lua_implementtraits(lua_State* L, int idx, int n)
     L->top -= 2 * n;
 
     // A class statement runs the traits' `__implemented` hooks once its class value's fields have their values
-    // (LBC_NEWCLASSMEMBER_IMPLEMENTED); a native class's fields have theirs by now
+    // (LBC_NEWCLASSMEMBER_IMPLEMENTED); a native class's fields have theirs by now. A hook can't yield: nothing here
+    // finishes after one, and the extra C call level makes lua_yield refuse
+    L->nCcalls++;
     luaR_runimplementedhooks(L, &target);
+    L->nCcalls--;
 }
 
 void lua_setqualified(lua_State* L, int idx, int traitidx, const char* name)
