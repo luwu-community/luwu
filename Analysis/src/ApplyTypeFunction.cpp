@@ -236,6 +236,7 @@ TypeId instantiateGenericNominal(
     instantiation.path = templateEtv->path;
     instantiation.implementedTraits = templateEtv->implementedTraits;
     instantiation.isVariant = templateEtv->isVariant;
+    instantiation.isNewEachRun = templateEtv->isNewEachRun;
     instantiation.traitInfo = templateEtv->traitInfo;
     instantiation.traitIntersection = templateEtv->traitIntersection;
     instantiation.genericTemplate = genericTemplate;

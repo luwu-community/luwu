@@ -1,0 +1,177 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+-- Luwu Tags (rfcs/tags.md): `with` bodies, which give a tag functions of its own
+print("testing tag bodies")
+
+-- The functions of a `with` body override the ones from the listed traits. They can call the overridden ones by name.
+trait Length
+    function describe(self): string return "a length" end
+end
+trait Named
+    function describe(self): string return "named" end
+end
+
+tag Meters(value: number) implements Length, Named with
+    function describe(self): string
+        return `{self.value} {Length.describe(self)} {Named.describe(self)}`
+    end
+    function double(self) return Self(self.value * 2) end
+    function __add(self, other) return Meters(self.value + other.value) end
+    static function zero() return Self(0) end
+end
+
+assert(Meters(4):describe() == "4 a length named" and Meters(4):double() == Meters(8))
+assert(Meters(1) + Meters(2) == Meters(3) and Meters.zero() == Meters(0))
+assert(class.implements(Meters(1), Length) and class.implements(Meters(1), Named))
+
+-- Tags without a value share one body, and each has its own static fields
+tag Start, Finish with
+    function __tostring(self): string return "race" end
+    function describe(self): string return if self == Start then "start" else "finish" end
+end
+assert(tostring(Start) == "race" and Start:describe() == "start" and Finish:describe() == "finish" and Start ~= Finish)
+
+-- `__wrap` gets every argument, can refuse, and its nil takes the default. A tag called through a variable does the same.
+tag Color(rgb: number = 9) with
+    function __wrap(r: number?, g: number?, b: number?): number?
+        if r == -1 then error("negative") end
+        return if r then r * 65536 + (g or 0) * 256 + (b or 0) else nil
+    end
+end
+const function make(constructor: any, ...: any): any return constructor(...) end
+for _ = 1, 3 do
+    assert(Color(1, 2, 3).rgb == 66051 and make(Color, 1, 2, 3) == Color(1, 2, 3))
+    assert(Color().rgb == 9 and make(Color).rgb == 9)
+end
+const refused, why = pcall(make, Color, -1)
+assert(not refused and string.find(tostring(why), "negative"))
+
+-- `__wrap` can yield
+tag Slow(value: number) with
+    function __wrap(n: number): number return n + coroutine.yield() end
+end
+const slow = coroutine.wrap(function() return make(Slow, 1).value + Slow(2).value end)
+slow()
+slow(10)
+assert(slow(20) == 33)
+
+-- Only the body reads a private field and calls a private constructor
+tag Name(private inner: string) with
+    function get(self): string return self.inner end
+    function same(self, other): boolean return self.inner == other.inner end
+end
+tag Token private (private id: number) with
+    static function make(id) return Self(id) end
+    function show(self) return self.id end
+end
+assert(Name("a"):get() == "a" and Name("a"):same(Name("a")) and Token.make(7):show() == 7)
+for _, use in { function(): any return Name("a").inner end, function(): any return (Name("a") :: any)["inner"] end } do
+    const ok, message = pcall(use)
+    assert(not ok and string.find(tostring(message), "inner") and string.find(tostring(message), "Name"))
+end
+for _, use in { function(): any return Token(1) end, function(): any return make(Token, 1) end } do
+    const ok, message = pcall(use)
+    assert(not ok and string.find(tostring(message), "Token") and string.find(tostring(message), "private"))
+end
+
+-- In an enum, a variant's body overrides the enum's functions
+enum Shape
+    function area(self) return 0 end
+    tag Square(side: number) with
+        function area(self) return self.side * self.side end
+    end
+    tag Empty, Nothing with
+        function area(self) return -1 end
+    end
+    tag Plain
+end
+assert(Shape.Square(3):area() == 9 and Shape.Empty:area() == -1 and Shape.Nothing:area() == -1 and Shape.Plain:area() == 0)
+assert(class.implements(Shape.Square(3), Shape) and class.implements(Shape.Empty, Shape))
+
+-- A tag's name uses the metamethods that the `with` body and the traits place on class values
+trait Counted
+    public static function size(Self): number return 3 end
+    public static function __len(Self): number return Self:size() end
+    public static function __iter(Self): () -> number?
+        local i = 0
+        return function(): number?
+            i += 1
+            return if i > 2 then nil else i
+        end
+    end
+    public static function __unm(Self): string return "-" .. class.name(Self) end
+    public static function __add(Self, other: number): number return 100 + other end
+    public static function __radd(Self, other: number): number return 200 + other end
+    public static function __concat(Self, other: string): string return class.name(Self) .. other end
+    public static function __lt(Self, other: unknown): boolean return true end
+    public static function __le(Self, other: unknown): boolean return false end
+    public static function __tostring(Self): string return "<" .. class.name(Self) .. ">" end
+end
+tag Tally(value: number) implements Counted with
+    public static function size(Self): number return 4 end
+    public function __len(self): number return self.value end
+    public function __rmul(self, n: number): number return n * self.value end
+    public function __iter(self): () -> number?
+        local i = 0
+        return function(): number?
+            i += 1
+            return if i > self.value then nil else i
+        end
+    end
+end
+tag Stop implements Counted
+class Score implements Counted end
+
+const function total(values: any): number
+    local sum = 0
+    for value in values do
+        sum += value
+    end
+    return sum
+end
+
+assert(#Tally == 4 and #Stop == 3 and #Score == 3 and #Tally(9) == 9)
+assert(total(Tally) == 3 and total(Stop) == 3 and total(Score) == 3 and total(Tally(4)) == 10)
+assert(-Tally == "-Tally" and -Stop == "-Stop" and Tally .. "!" == "Tally!" and Stop .. "!" == "Stop!")
+assert(Tally + 1 == 101 and Stop + 1 == 101 and 1 + Tally == 201 and 1 + Stop == 201 and 3 * Tally(5) == 15)
+assert(Tally < Tally and Stop < Stop and not (Tally <= Tally) and not (Stop <= Stop))
+assert(tostring(Tally) == "<Tally>" and tostring(Stop) == "<Stop>" and tostring(Tally(1)) == "Tally(1)")
+for _, use in {
+    function(): any return Tally(1) < Tally(2) end,
+    function(): any return -Tally(1) end,
+    function(): any return total(Meters) end,
+    function(): any return #(Meters :: any) end,
+} do
+    assert(not pcall(use))
+end
+
+-- A tag that holds nothing prefers the metamethod that takes `self`, and only the body's code sees a private `__tostring`
+tag Red, Blue with
+    public static function __len(Self): number return 1 end
+    public function __len(self): number return 2 end
+    private static function __tostring(Self): string return "secret" end
+    public static function show(Self): string return tostring(Self) end
+end
+assert(#Red == 2 and #Blue == 2)
+assert(tostring(Red) == "Red" and Red:show() == "secret" and Blue:show() == "secret")
+
+-- A class method placed on tags takes the tag itself
+trait Measured
+    public inherit(own & tags) function unit(Self): string return class.name(Self) end
+end
+tag Feet(value: number) implements Measured
+tag Zero implements Measured
+assert(Feet:unit() == "Feet" and Zero:unit() == "Zero" and Measured.unit(Zero) == "Zero")
+assert(not pcall(function() return (Feet(1) :: any):unit() end))
+
+--- Gives a tag its loudness.
+trait Loud
+    function volume(self) return 11 end
+end
+-- a `with` body on a tag whose trait is held in a local
+const Volume = Loud
+tag Radio implements Volume with
+    function model(self) return "R1" end
+end
+assert(Radio:model() == "R1" and Radio:volume() == 11)
+
+return "OK"
