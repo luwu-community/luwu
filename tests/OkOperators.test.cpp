@@ -457,18 +457,12 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "classes_that_implement_error_are_not_ok")
 
     CheckResult result = check(R"(
         --!strict
-        class ParseError(const text: string) implements Error
-            blame = Error.Blame.Failure
-        end
+        class ParseError(const text: string) implements Error end
         trait Coded needs Error
             code = 7
         end
-        class CodedError implements Error, Coded
-            blame = Error.Blame.Failure
-        end
-        class FatalError implements Error, Error.Uncatchable("Restart the server")
-            blame = Error.Blame.Failure
-        end
+        class CodedError implements Error, Coded end
+        class FatalError implements Error, Error.Uncatchable("Restart the server") end
 
         local function fallbacks(
             missing: string | Error.NotFound<string>,
@@ -554,8 +548,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "a_class_that_implements_error_cant_declare_o
     {
         CAPTURE(member);
         CheckResult result = check(
-            "class Bad implements Error\n"
-            "    public blame = Error.Blame.Failure\n    " +
+            "class Bad implements Error\n    " +
             std::string(member) + "\nend"
         );
 
@@ -563,10 +556,10 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "a_class_that_implements_error_cant_declare_o
         CHECK_EQ(toString(result.errors[0]), final);
         CHECK_EQ(toString(result.errors[1]), final);
         CHECK_EQ(result.errors[0].location.begin.line, 0);
-        CHECK_EQ(result.errors[1].location.begin.line, 2);
+        CHECK_EQ(result.errors[1].location.begin.line, 1);
     }
 
-    CheckResult parameter = check("class Bad(private __ok: boolean) implements Error\n    public blame = Error.Blame.Failure\nend");
+    CheckResult parameter = check("class Bad(private __ok: boolean) implements Error end");
     LUAU_REQUIRE_ERROR_COUNT(2, parameter);
     CHECK_EQ(toString(parameter.errors[0]), final);
     CHECK_EQ(toString(parameter.errors[1]), final);
@@ -587,9 +580,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "a_class_that_implements_error_cant_declare_o
         trait Other
             private __ok = true
         end
-        class Bad implements Error, Other
-            blame = Error.Blame.Failure
-        end
+        class Bad implements Error, Other end
     )");
     LUAU_REQUIRE_ERROR_COUNT(1, unrelated);
     CHECK_EQ(toString(unrelated.errors[0]), final);
