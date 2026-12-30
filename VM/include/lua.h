@@ -591,7 +591,7 @@ LUA_API int lua_classof(lua_State* L, int idx);
 LUA_API int lua_classis(lua_State* L, int idx, int classidx);
 // Luwu opaque values: marks the class at `idx`, or the class of the object at `idx`, opaque. Its objects then never
 // appear in error records, `class.fields` raises on it, and reading a private member from outside raises the error a
-// missing member gives. A mark can't be removed. Raises if the value isn't a class or object, and for a trait.
+// missing member gives. A mark can't be removed. Raises if the value isn't a class or object.
 LUA_API void lua_setclassopaque(lua_State* L, int idx);
 
 // Luwu collections: element types the host reads and writes directly in a `Vec` or `VecDeque`. Each entry is a C value

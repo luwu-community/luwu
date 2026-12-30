@@ -5638,6 +5638,89 @@ std::string classesCApiProtected(lua_State* L, std::function<void(lua_State*)> f
 
 } // namespace
 
+// A class statement that runs out of memory while it implements its traits must free the layout arrays it made
+TEST_CASE("TraitsOutOfMemory")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+    };
+
+    struct Heap
+    {
+        // Growing allocations left before one fails, or -1 when none fail
+        long allocationsleft = -1;
+        size_t bytes = 0;
+        bool failed = false;
+    };
+
+    lua_Alloc alloc = [](void* ud, void* ptr, size_t osize, size_t nsize) -> void*
+    {
+        Heap* heap = static_cast<Heap*>(ud);
+
+        if (nsize == 0)
+        {
+            free(ptr);
+            heap->bytes -= osize;
+            return nullptr;
+        }
+
+        if (nsize > osize && heap->allocationsleft >= 0)
+        {
+            if (heap->allocationsleft == 0)
+            {
+                heap->failed = true;
+                return nullptr;
+            }
+
+            heap->allocationsleft--;
+        }
+
+        void* result = realloc(ptr, nsize);
+        if (result)
+            heap->bytes += nsize - osize;
+        return result;
+    };
+
+    // 80 fields and 80 functions make every layout array too large to share a page of the allocator
+    std::string source = "trait T\n";
+    for (int i = 0; i < 80; i++)
+        source += "    f" + std::to_string(i) + " = " + std::to_string(i) + "\n";
+    for (int i = 0; i < 80; i++)
+        source += "    function g" + std::to_string(i) + "(self) end\n";
+    source += "end\nclass K implements T\n    name = 'x'\nend\n";
+
+    size_t bytecodesize = 0;
+    char* bytecode = luwu_compile(source.c_str(), source.size(), nullptr, &bytecodesize);
+
+    for (long allocation = 0;; allocation++)
+    {
+        Heap heap;
+
+        {
+            StateRef globalState(lua_newstate(alloc, &heap), lua_close);
+            lua_State* L = globalState.get();
+            luaL_openlibs(L);
+            REQUIRE(luau_load(L, "=TraitsOutOfMemory", bytecode, bytecodesize, 0) == 0);
+
+            heap.allocationsleft = allocation;
+            int status = lua_pcall(L, 0, 0, 0);
+            heap.allocationsleft = -1;
+
+            if (!heap.failed)
+                CHECK(status == LUA_OK);
+        }
+
+        CHECK(heap.bytes == 0);
+
+        if (!heap.failed)
+            break;
+    }
+
+    free(bytecode);
+}
+
 // Luwu Traits (rfcs/classes/traits.md): the traits C API, from an embedder context with no Lua frame
 // Luwu Classes (rfcs/classes): lua_gcdump writes each class's name as a JSON string, so the dump stays valid JSON
 TEST_CASE("ClassesHeapDumpQuotesNames")
@@ -9722,5 +9805,42 @@ TEST_CASE("ImplementedHookCannotYieldOutOfImplementTraits")
         }
     );
     CHECK(lua_resume(T, nullptr, 0) == LUA_ERRRUN);
+    CHECK(strstr(lua_tostring(T, -1), "yield") != nullptr);
+}
+
+// Luwu Traits (rfcs/classes/traits.md): lua_newobject has nothing that finishes `__create` after a yield
+TEST_CASE("TraitCreateCannotYieldOutOfNewObject")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    const char* source = "trait Make\n    function __create()\n        return coroutine.yield()\n    end\nend\nMake_ = Make\n";
+    size_t bytecodeSize = 0;
+    char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
+    int loadResult = luau_load(L, "=YieldingConstruction", bytecode, bytecodeSize, 0);
+    free(bytecode);
+    REQUIRE(loadResult == 0);
+    REQUIRE(lua_pcall(L, 0, 0, 0) == LUA_OK);
+
+    lua_State* T = lua_newthread(L);
+    lua_pushcclosurek(
+        T,
+        [](lua_State* T)
+        {
+            lua_newobject(T, 1);
+            return 1;
+        },
+        "construct",
+        0,
+        [](lua_State* T, int)
+        {
+            return 1;
+        }
+    );
+    lua_getglobal(T, "Make_");
+    CHECK(lua_resume(T, nullptr, 1) == LUA_ERRRUN);
     CHECK(strstr(lua_tostring(T, -1), "yield") != nullptr);
 }
