@@ -1781,7 +1781,7 @@ void lua_setclassopaque(lua_State* L, int idx)
     if (!classdef)
         luaG_runerror(L, "expected a class or object, got %s", luaT_objtypename(L, o));
 
-    // every opaque class implements an opaque trait (luaR_implements), without having the trait's members
+    // every opaque class implements an opaque trait (luaR_implements) and none of them has the trait's members
     if (classdef->istrait)
         // TODO: replace with Error.InvalidType in try-expressions
         luaG_runerror(L, "lua_setclassopaque expects a class or object, got the trait '%s'", getstr(classdef->name));
