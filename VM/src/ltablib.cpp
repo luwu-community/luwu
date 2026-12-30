@@ -21,6 +21,7 @@ static int foreachi(lua_State* L)
     int n = lua_objlen(L, 1);
     for (i = 1; i <= n; i++)
     {
+        luaD_interruptny(L); // the callback can be a C function, which runs no interrupt
         lua_pushvalue(L, 2);   // function
         lua_pushinteger(L, i); // 1st argument
         lua_rawgeti(L, 1, i);  // 2nd argument
@@ -39,6 +40,7 @@ static int foreach (lua_State* L)
     lua_pushnil(L); // first key
     while (lua_next(L, 1))
     {
+        luaD_interruptny(L); // the callback can be a C function, which runs no interrupt
         lua_pushvalue(L, 2);  // function
         lua_pushvalue(L, -3); // key
         lua_pushvalue(L, -3); // value
