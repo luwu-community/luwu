@@ -755,6 +755,9 @@ public:
 
 std::string toString(AstExprBinary::Op op);
 
+// Whether `op` is `==`, `~=`, `<`, `<=`, `>`, or `>=`
+bool isComparison(AstExprBinary::Op op);
+
 class AstExprTypeAssertion : public AstExpr
 {
 public:
@@ -2036,6 +2039,13 @@ bool isLValue(const AstExpr*);
 bool isConstantLiteral(const AstExpr*);
 bool isLiteralTable(const AstExpr*);
 AstName getIdentifier(AstExpr*);
+
+// `expr` without the parentheses around it
+AstExpr* unwrapGroup(AstExpr* expr);
+
+// `expr` as written, for a message to quote: a variable (`x`) or members read from one by name (`t.value`, `obj:method`).
+// Nullopt for any other expression.
+std::optional<std::string> spellMemberChain(const AstExpr* expr);
 Location getLocation(const AstTypeList& typeList);
 
 template<typename T> // AstNode, AstExpr, AstLocal, etc
