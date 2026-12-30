@@ -101,6 +101,7 @@ LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 LUAU_FASTFLAG(LuwuAttributesEverywhere)
 LUAU_FASTFLAG(LuwuDestructuring)
 LUAU_FASTFLAG(LuwuStringFormatFastcall)
+LUAU_FASTFLAG(DebugLuwuNamelessFields)
 LUAU_FASTFLAG(DebugLuwuCompilerTrustsTypeAnnotations)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuwuExportedClassIsNilWorkaround)
@@ -10529,13 +10530,107 @@ TEST_CASE("Destructuring")
     runConformance("destructuring.luwu");
 }
 
-// Luwu Destructuring (rfcs/destructuring.md): C code reads a class's positions, its primary constructor's parameters, in
-// their order, which isn't the order of the class's member slots
-TEST_CASE("PositionalSlotsFromC")
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md)
+TEST_CASE("PositionalFields")
 {
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuDestructuring, true},
         {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNamelessFields, true},
+    };
+
+    runConformance("positional_fields.luwu");
+}
+
+// Reading a class by position must work or raise after its statement ran out of memory building the position tables
+TEST_CASE("PositionalFieldsOutOfMemory")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+    };
+
+    struct Heap
+    {
+        // Growing allocations left before one fails, or -1 when none fail
+        long allocationsleft = -1;
+        bool failed = false;
+    };
+
+    lua_Alloc alloc = [](void* ud, void* ptr, size_t osize, size_t nsize) -> void*
+    {
+        Heap* heap = static_cast<Heap*>(ud);
+
+        if (nsize == 0)
+        {
+            free(ptr);
+            return nullptr;
+        }
+
+        if (nsize > osize && heap->allocationsleft >= 0)
+        {
+            if (heap->allocationsleft == 0)
+            {
+                heap->failed = true;
+                return nullptr;
+            }
+
+            heap->allocationsleft--;
+        }
+
+        return realloc(ptr, nsize);
+    };
+
+    // 200 positions make each position table too large to share a page of the allocator
+    std::string source = "function K_ref() return K end\ntrait T\n";
+    for (int i = 1; i <= 200; i++)
+        source += "    inherit(classes) position(" + std::to_string(i) + ") f" + std::to_string(i) + " = " + std::to_string(i) + "\n";
+    source += "end\nclass K implements T\n    name = 'x'\nend\n";
+    const std::string read = "local k = K_ref()\nreturn k.3\n";
+
+    size_t sourcesize = 0;
+    char* bytecode = luwu_compile(source.c_str(), source.size(), nullptr, &sourcesize);
+    size_t readsize = 0;
+    char* readbytecode = luwu_compile(read.c_str(), read.size(), nullptr, &readsize);
+
+    for (long allocation = 0;; allocation++)
+    {
+        Heap heap;
+        StateRef globalState(lua_newstate(alloc, &heap), lua_close);
+        lua_State* L = globalState.get();
+        luaL_openlibs(L);
+        REQUIRE(luau_load(L, "=PositionalFieldsOutOfMemory", bytecode, sourcesize, 0) == 0);
+
+        heap.allocationsleft = allocation;
+        int status = lua_pcall(L, 0, 0, 0);
+        heap.allocationsleft = -1;
+
+        // the read either finds the position or raises, whichever step of the class statement failed
+        REQUIRE(luau_load(L, "=read", readbytecode, readsize, 0) == 0);
+        int readstatus = lua_pcall(L, 0, 1, 0);
+
+        if (!heap.failed)
+        {
+            CHECK(status == LUA_OK);
+            CHECK(readstatus == LUA_OK);
+            break;
+        }
+    }
+
+    free(bytecode);
+    free(readbytecode);
+}
+
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): C code reads a class's
+// positions and its primary constructor's parameters by name, and they needn't agree
+TEST_CASE("PositionsFromC")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::DebugLuwuBundles, true},
     };
 
     StateRef globalState(luaL_newstate(), lua_close);
@@ -10546,28 +10641,91 @@ TEST_CASE("PositionalSlotsFromC")
         class Point(public const x: number, private y: number)
             public label = "p"
         end
+        class FileNotFound(public position(none) context, public position(2) reason)
+            public position(1) path = context.value
+        end
         class Plain
             public z = 1
         end
-        return Point(1, 2), Plain
+        return Point(1, 2), FileNotFound({ value = "/a" }, "gone"), Plain
     )";
     size_t bytecodeSize = 0;
     char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
-    int loadResult = luau_load(L, "=PositionalSlotsFromC", bytecode, bytecodeSize, 0);
+    int loadResult = luau_load(L, "=PositionsFromC", bytecode, bytecodeSize, 0);
     free(bytecode);
     REQUIRE(loadResult == 0);
-    REQUIRE(lua_pcall(L, 0, 2, 0) == LUA_OK);
+    REQUIRE(lua_pcall(L, 0, 3, 0) == LUA_OK);
 
-    // the body's field takes the first slot, and the parameters' fields follow it
-    REQUIRE(lua_getpositionalcount(L, -2) == 2);
-    CHECK(lua_getpositionalslot(L, -2, 1) == 2);
-    CHECK(lua_getpositionalslot(L, -2, 2) == 3);
-    CHECK(lua_getpositionalslot(L, -2, 3) == 0);
-    CHECK(lua_getpositionalslot(L, -2, 0) == 0);
+    // a primary constructor gives its parameters their positions, even when the body's field comes first
+    REQUIRE(lua_getpositionalcount(L, -3) == 2);
+    REQUIRE(lua_getpositionalname(L, -3, 2) == 1);
+    CHECK(std::string(lua_tostring(L, -1)) == "y");
+    lua_pop(L, 1);
+    CHECK(lua_getpositionalname(L, -3, 3) == 0);
+    CHECK(lua_getpositionalname(L, -3, 0) == 0);
+    // a private field is read from C too
+    REQUIRE(lua_getposition(L, -3, 2) == LUA_TNUMBER);
+    CHECK(lua_tonumber(L, -1) == 2);
+    lua_pop(L, 1);
+    CHECK(lua_getposition(L, -3, 3) == LUA_TNONE);
 
-    CHECK(lua_getpositionalcount(L, -1) == -1);
+    // construction and positions differ
+    REQUIRE(lua_getconstructorcount(L, -2) == 2);
+    REQUIRE(lua_getconstructorname(L, -2, 1) == 1);
+    CHECK(std::string(lua_tostring(L, -1)) == "context");
+    lua_pop(L, 1);
+    REQUIRE(lua_getpositionalname(L, -2, 1) == 1);
+    CHECK(std::string(lua_tostring(L, -1)) == "path");
+    lua_pop(L, 1);
+    REQUIRE(lua_getposition(L, -2, 1) == LUA_TSTRING);
+    CHECK(std::string(lua_tostring(L, -1)) == "/a");
+    lua_pop(L, 1);
+    CHECK(lua_getconstructorname(L, -2, 3) == 0);
+
+    CHECK(lua_getpositionalcount(L, -1) == 0);
+    CHECK(lua_getconstructorcount(L, -1) == -1);
     lua_pushnumber(L, 1);
     CHECK(lua_getpositionalcount(L, -1) == -1);
+    CHECK(lua_getconstructorcount(L, -1) == -1);
+    CHECK(lua_getposition(L, -1, 1) == LUA_TNONE);
+
+    // a native class's fields take positions where their placement puts them
+    const lua_ClassMember members[] = {
+        {"x", LUA_CLASSMEMBER_FIELD | LUA_CLASSMEMBER_POSITIONAL, 2},
+        {"y", LUA_CLASSMEMBER_FIELD | LUA_CLASSMEMBER_POSITIONAL, 1},
+        {"kind", LUA_CLASSMEMBER_FIELD | LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_POSITIONAL, 1},
+    };
+    lua_newclass(L, "@test/positions", "Native", members, 3, 0);
+    int native = lua_gettop(L);
+    lua_pushliteral(L, "native");
+    lua_setmemberdefault(L, native, "kind");
+    lua_pushvalue(L, native);
+    lua_newobject(L, -1);
+    REQUIRE(lua_getpositionalcount(L, -1) == 2);
+    REQUIRE(lua_getpositionalname(L, -1, 1) == 1);
+    CHECK(std::string(lua_tostring(L, -1)) == "y");
+    lua_pop(L, 2);
+    REQUIRE(lua_getpositionalcount(L, native) == 1);
+    REQUIRE(lua_getposition(L, native, 1) == LUA_TSTRING);
+    CHECK(std::string(lua_tostring(L, -1)) == "native");
+    lua_pop(L, 2);
+
+    // a builtin class's layout is the VM's: a bundle's positions aren't read from C this way
+    lua_pushnumber(L, 1);
+    lua_pushnumber(L, 2);
+    lua_packbundle(L, 2);
+    lua_pushcfunction(
+        L,
+        [](lua_State* L)
+        {
+            lua_pushnumber(L, lua_getpositionalcount(L, 1));
+            return 1;
+        },
+        "positionalCount"
+    );
+    lua_insert(L, -2);
+    REQUIRE(lua_pcall(L, 1, 1, 0) != LUA_OK);
+    CHECK(strstr(lua_tostring(L, -1), "is a builtin class") != nullptr);
 }
 
 TEST_CASE("IfLocal")
