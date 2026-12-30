@@ -470,6 +470,28 @@ void create(lua_State* L, SharedCodeGenContext* codeGenContext)
     initializeExecutionCallbacks(L, codeGenContext);
 }
 
+#if defined(LUAU_ASSERTENABLED)
+// Whether every INTERRUPT's bytecode instruction has a known native location. A thread paused at one resumes there.
+static bool interruptsHaveLocations(IrFunction& function)
+{
+    for (const IrBlock& block : function.blocks)
+    {
+        if (block.kind == IrBlockKind::Dead || block.start == ~0u)
+            continue;
+
+        for (uint32_t index = block.start; index <= block.finish; ++index)
+        {
+            IrInst& inst = function.instructions[index];
+
+            if (inst.cmd == IrCmd::INTERRUPT && function.bcMapping[function.uintOp(OP_A(inst))].asmLocation == ~0u)
+                return false;
+        }
+    }
+
+    return true;
+}
+#endif
+
 [[nodiscard]] static NativeProtoExecDataPtr createNativeProtoExecData(Proto* proto, const IrBuilder& ir)
 {
     uint32_t extraDataCount = uint32_t(ir.function.extraNativeData.size());
@@ -543,6 +565,10 @@ template<typename AssemblyBuilder>
     {
         return {};
     }
+
+#if defined(LUAU_ASSERTENABLED)
+    CODEGEN_ASSERT(interruptsHaveLocations(ir.function));
+#endif
 
     return createNativeProtoExecData(proto, ir);
 }
