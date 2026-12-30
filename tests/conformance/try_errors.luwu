@@ -444,6 +444,13 @@ do
     assert(tostring(Error.Unsupported("on wasm")) == "not supported: on wasm")
     assert(tostring(Error.InvalidState("closed")) == "can't be used in this state: closed")
     assert(tostring(Error.TimedOut()) == "timed out")
+    assert(tostring(Error.Disconnected()) == "disconnected")
+    -- the subject can be any value, and the error is a failure
+    const player = { name = "Meow" }
+    const left = (try error(Error.Disconnected(player, "left during the trade"))).error
+    assert(class.isinstance(left, Error.Disconnected) and left.subject == player and left.context.value == Some(player))
+    assert(class.isinstance(left.blame, Error.Blame.Failure))
+    assert(tostring(Error.Disconnected("example.com", "connection reset")) == "\"example.com\" disconnected: connection reset")
     assert(tostring(Error.ContractBroken()) == "the value must meet its requirements, but it doesn't")
     assert(tostring(Error.ContractBroken("Account", "no 'save'")) == "\"Account\" must meet its requirements, but it doesn't: no 'save'")
     -- a class or a trait prints by name
@@ -989,6 +996,12 @@ do
         "load: \"sort\" doesn't meet its requirements: it changed its answer",
         "'load': \"sort\" must meet its requirements, but it doesn't: it changed its answer",
         "'load' expected \"sort\" to meet its requirements but it unexpectedly doesn't: it changed its answer" .. bug
+    )
+    check(
+        Error.Disconnected("example.com", "connection reset"),
+        "load: \"example.com\" disconnected: connection reset",
+        "'load': \"example.com\" must stay connected, but it disconnected: connection reset",
+        "'load' expected \"example.com\" to stay connected but it unexpectedly disconnected: connection reset" .. bug
     )
     assert(tostring(Error.ContractBroken():failure()) == "requirements not met")
 
