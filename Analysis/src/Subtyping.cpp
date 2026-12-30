@@ -1671,6 +1671,21 @@ SubtypingResult Subtyping::isCovariantWith(SubtypingEnvironment& env, TypeId sub
         ++index;
     }
 
+    // Luwu Enums (rfcs/nested-declarations.md): an enum is a subtype of a union that all of its variants are subtypes of
+    if (const std::vector<TypeId> variants = enumVariants(arena, subTy); !variants.empty())
+    {
+        SubtypingResult every{true};
+        for (TypeId variant : variants)
+        {
+            every.andAlso(isCovariantWith(env, follow(variant), superUnion, scope));
+            if (!every.isSubtype)
+                break;
+        }
+
+        if (every.isSubtype)
+            return every;
+    }
+
     if (FFlag::LuauDropUnionSubtypeReasoning)
     {
         LUAU_ASSERT(!result.isSubtype);
@@ -2324,6 +2339,9 @@ SubtypingResult Subtyping::isCovariantWith(
 
         for (size_t i = 0; i < matched->instantiatedTypeParams.size(); ++i)
         {
+            if (leavesEnumParamOpen(subExternType, matched, i))
+                continue;
+
             SubtypingResult argResult =
                 isInvariantWith(env, follow(matched->instantiatedTypeParams[i]), follow(superExternType->instantiatedTypeParams[i]), scope);
             anyUnsuppressedMismatch |= !argResult.isSubtype && !argResult.isErrorSuppressing;
@@ -2332,6 +2350,9 @@ SubtypingResult Subtyping::isCovariantWith(
 
         for (size_t i = 0; i < matched->instantiatedTypePackParams.size(); ++i)
         {
+            if (leavesEnumPackParamOpen(subExternType, matched, i))
+                continue;
+
             if (follow(matched->instantiatedTypePackParams[i]) != follow(superExternType->instantiatedTypePackParams[i]))
                 return {false};
         }

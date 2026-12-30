@@ -5,6 +5,8 @@
 
 #include "Luau/Parser.h"
 
+#include <unordered_set>
+
 namespace Luau
 {
 
@@ -14,9 +16,32 @@ namespace Luau
 // Users have read that as "my Luwu build is broken", so say what is actually wrong.
 inline const LuwuFeature kClassesFeature{"classes", /* plural= */ true, "LuwuClasses"};
 
+// Luwu Nested Declarations (rfcs/nested-declarations.md): types, classes and traits declared in class and trait bodies,
+// type entries in table types and dotted type declarations
+inline const LuwuFeature kNestedDeclarationsFeature{"nested declarations", /* plural= */ true, "DebugLuwuNestedDeclarations"};
+
 // Luwu Declare Statements (rfcs/declare-statements.md): a declaration has no implementation to take a default from, so
 // its defaults (class fields, primary constructor and function parameters) are written as types.
 inline const char* const kDeclaredDefaultIsATypeError = "In a declaration, a default is written as its type: 'name = T'";
+
+// Luwu Traits (rfcs/classes/traits.md): the contextual keywords of classes and traits, which can't name a trait
+inline const std::unordered_set<std::string> CLASS_AND_TRAIT_KEYWORDS{
+    "class",
+    "trait",
+    "public",
+    "private",
+    "const",
+    "extends",
+    "implements",
+    "needs",
+    "expect",
+    "final",
+    "shared",
+    "static",
+    "own",
+    "scoped",
+    "inherit",
+};
 
 template<typename T>
 TempVector<T>::TempVector(std::vector<T>& storage)
