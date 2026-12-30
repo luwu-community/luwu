@@ -1096,7 +1096,9 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatFunction* f)
         //   end
         // end
         FunctionCapture& capture = captures[local->local];
-        capture.versionOffset = capture.allVersions.size() - 1;
+        // An assignment to a final binding is a syntax error and makes no version
+        if (!capture.allVersions.empty())
+            capture.versionOffset = capture.allVersions.size() - 1;
     }
 
     return ControlFlow::None;
