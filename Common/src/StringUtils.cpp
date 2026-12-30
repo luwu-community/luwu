@@ -317,6 +317,14 @@ static bool isWhitespace(char c)
     return c == ' ' || c == '\n' || c == '\r' || c == '\t';
 }
 
+void padToColumn(std::string& text, size_t lineStart, int column)
+{
+    int pad = column - int(text.size() - lineStart);
+
+    if (pad > 0)
+        text.append(pad, ' ');
+}
+
 std::string_view strip(std::string_view s)
 {
     while (!s.empty() && isWhitespace(s.front()))
