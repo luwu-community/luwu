@@ -1383,6 +1383,7 @@ void Frontend::checkBuildQueueItem(BuildQueueItem& item)
         module->astResolvedTypes.clear();
         module->astResolvedTypePacks.clear();
         module->astCompoundAssignResultTypes.clear();
+        module->astPatternSubjects.clear();
         module->skipPathTypes.clear();
         module->astScopes.clear();
         module->upperBoundContributors.clear();
