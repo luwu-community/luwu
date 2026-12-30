@@ -5312,6 +5312,20 @@ TEST_CASE("CollectionsFastPaths")
     runConformance("collections_fastpaths.luwu");
 }
 
+TEST_CASE("CollectionsOrderedMap")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+    };
+
+    runConformance("collections_orderedmap.luwu");
+}
+
 // Growing allocations left before one fails, or -1 when none fail
 static long collectionsAllocationsLeft = -1;
 

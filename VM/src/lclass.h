@@ -645,10 +645,25 @@ LUAU_FORCEINLINE LuauMapStorage* luaR_mapstorage(const Object* object)
     return ttislightuserdata(member) ? static_cast<LuauMapStorage*>(pvalue(member)) : NULL;
 }
 
+// Luwu collections: how many ids the order of an `OrderedMap` with `capacity` slots has room for. An order that can be cut
+// into chunks has room for half as many ids again because the chunks aren't all full.
+LUAU_FORCEINLINE uint32_t luaR_maporderslots(uint32_t capacity)
+{
+    return capacity <= LUAR_MAP_CHUNK ? capacity : capacity + capacity / 2;
+}
+
+// Luwu collections: the most chunks the order of an `OrderedMap` with `capacity` slots can have, or 0 when it stays whole
+LUAU_FORCEINLINE uint32_t luaR_mapchunks(uint32_t capacity)
+{
+    return capacity <= LUAR_MAP_CHUNK ? 0 : luaR_maporderslots(capacity) / LUAR_MAP_CHUNK;
+}
+
 // Luwu collections: the size of an `OrderedMap`'s storage block with `capacity` slots
 LUAU_FORCEINLINE size_t luaR_mapstoragesize(uint32_t capacity)
 {
-    return offsetof(LuauMapStorage, entries) + size_t(capacity) * (sizeof(LuauMapEntry) + 2 * sizeof(uint32_t));
+    size_t chunks = luaR_mapchunks(capacity);
+    size_t numbers = size_t(luaR_maporderslots(capacity)) + capacity + (chunks > 0 ? 1 + 4 * chunks : 0);
+    return offsetof(LuauMapStorage, entries) + size_t(capacity) * sizeof(LuauMapEntry) + numbers * sizeof(uint32_t);
 }
 
 // The memory `object` holds: the object's allocation and any storage block

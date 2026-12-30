@@ -1021,13 +1021,20 @@ typedef struct LuauMapStorage
     // The number of slots that have held an entry. traverseobject marks these.
     uint32_t used;
     // The id of the slot `remove` emptied last, or 0. New keys take these slots first.
-    uint32_t free;
+    uint32_t free : 31;
+    // Whether the order is cut into chunks. It is one run of ids otherwise.
+    uint32_t chunked : 1;
     // The id of each key, or NULL while there are few enough slots to compare every key
     struct LuaTable* ids;
-    // `capacity` entries. After them come `capacity` uint32s for the ids in order and `capacity` more for the position of
-    // each id.
+    // `capacity` entries. The uint32 arrays after them are the ids in order (luaR_maporderslots) and the slot each id has
+    // there (`capacity`). A block with more than LUAR_MAP_CHUNK slots also has the number of chunks in use and four arrays
+    // with an item for each chunk (luaR_mapchunks).
     LuauMapEntry entries[1];
 } LuauMapStorage;
+
+// Luwu collections: the number of ids in one chunk of an `OrderedMap`'s order. The order stays in one
+// run while the map has at most this many slots.
+#define LUAR_MAP_CHUNK 128
 
 // Luwu collections: LuauStorage::slotshift when every slot is a TValue
 #define LUAR_SLOT_TVALUE 4
