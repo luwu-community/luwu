@@ -260,7 +260,7 @@ std::string parameterMismatch(const Difference& d, const std::string& noun)
 {
     std::string exactly = d.kind == Difference::Kind::MismatchExactly ? "exactly " : "";
     std::string expected = d.subMeaning ? *d.subMeaning : d.subInFull.value_or(d.sub);
-    return noun + ": expected " + exactly + quoted(expected) + ", got " + quoted(d.super);
+    return noun + ": expected " + exactly + d.subPhrase.value_or(quoted(expected)) + ", got " + d.superPhrase.value_or(quoted(d.super));
 }
 
 // The element type of the array an `ElementOfExpected` difference expected.
@@ -543,9 +543,9 @@ std::string describe(const Difference& d, Rendering& rendering)
     switch (d.kind)
     {
     case Difference::Kind::Mismatch:
-        return path + ": expected " + overload + quoted(d.super) + ", got " + quoted(d.sub);
+        return path + ": expected " + overload + d.superPhrase.value_or(quoted(d.super)) + ", got " + d.subPhrase.value_or(quoted(d.sub));
     case Difference::Kind::MismatchExactly:
-        return path + ": expected exactly " + quoted(d.super) + ", got " + quoted(d.sub);
+        return path + ": expected exactly " + d.superPhrase.value_or(quoted(d.super)) + ", got " + d.subPhrase.value_or(quoted(d.sub));
     case Difference::Kind::Missing:
         // A similarly named field is a typo, which gets a `Help: did you mean` of its own.
         return "missing property " + quoted(path + ": " + d.super);
@@ -804,9 +804,9 @@ std::string expectedPropertyNote(const std::string& name, const std::string& exp
     return "Expected " + quoted(name + ": " + expected) + " because of this";
 }
 
-std::string givenPropertyNote(const std::string& name, const std::string& given, const std::string& expected)
+std::string givenPropertyNote(const std::string& name, const Difference& d)
 {
-    return quoted(name) + " is " + quoted(given) + " here, but should be " + quoted(expected);
+    return quoted(name) + " is " + d.subPhrase.value_or(quoted(d.sub)) + " here, but should be " + d.superPhrase.value_or(quoted(d.super));
 }
 
 std::string missingPropertyNote(const Difference& d, Rendering& rendering)
