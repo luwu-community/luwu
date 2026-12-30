@@ -588,6 +588,15 @@ do
     )
     breaks_contract("class 'C' implements local 't', which is a table, not a trait", "local t = {} class C implements t end")
     breaks_contract("class 'C' lists trait 'A' more than once", "trait A end class C implements A, A end")
+    breaks_contract("field 'x' must be at position 1 to implement T", "trait T expect position(1) x: number end class C implements T x: number end")
+    breaks_contract(
+        "class 'C' skips position 1: 'x' is at position 2, so every position before it needs a field",
+        "trait T final position(2) x = 1 end class C implements T y = 1 end"
+    )
+    breaks_contract(
+        "field 'x' can't have position 1 in class 'C': field 'y' already has it",
+        "trait T final position(1) x = 1 end class C implements T position(1) y = 1 end"
+    )
     breaks_contract("trait 'A' can't need class 'D': traits can only need other traits", "class D end trait A needs D end class C implements A end")
     breaks_contract("trait 'A' needs nil, which is not a trait", "trait A needs Nope end class C implements A end")
     breaks_contract("trait 'A' needs itself", "trait A needs A end class C implements A end")
@@ -784,7 +793,7 @@ do
     const sloop, plain, count = Sloop("Ada"), Plain(), 5
     raises(
         Error.MissingMember,
-        "can't destructure an object of class 'Sloop' at position 2: its primary constructor has 1 parameter",
+        "can't destructure an object of class 'Sloop' at position 2: it has 1 position",
         function() const .(captain, second) = sloop; return captain, second end,
         {
             object = Sloop,
@@ -793,7 +802,7 @@ do
     )
     raises(
         Error.MissingMember,
-        "can't destructure an object of class 'Plain' positionally: 'Plain' has no primary constructor",
+        "can't destructure an object of class 'Plain' positionally: 'Plain' has no positions",
         function() const .(first) = plain; return first end,
         { object = Plain }
     )
@@ -804,6 +813,24 @@ do
         {
             indexed = 5,
             index = 1,
+        }
+    )
+    raises(
+        Error.NotIndexable,
+        "value of type number does not have a constant positional member at offset 2; did you mean to use runtime indexing syntax [2] instead?",
+        function() count.2 = 1 end,
+        {
+            indexed = 5,
+            index = 2,
+        }
+    )
+    raises(
+        Error.MissingMember,
+        "can't destructure class 'Plain' positionally: it has no positions of its own",
+        function() return Plain.1 end,
+        {
+            object = Plain,
+            name = "1",
         }
     )
 end
