@@ -2188,17 +2188,6 @@ void BytecodeBuilder::validateVariadic() const
 }
 #endif
 
-static bool printableStringConstant(const char* str, size_t len)
-{
-    for (size_t i = 0; i < len; ++i)
-    {
-        if (unsigned(str[i]) < ' ')
-            return false;
-    }
-
-    return true;
-}
-
 void BytecodeBuilder::dumpConstant(std::string& result, int k, bool detailed) const
 {
     LUAU_ASSERT(unsigned(k) < constants.size());
@@ -2238,7 +2227,7 @@ void BytecodeBuilder::dumpConstant(std::string& result, int k, bool detailed) co
     {
         const StringRef& str = debugStrings[data.valueString - 1];
 
-        if (printableStringConstant(str.data, str.length))
+        if (isPrintable({str.data, str.length}))
         {
             if (str.length < 32)
                 formatAppend(result, "'%.*s'", int(str.length), str.data);
@@ -2372,7 +2361,7 @@ void BytecodeBuilder::dumpConstant(std::string& result, int k, bool detailed) co
         const StringRef& str = debugStrings[className.valueString - 1];
         // This should always be printable, in fact this should always be a
         // valid Luau identifier!
-        LUAU_ASSERT(printableStringConstant(str.data, str.length));
+        LUAU_ASSERT(isPrintable({str.data, str.length}));
         formatAppend(result, "class %.*s (props: %zu, methods: %zu)", int(str.length), str.data, cs.propertyNames.size(), cs.methodNames.size());
     }
     }
@@ -2863,45 +2852,10 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
     }
 }
 
-static const char* getBaseTypeString(uint8_t type)
+const char* BytecodeBuilder::getTypeName(uint8_t type) const
 {
-    uint8_t tag = type & ~LBC_TYPE_OPTIONAL_BIT;
-    switch (tag)
-    {
-    case LBC_TYPE_NIL:
-        return "nil";
-    case LBC_TYPE_BOOLEAN:
-        return "boolean";
-    case LBC_TYPE_NUMBER:
-        return "number";
-    case LBC_TYPE_INTEGER:
-        return "integer";
-    case LBC_TYPE_STRING:
-        return "string";
-    case LBC_TYPE_TABLE:
-        return "table";
-    case LBC_TYPE_FUNCTION:
-        return "function";
-    case LBC_TYPE_THREAD:
-        return "thread";
-    case LBC_TYPE_USERDATA:
-        return "userdata";
-    case LBC_TYPE_VECTOR:
-        return "vector";
-    case LBC_TYPE_BUFFER:
-        return "buffer";
-    case LBC_TYPE_SYMNONE:
-        return "none";
-    case LBC_TYPE_CLASS:
-        return "class";
-    case LBC_TYPE_OBJECT:
-        return "object";
-    case LBC_TYPE_ANY:
-        return "any";
-    }
-
-    LUAU_ASSERT(!"Unhandled type in getBaseTypeString");
-    return nullptr;
+    const char* userdata = tryGetUserdataTypeName(LuauBytecodeType(type));
+    return userdata ? userdata : getBytecodeTypeName(type);
 }
 
 std::string BytecodeBuilder::dumpCurrentFunction(std::vector<int>& dumpinstoffs) const
@@ -2959,8 +2913,7 @@ std::string BytecodeBuilder::dumpCurrentFunction(std::vector<int>& dumpinstoffs)
         {
             uint8_t et = typeinfo[i];
 
-            const char* userdata = tryGetUserdataTypeName(LuauBytecodeType(et));
-            const char* name = userdata ? userdata : getBaseTypeString(et);
+            const char* name = getTypeName(et);
             const char* optional = (et & LBC_TYPE_OPTIONAL_BIT) ? "?" : "";
 
             appendDumpIndent(result, 0);
@@ -2971,8 +2924,7 @@ std::string BytecodeBuilder::dumpCurrentFunction(std::vector<int>& dumpinstoffs)
         {
             const TypedUpval& l = typedUpvals[i];
 
-            const char* userdata = tryGetUserdataTypeName(l.type);
-            const char* name = userdata ? userdata : getBaseTypeString(l.type);
+            const char* name = getTypeName(l.type);
             const char* optional = (l.type & LBC_TYPE_OPTIONAL_BIT) ? "?" : "";
 
             appendDumpIndent(result, 0);
@@ -2983,8 +2935,7 @@ std::string BytecodeBuilder::dumpCurrentFunction(std::vector<int>& dumpinstoffs)
         {
             const TypedLocal& l = typedLocals[i];
 
-            const char* userdata = tryGetUserdataTypeName(l.type);
-            const char* name = userdata ? userdata : getBaseTypeString(l.type);
+            const char* name = getTypeName(l.type);
             const char* optional = (l.type & LBC_TYPE_OPTIONAL_BIT) ? "?" : "";
 
             appendDumpIndent(result, 0);
@@ -3251,7 +3202,7 @@ std::string BytecodeBuilder::dumpTypeInfo() const
         {
             uint8_t et = typeinfo[2 + i];
             const char* optional = (et & LBC_TYPE_OPTIONAL_BIT) ? "?" : "";
-            formatAppend(result, "%s%s", getBaseTypeString(et), optional);
+            formatAppend(result, "%s%s", getTypeName(et), optional);
 
             if (i + 1 != numparams)
                 formatAppend(result, ", ");

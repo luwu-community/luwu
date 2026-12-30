@@ -3611,12 +3611,6 @@ private:
         return op == AstExprBinary::CompareNe || op == AstExprBinary::CompareEq;
     }
 
-    static bool isComparison(AstExprBinary::Op op)
-    {
-        return op == AstExprBinary::CompareNe || op == AstExprBinary::CompareEq || op == AstExprBinary::CompareLt || op == AstExprBinary::CompareLe ||
-               op == AstExprBinary::CompareGt || op == AstExprBinary::CompareGe;
-    }
-
     static bool isNot(AstExpr* node)
     {
         AstExprUnary* expr = node->as<AstExprUnary>();
@@ -3915,21 +3909,6 @@ static bool hasNativeCommentDirective(const std::vector<HotComment>& hotcomments
     return false;
 }
 
-// A short name for a value in a lint message (`x`, `t.value`, `obj:method`), or nullopt when it has none.
-static std::optional<std::string> shortExprName(AstExpr* expr)
-{
-    if (AstExprLocal* local = expr->as<AstExprLocal>())
-        return std::string(local->local->name.value);
-    if (AstExprGlobal* global = expr->as<AstExprGlobal>())
-        return std::string(global->name.value);
-    if (AstExprIndexName* index = expr->as<AstExprIndexName>())
-    {
-        if (std::optional<std::string> base = shortExprName(index->expr))
-            return *base + index->op + index->index.value;
-    }
-    return std::nullopt;
-}
-
 // Luwu: `x ~= nil` where `x` can be `none` but never `nil` is always true, and almost certainly meant
 // `x ~= none`; likewise `x ~= none` where `x` can be `nil` but never `none`. Both are falsy, so the two
 // are easy to mix up, and the comparison silently lets the other one through.
@@ -4045,7 +4024,7 @@ private:
         bool notEqual = node->op == AstExprBinary::CompareNe;
         const char* op = notEqual ? "~=" : "==";
         const char* always = notEqual ? "true" : "false";
-        std::optional<std::string> name = shortExprName(value);
+        std::optional<std::string> name = spellMemberChain(value);
 
         // In a condition, testing the value itself is the other fix, when `false` can't slip through it.
         std::string truthiness;
@@ -4154,7 +4133,7 @@ private:
             what = "'...'";
         else if (AstExprCall* call = operand->as<AstExprCall>(); call && returnsSeveralValues(call))
         {
-            std::optional<std::string> name = shortExprName(call->func);
+            std::optional<std::string> name = spellMemberChain(call->func);
             what = name ? "'" + *name + "()'" : std::string("this call");
             unit = "result";
         }
