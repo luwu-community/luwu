@@ -2,6 +2,7 @@
 // This code is based on Lua 5.x implementation licensed under MIT License; see lua_LICENSE.txt for details
 #include "lgc.h"
 
+#include "ldebug.h"
 #include "lfunc.h"
 #include "lmem.h"
 #include "lobject.h"
@@ -1020,6 +1021,30 @@ static void enumproto(EnumContext* ctx, Proto* p)
 
     if (p->ownerclass)
         enumedge(ctx, obj2gco(p), obj2gco(p->ownerclass), "ownerclass");
+
+    if (p->debugname)
+        enumedge(ctx, obj2gco(p), obj2gco(p->debugname), "name");
+
+    if (p->source)
+        enumedge(ctx, obj2gco(p), obj2gco(p->source), "source");
+
+    for (int i = 0; i < p->sizelocvars; ++i)
+    {
+        if (TString* name = p->locvars[i].varname)
+            enumedge(ctx, obj2gco(p), obj2gco(name), "[local name]");
+    }
+
+    for (int i = 0; i < p->sizeupvalues; ++i)
+    {
+        if (TString* name = p->upvalues[i])
+            enumedge(ctx, obj2gco(p), obj2gco(name), "[upvalue name]");
+    }
+
+    if (p->optimized)
+        enumedge(ctx, obj2gco(p), obj2gco(p->optimized), "optimized");
+
+    if (p->deoptimized)
+        enumedge(ctx, obj2gco(p), obj2gco(p->deoptimized), "deoptimized");
 }
 
 static void enumupval(EnumContext* ctx, UpVal* uv)
@@ -1081,6 +1106,8 @@ static void enumobject(EnumContext* ctx, LuauObject* inst)
         snprintf(membername, sizeof(membername), "%s", getstr(inst->lclass->offsettomember[i]));
         enumedge(ctx, obj, gcvalue(&inst->members[i]), membername);
     }
+
+    enumedge(ctx, obj, obj2gco(inst->lclass), "class");
 }
 
 static void enumobj(EnumContext* ctx, GCObject* o)
@@ -1125,6 +1152,60 @@ static void enumobj(EnumContext* ctx, GCObject* o)
     }
 }
 
+// Reports what the global state itself keeps alive as edges from the main thread, the root a heap dump starts at.
+// allow(similar-code): the marking functions in lgc.cpp mark these objects for the collector and can't report edges.
+static void enumglobaledges(EnumContext* ctx, global_State* g)
+{
+    GCObject* root = obj2gco(g->mainthread);
+
+    if (iscollectable(&g->weakregistry))
+        enumedge(ctx, root, gcvalue(&g->weakregistry), "weakregistry");
+
+    for (int i = 0; i < LUA_T_COUNT; ++i)
+    {
+        if (g->mt[i])
+            enumedge(ctx, root, obj2gco(g->mt[i]), "[type metatable]");
+
+        enumedge(ctx, root, obj2gco(g->ttname[i]), "[type name]");
+        enumedge(ctx, root, obj2gco(g->ttypename[i]), "[type name]");
+    }
+
+    for (int i = 0; i < TM_N; ++i)
+        enumedge(ctx, root, obj2gco(g->tmname[i]), "[metamethod name]");
+
+    for (int i = 0; i < LUA_UTAG_LIMIT; ++i)
+    {
+        if (g->udatamt[i])
+            enumedge(ctx, root, obj2gco(g->udatamt[i]), "[userdata metatable]");
+    }
+
+    for (int i = 0; i < LUA_LUTAG_LIMIT; ++i)
+    {
+        if (g->lightuserdataname[i])
+            enumedge(ctx, root, obj2gco(g->lightuserdataname[i]), "[lightuserdata name]");
+    }
+
+    for (int i = 0; i < UTAG_INTERNAL_LIMIT; ++i)
+    {
+        lua_UdataDirectAccessData& direct = g->udatadirect[i];
+
+        if (iscollectable(&direct.indextm))
+            enumedge(ctx, root, gcvalue(&direct.indextm), "[direct userdata]");
+
+        if (iscollectable(&direct.newindextm))
+            enumedge(ctx, root, gcvalue(&direct.newindextm), "[direct userdata]");
+
+        if (iscollectable(&direct.namecalltm))
+            enumedge(ctx, root, gcvalue(&direct.namecalltm), "[direct userdata]");
+
+        if (g->udatadirectfields[i])
+            enumedge(ctx, root, obj2gco(g->udatadirectfields[i]), "[direct userdata]");
+    }
+
+    enumedge(ctx, root, obj2gco(luaS_newliteral(ctx->L, LUA_MEMERRMSG)), "[fixed string]");
+    enumedge(ctx, root, obj2gco(luaS_newliteral(ctx->L, LUA_ERRERRMSG)), "[fixed string]");
+}
+
 static bool enumgco(void* context, lua_Page* page, GCObject* gco)
 {
     enumobj((EnumContext*)context, gco);
@@ -1147,6 +1228,7 @@ void luaC_enumheap(
     ctx.edge = edge;
 
     enumgco(&ctx, NULL, obj2gco(g->mainthread));
+    enumglobaledges(&ctx, g);
 
     luaM_visitgco(L, &ctx, enumgco);
 }
