@@ -6,6 +6,20 @@
 namespace Luau
 {
 
+// Luwu Negation Types: the table or function type that `ty` is, or holds through unions, intersections, and negations.
+// A value can't be tested for those types at runtime. Follows the same rule as `types.negationof`.
+std::optional<TypeId> findNonNegatableType(TypeId ty);
+
+// Luwu Negation Types: whether `ty` is a `~T` with no answer, such as `~{ x: number }`. The annotation gets an error.
+// The mismatches that type would cause are left out.
+bool isInvalidNegation(TypeId ty);
+
+// Luwu Negation Types: whether `ty` is a `~T` whose `T` leads back to it, as in `type T = ~T`.
+bool negatesItself(TypeId ty);
+
+// Luwu Negation Types: the first generic in `ty` that isn't one of `allowed`, found through the same types.
+std::optional<TypeId> findNegatedGeneric(TypeId ty, const std::vector<GenericTypeDefinition>& allowed);
+
 struct BuiltinTypeFunctions
 {
     BuiltinTypeFunctions();
@@ -35,6 +49,9 @@ struct BuiltinTypeFunctions
 
     TypeFunction ltFunc;
     TypeFunction leFunc;
+
+    // Luwu Negation Types: `negate<T>` is `~T`. Users can't name it.
+    TypeFunction negateFunc;
 
     TypeFunction refineFunc;
     TypeFunction singletonFunc;
