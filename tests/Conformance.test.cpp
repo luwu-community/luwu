@@ -11692,3 +11692,40 @@ TEST_CASE("CollectionsHostCApi")
         CHECK(!lua_vecview(L, -1, LUA_VECNUMBER, &empty));
     }
 }
+
+// Luwu Tags (rfcs/tags.md): lua_newobject has nothing that finishes a tag's constructor after a yield
+TEST_CASE("TagConstructorCannotYieldOutOfNewObject")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::LuwuDefaultArguments, true}, {FFlag::DebugLuwuTags, true}};
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    const char* source = "tag Wait(value: unknown = coroutine.yield())\nWait_ = Wait\n";
+    size_t bytecodeSize = 0;
+    char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
+    int loadResult = luau_load(L, "=YieldingConstruction", bytecode, bytecodeSize, 0);
+    free(bytecode);
+    REQUIRE(loadResult == 0);
+    REQUIRE(lua_pcall(L, 0, 0, 0) == LUA_OK);
+
+    lua_State* T = lua_newthread(L);
+    lua_pushcclosurek(
+        T,
+        [](lua_State* T)
+        {
+            lua_newobject(T, 1);
+            return 1;
+        },
+        "construct",
+        0,
+        [](lua_State* T, int)
+        {
+            return 1;
+        }
+    );
+    lua_getglobal(T, "Wait_");
+    CHECK(lua_resume(T, nullptr, 1) == LUA_ERRRUN);
+    CHECK(strstr(lua_tostring(T, -1), "yield") != nullptr);
+}

@@ -1907,7 +1907,11 @@ void lua_newobject(lua_State* L, int idx)
     // Luwu Tags (rfcs/tags.md): `Some` of `tag Some(value: T)`
     if (ttistagconstructor(cls))
     {
+        // The constructor runs `__wrap` or a field default, which can't yield: nothing here finishes after one. The
+        // extra C call level makes lua_yield refuse (see luaR_initpodobject)
+        L->nCcalls++;
         lua_call(L, nargs, 1);
+        L->nCcalls--;
         return;
     }
 
