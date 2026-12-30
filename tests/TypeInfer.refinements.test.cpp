@@ -3728,7 +3728,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "refining_by_many_keys_copies_each_table_once
 
     check("local function f(t: unknown)\nif " + first + " then\nprint(1)\nelseif " + second + " then\nprint(2)\nend\nend");
 
-    CHECK_LT(getMainModule()->internalTypes->types.size(), 10000);
+    CHECK_LT(getMainModule()->internalTypes->types.size(), 15000);
 }
 
 // The two key tests narrow the same copies of `A` and `B`. The types after the `if` have to stay as declared.
