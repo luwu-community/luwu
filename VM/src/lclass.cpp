@@ -3388,6 +3388,44 @@ static void luaR_implementqualified(lua_State* L, Class* classdef, int first, in
     }
 }
 
+// An array for a class's new layout, freed if an allocation raises before the class takes it with `release`
+template<typename T>
+struct PendingArray
+{
+    lua_State* L;
+    T* data = NULL;
+    uint32_t size = 0;
+    uint8_t memcat = 0;
+
+    explicit PendingArray(lua_State* L)
+        : L(L)
+    {
+    }
+
+    PendingArray(const PendingArray&) = delete;
+    PendingArray& operator=(const PendingArray&) = delete;
+
+    void allocate(uint32_t n, uint8_t category)
+    {
+        data = luaM_newarray(L, n, T, category);
+        size = n;
+        memcat = category;
+    }
+
+    T* release()
+    {
+        T* taken = data;
+        data = NULL;
+        return taken;
+    }
+
+    ~PendingArray()
+    {
+        if (data)
+            luaM_freearray(L, data, size, T, memcat);
+    }
+};
+
 void luaR_implementtraits(lua_State* L, Class* classdef, StkId listed, uint32_t n)
 {
     LUAU_ASSERT(!classdef->istrait);
@@ -3667,8 +3705,6 @@ void luaR_implementtraits(lua_State* L, Class* classdef, StkId listed, uint32_t 
             luaG_errortext(L, "class '%s' and the implemented traits have more than %d members", getstr(classdef->name), LBC_CLASS_MEMBER_LIMIT)
         );
 
-    // The member map and `__init`'s name are made before the arrays: until the arrays are installed, nothing frees them
-    // if an allocation raises
     luaD_checkstack(L, 1);
     LuaTable* newmap = luaH_new(L, 0, int(newall));
     sethvalue(L, L->top, newmap);
@@ -3679,8 +3715,13 @@ void luaR_implementtraits(lua_State* L, Class* classdef, StkId listed, uint32_t 
     for (int i = 0; i < numtraits; i++)
         hasinitializers = hasinitializers || luaR_findstaticmember(L, traitat(i), "__traitinit") != NULL;
 
-    Member* newmembers = luaM_newarray(L, newall, Member, classdef->memcat);
-    TValue* newstaticmembers = luaM_newarray(L, newnstatic, TValue, classdef->memcat);
+    PendingArray<Member> pendingmembers(L);
+    pendingmembers.allocate(newall, classdef->memcat);
+    Member* newmembers = pendingmembers.data;
+
+    PendingArray<TValue> pendingstatics(L);
+    pendingstatics.allocate(newnstatic, classdef->memcat);
+    TValue* newstaticmembers = pendingstatics.data;
     // A trait's constant field defaults are in its shape, like a class's; they join the class's so that luaR_newobject
     // writes them with the rest and construction doesn't compute them
     bool anytraitconstdefault = false;
@@ -3697,7 +3738,10 @@ void luaR_implementtraits(lua_State* L, Class* classdef, StkId listed, uint32_t 
     }
 
     bool needsdefaults = classdef->fielddefaults || anytraitconstdefault || newscoped > 0;
-    TValue* newdefaults = needsdefaults ? luaM_newarray(L, newninst, TValue, classdef->memcat) : NULL;
+    PendingArray<TValue> pendingdefaults(L);
+    if (needsdefaults)
+        pendingdefaults.allocate(newninst, classdef->memcat);
+    TValue* newdefaults = pendingdefaults.data;
 
     for (uint32_t i = 0; i < newall; i++)
         newmembers[i] = Member();
@@ -3846,10 +3890,12 @@ void luaR_implementtraits(lua_State* L, Class* classdef, StkId listed, uint32_t 
     for (uint32_t off = 0; off < newninst && hasinitializers; off++)
         constantoverridecount += isoverriddenconst(off) ? 1 : 0;
 
+    PendingArray<uint32_t> pendingoverrides(L);
     uint32_t* constantoverrides = NULL;
     if (constantoverridecount > 0)
     {
-        constantoverrides = luaM_newarray(L, constantoverridecount, uint32_t, classdef->memcat);
+        pendingoverrides.allocate(constantoverridecount, classdef->memcat);
+        constantoverrides = pendingoverrides.data;
 
         uint32_t next = 0;
         for (uint32_t off = 0; off < newninst; off++)
@@ -3878,10 +3924,10 @@ void luaR_implementtraits(lua_State* L, Class* classdef, StkId listed, uint32_t 
     if (classdef->fielddefaults)
         luaM_freearray(L, classdef->fielddefaults, ownninst, TValue, classdef->memcat);
 
-    classdef->members = newmembers;
-    classdef->slots = newstaticmembers;
-    classdef->fielddefaults = newdefaults;
-    classdef->constantoverrides = constantoverrides;
+    classdef->members = pendingmembers.release();
+    classdef->slots = pendingstatics.release();
+    classdef->fielddefaults = pendingdefaults.release();
+    classdef->constantoverrides = pendingoverrides.release();
     classdef->constantoverridecount = constantoverridecount;
     classdef->fieldcount = newninst;
     classdef->membercount = newall;
