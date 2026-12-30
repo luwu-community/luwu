@@ -7999,3 +7999,40 @@ TEST_CASE("AstWalkCoverage")
 }
 
 TEST_SUITE_END();
+
+// Luwu Traits (rfcs/classes/traits.md): lua_newobject has nothing that finishes `__create` after a yield
+TEST_CASE("TraitCreateCannotYieldOutOfNewObject")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    const char* source = "trait Make\n    function __create()\n        return coroutine.yield()\n    end\nend\nMake_ = Make\n";
+    size_t bytecodeSize = 0;
+    char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
+    int loadResult = luau_load(L, "=YieldingConstruction", bytecode, bytecodeSize, 0);
+    free(bytecode);
+    REQUIRE(loadResult == 0);
+    REQUIRE(lua_pcall(L, 0, 0, 0) == LUA_OK);
+
+    lua_State* T = lua_newthread(L);
+    lua_pushcclosurek(
+        T,
+        [](lua_State* T)
+        {
+            lua_newobject(T, 1);
+            return 1;
+        },
+        "construct",
+        0,
+        [](lua_State* T, int)
+        {
+            return 1;
+        }
+    );
+    lua_getglobal(T, "Make_");
+    CHECK(lua_resume(T, nullptr, 1) == LUA_ERRRUN);
+    CHECK(strstr(lua_tostring(T, -1), "yield") != nullptr);
+}

@@ -1798,7 +1798,11 @@ void lua_newobject(lua_State* L, int idx)
     if (classdef->istrait)
     {
         setobj2s(L, cls, luaR_traitcreate(L, classdef));
+        // `__create` can't yield: a yield returns from lua_call early and the host carries on as if it had finished.
+        // The extra C call level makes lua_yield refuse (see luaR_initpodobject)
+        L->nCcalls++;
         lua_call(L, nargs, 1);
+        L->nCcalls--;
         return;
     }
 
