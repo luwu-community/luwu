@@ -172,8 +172,7 @@ static BytecodeBuilder::StringRef sref(AstArray<const char> data)
 // needs to be a subset of what folding will later recognize (see getConstantIndex).
 static bool isConstantClassDefault(AstExpr* expr)
 {
-    while (AstExprGroup* group = expr->as<AstExprGroup>())
-        expr = group->expr;
+    expr = unwrapGroup(expr);
 
     if (expr->is<AstExprConstantNil>() || expr->is<AstExprConstantBool>() || expr->is<AstExprConstantNumber>() ||
         expr->is<AstExprConstantInteger>() || expr->is<AstExprConstantString>())
@@ -185,8 +184,7 @@ static bool isConstantClassDefault(AstExpr* expr)
     {
         AstExpr* operand = unary->expr;
 
-        while (AstExprGroup* group = operand->as<AstExprGroup>())
-            operand = group->expr;
+        operand = unwrapGroup(operand);
 
         return operand->is<AstExprConstantNumber>() || operand->is<AstExprConstantInteger>();
     }
@@ -434,6 +432,18 @@ struct Compiler
             return node->as<AstExprFunction>();
     }
 
+    bool isExportedClass(const AstLocal* local) const
+    {
+        return std::any_of(
+            exportedClasses.begin(),
+            exportedClasses.end(),
+            [local](const auto& entry)
+            {
+                return entry.first == local;
+            }
+        );
+    }
+
     void compileExportTable()
     {
         LUAU_ASSERT(!exportedLocals.empty() || !exportedClasses.empty());
@@ -522,6 +532,11 @@ struct Compiler
             }
 
             patchJump(defaultValue, jumpLabel, bytecode.emitLabel());
+
+            // Luwu Function Default Arguments (rfcs/function-default-arguments.md): the default is computed in the
+            // parameter's register, and the parameter's debug range starts after that code. Error messages and
+            // debuggers then never show a half-computed value under the parameter's name.
+            l->debugpc = bytecode.getDebugPC();
         }
     }
 
@@ -2091,12 +2106,6 @@ struct Compiler
             var->visit(this);
         }
 
-        static bool isComparison(AstExprBinary::Op op)
-        {
-            return op == AstExprBinary::CompareEq || op == AstExprBinary::CompareNe || op == AstExprBinary::CompareLt ||
-                   op == AstExprBinary::CompareLe || op == AstExprBinary::CompareGt || op == AstExprBinary::CompareGe;
-        }
-
         bool isKnownNonObject(AstExpr* expr, int depth = 0)
         {
             for (;;)
@@ -2242,8 +2251,7 @@ struct Compiler
 
         bool isProvenSelf(AstExpr* expr)
         {
-            while (AstExprGroup* g = expr->as<AstExprGroup>())
-                expr = g->expr;
+            expr = unwrapGroup(expr);
 
             AstExprLocal* le = expr->as<AstExprLocal>();
             return selfLocal && le && !le->upvalue && le->local == selfLocal;
@@ -2292,12 +2300,13 @@ struct Compiler
             return idx && isProvenSelf(idx->expr) && self->findInstanceMethod(cls, idx->index);
         }
 
+        // May `call` construct accessClass through its private constructor? A callee the compiler can't identify may be the class
         bool isPrivatelyConstructed(AstExprCall* call)
         {
-            AstExpr* callee = call->func;
+            if (!self->classConstructorIsPrivate(accessClass))
+                return false;
 
-            while (AstExprGroup* g = callee->as<AstExprGroup>())
-                callee = g->expr;
+            AstExpr* callee = unwrapGroup(call->func);
 
             AstName name;
 
@@ -2305,10 +2314,13 @@ struct Compiler
                 name = global->name;
             else if (AstExprLocal* local = callee->as<AstExprLocal>())
                 name = local->local->name;
-            else
-                return false;
 
-            return name == accessClass->name->name && self->classConstructorIsPrivate(accessClass);
+            if (name == accessClass->name->name)
+                return true;
+
+            const int* bfid = self->builtins.find(call);
+            bool callsBuiltin = bfid && *bfid != LBF_NONE;
+            return !callsBuiltin && !self->classBindingOf(callee) && !self->getFunctionExpr(callee);
         }
 
         void assign(AstExpr* var) override
@@ -2825,6 +2837,13 @@ struct Compiler
 
         inlineFrames.pop_back();
 
+        // Luwu: set the debug line that compileExprCall leaves behind after a CALL. Upstream keeps the last line of the inlined body.
+        // The ADD in `g(a) + g(b)` sets no line before it is written, and an error there would name a line in `g`.
+        if (AstExprIndexName* index = expr->self ? expr->func->as<AstExprIndexName>() : nullptr)
+            setDebugLine(index->indexLocation);
+        else
+            setDebugLineEnd(expr->func);
+
         for (size_t i = 0; target != originalTarget && i < targetCount; ++i)
             bytecode.emitABC(LOP_MOVE, uint8_t(originalTarget + i), uint8_t(target + i), 0);
 
@@ -2904,8 +2923,7 @@ struct Compiler
 
         AstExpr* callee = call->func;
 
-        while (AstExprGroup* group = callee->as<AstExprGroup>())
-            callee = group->expr;
+        callee = unwrapGroup(callee);
 
         AstExprGlobal* global = callee->as<AstExprGlobal>();
 
@@ -3268,8 +3286,7 @@ struct Compiler
 
         AstExpr* callee = expr->func;
 
-        while (AstExprGroup* group = callee->as<AstExprGroup>())
-            callee = group->expr;
+        callee = unwrapGroup(callee);
 
         uint8_t classReg = compileClassOperand(callee, rs);
 
@@ -3522,8 +3539,7 @@ struct Compiler
 
         AstExpr* callee = expr->func;
 
-        while (AstExprGroup* group = callee->as<AstExprGroup>())
-            callee = group->expr;
+        callee = unwrapGroup(callee);
 
         // Which parameters are read by an initializer other than their own field's?
         // A parameter that isn't used in evaluating a different field can be
@@ -3776,8 +3792,7 @@ struct Compiler
 
         AstExpr* callee = expr->func;
 
-        while (AstExprGroup* group = callee->as<AstExprGroup>())
-            callee = group->expr;
+        callee = unwrapGroup(callee);
 
         AstExprGlobal* global = callee->as<AstExprGlobal>();
         if (!global)
@@ -4341,7 +4356,7 @@ struct Compiler
         {
             // we want to eagerly insert into the exported classes map, as the class may be referenced by one of its methods
             ensureExportTable(decl);
-            exportedClasses[decl->name] = dest;
+            exportedClasses.emplace_back(decl->name, dest);
         }
 
         RegScope _(this);
@@ -4663,8 +4678,7 @@ struct Compiler
     // The class a known class expression names (see isKnownClassExpr), or null.
     AstStatClass* classBindingOf(AstExpr* node)
     {
-        while (AstExprGroup* group = node->as<AstExprGroup>())
-            node = group->expr;
+        node = unwrapGroup(node);
 
         AstExprGlobal* global = node->as<AstExprGlobal>();
 
@@ -4738,8 +4752,7 @@ struct Compiler
             return nullptr;
 
         AstExpr* condition = call->args.data[0];
-        while (AstExprGroup* group = condition->as<AstExprGroup>())
-            condition = group->expr;
+        condition = unwrapGroup(condition);
 
         AstExprCall* isinstance = condition->as<AstExprCall>();
         if (!isinstance || isinstance->args.size != 2)
@@ -4747,8 +4760,7 @@ struct Compiler
 
         auto isRereadable = [&](AstExpr* arg)
         {
-            while (AstExprGroup* group = arg->as<AstExprGroup>())
-                arg = group->expr;
+            arg = unwrapGroup(arg);
 
             return arg->is<AstExprLocal>() || isConstant(arg) || isKnownClassExpr(arg);
         };
@@ -4899,8 +4911,7 @@ struct Compiler
         if (!FFlag::LuwuClasses || !currentFunction)
             return nullptr;
 
-        while (AstExprGroup* group = expr->as<AstExprGroup>())
-            expr = group->expr;
+        expr = unwrapGroup(expr);
 
         AstExprCall* call = expr->as<AstExprCall>();
         if (!call || call->args.size != 2)
@@ -4911,8 +4922,7 @@ struct Compiler
             return nullptr;
 
         AstExpr* value = call->args.data[0];
-        while (AstExprGroup* group = value->as<AstExprGroup>())
-            value = group->expr;
+        value = unwrapGroup(value);
 
         AstExprLocal* le = value->as<AstExprLocal>();
         if (!isFrameLocal(le))
@@ -4931,8 +4941,7 @@ struct Compiler
             return nullptr;
 
         AstExpr* classExpr = call->args.data[1];
-        while (AstExprGroup* group = classExpr->as<AstExprGroup>())
-            classExpr = group->expr;
+        classExpr = unwrapGroup(classExpr);
 
         AstStatClass** decl = classByName.find(classExpr->as<AstExprGlobal>()->name);
         if (!decl)
@@ -5100,8 +5109,7 @@ struct Compiler
     // doesn't run at -O0 -- a class must get the same defaults at every optimization level.
     int32_t addClassDefaultConstant(AstExpr* expr, bool negate = false)
     {
-        while (AstExprGroup* group = expr->as<AstExprGroup>())
-            expr = group->expr;
+        expr = unwrapGroup(expr);
 
         if (AstExprUnary* unary = expr->as<AstExprUnary>(); unary && unary->op == AstExprUnary::Op::Minus)
             return addClassDefaultConstant(unary->expr, !negate);
@@ -6259,7 +6267,7 @@ struct Compiler
         }
         else if (AstExprLocal* expr = node->as<AstExprLocal>())
         {
-            if (FFlag::LuauExportValueSyntax && expr->local->isExported && !exportedClasses.contains(expr->local))
+            if (FFlag::LuauExportValueSyntax && expr->local->isExported && !isExportedClass(expr->local))
             {
                 BytecodeBuilder::StringRef name = sref(expr->local->name);
                 int32_t cid = bytecode.addConstantString(name);
@@ -9275,7 +9283,8 @@ struct Compiler
     std::vector<AstStatClass*> fieldsExpansionStack;
     std::vector<Capture> captures;
     std::vector<AstLocal*> exportedLocals;
-    DenseHashMap<AstLocal*, uint8_t> exportedClasses{nullptr};
+    // Luwu Classes (rfcs/classes): each exported class and its register, kept in declaration order for deterministic bytecode
+    std::vector<std::pair<AstLocal*, uint8_t>> exportedClasses;
 };
 
 static void setCompileOptionsForNativeCompilation(CompileOptions& options)
