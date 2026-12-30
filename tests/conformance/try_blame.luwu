@@ -86,7 +86,7 @@ do
         assert(err.blame == FAILURE, tostring(err.blame))
         assert(failure(try error(err)).error == err)
 
-        -- each object has its own blame
+        -- changing the blame of one object leaves the other objects of the class alone
         assert(err:defect() == err and err.blame == DEFECT)
         assert(Offline("example.com").blame == FAILURE)
         assert(passes(function()
@@ -102,7 +102,7 @@ do
     assert(Computed(true).blame == DEFECT and Computed(false).blame == FAILURE)
     assert(AppError("a", INTERRUPT).blame == INTERRUPT)
     assert(Corrupted("disk").blame == FAILURE and Corrupted("disk", DEFECT).blame == DEFECT)
-    -- a builtin variant keeps its own
+    -- the default on `Error` does not replace the blame of a builtin variant
     assert(Error.InvalidState("a").blame == MISUSE and Error.InvalidState.with(Error.Context {}, "a").blame == MISUSE)
 end
 
