@@ -517,6 +517,8 @@ static void traversestack(global_State* g, lua_State* l)
     markobject(g, l->gt);
     if (l->namecall)
         stringmark(l->namecall);
+    if (l->finalizers)
+        markobject(g, l->finalizers);
     for (StkId o = l->stack; o < l->top; o++)
         markvalue(g, o);
     for (CallInfo* ci = l->ci; ci > l->base_ci; --ci)
