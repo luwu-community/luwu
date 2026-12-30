@@ -132,6 +132,8 @@ struct LintWarning
         Code_LuaIntegerUse = 95,           // Luwu: Lua 5.3's integer functions in a Lua module or a `--!nocheck` one
         Code_UnprovenInteger = 96,         // Luwu: a nested bit method call on a receiver the compiler can't prove is an integer (part of OptimizationHint)
         Code_RecursiveTag = 97,            // Luwu Tags: a recursive function returning or storing a tag it declares, which is new in each call
+        Code_FinalFunction = 98,           // Luwu: a function that `final function` would hoist
+        Code_MisplacedTraitFunction = 99,  // Luwu: `final function` with a `self` parameter outside a trait
 
         Code__Count
     };
@@ -295,6 +297,8 @@ inline constexpr const char* kWarningNames[] = {
     "LuaIntegerUse",
     "UnprovenInteger",
     "RecursiveTag",
+    "FinalFunction",
+    "MisplacedTraitFunction",
 };
 // clang-format on
 

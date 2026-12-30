@@ -154,8 +154,8 @@ struct ValueFacts
             return;
         }
 
-        // Luwu Tags (rfcs/tags.md): code reads a tag declared in a function or block through its local, not by name
-        if (decl->tagStatement.isLocal)
+        // Luwu Classes (rfcs/classes): code reads a declaration in a function or block through its local, not by name
+        if (decl->bindsLocal())
         {
             (void)variables[decl->name];
             return;

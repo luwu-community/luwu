@@ -1,0 +1,8 @@
+-- calls exported functions that call each other from another module
+const parity = require("./export_final")
+
+assert(parity.is_even(10) and not parity.is_even(7), "is_even should call is_odd")
+assert(parity.is_odd(7) and not parity.is_odd(10), "is_odd should call is_even")
+assert(parity.zero == 0, "zero should be 0")
+
+return true

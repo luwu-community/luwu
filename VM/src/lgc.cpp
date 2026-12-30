@@ -537,6 +537,8 @@ static void traversestack(global_State* g, lua_State* l)
 static void traverseclass(global_State* g, Class* classdef)
 {
     markobject(g, classdef->name);
+    if (classdef->origin.source)
+        markobject(g, classdef->origin.source);
     markobject(g, classdef->offsetsbyname);
     for (uint32_t i = 0; i < classdef->membercount; i++)
         if (classdef->members[i].name)
@@ -570,6 +572,8 @@ static void traverseclass(global_State* g, Class* classdef)
         markobject(g, classdef->typeofname);
     if (classdef->hostnamespace)
         markobject(g, classdef->hostnamespace);
+    if (classdef->origin.declaration)
+        markobject(g, classdef->origin.declaration);
     if (classdef->outerclass)
         markobject(g, classdef->outerclass);
     if (classdef->nameinouter)
