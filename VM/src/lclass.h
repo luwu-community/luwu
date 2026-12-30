@@ -294,6 +294,28 @@ LUAU_FORCEINLINE void luaR_checkprivateaccessfast(
     }
 }
 
+// luaR_checkprivateaccess for a read of `object`'s member at `offset`. Luwu try expressions: reading where an `Err`'s error
+// was raised writes those fields first (luaR_writeerrorigin).
+LUAI_FUNC void luaR_checkobjectread(lua_State* L, const TValue* key, Object* object, const Closure* cl, uint32_t offset);
+
+// luaR_checkprivateaccessfast for a read of `object`'s member at `offset`. Read the member after it, not before.
+LUAU_FORCEINLINE void luaR_checkobjectreadfast(
+    lua_State* L,
+    const TValue* key,
+    Object* object,
+    const Closure* cl,
+    uint32_t offset,
+    const Instruction* pc = NULL
+)
+{
+    if (LUAU_UNLIKELY((object->lclass->members[offset].flags & (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_UNREADABLE)) != 0))
+    {
+        if (pc)
+            L->ci->savedpc = pc;
+        luaR_checkobjectread(L, key, object, cl, offset);
+    }
+}
+
 /**
  * Luwu Traits (rfcs/classes/traits.md): gives `trait` its copies of the `inherit(traits)` members of every trait it needs,
  * directly or through others: a function copied for `trait`, and any other value as it is (Trait::copiesfromneeded). Runs
@@ -542,7 +564,7 @@ LUAI_FUNC Class* luaR_newbuiltinclass(lua_State* L, const char* name, const luaR
 
 // Luwu builtin classes: builds a trait from C++ the way luaR_newbuiltinclass builds a class, and leaves it on the stack.
 // Classes implement it like a trait written in Luwu.
-LUAI_FUNC Class* luaR_newbuiltintrait(lua_State* L, const char* name, const luaR_NativeMember* members, int count);
+LUAI_FUNC Trait* luaR_newbuiltintrait(lua_State* L, const char* name, const luaR_NativeMember* members, int count);
 
 // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): luaR_newbuiltinclass or luaR_newbuiltintrait for lua_newclass and lua_newtrait.
 // Each function member without a `method` that isn't expected takes the next function on the stack from `functions` up.
@@ -576,11 +598,176 @@ LUAI_FUNC void luaR_setclassnativedata(Class* classdef, uint32_t size, lua_Destr
  */
 LUAI_FUNC Object* luaR_checknativeself(lua_State* L, const Class* classdef, const char* method);
 
+// Luwu Traits (rfcs/classes/traits.md): the slot of `object` that holds the per-object scoped field `name` of `trait`, or
+// NULL when the object's class doesn't implement the trait
+LUAI_FUNC TValue* luaR_scopedobjectfield(lua_State* L, Object* object, const Class* trait, TString* name);
+
+// Luwu builtin classes: an `__init` that fills the object's fields from its arguments in order. A field with no
+// argument for it stays nil.
+LUAI_FUNC int luaR_fieldsinit(lua_State* L);
+
+// Luwu try expressions: a new `Some`, `Ok` or `Err` (`kind`) holding `value`, for the C API and `try`. Raises if the
+// library isn't open.
+LUAI_FUNC Object* luaR_newpayload(lua_State* L, LuwuBuiltinClass kind, const TValue* value);
+
+// Luwu try expressions: makes the `Err` for `error` while the top `levels` frames are raising it. The `Err` keeps the
+// function and line of each frame until luaR_writeerrorigin turns those into its text fields. An error raised again gets the
+// module, line, and traceback of the `Err` it was first caught in. The traceback has the `numnotes` notes for each `try`
+// that the error passed (luaG_savepassedtries). `catcher` is the function that caught the error, or LUWU_CATCHER_NONE for a
+// `try`. Gives NULL when the result library isn't open. Doesn't run the collector.
+LUAI_FUNC Object* luaR_newcaughterr(
+    lua_State* L,
+    const TValue* error,
+    int levels,
+    const TValue* notes,
+    int numnotes,
+    LuwuCatcher catcher
+);
+
+// Luwu try expressions: whether the error being raised is a failure. A `try` without arms catches only those. That goes by the
+// blame of an `Error`. Any other value is a failure. An error that implements `Error.Uncatchable` never is.
+LUAI_FUNC bool luaR_raisedfailure(lua_State* L, const TValue* error);
+
+// Luwu try expressions: the trace an `Err` holds. It's `text` once the `Err` has a traceback string, and the saved frames
+// and notes until then.
+struct LuwuFirstTrace
+{
+    const TString* text;
+    const TValue* frames;
+    // the depth of the stack that `frames` was saved from (luaG_saveframes)
+    int levels;
+    const TValue* notes;
+    int numnotes;
+    // the last frame, or NULL when the `Err` doesn't know it
+    const TValue* last;
+    const TValue* error;
+};
+LUAI_FUNC LuwuFirstTrace luaR_firsttrace(const Object* err);
+
+// Luwu try expressions: the function that caught the error of `err`, or LUWU_CATCHER_NONE for a `try`
+LUAI_FUNC LuwuCatcher luaR_catcher(const Object* err);
+
+// The notes that a traceback has for a `try` (ldebug.h)
+enum LuwuTryNote : uint8_t;
+// Luwu try expressions: the LuwuTryNote for a `try` that `error` passes, and for a frame that raises `error` again. A string
+// has the blame `stringblame`.
+LUAI_FUNC LuwuTryNote luaR_passednote(lua_State* L, const TValue* error, LuwuErrorBlame stringblame);
+LUAI_FUNC LuwuTryNote luaR_raisednote(lua_State* L, const TValue* error);
+
+// Luwu structured runtime errors: the blame that an error of `variant` starts with
+LUAI_FUNC LuwuErrorBlame luaR_variantblame(LuwuBuiltinClass variant);
+
+// Luwu try expressions: whether `error` is an `Error`. Only those remember the `Err` they were caught in.
+LUAI_FUNC bool luaR_rememberserr(lua_State* L, const TValue* error);
+
+// Luwu try expressions: the `Err` with the first raise of `error` when the frame `ci` raises it again, or NULL for the first
+// raise. `error` can be NULL when it isn't known. Allocates nothing for an unknown error.
+LUAI_FUNC Object* luaR_firsterr(lua_State* L, CallInfo* ci, const TValue* error);
+
+// Luwu try expressions: whether the frame `ci` raises an error again for a `try` that didn't catch it
+LUAI_FUNC bool luaR_raisedbytry(CallInfo* ci);
+
+// Luwu try expressions: when a `try` raised the error on top of the stack again and `pcall` gives that error as a string,
+// records the error as it was recorded for the first raise and replaces it with the record's sentinel
+LUAI_FUNC void luaR_recordagain(lua_State* L);
+
+// Luwu try expressions: whether an arm of a `try` tried to catch the `Error.Uncatchable` at `value`
+LUAI_FUNC bool luaR_wascatchattempted(lua_State* L, const TValue* value);
+
+// Luwu try expressions: replaces the message on top of the stack of the `Error.Uncatchable` at index `idx` with one that
+// also says why it can't be caught
+LUAI_FUNC void luaR_adduncatchable(lua_State* L, int idx);
+
+// Luwu structured runtime errors: call it when the running code is about to raise `value`. Writes that place to the scoped
+// `Error.module` and `Error.line` of an `Error` raised for the first time. Does nothing for an `Error` raised before or any
+// other value. Doesn't run the collector.
+LUAI_FUNC void luaR_writefirstraise(lua_State* L, const TValue* value);
+
+// Luwu try expressions: writes the `module` and `traceback` of an `Err` from its saved frames, unless they're written
+// already. Does nothing for any other object. Call it before reading those fields. Doesn't run the collector.
+LUAI_FUNC void luaR_writeerrorigin(lua_State* L, Object* object);
+
+// Luwu try expressions: LOP_WRAPRESULT in the form `form` (LuauWrapResultForm). Doesn't run the collector.
+LUAI_FUNC void luaR_wrapresult(lua_State* L, StkId ra, int form);
+
+// Luwu try expressions: the value a `Some`, `Ok` or `Err` holds, or NULL for any other value
+LUAI_FUNC const TValue* luaR_payload(lua_State* L, const TValue* value);
+
+// Luwu structured runtime errors: writes the `kind` positions of `record`, an `Error.Runtime`'s and an
+// `Error.NotIndexable`'s, from its `subkind` as the strings the variants hold. Call it while the record is a GC root.
+LUAI_FUNC void luaR_fillerrorsubkind(lua_State* L, LuwuErrorRecord& record);
+
+// Luwu structured runtime errors: adds the message of a recorded error to `b`, without its position.
+// luaR_fillerrorsubkind must have filled it.
+LUAI_FUNC void luaR_adderrorrecord(struct luaL_Strbuf* b, const LuwuErrorRecord& record);
+
+// Luwu structured runtime errors: a new object of the recorded error's variant, `Error.NotIndexable(...)` and the
+// others, or NULL when the result library (luaopen_result) isn't open. The record stays as it is.
+LUAI_FUNC Object* luaR_newerrorvariant(lua_State* L);
+
+// Luwu structured runtime errors: names the function that failed in the context of the error variant at stack `idx`, for
+// `error(err, level)`. Level 1 names the function that called `error`. A higher level blames a call, and the name is the
+// function that call ran. It changes nothing when the context has a name or the value is not a variant.
+LUAI_FUNC void luaR_nameerror(lua_State* L, int idx, int level);
+
+// Luwu structured runtime errors: the level that the value at stack `idx` is raised with when the code doesn't give one.
+// It's 2 for an error whose blame is Misuse, which points it at the call that misused the function. Any other value gets 1.
+LUAI_FUNC int luaR_errorlevel(lua_State* L, int idx);
+
+// Luwu structured runtime errors: raises error variant `kind` at the nearest Luwu code. The variant has to take an
+// `Error.Context`. The context holds the argument position `argument` and the value at stack index `value` (0 for either
+// leaves it out), and the `nargs` values on top of the stack are the variant's other positions.
+LUAI_FUNC l_noret luaR_raisevariant(
+    lua_State* L,
+    LuwuBuiltinClass kind,
+    int argument,
+    int value,
+    int nargs
+);
+
+// Luwu structured runtime errors: raises error variant `kind` at the code that called the running C function. The context
+// names the function `functionname` and the argument `argument`, and holds `value`. The last two can be NULL. `text` is the
+// variant's first position that the context doesn't have.
+LUAI_FUNC l_noret luaR_raisewithtext(
+    lua_State* L,
+    LuwuBuiltinClass kind,
+    const char* functionname,
+    const char* argument,
+    const TValue* value,
+    const char* text
+);
+
+// Luwu structured runtime errors: the class that lua_pusherror builds an object of. Raises an error that names
+// `functionname` when the result library isn't open or the variant's constructor takes fewer than `nargs` values.
+LUAI_FUNC Class* luaR_errorvariantclass(
+    lua_State* L,
+    const char* functionname,
+    lua_ErrorVariant variant,
+    int nargs
+);
+
+// Luwu structured runtime errors: sets `field` in the context of `error` to `value`, and the position of the variant that
+// holds the same value. Raises an error that names `functionname` when `error` isn't a variant or `field` can't be `value`.
+// Doesn't run the collector.
+LUAI_FUNC void luaR_seterrorcontext(
+    lua_State* L,
+    const char* functionname,
+    const TValue* error,
+    LuwuContextField field,
+    const TValue* value
+);
+
+// Luwu structured runtime errors: sets the blame of `error`. Returns false when its class doesn't implement `Error`.
+LUAI_FUNC bool luaR_seterrorblame(lua_State* L, const TValue* error, LuwuErrorBlame blame);
+
 /**
  * Luwu Classes (rfcs/classes): whether `fn` is a method whose prologue checks that `self` is an object of its class.
  * An operator written without `self` (`function __sub(lhs, rhs)`) doesn't check. Neither does a C function.
  */
 LUAI_FUNC bool luaR_methodchecksself(const TValue* fn);
+
+// Luwu Classes (rfcs/classes): luaR_methodchecksself for a function's proto
+LUAI_FUNC bool luaR_protochecksself(const Proto* p);
 
 /**
  * Luwu collections: sets up a generic for loop over the object at `ra` when it's a builtin container, and returns
@@ -857,6 +1044,9 @@ LUAI_FUNC void luaR_setqualified(lua_State* L, const TValue* receiver, const TVa
 // Luwu Traits (rfcs/classes/traits.md): whether `classdef` implements `trait`, listed or implied through `needs`.
 LUAI_FUNC bool luaR_implements(const Class* classdef, const Class* trait);
 
+// Luwu try expressions: whether `value` is `None` and `trait` is the builtin enum `Option`
+LUAI_FUNC bool luaR_isnoneof(lua_State* L, const TValue* value, const Class* trait);
+
 // Luwu Traits (rfcs/classes/traits.md): whether the class or trait value `classdef` implements `trait`. A class value does
 // when the class implements the trait and every member the trait and the traits it needs give implementing classes is on
 // the class value without taking `self`. A trait value does when the trait needs `trait` and every member `trait` and the
@@ -867,11 +1057,6 @@ LUAI_FUNC bool luaR_valueimplements(lua_State* L, Class* classdef, Class* trait)
 // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pops the `n` traits on top of the stack and records them as the
 // traits that the native trait `trait` needs. A native trait has no `__needs` function to run. The caller checks that they're traits.
 LUAI_FUNC void luaR_setneeds(lua_State* L, Trait* trait, int n);
-
-// Luwu Traits (rfcs/classes/traits.md): `class.implements(value, trait)`: whether `value` is an object whose class implements
-// `trait`. For a class or trait value, see luaR_valueimplements. Can move the stack: don't use a stack address passed as
-// `value` after this call.
-LUAI_FUNC bool luaR_anyimplements(lua_State* L, const TValue* value, Class* trait);
 
 // Luwu bundles: a bundle is a table key by its values. luaR_keyhash gives equal bundles equal hashes, and luaR_keyequal
 // compares their values raw (no `__eq`), nested bundles by their values too.
@@ -901,7 +1086,12 @@ LUAI_FUNC int luaR_bundlesize(const TValue* value);
 // Luwu bundles: `bundle[key]` into `val`, a position by number. Raises for any other key or a position out of range.
 LUAI_FUNC void luaR_getbundleposition(lua_State* L, const Object* bundle, const TValue* key, StkId val);
 // Luwu bundles: raises for an assignment to a bundle, naming `with` for a position
-LUAI_FUNC l_noret luaR_bundleassignerror(lua_State* L, const TValue* key);
+LUAI_FUNC l_noret luaR_bundleassignerror(lua_State* L, const Object* bundle, const TValue* key);
+
+// Luwu Traits (rfcs/classes/traits.md): `class.implements(value, trait)`: whether `value` is an object whose class implements
+// `trait`, or `None` for the enum `Option`. For a class or trait value, see luaR_valueimplements. Can move the stack: don't use a stack address passed as
+// `value` after this call.
+LUAI_FUNC bool luaR_anyimplements(lua_State* L, const TValue* value, Class* trait);
 
 // A member's offset is cached in its instruction's 8-bit C operand (the slot the fast paths check). A
 // larger offset doesn't fit: it is never cached, and that member is looked up by name every time.

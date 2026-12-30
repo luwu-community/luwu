@@ -45,6 +45,7 @@ LUAU_FASTFLAG(DebugLuwuEncourageInline)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuwuBundles)
 LUAU_FASTFLAG(LuwuDefaultArguments)
+LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(DebugLuwuMatchExpressions)
 LUAU_FASTFLAG(LuwuTraits)
@@ -8746,7 +8747,7 @@ end
                ),
         R"(
 DUPCLOSURE R0 K0 []
-L0: LOADNIL R4
+L0: LOADNIL R4 ['_']
 LOADNIL R5
 CALL R4 1 1
 LOADNIL R5
@@ -10484,8 +10485,8 @@ RETURN R0 0
         t[1], t[2] = 3, 4
     )"),
         R"(
-LOADNIL R0
-LOADNIL R1
+LOADNIL R0 ['t']
+LOADNIL R1 ['t']
 LOADN R2 3
 LOADN R3 4
 SETTABLEN R2 R0 1
@@ -16037,6 +16038,161 @@ L0: LOADB R1 1
 RETURN R1 1
 )");
 }
+
+// Luwu try expressions: the expression runs in a protected range of fresh registers and ends wrapped in an `ok`. The
+// range's handler, which only the VM jumps to, wraps the caught error in an `err`.
+TEST_CASE("TryExpressionCompilesToAProtectedRange")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuTryExpressions, true};
+
+    CHECK_EQ("\n" + compileFunction0(R"(
+local a = 1
+local r = try f(a)
+return r
+)"),
+        R"(
+try: pc 1 to 4, handler pc 7, R1, needs Err, failures only
+GETIMPORT R1 1 [f]
+LOADN R2 1
+CALL R1 1 1
+WRAPRESULT R1 OK
+JUMP L0
+WRAPRESULT R1 ERR
+L0: MOVE R0 R1
+RETURN R0 1
+)");
+
+    // nested ranges are listed innermost first, which is the order the VM searches them in
+    std::string nested = compileFunction(
+        R"(
+local function g() end
+local r = try g(try g())
+return r
+)",
+        1
+    );
+    int innerStart = 0, innerEnd = 0, outerStart = 0, outerEnd = 0;
+    size_t inner = nested.find("try: pc");
+    REQUIRE(inner != std::string::npos);
+    size_t outer = nested.find("try: pc", inner + 1);
+    REQUIRE(outer != std::string::npos);
+    REQUIRE_EQ(sscanf(nested.c_str() + inner, "try: pc %d to %d", &innerStart, &innerEnd), 2);
+    REQUIRE_EQ(sscanf(nested.c_str() + outer, "try: pc %d to %d", &outerStart, &outerEnd), 2);
+    CHECK(outerStart < innerStart);
+    CHECK(innerEnd < outerEnd);
+}
+
+// Luwu try expressions: a local only ever read through its fields keeps the result in registers, with a flag for which
+// variant it is, so a `try` that doesn't raise allocates nothing. The other variant's field builds the object to raise.
+TEST_CASE("TryResultReadThroughFieldsStaysInRegisters")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuTryExpressions, true};
+
+    CHECK_EQ("\n" + compileFunction0(R"(
+local r = try f()
+return r.value + 1
+)"),
+        R"(
+try: pc 1 to 3, handler pc 5, R0, needs Err, failures only
+GETIMPORT R0 1 [f]
+CALL R0 0 1
+LOADB R2 1 +1
+LOADB R2 0
+L0: MOVE R4 R0
+JUMPIF R2 L1
+MOVE R5 R0
+MOVE R6 R1
+WRAPRESULT R5 ERR
+GETTABLEKS R4 R5 K3 ['value']
+L1: ADDK R3 R4 K2 [1]
+RETURN R3 1
+)");
+
+    // where the error was raised is read from the `Err` in the second register
+    std::string traceback = compileFunction0(R"(
+local r = try f()
+return r.traceback
+)");
+    CHECK(traceback.find("needs Err") != std::string::npos);
+    CHECK(traceback.find("GETTABLEKS R3 R1 K") != std::string::npos);
+
+    // `ok` and `err` are one instruction each, and never need the object
+    std::string methods = compileFunction0(R"(
+local r = try f()
+return r:ok(), r:err()
+)");
+    CHECK(methods.find(" R0 OK\n") != std::string::npos);
+    CHECK(methods.find(" R0 ERR\n") != std::string::npos);
+    CHECK(methods.find("WRAPRESULT") == std::string::npos);
+
+    // every way of reading the error makes the `Err` that holds the traceback of the first raise
+    CHECK(methods.find("needs Err") != std::string::npos);
+    CHECK(compileFunction0("local r = try f() return r.error").find("needs Err") != std::string::npos);
+    CHECK(compileFunction0("local r = try f() return r:expect()").find("needs Err") != std::string::npos);
+    CHECK(compileFunction0("local r = try f() return r:ok()").find("needs Err") == std::string::npos);
+
+    // passing the result anywhere needs the object
+    std::string escaping = compileFunction0(R"(
+local r = try f()
+print(r)
+return r.value
+)");
+    CHECK(escaping.find(" OK\n") != std::string::npos);
+}
+
+// `class.isinstance(r, Ok)`, which `r is Ok(value)` desugars to, is answered by the result's flag at O2, the level that
+// assumes builtins. The class may be `Ok` or `Err` or an alias of either through any chain of locals.
+TEST_CASE("TryResultVariantTestsStayInRegisters")
+{
+    ScopedFastFlag sff[]{{FFlag::DebugLuwuTryExpressions, true}, {FFlag::LuwuClasses, true}};
+
+    CHECK_EQ("\n" + compileFunction(R"(
+local Success = Ok
+local Failure = Err
+local r = try f()
+if class.isinstance(r, Success) then
+    return 1
+elseif not class.isinstance(r, Failure) then
+    return 2
+end
+return class.isinstance(r, Err)
+)", 0, 2),
+        R"(
+try: pc 5 to 7, handler pc 9, R2, failures only
+GETIMPORT R0 1 [Ok]
+GETIMPORT R1 3 [Err]
+GETIMPORT R2 5 [f]
+CALL R2 0 1
+LOADB R4 1 +1
+LOADB R4 0
+L0: JUMPIFNOT R4 L1
+LOADN R5 1
+RETURN R5 1
+L1: JUMPIFNOT R4 L2
+LOADN R5 2
+RETURN R5 1
+L2: NOT R5 R4
+RETURN R5 1
+)");
+
+    // O1 doesn't assume builtins, and an `Ok` of the module's own isn't the class, so both test the object
+    const char* objects[] = {
+        "local r = try f() return class.isinstance(r, Ok)",
+        "local Ok = g() local r = try f() if class.isinstance(r, Ok) then return 1 end",
+    };
+    for (int i = 0; i < 2; ++i)
+    {
+        std::string bytecode = compileFunction(objects[i], 0, i == 0 ? 1 : 2);
+        CHECK(bytecode.find(" OK\n") != std::string::npos);
+        CHECK((bytecode.find("FASTCALL2") != std::string::npos || bytecode.find("JUMPXISA") != std::string::npos));
+    }
+
+    // the assert fusion reads its operands twice, which a result kept in registers doesn't have
+    std::string asserted = compileFunction("local r = try f() assert(class.isinstance(r, Ok)) return r.value", 0, 2);
+    CHECK(asserted.find("WRAPRESULT R0 OK") == std::string::npos);
+    CHECK(asserted.find("JUMPXISA") == std::string::npos);
+}
+
 
 // Luwu Nested Declarations (rfcs/nested-declarations.md): an enum without trait fields adds nothing to the construction of a
 // variant

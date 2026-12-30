@@ -1697,6 +1697,9 @@ static void handleBuiltinEffects(ConstPropState& state, LuauBuiltinFunction bfid
     case LBF_STRING_STARTSWITH:
     case LBF_STRING_ENDSWITH:
     case LBF_STRING_CONTAINS:
+    case LBF_OPTION_SOME:
+    case LBF_RESULT_OK:
+    case LBF_RESULT_ERR:
     case LBF_BUNDLE_PACK:
     case LBF_BUNDLE_UNPACK:
         break;
@@ -3561,6 +3564,7 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
     case IrCmd::CLOSE_UPVALS: // Doesn't change memory that we track
     case IrCmd::CAPTURE:
     case IrCmd::SUBSTITUTE:
+    case IrCmd::MARK_TRY_READS:
     case IrCmd::ADJUST_STACK_TO_REG: // Changes stack top, but not the values
     case IrCmd::ADJUST_STACK_TO_TOP: // Changes stack top, but not the values
     case IrCmd::CHECK_FASTCALL_RES:  // Changes stack top, but not the values
@@ -3724,6 +3728,11 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
         // writes no registers and runs no Luau code, but reallocates the table's array and hash parts
         state.invalidateHeapTableData();
         state.invalidateTableArraySize();
+        break;
+    case IrCmd::FALLBACK_WRAPRESULT:
+        // writes the result, and its allocation can run the collector
+        state.invalidateRegisterRange(vmRegOp(OP_B(inst)), function.intOp(OP_C(inst)) == LBC_WRAPRESULT_RERAISE ? 2 : 1);
+        state.invalidateHeapTableData();
         break;
     case IrCmd::FALLBACK_GETQUALIFIED:
         // writes the function, and runs nothing
