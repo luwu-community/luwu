@@ -106,6 +106,7 @@ Class* luaR_newclass(
     classdef->lengthfield = LUAR_NO_LENGTH_FIELD;
     classdef->fastmethods = NULL;
     classdef->versionsbytrait = NULL;
+    classdef->reflectioncache = NULL;
     classdef->objectpositions = NULL;
     classdef->objectpositioncount = -1;
     classdef->typeofname = NULL;
@@ -240,9 +241,6 @@ void luaR_sealclassshape(lua_State* L, Class* classdef)
     initflags = (initflags & ~LBC_CLASSMEMBER_PLACEMENT) | LBC_CLASSMEMBER_UNREADABLE;
     classdef->members[initslot].name = NULL;
 
-    for (int i = 0; i < classdef->objectpositioncount; i++)
-        LUAU_ASSERT(classdef->objectpositions[i] < classdef->fieldcount);
-
     // Luwu Traits (rfcs/classes/traits.md): only the trait's static members whose placement has `own` can be read through
     // it (see luaR_addclassmember). Its object fields only exist in the objects of implementing classes, an expected
     // function only in those classes, a member without `own` only on implementing classes or their objects, and
@@ -266,23 +264,12 @@ void luaR_sealclassshape(lua_State* L, Class* classdef)
         classdef->hasprivatemembers = true;
     }
 
+    for (int i = 0; i < classdef->objectpositioncount; i++)
+        LUAU_ASSERT(classdef->objectpositions[i] < classdef->fieldcount);
+
     classdef->offsetsbyname->readonly = true;
     if (classdef->istrait && luaR_astrait(classdef)->scopedoffsetsbyname)
         luaR_astrait(classdef)->scopedoffsetsbyname->readonly = true;
-}
-
-void luaR_newpositionalmembers(lua_State* L, Class* classdef, int count)
-{
-    LUAU_ASSERT(classdef->objectpositioncount == -1 && count >= 0);
-
-    if (count > 0)
-    {
-        classdef->objectpositions = luaM_newarray(L, count, uint32_t, classdef->memcat);
-        for (int i = 0; i < count; i++)
-            classdef->objectpositions[i] = UINT32_MAX;
-    }
-
-    classdef->objectpositioncount = count;
 }
 
 void luaR_mapmembername(
@@ -325,6 +312,20 @@ void luaR_mapmembername(
     // the compiler and luaR_implementtraits keep a class's offsets below LBC_CLASS_MEMBER_LIMIT
     LUAU_ASSERT(namesake < LBC_CLASS_MEMBER_LIMIT);
     members[objectsread ? offset : existing].nextnamesake = uint16_t(namesake + 1);
+}
+
+void luaR_newpositionalmembers(lua_State* L, Class* classdef, int count)
+{
+    LUAU_ASSERT(classdef->objectpositioncount == -1 && count >= 0);
+
+    if (count > 0)
+    {
+        classdef->objectpositions = luaM_newarray(L, count, uint32_t, classdef->memcat);
+        for (int i = 0; i < count; i++)
+            classdef->objectpositions[i] = UINT32_MAX;
+    }
+
+    classdef->objectpositioncount = count;
 }
 
 size_t luaR_classsize(const Class* classdef)
@@ -398,10 +399,7 @@ static bool luaR_iswrittenin(const Closure* cl, const Class* trait)
     return !cl->isC && cl->l.p->trait == trait;
 }
 
-// Luwu Traits (rfcs/classes/traits.md): whether the private member at `offset` of `classdef` is one that the trait `cl` was written in
-// declares. A trait's functions may use its private members on any value implementing it. A member that a class declares itself is
-// still private to the class.
-static bool luaR_traitownsprivateaccess(const Class* classdef, const Closure* cl, uint32_t offset)
+bool luaR_traitownsprivateaccess(const Class* classdef, const Closure* cl, uint32_t offset)
 {
     const Class* trait = cl->isC ? NULL : cl->l.p->trait;
     if (!trait)
@@ -528,6 +526,13 @@ void luaR_checkprivateaccess(lua_State* L, const TValue* key, const Class* class
     }
 
     luaR_checkprivatemember(L, key, classdef, cl, offset);
+}
+
+void luaR_checkprivateaccessat(lua_State* L, const Class* classdef, uint32_t offset)
+{
+    TValue key;
+    setsvalue(L, &key, classdef->members[offset].name);
+    luaR_checkprivateaccess(L, &key, classdef, isLua(L->ci) ? clvalue(L->ci->func) : NULL, offset);
 }
 
 void luaR_checkobjectread(lua_State* L, const TValue* key, Object* object, const Closure* cl, uint32_t offset)
@@ -780,16 +785,12 @@ bool luaR_prepareclasscall(lua_State* L, StkId func, StkId argtop)
     return true;
 }
 
-// Whether a trait's member at `off` is scoped to the trait (`scoped function name`, `scoped name = value`), which
-// implementing classes don't get as members
-static bool luaR_isscoped(const Class* trait, uint32_t off)
+bool luaR_isscoped(const Class* trait, uint32_t off)
 {
     return off >= trait->fieldcount && (trait->members[off].flags & LBC_CLASSMEMBER_SCOPED) != 0;
 }
 
-// Luwu Traits (rfcs/classes/traits.md): who may provide a trait's expected member at `off`, a LuauClassExpectTarget, or 0
-// when anyone may
-static uint8_t luaR_expecttarget(const Class* trait, uint32_t off)
+uint8_t luaR_expecttarget(const Class* trait, uint32_t off)
 {
     return trait->members[off].expectedfrom;
 }
@@ -2318,7 +2319,7 @@ void luaR_resolvetraitcopies(lua_State* L, Trait* trait)
         needsobject = needsobject || luaR_traitneedsobject(needed);
         notontraits = notontraits || luaR_traitnotontraits(needed);
         TValue* slot = luaH_set(L, trait->neededtraits, L->base + first + i);
-        setbvalue(slot, 1);
+        setnvalue(slot, i);
 
         // A static member's value is in its slot. A field of each object (`inherit(objects & traits)`) gives the copy its
         // constant default: the compiler refuses a computed one.

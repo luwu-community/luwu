@@ -884,6 +884,11 @@ typedef struct Class
     // Marked in traverseclass.
     struct LuaTable* versionsbytrait;
 
+    // Luwu class reflection (rfcs/classes): what `class.member` and `class.fields` give through the class, made the first
+    // time: the class.Member of each member at its offset + 1, and the field lists under "public" and "all". NULL until
+    // then. Marked in traverseclass.
+    struct LuaTable* reflectioncache;
+
     // Luwu Destructuring (rfcs/destructuring.md): what a positional pattern `.(a, b)` reads from an object of this class.
     // `objectpositions[i]` is the offset of the member at position i: a primary constructor's parameters, in order.
     // `objectpositioncount` is -1 for a class whose objects can't be destructured positionally (no primary constructor),
@@ -934,8 +939,9 @@ struct Trait : Class
     // (`obj:Trait.name`) look here on every run (luaR_qualifiedoffset).
     LuaTable* scopedoffsetsbyname;
 
-    // The traits this one needs directly or through others, as keys. Set when the trait is resolved. Only testing whether
-    // a trait value implements a trait reads it (luaR_valueimplements).
+    // The traits this one needs directly or through others, as keys. Each value is the position of the needed trait in the
+    // list class.traits gives. Set when the trait is resolved. Testing whether a trait value implements a trait reads the
+    // keys (luaR_valueimplements), and class.traits reads the positions.
     LuaTable* neededtraits;
 
     // The trait's copies of the `inherit(traits)` members of the traits it needs, by name. Each function is copied for

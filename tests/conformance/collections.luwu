@@ -2119,4 +2119,37 @@ do
     assert(name == "__init" and init == nil)
 end
 
+-- the error for a `*` lists a bundle's values, not its methods
+do
+    const function glob_error(f: () -> ()): string
+        const ok, message = pcall(f)
+        assert(not ok, "a glob has to raise")
+        return (string.gsub(message, "^[^\n]-:%d+: ", "", 1))
+    end
+
+    const beans = { bundle.pack("hi", "bye"), bundle.pack("black", "pinto") }
+    assert(glob_error(function()
+        for _, .{ * } in beans do
+        end
+    end) == "glob destructure: paste this to bring all the values in the first item of 'beans' into scope:\n"
+        .. "for _, .(a, b) in beans do\nlater items can have other names")
+
+    const bean = beans[1]
+    const listed = "glob destructure: paste this to bring all the values in 'bean' into scope:\nconst .(a, b) = bean"
+    assert(glob_error(function()
+        const .(*) = bean
+    end) == listed)
+    assert(glob_error(function()
+        const .{ * } = bean
+    end) == listed)
+    assert(glob_error(function()
+        const .(b, *) = bean
+    end) == "glob destructure: paste this to bring the rest of the values in 'bean' into scope:\nconst .(b, c) = bean")
+
+    const empty = bundle.pack()
+    assert(string.find(glob_error(function()
+        const .(*) = empty
+    end), "an empty bundle", 1, true))
+end
+
 return "OK"

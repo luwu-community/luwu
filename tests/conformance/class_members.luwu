@@ -1,0 +1,720 @@
+-- allow-file(text-builder): `table.concat` puts a space between the names it joins
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+-- Luwu class reflection (rfcs/classes): class.member, class.members, class.fields, class.traits and class.Member.
+--!nocheck
+print("testing class members")
+
+-- a plain `try` doesn't catch the bugs that this raises
+catchbugs()
+
+local function expectfail(s, expected, f, ...)
+    local ok, err = pcall(f, ...)
+    assert(not ok, `{s}: succeeded`)
+    assert(string.find(tostring(err), expected, 1, true), `{s} expected:\n\t{expected}\nActual:\n\t{err}`)
+end
+
+class Point(
+    public const x: number,
+    public y: number,
+    private secret: string = "s"
+)
+    public label = "p"
+
+    public function norm(self): number
+        return self.x + self.y
+    end
+
+    public function ownfields(self)
+        return class.fields(self, true)
+    end
+
+    public function publicfields(self)
+        return class.fields(self)
+    end
+
+    public function reveal(self)
+        return class.member(self, "secret"):get(self)
+    end
+end
+
+local p = Point(1, 2)
+
+-- a primary constructor's parameters first, in its order, then the body's fields; private ones are left out
+local fields = class.fields(p)
+assert(#fields == 3)
+assert(fields[1].name == "x" and fields[2].name == "y" and fields[3].name == "label")
+assert(fields[1].position == 1 and fields[2].position == 2 and fields[3].position == nil)
+assert(fields[1].value:get() == 1 and fields[3].value:get() == "p")
+assert(table.isfrozen(fields))
+
+assert(fields[1]:is("const") and not fields[1]:is("final") and not fields[2]:is("const"))
+assert(fields[1].visibility == "public")
+
+-- through the class, a field has no value
+local x = class.member(Point, "x")
+assert(x.value == none)
+assert(x:get(p) == 1 and x:get(Point(5, 6)) == 5)
+
+-- through the class, members and lists are made once
+assert(class.member(Point, "x") == x and class.fields(Point) == class.fields(Point))
+assert(class.fields(Point)[1] == x)
+assert(class.fields(p)[1] ~= x)
+
+-- a member prints as its declaration, without the type
+assert(tostring(x) == "public const x")
+assert(tostring(class.member(p, "x")) == "public const x = 1")
+assert(tostring(class.member(p, "label")) == 'public label = "p"')
+assert(tostring(class.member(Point, "norm")) == "public shared function norm")
+
+-- a member's text longer than the string buffer's stack space, in its name and its value
+do
+    const long_name = string.rep("n", 600)
+    const Long = loadstring(`class Long\n    {long_name}: string\nend\nreturn Long`)()
+    const long = Long { [long_name] = string.rep("v", 2000) }
+    const text = tostring(class.member(long, long_name))
+    assert(text == `public {long_name} = "{string.rep("v", 2000)}"`)
+end
+
+-- a function has its value either way
+assert(class.member(Point, "norm").value:get()(p) == 3)
+
+-- a field that holds nil is Some(nil)
+local q = Point(1, 2)
+q.y = nil
+assert(class.member(q, "y").value ~= none and class.member(q, "y").value:get() == nil)
+
+-- the class's code lists its private fields only when it asks for them, and nothing else may ask
+local own = p:ownfields()
+assert(#own == 4 and own[3].name == "secret" and own[3].visibility == "private")
+assert(#p:publicfields() == 3)
+assert(p:reveal() == "s")
+expectfail("private fields outside", "only code inside 'Point' can list its private fields", class.fields, p, true)
+expectfail("private fields through the class", "only code inside 'Point' can list its private fields", class.fields, Point, true)
+expectfail("private members outside", "only code inside 'Point' can list its private members", class.members, p, true)
+
+expectfail("private member", "'secret' is private to class 'Point'", class.member, p, "secret")
+expectfail("missing member", "class 'Point' has no member 'nope'", class.member, p, "nope")
+expectfail("get on another class", "Point expected", function()
+    return x:get(5)
+end)
+expectfail("private field of a member", "'owner' is a private member", function()
+    return x.owner
+end)
+-- its class is `class.Member`, named ClassMember, which nothing outside the VM constructs
+assert(class.Member == class.of(x))
+assert(class.isinstance(x, class.Member) and class.name(x) == "ClassMember")
+expectfail("construction", "private", class.Member)
+
+-- a reference value can be changed through the member, but not replaced
+local tags = class.member(Point({ 1 }, 2), "x").value:get()
+assert(tags[1] == 1)
+tags[1] = 2
+expectfail("replacing the value", "const", function()
+    x.value = none
+end)
+
+-- members are immutable
+expectfail("const field", "const", function()
+    x.name = "z"
+end)
+
+-- a bundle's positions are public const fields named "1" to "n"
+local b = bundle.pack(5, "s", nil)
+local positions = class.fields(b)
+assert(#positions == 3 and table.isfrozen(positions))
+assert(positions[1].name == "1" and positions[3].name == "3")
+assert(positions[2].position == 2 and positions[2]:is("public", "field", "const") and positions[2].visibility == "public")
+assert(positions[1].value:get() == 5 and positions[3].value ~= none and positions[3].value:get() == nil)
+assert(positions[2]:get(b) == "s" and positions[2]:get(bundle.pack(1, 2, 3)) == 2)
+assert(tostring(positions[1]) == "public const 1 = 5" and tostring(positions[2]) == 'public const 2 = "s"')
+assert(class.member(b, "2").value:get() == "s" and class.member(b, 2).position == 2)
+assert(#class.fields(bundle.pack()) == 0)
+
+-- through a bundle class, a position has no value, and members are made once
+local Bundle3 = class.of(b)
+assert(#class.fields(Bundle3) == 3 and class.fields(Bundle3)[1].value == none)
+assert(class.fields(Bundle3) == class.fields(Bundle3) and class.member(Bundle3, "1") == class.fields(Bundle3)[1])
+assert(tostring(class.member(Bundle3, "1")) == "public const 1")
+
+-- a bundle's methods are still members, and positions past its size aren't
+assert(class.member(b, "sub").value:get() ~= nil)
+expectfail("position past the size", "has no member '4'", class.member, b, "4")
+expectfail("position zero", "has no member '0'", class.member, b, "0")
+expectfail("leading zero", "has no member '01'", class.member, b, "01")
+
+-- BigBundle's size is its object's: through the class it has no positions
+local big = bundle.pack(1, 2, 3, 4, 5, 6, 7, 8)
+assert(#class.fields(big) == 8 and class.fields(big)[8].value:get() == 8)
+assert(#class.fields(class.of(big)) == 0)
+local eighth = class.member(big, "8")
+assert(eighth:get(bundle.pack(9, 9, 9, 9, 9, 9, 9, 10)) == 10)
+expectfail("position past a smaller BigBundle", "out of range", eighth.get, eighth, bundle.pack(1, 2, 3, 4, 5, 6, 7))
+
+--- Luwu opaque values: nothing reflects on an opaque class or its objects
+class Sealed implements class.Opaque
+    public label = "sealed"
+end
+
+expectfail("member of an opaque class", "can't read the members of class 'Sealed': it's opaque", class.member, Sealed, "label")
+expectfail("member of an opaque object", "can't read the members of class 'Sealed': it's opaque", class.member, Sealed(), "label")
+expectfail("fields of an opaque class", "can't list the fields of class 'Sealed': it's opaque", class.fields, Sealed)
+expectfail("fields of an opaque object", "can't list the fields of class 'Sealed': it's opaque", class.fields, Sealed())
+
+--- Luwu Traits (rfcs/classes/traits.md): a trait's scoped field takes an unnamed object slot that isn't a field
+trait Counted
+    scoped count = 0
+end
+
+class Tally implements Counted
+    public label = "tally"
+end
+
+assert(#class.fields(Tally) == 1 and class.fields(Tally)[1].name == "label")
+assert(#class.fields(Tally()) == 1 and tostring(class.fields(Tally())[1]) == 'public label = "tally"')
+collectgarbage()
+
+--[=[
+    class.members lists the public fields first, then the functions and the fields on the class value. Through a class or
+    trait it also lists what its objects read. Through an object it lists only that.
+]=]
+trait Health
+    public hp = 100
+    public function heal(self) end
+    public shared const max = 100
+    public static function make() end
+    public class Points(n) end
+    private secret = 1
+    expect public function damage(self)
+end
+
+class Npc(public name) implements Health
+    public function damage(self) end
+    public inherit(objects) function wave(self) end
+    private function hidden(self) end
+end
+
+local function names(x)
+    local list = {}
+    for _, member in class.members(x) do
+        table.insert(list, `{member.kind} {member.name}`)
+    end
+    return table.concat(list, ", ")
+end
+
+-- a trait also lists what it expects, and its nested classes stay on the trait
+assert(names(Health) == "field hp, function heal, field max, function damage, function make, field Points")
+assert(names(Npc) == "field name, field hp, function damage, function wave, function heal, field max, function make")
+assert(names(Npc("a")) == "field name, field hp, function damage, function wave, function heal, field max")
+
+-- a nested class is a const field on the class value
+local points = class.members(Health)[6]
+assert(points.value:get() == Health.Points and tostring(points) == `public own const Points = {Health.Points}`)
+
+-- a member stored on the class value prints its placement; an object field's `inherit(objects)` is left out
+assert(tostring(class.member(Npc, "make")) == "public static function make")
+assert(tostring(class.member(Npc, "wave")) == "public inherit(objects) function wave")
+assert(tostring(class.member(Npc, "max")) == "public shared const max = 100")
+assert(tostring(class.member(Npc, "hp")) == "public hp")
+
+-- a member's placement is `own`, `static`, or `shared`. Any other placement is an `inherit(...)` pattern.
+assert(class.member(Npc, "make").placement == "static" and class.member(Npc, "max").placement == "shared")
+assert(class.member(Npc, "wave").placement == "inherit(objects)" and class.member(Npc, "hp").placement == "inherit(objects)")
+assert(points.placement == "own" and class.member(bundle.pack(1), "1").placement == "inherit(objects)")
+
+--- member:is(...) is true when all of its words describe the member
+trait Limits
+    static const MOST = 10
+    static least = 1
+    static final function reset() end
+end
+
+const most = class.member(Limits, "MOST")
+assert(most:is("public", "static", "const") and most:is("field") and most:is("const", "public"))
+assert(not most:is("private") and not most:is("public", "static", "final") and not most:is("shared") and not most:is("nested"))
+assert(not class.member(Limits, "least"):is("static", "const"))
+assert(class.member(Limits, "reset"):is("static", "final", "function") and not class.member(Limits, "reset"):is("const"))
+-- a placement's keyword and its `inherit(...)` pattern are the same to `is`, in any order of words
+assert(class.member(Limits, "reset"):is("public", "static", "function"))
+assert(most:is("inherit(own & classes)") and not most:is("own") and not most:is("inherit(own)"))
+assert(most:is("inherit(classes & own)") and most:is("static", "inherit(classes & own)"))
+assert(points:is("own") and points:is("inherit(own)") and not points:is("static"))
+assert(class.member(Npc, "heal"):is("shared") and class.member(Npc, "heal"):is("inherit(own & classes & objects)"))
+assert(class.member(Npc, "hp"):is("inherit(objects)", "field") and class.member(Npc, "wave"):is("inherit(objects)", "function"))
+assert(class.member(bundle.pack(1), "1"):is("inherit(objects)", "const"))
+
+trait Reaching
+    inherit(classes & traits) limit = 1
+end
+assert(class.member(Reaching, "limit"):is("inherit(classes & traits)", "inherit(traits & classes)") and not class.member(Reaching, "limit"):is("static"))
+
+--- In a class, `own` and `static` both place a member on the class value
+class Placed
+    own a = 1
+    static b = 1
+end
+assert(class.member(Placed, "a"):is("own", "static") and class.member(Placed, "b"):is("own", "static", "inherit(own & classes)"))
+assert(not class.member(Placed, "a"):is("shared"))
+
+for _, pattern in { "inherit()", "inherit(own", "inherit(own &)", "inherit(own & own)", "inherit(own) " } do
+    expectfail(`the pattern {pattern}`, "doesn't describe a member", most.is, most, pattern)
+end
+-- any word `is` doesn't know raises Error.InvalidValue, blamed on the caller
+for _, words in { { "statci" }, { "public", "statci" }, { "private", "statci", "alsowrong" } } do
+    local result = try most:is(table.unpack(words))
+    assert(class.isinstance(result, Err))
+
+    local err = result.error
+    assert(class.isinstance(err, Error.InvalidValue), tostring(err))
+    assert(class.isinstance(err.blame, Error.Blame.Misuse))
+    assert(err.context.value == Some("statci") and err.context.operation == "is")
+end
+-- a word with a zero byte isn't the known word before the byte
+for _, word in { "public\0x", "static\0", "inherit(objects)\0" } do
+    local result = try most:is(word)
+    assert(class.isinstance(result, Err) and class.isinstance(result.error, Error.InvalidValue), tostring(result))
+    assert(string.find(tostring(result.error), "zero byte", 1, true), tostring(result.error))
+end
+
+--- Asserts that asking `member` for both `a` and `b` is the caller's mistake
+local function expectcontradiction(member, a, b)
+    local result = try member:is(a, b)
+    assert(class.isinstance(result, Err), `{a} and {b} didn't raise`)
+
+    local err = result.error
+    assert(class.isinstance(err, Error.InvalidValue) and class.isinstance(err.blame, Error.Blame.Misuse), tostring(err))
+    assert(string.find(tostring(err), `no member is both '{a}' and '{b}'`, 1, true), tostring(err))
+end
+
+--- Asserts that `a` and `b` contradict each other in either order and for every member
+local function expectcontradictions(a, b)
+    for _, member in { most, points, class.member(Npc, "wave"), class.member(Error, "NotFound") } do
+        expectcontradiction(member, a, b)
+        expectcontradiction(member, b, a)
+    end
+end
+
+for _, words in {
+    { "public", "private" },
+    { "field", "function" },
+    { "variant", "associated" },
+    { "function", "const" },
+    { "function", "nested" },
+    { "function", "variant" },
+    { "function", "associated" },
+    { "static", "shared" },
+    { "own", "inherit(objects)" },
+    { "variant", "static" },
+} do
+    expectcontradictions(words[1], words[2])
+end
+expectfail("contradicting words apart from each other", "both 'public' and 'private'", most.is, most, "public", "static", "private")
+
+-- a repeated word, a placement written two ways, and `own` with `static` can all be true of a member
+assert(most:is("public", "public") and most:is("static", "inherit(own & classes)") and not most:is("own", "static"))
+expectfail("a word is doesn't know", "'statc' doesn't describe a member; use 'public'", most.is, most, "statc")
+expectfail("a misspelled word after a false one", "'statc' doesn't describe a member", most.is, most, "private", "statc")
+expectfail("is without a word", "string", most.is, most)
+
+--- The names of the members of `x` that every word in `...` describes
+local function named(x, ...)
+    local list = {}
+    -- allow(loop-when): `when` clauses aren't on the class-members branch
+    for _, member in class.members(x) do
+        if member:is(...) then
+            table.insert(list, member.name)
+        end
+    end
+    return table.concat(list, " ")
+end
+
+--- A nested declaration is either a variant or associated. A field that holds a class declared somewhere else isn't nested.
+trait Plug
+    class Socket end
+end
+
+trait Signal
+    variant class Red end
+    associated class Lamp end
+    own const Borrowed = Npc
+end
+
+enum Shape
+    variant class Circle end
+    associated class Style end
+end
+
+class Holder
+    class Inner end
+end
+
+assert(named(Signal, "nested") == "Red Lamp" and named(Signal, "variant") == "Red" and named(Signal, "associated") == "Lamp")
+assert(named(Plug, "nested") == "Socket" and named(Plug, "associated") == "Socket")
+assert(named(Shape, "variant") == "Circle" and named(Shape, "associated") == "Style")
+assert(named(Holder, "variant") == "" and named(Holder, "nested", "associated") == "Inner")
+
+-- the builtin enums and `Error` mark their variants too
+assert(named(Option, "variant") == "Some None" and named(Result, "variant") == "Ok Err")
+assert(named(Error, "associated") == "Context Blame Uncatchable")
+assert(class.member(Error, "NotFound"):is("public", "own", "const", "field", "nested", "variant"))
+assert(named(Error.Blame, "variant") ~= "" and named(Error.Blame, "associated") == "")
+
+--- class.members lists the current value of a field that can be reassigned
+class Reassigned
+    static count: number = 1
+    static const limit: number = 10
+end
+
+--- The value `class.members` lists for `Reassigned.count`
+local function listedcount()
+    -- allow(loop-when): loops with `when` are on another branch
+    for _, member in class.members(Reassigned) do
+        if member.name == "count" then
+            return member.value
+        end
+    end
+    error("count isn't listed")
+end
+
+assert(listedcount() == Some(1))
+Reassigned.count = 5
+assert(listedcount() == Some(5))
+assert(table.isfrozen(class.members(Reassigned)))
+
+--- A field on the class value that can be reassigned gives a member with its current value each time
+class Counter
+    public static count = 0
+end
+
+local before = class.member(Counter, "count")
+Counter.count = 5
+assert(before.value:get() == 0 and class.member(Counter, "count").value:get() == 5)
+
+--- The listing doesn't depend on the caller: the class's code gets the same public list
+class Secretive
+    public shown = 1
+    private hidden = 2
+
+    public function list(self)
+        return class.members(self)
+    end
+
+    public function listall(self)
+        return class.members(self, true)
+    end
+
+    public function listallthroughclass(self)
+        return class.members(Secretive, true)
+    end
+end
+
+assert(#Secretive():list() == 4 and Secretive():list()[2].name == "list")
+local all = Secretive():listall()
+assert(#all == 5 and all[2].name == "hidden" and all[2].visibility == "private")
+assert(Secretive():listallthroughclass() == Secretive():listallthroughclass())
+assert(Secretive():listallthroughclass() ~= class.members(Secretive))
+
+-- through the class the list is made once; through an object members carry its values
+assert(class.members(Npc) == class.members(Npc) and table.isfrozen(class.members(Npc("b"))))
+assert(class.members(Npc("c"))[1].value:get() == "c")
+assert(class.members(Npc)[1] == class.member(Npc, "name"))
+
+-- a bundle lists its positions, then its methods
+local pair = class.members(bundle.pack(1, 2))
+assert(pair[1].name == "1" and pair[2].name == "2" and pair[3].kind == "function")
+
+expectfail("members of an opaque class", "can't list the members of class 'Sealed': it's opaque", class.members, Sealed)
+collectgarbage()
+
+--[=[
+    Implementing a trait moves the class's members. They can't be read while the class statement is still implementing its
+    traits.
+]=]
+trait Hidden
+    private secret = "trait private field"
+end
+
+local earlyerror = nil
+local traitsource = setmetatable({}, {
+    __index = function()
+        local ok, err = pcall(class.member, Early, "f")
+        earlyerror = if ok then "read a member early" else tostring(err)
+        return Hidden
+    end,
+})
+
+class Early implements traitsource.Hidden
+    a = 1
+
+    function f(self)
+        return "f"
+    end
+end
+
+assert(earlyerror and string.find(earlyerror, "can't read the members of class 'Early' before it implements its traits", 1, true), earlyerror)
+assert(class.member(Early, "f"):get(Early()) ~= "trait private field")
+
+-- class.traits gives the traits written in a declaration, followed by the traits they need
+
+--- The trait that both `Left` and `Right` need. class.traits lists it once.
+trait Base
+    public id = 0
+end
+trait Left needs Base end
+trait Right needs Base end
+trait Both needs Right, Left end
+class Plain end
+class Widget implements Left, Both end
+
+local function traitnames(x)
+    local list = {}
+    for _, t in class.traits(x) do
+        table.insert(list, class.name(t))
+    end
+    return table.concat(list, ", ")
+end
+
+assert(traitnames(Widget) == "Left, Both, Base, Right")
+assert(traitnames(Both) == "Right, Left, Base")
+assert(traitnames(Base) == "" and traitnames(Plain) == "")
+
+-- class.traits of a class gives the traits of its objects. class.implements asks about the class value.
+assert(not class.implements(Widget, Base) and class.implements(Widget(), Base))
+assert(table.find(class.traits(Widget), Base))
+assert(table.find(class.traits(Error.NotFound), Error) and not table.find(class.traits(Error.Context), Error))
+
+-- a class and its objects share one frozen list
+assert(class.traits(Widget) == class.traits(Widget()) and table.isfrozen(class.traits(Widget)))
+assert(class.traits(Both) == class.traits(Both) and table.isfrozen(class.traits(Both)))
+collectgarbage()
+assert(traitnames(Widget) == "Left, Both, Base, Right" and traitnames(Both) == "Right, Left, Base")
+
+expectfail("traits of an opaque class", "can't list the traits of class 'Sealed': it's opaque", class.traits, Sealed)
+expectfail("traits of a table", "class or object expected", class.traits, {})
+expectfail("traits of nothing", "class or object expected", class.traits)
+
+-- class.traits raises inside the `needs` list of the trait it's called on
+local needserror = nil
+local needsource = setmetatable({}, {
+    __index = function()
+        local ok, err = pcall(class.traits, Asking)
+        needserror = if ok then "listed the traits early" else tostring(err)
+        return Base
+    end,
+})
+trait Asking needs needsource.Base end
+assert(traitnames(Asking) == "Base")
+assert(needserror and string.find(needserror, "can't list the traits of trait 'Asking' before its 'needs' list is read", 1, true), needserror)
+
+--- class.path gives the classes from the outermost to a nested one and the names code reaches them by
+trait Outer
+    class List
+        class Node end
+        own const Argument = class InvalidArgument end
+    end
+end
+
+local path = class.path(Outer.List.Node)
+assert(tostring(path) == "Outer.List.Node" and `{path}` == "Outer.List.Node")
+assert(#path.classes == 3 and path.classes[1] == Outer and path.classes[2] == Outer.List and path.classes[3] == Outer.List.Node)
+assert(path.names[1] == "Outer" and path.names[3] == "Node")
+assert(tostring(class.path(Outer.List.Argument)) == "Outer.List.Argument")
+assert(tostring(class.path(Outer)) == "Outer")
+assert(class.name(Outer.List.Argument) == "InvalidArgument")
+assert(not pcall(function() return class.Path(path.classes, path.names) end))
+assert(not pcall(function() path.names[1] = "x" end))
+
+-- extra arguments to class.path stay untouched, and a number isn't taken for a table
+local extra = {}
+local extrapath = class.path(Outer.List.Node, extra, extra)
+assert(#extra == 0 and not table.isfrozen(extra) and extrapath.names ~= extra)
+assert(tostring(class.path(Outer.List.Node, 1, 2)) == "Outer.List.Node")
+
+--[=[
+    A class's code may list its private members even when it declares none. -O2 must not copy a method or an initializer
+    that asks for them into code outside the class. The Conformance test also runs this file at -O2.
+]=]
+const outerfields = class.fields
+
+class Bare(x)
+    count = #class.fields(Bare, true)
+
+    function fields(self)
+        return #class.fields(self, true)
+    end
+
+    function members(self)
+        return #class.members(self, true)
+    end
+
+    function children(self)
+        return #class.children(Bare, true)
+    end
+
+    function aliased(self)
+        const list = class.fields
+        return #list(self, true)
+    end
+
+    function outeralias(self)
+        return #outerfields(self, true)
+    end
+
+    function protected(self)
+        const ok = pcall(class.fields, self, true)
+        return ok
+    end
+
+    function cast(self)
+        return #(class :: any).fields(self, true)
+    end
+
+    function indexed(self)
+        return #class["fields"](self, true)
+    end
+
+    function constantkey(self)
+        const key = "fields"
+        return #class[key](self, true)
+    end
+
+    function intable(self)
+        const libraries = { class = class }
+        return #libraries.class.fields(self, true)
+    end
+
+    function chosen(self)
+        return #(if self then class else nil).fields(self, true)
+    end
+end
+
+const bare = Bare(1)
+assert(bare.count == 2)
+assert(bare:fields() == 2 and bare:aliased() == 2 and bare:outeralias() == 2 and bare:protected())
+assert(bare:members() > 0 and bare:children() == 0)
+assert(bare:cast() == 2 and bare:indexed() == 2 and bare:constantkey() == 2 and bare:intable() == 2 and bare:chosen() == 2)
+
+--- A method that lists another class's private members raises, also when its caller is that class's code
+class Lister()
+    function list(self, other)
+        return class.fields(other, true)
+    end
+end
+
+class Listed()
+    a = 1
+
+    function ask(self)
+        const lister = Lister()
+        const list = lister:list(self)
+        return list
+    end
+end
+
+expectfail("another class's code", "only code inside 'Listed' can list its private fields", function()
+    return Listed():ask()
+end)
+
+--- A trait's code reads the trait's private members through class.member too, on any value implementing it
+trait Coded
+    private function code(self): number
+        return 4
+    end
+    public function code_of(self, other): number
+        const member = class.member(other, "code")
+        const read = member:get(other)
+        return read(other)
+    end
+    public function secret_of(self, other): unknown
+        return class.member(other, "secret")
+    end
+end
+class Crate implements Coded
+end
+class Pouch implements Coded
+    private secret = 1
+end
+
+const crate = Crate()
+assert(crate:code_of(Pouch()) == 4)
+expectfail("a class's private member", "'secret' is private to class 'Pouch'", function()
+    return crate:secret_of(Pouch())
+end)
+expectfail("a trait's private member outside its code", "'code' is private to class 'Pouch'", function()
+    return class.member(Pouch(), "code")
+end)
+
+--- Which kinds of code can read each member, and members a trait only expects
+trait Contract
+    expect label: string
+    expect function run(self)
+    expect class to implement function stop(self)
+    expect trait to implement own function make()
+    scoped function helper(self) end
+    shared limit = 1
+    static count = 0
+    own const NAME = "contract"
+    inherit(objects & traits) function step(self) end
+    inherit(own & classes & objects & traits) const everywhere = 1
+end
+
+--- The names of the members of `x` that every reader in `...` can read
+local function readby(x, ...)
+    local list = {}
+    -- allow(loop-when): `when` clauses aren't on the class-members branch
+    for _, member in class.members(x) do
+        if member:on(...) then
+            table.insert(list, member.name)
+        end
+    end
+    return table.concat(list, " ")
+end
+
+assert(readby(Contract, "objects") == "label run stop helper limit step everywhere", readby(Contract, "objects"))
+assert(readby(Contract, "classes") == "run stop helper limit everywhere count", readby(Contract, "classes"))
+assert(readby(Contract, "traits") == "step everywhere")
+assert(readby(Contract, "objects", "classes") == "run stop helper limit everywhere")
+assert(readby(Contract, "objects", "traits") == "step everywhere")
+assert(not class.member(Contract, "NAME"):on("objects") and not class.member(Contract, "NAME"):on("traits"))
+assert(class.member(bundle.pack(1), "1"):on("objects") and not class.member(bundle.pack(1), "1"):on("classes"))
+
+-- a class's member on the class value is there for `classes`, whichever keyword placed it
+assert(class.member(Placed, "a"):on("classes") and class.member(Placed, "b"):on("classes") and not class.member(Placed, "b"):on("objects"))
+
+-- class.members lists the members a trait expects. They have no value.
+assert(named(Contract, "expect") == "label run" and named(Contract, "expect", "function") == "run")
+assert(named(Contract, "class to implement") == "stop" and named(Contract, "trait to implement") == "make")
+assert(tostring(class.member(Contract, "run")) == "public expect shared function run")
+assert(tostring(class.member(Contract, "stop")) == "public expect class to implement shared function stop")
+assert(tostring(class.member(Contract, "make")) == "public expect trait to implement own function make")
+assert(class.member(Contract, "run").value == None and class.member(Contract, "label").value == None)
+assert(not class.member(Contract, "limit"):is("expect") and not class.member(Npc, "damage"):is("expect"))
+
+for _, words in { { "expect", "class to implement" }, { "expect", "trait to implement" }, { "class to implement", "trait to implement" } } do
+    expectcontradictions(words[1], words[2])
+end
+
+const limit = class.member(Contract, "limit")
+expectfail("on with a keyword", "'static' is a word a member is declared with; use member:is(\"static\")", limit.on, limit, "static")
+expectfail("on with own", "use member:is(\"own\")", limit.on, limit, "objects", "own")
+expectfail("is with a reader", "'objects' says who can read a member; use member:on(\"objects\")", limit.is, limit, "objects")
+expectfail("a reader on doesn't know", "'object' doesn't name who can read a member; use 'objects', 'classes', or 'traits'", limit.on, limit, "object")
+expectfail("on with a zero byte", "zero byte", limit.on, limit, "objects\0")
+expectfail("on without a word", "string", limit.on, limit)
+
+--- A trait's code can ask for its scoped members
+trait Helping
+    private scoped function helper(self) end
+    public static function scoped_names(): string
+        local list = {}
+        -- allow(loop-when): `when` clauses aren't on the class-members branch
+        for _, member in class.members(Helping, true) do
+            if member:is("scoped") then
+                table.insert(list, tostring(member))
+            end
+        end
+        return table.concat(list, ", ")
+    end
+end
+assert(Helping.scoped_names() == "private scoped shared function helper", Helping.scoped_names())
+
+return "OK"
