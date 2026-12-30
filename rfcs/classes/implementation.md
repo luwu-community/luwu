@@ -134,7 +134,7 @@ allowing it to work on objects as well. This allows us to optimize methodcalls a
 the existing mechanism, without needing a dedicated opcode for methods on objects.
 
 At runtime, the first time `obj:method()` is called (when not inlined), it finds the offset slot of the method
-alongside the call in `memberstooffset`. It then saves that offset into a cached slot so later calls from the
+alongside the call in `offsetsbyname`. It then saves that offset into a cached slot so later calls from the
 same call site can skip the lookup, as long as the receiver is the same class. Like upstream's, it only helps
 code that runs more than once: a loop, or a function called repeatedly. Thankfully, hot code usually does,
 making this a worthwhile optimization for speeding up hot loops and hot function calls.
@@ -156,7 +156,7 @@ addition to extra testing coverage.
   objects stays correct: the check fails, the lookup runs again, and the cache is updated.
 - A dedicated `METHODCALL` opcode was rejected: across modules the compiler can't know the receiver is an
   object, so it would still have to emit `NAMECALL`.
-- The check is `offsettomember[C] == name`, in the interpreter and in native code
+- The check is `members[C].name == name`, in the interpreter and in native code
   (`TRY_OBJECT_NAMECALL_ADDR`).
 - Native code only reads the cache. The interpreter writes it, and under native code only the fallbacks
   in `CodeGenUtils.cpp` (`executeNAMECALL` etc.) do. Any new object fast path needs a fallback that
@@ -220,17 +220,20 @@ Workaround: annotate the table first (`local info: Info = { ... }`) and pass `in
 
 ### Naming classes
 
-- `class<T>` gets the class value of object type `T`; `objectof` goes the other way and is only created by
-  refinements. Both are in `BuiltinTypeFunctions.cpp` (`classFunc`, `objectofFunc`).
-- `class<...>` is routed to the type function in `resolveReferenceType` (`ConstraintGenerator.cpp`), so bare
-  `class` keeps its binding as the top type.
+- `class<T>` gets the class value of object type `T`, and `object<C>` the object type of a class or trait value. An
+  object type is its own `object<...>`, so `object<class<object<Dog>>>` is `Dog`. Both are in
+  `BuiltinTypeFunctions.cpp` (`classFunc`, `objectFunc`).
+- `class<...>` and `object<...>` are routed to their type functions in `resolveReferenceType`
+  (`ConstraintGenerator.cpp`), so bare `class` and `object` stay bound as top types.
 - `typeof(Cat)` is an error suggesting `class<Cat>`, since both print as `Cat` otherwise.
-- Same-name type mismatches say `class<Item>` vs `Item` instead of repeating the module
-  (`nominalDisplayName`, `Error.cpp`).
+- Type errors print class and trait values as `class<Item>` and `trait<Item>`
+  (`ToStringOptions::classAndTraitValuesInTypeForm`). A value against its own objects is said in words instead
+  (`valueOrObjectInWords`, `Error.cpp`).
 
 ### Refinement and the `class` library
 
-- `class.isinstance(x, C)` refines `x` to `objectof<C>`: `matchIsInstanceGuard` (`ConstraintGenerator.cpp`).
+- `class.isinstance(x, C)` refines `x` to the object type of `C`: `MagicClassInstanceCheck` (`BuiltinDefinitions.cpp`),
+  through `objectTypeOfClassValue`.
   It has to be recognized by the checker; the solver can't refine on `class.of(x) == C`.
 - `class.name` and `class.fields` have precise return types: `MagicClassName`, `MagicClassFields`
   (`BuiltinDefinitions.cpp`).

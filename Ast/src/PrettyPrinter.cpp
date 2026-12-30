@@ -565,7 +565,12 @@ struct Printer
         }
         else if (const auto& a = expr.as<AstExprGlobal>())
         {
-            writer.identifier(a->name.value);
+            // Luwu Traits (rfcs/classes/traits.md): `Self` names the class or trait it refers to
+            writer.identifier(a->writtenAsSelf ? "Self" : a->name.value);
+        }
+        else if (expr.is<AstExprSelfClass>())
+        {
+            writer.identifier("Self");
         }
         else if (expr.is<AstExprVarargs>())
         {
@@ -602,6 +607,21 @@ struct Printer
         else if (const auto& a = expr.as<AstExprIndexName>())
         {
             visualize(*a->expr);
+
+            // Luwu Traits (rfcs/classes/traits.md): `obj:Trait:name`, `Class:Trait.name`, `obj:[expr]:name`
+            if (a->qualifiedTrait && a->dynamicTrait)
+            {
+                writer.symbol(":");
+                writer.symbol("[");
+                visualize(*a->qualifiedTrait);
+                writer.symbol("]");
+            }
+            else if (a->qualifiedTrait)
+            {
+                writer.symbol(":");
+                visualize(*a->qualifiedTrait);
+            }
+
             advance(a->opPosition);
             writer.symbol(std::string(1, a->op));
             advance(a->indexLocation.begin);
@@ -1450,7 +1470,7 @@ struct Printer
             // With attributes the statement starts at them rather than at `class`, so advance to the
             // keyword instead of assuming we are already sitting on it.
             writer.advance(c->keywordLocation.begin);
-            writer.keyword("class");
+            writer.keyword(c->isTrait ? "trait" : "class");
             // Luwu Declare Statements (rfcs/declare-statements.md): `class type Name` declares no value
             if (declaringClass && declaredClassName != c->name->location)
                 writer.keyword("type");
@@ -1512,13 +1532,26 @@ struct Printer
                 writer.symbol(")");
             }
 
+            // Luwu Traits (rfcs/classes/traits.md): a class's `implements` list or a trait's `needs` list
+            if (c->implementsLocation)
+                visualizeClassTraitRefs(*c->implementsLocation, "implements", c->implements);
+            if (c->needsLocation)
+                visualizeClassTraitRefs(*c->needsLocation, "needs", c->needs);
+
             for (const auto& member : c->members)
             {
                 visit(
                     overloaded{
                         [&](const AstClassProperty& prop)
                         {
-                            visualizeQualifiersAndAttributes(prop.attributes, prop.qualifierLocation, prop.visibility, prop.constLocation);
+                            visualizeExpectModifiers(prop);
+                            visualizeQualifiersAndAttributes(prop.attributes, prop.qualifierLocation, prop.visibility, prop.constLocation, &prop);
+                            // Luwu Traits (rfcs/classes/traits.md): `Animal.species = value`
+                            if (prop.qualifiedTrait)
+                            {
+                                visualize(*prop.qualifiedTrait);
+                                writer.symbol(".");
+                            }
                             writer.advance(prop.nameLocation.begin);
                             writer.identifier(prop.name.value);
                             if (writeTypes && prop.ty)
@@ -1560,6 +1593,8 @@ struct Printer
                             if (!method.qualifierLocation || attributesPrecedeQualifier)
                                 visualizeMethodAttributes();
 
+                            visualizeExpectModifiers(method);
+
                             if (method.qualifierLocation)
                             {
                                 visualizeClassQualifiers(method.qualifierLocation, method.visibility, std::nullopt);
@@ -1567,10 +1602,20 @@ struct Printer
                                 if (!attributesPrecedeQualifier)
                                     visualizeMethodAttributes();
                             }
+
+                            visualizePlacementAndFinal(method);
                             writer.advance(method.keywordLocation.begin);
                             writer.keyword("function");
+                            // Luwu Traits (rfcs/classes/traits.md): `function Json.name`
+                            if (method.qualifiedTrait)
+                            {
+                                visualize(*method.qualifiedTrait);
+                                writer.symbol(".");
+                            }
                             writer.advance(method.nameLocation.begin);
                             writer.identifier(method.functionName.value);
+                            if (method.isOptional)
+                                writer.symbol("?");
                             visualizeFunctionBody(*method.function);
                         }
                     },
@@ -1628,7 +1673,8 @@ struct Printer
         const AstArray<AstAttr*>& attributes,
         const std::optional<Location>& qualifierLocation,
         AstClassMemberVisibility visibility,
-        const std::optional<Location>& constLocation
+        const std::optional<Location>& constLocation,
+        const AstClassMemberModifiers* modifiers = nullptr
     )
     {
         size_t next = 0;
@@ -1652,6 +1698,9 @@ struct Printer
             writer.keyword(visibility == AstClassMemberVisibility::Private ? "private" : "public");
         }
 
+        if (modifiers)
+            visualizePlacementAndFinal(*modifiers);
+
         if (constLocation)
         {
             visualizeAttributesBefore(constLocation->begin);
@@ -1660,6 +1709,116 @@ struct Printer
         }
 
         visualizeAttributesBefore(std::nullopt);
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): `expect` and `class to implement` or `trait to implement`
+    void visualizeExpectModifiers(const AstClassMemberModifiers& modifiers)
+    {
+        if (modifiers.expectLocation)
+        {
+            writer.advance(modifiers.expectLocation->begin);
+            writer.keyword("expect");
+        }
+
+        if (modifiers.expectTargetLocation)
+        {
+            writer.advance(modifiers.expectTargetLocation->begin);
+            writer.keyword(modifiers.expectTarget == AstClassExpectTarget::Trait ? "trait" : "class");
+            writer.keyword("to");
+            writer.keyword("implement");
+        }
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): the modifiers a member has between its access specifier and `const`.
+    // This prints the words where they're written, which Placement's toString doesn't know
+    void visualizePlacementAndFinal(const AstClassMemberModifiers& modifiers)
+    {
+        if (modifiers.scopedLocation)
+        {
+            writer.advance(modifiers.scopedLocation->begin);
+            writer.keyword("scoped");
+        }
+
+        if (const AstClassInheritPattern* pattern = modifiers.inheritPattern)
+        {
+            writer.advance(pattern->location.begin);
+            writer.keyword("inherit");
+            if (pattern->openParenLocation)
+            {
+                writer.advance(pattern->openParenLocation->begin);
+                writer.symbol("(");
+            }
+
+            for (const AstClassInheritWordAt& word : pattern->words)
+            {
+                if (word.ampersandLocation)
+                {
+                    writer.advance(word.ampersandLocation->begin);
+                    writer.symbol("&");
+                }
+                writer.advance(word.location.begin);
+                writer.identifier(toString(word.word));
+            }
+
+            if (pattern->closeParenLocation)
+            {
+                writer.advance(pattern->closeParenLocation->begin);
+                writer.symbol(")");
+            }
+        }
+        else if (modifiers.placementLocation)
+        {
+            writer.advance(modifiers.placementLocation->begin);
+            writer.keyword(toString(modifiers.placementKeyword));
+        }
+
+        if (modifiers.finalLocation)
+        {
+            writer.advance(modifiers.finalLocation->begin);
+            writer.keyword("final");
+        }
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): `implements A, m.B<X>, C(args)` or `needs A`
+    void visualizeClassTraitRefs(const Location& keywordLocation, const char* keyword, const AstArray<AstClassTraitRef>& refs)
+    {
+        writer.advance(keywordLocation.begin);
+        writer.keyword(keyword);
+
+        CommaSeparatorInserter comma(writer);
+        for (const AstClassTraitRef& ref : refs)
+        {
+            comma();
+            visualize(*ref.trait);
+
+            if (writeTypes && ref.typeArguments.size > 0)
+            {
+                CommaSeparatorInserter typeComma(writer);
+                writer.symbol("<");
+                for (const AstTypeOrPack& argument : ref.typeArguments)
+                {
+                    typeComma();
+                    if (argument.type)
+                        visualizeTypeAnnotation(*argument.type);
+                    else
+                        visualizeTypePackAnnotation(*argument.typePack, false);
+                }
+                writer.symbol(">");
+            }
+
+            if (ref.hasArgs)
+            {
+                writer.advance(ref.argsLocation.begin);
+                writer.symbol("(");
+                CommaSeparatorInserter argComma(writer);
+                for (AstExpr* arg : ref.args)
+                {
+                    argComma();
+                    visualize(*arg);
+                }
+                writer.symbol(")");
+            }
+        }
     }
 
     // Luwu Classes (rfcs/classes): `class Box<T, U = string, V...>`. Classes carry no CST node of
