@@ -79,6 +79,7 @@
 //   a varint count, then for each range the varints start pc, end pc (exclusive), and handler pc, a byte for the target
 //   register, and a byte of LuauTryRangeFlags.
 //   Luwu bundles: LBF_BUNDLE_PACK and LBF_BUNDLE_UNPACK.
+//   Luwu ok operators: OKTEST.
 //   Luwu collections: LBF_VEC_PUSH to LBF_COLLECTION_BACK are the method builtins of `Vec` and `VecDeque`.
 //   Luwu Integers (rfcs/integers.md): LBF_INTEGER_MODE, LBF_INTEGER_CAST, and LBF_INTEGER_BAND to LBF_INTEGER_BSWAP.
 //   Luwu Nested Declarations (rfcs/nested-declarations.md): the NESTED member flag.
@@ -724,6 +725,13 @@ enum LuauOpcode
     // A: target register
     // B: register holding the container
     LOP_POP,
+
+    // OKTEST: Luwu ok operators: whether a value is ok, for `?`, `?=` and the `?.`, `?:` and `?[` chain steps. `nil` and
+    // `none` aren't. An object, a class value or a userdata is ok unless its `__ok` says otherwise: a boolean, or a
+    // function called with the value that returns one. Any other value is ok.
+    // A: target register (a boolean)
+    // B: register holding the value
+    LOP_OKTEST,
 
     // GLOBDESTRUCTURE: Luwu Destructuring (rfcs/destructuring.md): `const .{ * } = value`. Always raises an error.
     // The error writes the pattern that binds what the value holds.
