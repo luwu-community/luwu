@@ -903,9 +903,34 @@ TypeId TypeChecker2::checkForTypeFunctionInhabitance(TypeId instance, Location l
     context.reportedApplications = &reportedTypeFunctionApplications;
 
     ErrorVec errors = reduceTypeFunctions(instance, location, NotNull{&context}, true, &typeFunctionAbsenceCache).errors;
-    if (!isErrorSuppressing(location, instance))
+    // Luwu Negation Types: `visit(AstTypeNegation*)` reports a negation the user wrote. Each type around it, such as the
+    // table in `{ x: ~{ y: number } }`, would report it again.
+    auto isWritten = [this](const TypeError& error)
+    {
+        const UninhabitedTypeFunction* uninhabited = get<UninhabitedTypeFunction>(error);
+        return uninhabited && isInvalidNegation(uninhabited->ty) && isWrittenNegation(uninhabited->ty);
+    };
+    errors.erase(std::remove_if(errors.begin(), errors.end(), isWritten), errors.end());
+
+    // Luwu Negation Types: this is the report that an invalid negation's other errors are left out for
+    if (isInvalidNegation(instance) || !isErrorSuppressing(location, instance))
         reportErrors(std::move(errors));
     return instance;
+}
+
+bool TypeChecker2::isWrittenNegation(TypeId negation)
+{
+    if (!writtenNegations)
+    {
+        writtenNegations.emplace(nullptr);
+        for (const auto& [annotation, ty] : module->astResolvedTypes)
+        {
+            if (annotation->is<AstTypeNegation>())
+                writtenNegations->insert(follow(ty));
+        }
+    }
+
+    return writtenNegations->contains(follow(negation));
 }
 
 TypePackId TypeChecker2::lookupPack(AstExpr* expr) const
@@ -2519,9 +2544,16 @@ void TypeChecker2::visit(AstStatTypeAlias* stat)
     if (const Scope* scope = findInnermostScope(stat->location); scope && importedGenericOfDestructuredAlias(*scope, stat))
         return;
 
+
+    std::vector<GenericTypeDefinition> outerParameters = std::move(aliasParameters);
+    aliasParameters.clear();
+    if (std::optional<TypeFun> alias = (*module->astScopes.find(stat))->lookupType(stat->name.value))
+        aliasParameters = std::move(alias->typeParams);
+
     visit(stat->type);
     if (stat->errorHint)
         visit(stat->errorHint);
+    aliasParameters = std::move(outerParameters);
 }
 
 void TypeChecker2::visit(AstStatTypeFunction* stat)
@@ -8019,6 +8051,8 @@ void TypeChecker2::visit(AstType* ty)
         return visit(t);
     else if (auto t = ty->as<AstTypeIntersection>())
         return visit(t);
+    else if (auto t = ty->as<AstTypeNegation>())
+        return visit(t);
     else if (auto t = ty->as<AstTypeGroup>())
         return visit(t->type);
 }
@@ -8295,6 +8329,19 @@ void TypeChecker2::visit(AstTypeIntersection* ty)
     // TODO!
     for (AstType* type : ty->types)
         visit(type);
+}
+
+void TypeChecker2::visit(AstTypeNegation* ty)
+{
+    TypeId negation = lookupAnnotation(ty);
+    if (isInvalidNegation(negation))
+        reportError(UninhabitedTypeFunction{negation}, ty->location);
+
+    // Luwu Negation Types: in `type Not<T> = ~T`, `T` is checked wherever `Not` is used
+    if (std::optional<TypeId> generic = findNegatedGeneric(lookupAnnotation(ty->inner), aliasParameters))
+        reportError(CannotNegateGeneric{*generic}, ty->location);
+
+    visit(ty->inner);
 }
 
 void TypeChecker2::visit(AstTypePack* pack)
