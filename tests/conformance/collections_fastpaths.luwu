@@ -730,4 +730,112 @@ do
     end, "Vec:push: expected 'value' to be a string, but got number")
 end
 
+class Keyed(private value: number)
+    public function get(self, key)
+        return self.value
+    end
+
+    public function at(self, key)
+        return self.value, "box"
+    end
+
+    public function set(self, key, value)
+        self.value = value
+    end
+end
+
+-- an OrderedMap's fast methods give what the C methods give. The maps are small ones and ones with a hash table, and each
+-- call sees receivers of other classes too.
+do
+    local function get(m, key)
+        const value = m:get(key)
+        return value
+    end
+    local function get_two(m, key)
+        const value, extra = m:get(key)
+        return value, extra
+    end
+    local function get_fixed(m)
+        const number, text = (m:get(7)), (m:get("k3"))
+        return number, text
+    end
+    local function get_all(m, key)
+        return m:get(key)
+    end
+    local function set(m, key, value)
+        m:set(key, value)
+    end
+    local function at_one(m, position)
+        const key = m:at(position)
+        const after = "untouched"
+        return key, after
+    end
+    local function at_two(m, position)
+        const key, value = m:at(position)
+        return key, value
+    end
+    local function at_three(m, position)
+        const key, value, extra = m:at(position)
+        return key, value, extra
+    end
+    local function at_all(m, position)
+        return m:at(position)
+    end
+
+    const box = Keyed(5)
+    const plain = {
+        get = function(_, key)
+            return key
+        end,
+    }
+    const list = collections.Vec(10, 20)
+    local function check(size)
+        const map = collections.OrderedMap()
+        for i = 1, size do
+            set(map, `k{i}`, i)
+            set(box, 1, 5)
+            assert(#map == i and get(map, `k{i}`) == i)
+        end
+        for i = 1, size do
+            assert(get(map, `k{i}`) == map.get(map, `k{i}`) and get(box, i) == 5 and get(plain, i) == i and get(list, 2) == 20)
+            const value, extra = get_two(map, `k{i}`)
+            assert(value == i and extra == nil)
+            assert(select("#", get_all(map, `k{i}`)) == 1 and get_all(map, `k{i}`) == i)
+            assert(map:has(`k{i}`) and map:index(`k{i}`) == i)
+
+            const key, after = at_one(map, i)
+            assert(key == `k{i}` and after == "untouched")
+            const key2, value2 = at_two(map, i)
+            assert(key2 == key and value2 == i)
+            const key3, value3, extra3 = at_three(map, i)
+            assert(key3 == key and value3 == i and extra3 == nil)
+            assert(select("#", at_all(map, i)) == 2 and at_two(box, i) == 5 and select(2, at_two(box, i)) == "box")
+        end
+        for _, position in { 0, size + 1, 1.5, -1, 0 / 0, math.huge } do
+            assert(at_one(map, position) == nil and at_two(map, position) == nil)
+        end
+        const number, text = get_fixed(map)
+        assert(number == nil and text == (if size >= 3 then 3 else nil))
+        raises(function()
+            set(map, nil, 1)
+        end, "key can't be nil")
+        raises(function()
+            set(map, 0 / 0, 1)
+        end, "key can't be NaN")
+        raises(function()
+            at_one(map, "x")
+        end, "number")
+        assert(#map == size)
+
+        for i = size, 1, -2 do
+            assert(map:remove(`k{i}`) == i and get(map, `k{i}`) == nil and map:index(`k{i}`) == nil)
+        end
+        assert(#map == size // 2)
+    end
+
+    for _, size in { 0, 1, 2, 3, 8, 9, 33 } do
+        check(size)
+    end
+end
+
 return "OK"

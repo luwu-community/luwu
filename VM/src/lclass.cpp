@@ -103,7 +103,6 @@ Class* luaR_newclass(
     classdef->constantoverridecount = 0;
     classdef->overriddendefaults = NULL;
     classdef->compiledcopies = NULL;
-    classdef->lengthfield = LUAR_NO_LENGTH_FIELD;
     classdef->fastmethods = NULL;
     classdef->versionsbytrait = NULL;
     classdef->typeofname = NULL;
@@ -1569,6 +1568,9 @@ void luaR_freeobject(lua_State* L, Object* object, lua_Page* page)
         else
             luaM_free_(L, storage, luaR_storagesize(storage->capacity, storage->slotshift), object->memcat);
     }
+
+    if (LuauMapStorage* storage = luaR_mapstorage(object))
+        luaM_free_(L, storage, luaR_mapstoragesize(storage->capacity), object->memcat);
 
     // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): like a userdata's destructor, this runs during the sweep, so it must
     // not run Luwu code or allocate GC objects

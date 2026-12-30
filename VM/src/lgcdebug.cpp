@@ -190,6 +190,16 @@ static void validateobject(global_State* g, Object* inst)
     validateobjref(g, obj, obj2gco(inst->lclass));
     for (uint32_t i = 0; i < inst->numberofmembers; i++)
         validateref(g, obj, &luaR_members(inst)[i]);
+
+    // Luwu collections: an `OrderedMap`'s entries
+    LuauMapStorage* map = luaR_mapstorage(inst);
+    if (map && map->ids)
+        validateobjref(g, obj, obj2gco(map->ids));
+    for (uint32_t i = 0; map && i < map->used; i++)
+    {
+        validateref(g, obj, &map->entries[i].key);
+        validateref(g, obj, &map->entries[i].value);
+    }
 }
 
 static void validateobj(global_State* g, GCObject* o)
@@ -1137,6 +1147,18 @@ static void enumobject(EnumContext* ctx, Object* inst)
         luaR_storageread(storage, i, &entry);
         if (iscollectable(&entry))
             enumedge(ctx, obj, gcvalue(&entry), "entry");
+    }
+
+    // Luwu collections: an `OrderedMap`'s entries
+    LuauMapStorage* map = luaR_mapstorage(inst);
+    if (map && map->ids)
+        enumedge(ctx, obj, obj2gco(map->ids), "ids");
+    for (uint32_t i = 0; map && i < map->used; i++)
+    {
+        if (iscollectable(&map->entries[i].key))
+            enumedge(ctx, obj, gcvalue(&map->entries[i].key), "key");
+        if (iscollectable(&map->entries[i].value))
+            enumedge(ctx, obj, gcvalue(&map->entries[i].value), "entry");
     }
 }
 

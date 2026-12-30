@@ -61,7 +61,7 @@ for size = 1, 70 do
     end
 end
 
--- a removal that can't grow the free list leaves the entry in place
+-- a removal takes the whole entry out, or leaves it in place when it raises
 for size = 1, 40 do
     for failing = 0, 3 do
         const map = filled(size)

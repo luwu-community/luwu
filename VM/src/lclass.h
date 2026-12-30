@@ -597,7 +597,8 @@ LUAI_FUNC bool luaR_collectionnext(lua_State* L, StkId ra, int aux);
 /**
  * Luwu collections: the builtin `bfid` (LBF_VEC_PUSH to LBF_COLLECTION_BACK) for a method call on `arg0`, with the
  * builtin's usual arguments. It runs the method's fast method when `arg0` is an object of the builtin class that has
- * it, and returns -1 for anything else, so the call falls back to the method lookup.
+ * it, and returns -1 for anything else, so the call falls back to the method lookup. An `OrderedMap` has `get`, `set`,
+ * and `at`. The caller saves the pc first because adding a key allocates.
  */
 LUAI_FUNC int luaR_collectionfastcall(lua_State* L, int bfid, StkId res, TValue* arg0, int nresults, StkId args, int nparams);
 
@@ -634,9 +635,28 @@ LUAU_FORCEINLINE size_t luaR_storagesize(uint32_t capacity, uint8_t slotshift)
     return offsetof(LuauStorage, items) + (size_t(capacity) << slotshift);
 }
 
-// The memory `object` holds: its allocation and its storage block (luaR_storage), if it has one
+// Luwu collections: the storage block of an `OrderedMap`, or NULL before its first entry and for any other object
+LUAU_FORCEINLINE LuauMapStorage* luaR_mapstorage(const Object* object)
+{
+    if (object->storagekind != LUAR_STORAGE_MAP)
+        return NULL;
+
+    const TValue* member = &luaR_members(object)[LUAR_STORAGE_MEMBER];
+    return ttislightuserdata(member) ? static_cast<LuauMapStorage*>(pvalue(member)) : NULL;
+}
+
+// Luwu collections: the size of an `OrderedMap`'s storage block with `capacity` slots
+LUAU_FORCEINLINE size_t luaR_mapstoragesize(uint32_t capacity)
+{
+    return offsetof(LuauMapStorage, entries) + size_t(capacity) * (sizeof(LuauMapEntry) + 2 * sizeof(uint32_t));
+}
+
+// The memory `object` holds: the object's allocation and any storage block
 LUAU_FORCEINLINE size_t luaR_objectmemory(const Object* object)
 {
+    if (const LuauMapStorage* map = luaR_mapstorage(object))
+        return luaR_objectallocsize(object) + luaR_mapstoragesize(map->capacity);
+
     const LuauStorage* storage = luaR_storage(object);
     return luaR_objectallocsize(object) + (storage ? luaR_storagesize(storage->capacity, storage->slotshift) : 0);
 }
@@ -738,7 +758,7 @@ LUAU_FORCEINLINE bool luaR_storagenext(lua_State* L, Object* container, StkId ra
 }
 
 // Luwu collections: the length `#` gives `object` without calling `__len`, or -1 when its class has no such length. A
-// `Vec` and a `VecDeque` read their storage block, an `OrderedMap` its length field (Class::lengthfield).
+// builtin container reads its storage block.
 LUAU_FORCEINLINE double luaR_objectlength(const Object* object)
 {
     if (object->storagekind & LUAR_STORAGE_CONTAINER)
@@ -749,8 +769,12 @@ LUAU_FORCEINLINE double luaR_objectlength(const Object* object)
     if (luaR_isbundle(object))
         return double(object->numberofmembers);
 
-    uint32_t field = object->lclass->lengthfield;
-    return field == LUAR_NO_LENGTH_FIELD ? -1 : nvalue(&luaR_members(object)[field]);
+    if (object->storagekind == LUAR_STORAGE_MAP)
+    {
+        const LuauMapStorage* storage = luaR_mapstorage(object);
+        return storage ? double(storage->count) : 0;
+    }
+    return -1;
 }
 
 /**
