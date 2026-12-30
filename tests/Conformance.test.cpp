@@ -5379,7 +5379,7 @@ TEST_CASE("TraitsOutOfMemory")
         return result;
     };
 
-    // enough members that each layout array is its own allocation
+    // 80 fields and 80 functions make every layout array too large to share a page of the allocator
     std::string source = "trait T\n";
     for (int i = 0; i < 80; i++)
         source += "    f" + std::to_string(i) + " = " + std::to_string(i) + "\n";
