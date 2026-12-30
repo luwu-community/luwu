@@ -545,6 +545,11 @@ struct Compiler
             }
 
             patchJump(defaultValue, jumpLabel, bytecode.emitLabel());
+
+            // Luwu Function Default Arguments (rfcs/function-default-arguments.md): the default is computed in the
+            // parameter's register, and the parameter's debug range starts after that code. Error messages and
+            // debuggers then never show a half-computed value under the parameter's name.
+            l->debugpc = bytecode.getDebugPC();
         }
     }
 
