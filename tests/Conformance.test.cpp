@@ -5455,10 +5455,15 @@ class Yielder
     end
 end
 
+class YieldingDefault
+    public x: any = coroutine.yield()
+end
+
 Plain_ = Plain
 Frozen_ = Frozen
 Hidden_ = Hidden
 Yielder_ = Yielder
+YieldingDefault_ = YieldingDefault
 )";
 
     size_t bytecodeSize = 0;
@@ -5615,6 +5620,32 @@ Yielder_ = Yielder
         );
         CHECK(lua_resume(T, nullptr, 0) == LUA_ERRRUN);
         CHECK(strstr(lua_tostring(T, -1), "yield") != nullptr);
+    }
+
+    SUBCASE("construction can't yield out of lua_newobject from a C function with a continuation")
+    {
+        for (const char* name : {"Yielder_", "YieldingDefault_"})
+        {
+            lua_State* T = lua_newthread(L);
+            lua_pushcclosurek(
+                T,
+                [](lua_State* T)
+                {
+                    lua_newobject(T, 1);
+                    return 1;
+                },
+                "newYielderContinuable",
+                0,
+                [](lua_State* T, int)
+                {
+                    return 1;
+                }
+            );
+            lua_getglobal(T, name);
+            CHECK(lua_resume(T, nullptr, 1) == LUA_ERRRUN);
+            CHECK(strstr(lua_tostring(T, -1), "yield") != nullptr);
+            lua_pop(L, 1);
+        }
     }
 
     SUBCASE("lua_setfield from the embedder: const raises, private and public fields write")

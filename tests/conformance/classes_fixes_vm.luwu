@@ -365,5 +365,35 @@ do
         assert(string.match(err, "^[^:]+:%d+: "), `no location in: {err}`)
     end
 end
+-- the default constructor can't yield: neither a field default nor the argument's `__index` suspends it halfway
+class YieldingDefault
+    public x: any = coroutine.yield("from default")
+end
+
+class Reads
+    public x: any
+end
+
+do
+    const argument = setmetatable({}, {
+        __index = function()
+            return coroutine.yield("from __index")
+        end,
+    })
+
+    for _, construct: () -> unknown in {
+        function()
+            return YieldingDefault()
+        end,
+        function()
+            return Reads(argument)
+        end,
+    } do
+        const co = coroutine.create(construct)
+        const ok, err = coroutine.resume(co)
+        assert(not ok and string.find(tostring(err), "yield"), `construction yielded: {err}`)
+        assert(coroutine.status(co) == "dead")
+    end
+end
 
 return 'OK'

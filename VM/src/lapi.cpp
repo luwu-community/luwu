@@ -1825,7 +1825,11 @@ void lua_newobject(lua_State* L, int idx)
         setobj2s(L, L->top + 2 + i, cls + 1 + i);
     L->top += 2 + nargs;
 
+    // `__init` can't yield: a yield returns from lua_call early, and nothing here finishes the construction after it.
+    // The extra C call level makes lua_yield refuse (see luaR_initpodobject)
+    L->nCcalls++;
     lua_call(L, 1 + nargs, 0);
+    L->nCcalls--;
 
     L->top = restorestack(L, objectslot) + 1;
 }
