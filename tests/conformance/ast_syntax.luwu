@@ -1070,9 +1070,10 @@ end]]
     assert(meters is ast.Tag and meters.isexported and meters.value.binding.name == "value")
     assert(#meters.implemented == 1 and #meters.members == 1 and meters.constructoraccess == "default")
     assert(meters:source() == "export tag Meters(value: number) implements Unit with\n    function double(self) end\nend")
-    assert(meters.members:at(1) is ast.Method and meters.members:at(1):parent() == meters)
+    const method = meters.members:at(1)
+    assert(method is ast.Method and method:parent() == meters)
     assert(list.members == nil and list.constructoraccess == nil)
-    -- the body's trait is the parser's own: no query or list shows it
+    -- the parser makes a trait to hold the body, and no query or list shows that trait
     assert(#all_of(doc, ast.Trait) == 0 and #all_of(doc, ast.Method) == 1 and #all_of(doc, ast.ClassLike) == 0)
 
     -- one body is every tag's in a list, and comes after the last name

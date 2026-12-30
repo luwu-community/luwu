@@ -1588,7 +1588,7 @@ static const char* placementspelling(const MemberParts& parts)
     return parts.inheritPattern ? "inherit" : toString(parts.placementKeyword);
 }
 
-// Pushes the words of a placement: `inherit(...)`'s as written, a keyword's or the default's from the placement they mean
+// Pushes the words of a placement. `inherit(...)` gives the words written in it. A keyword or the default gives the words it stands for.
 static void pushplacementwords(Builder& b, const MemberParts& parts)
 {
     lua_newtable(b.L);
