@@ -1,0 +1,101 @@
+-- Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): patterns nested in the positions and fields of others
+-- a pattern in a position can leave out `is`, and `const` or `local` binds a name there
+class Box(public value: unknown) end
+class Pair(public first: unknown, public second: unknown) end
+const Shapes = { Box = Box }
+
+const function describe(value: unknown): string
+    return match value
+        case Box(Box(inner)) then `box of {inner}`
+        case Box(string) then "string"
+        case Box(nil) then "nil"
+        case Box(1 | 2) then "small"
+        case Box(true) then "true"
+        case Shapes.Box(Shapes.Box) then "class"
+        case Pair(Box(1), other) then `pair {other}`
+        case Pair {first as Pair(a, b), second} then `{a}{b}{second}`
+        case .(1, rest) then `bundle {rest}`
+        else "none"
+end
+
+assert(describe(Box(Box(7))) == "box of 7")
+assert(describe(Box("s")) == "string")
+assert(describe(Box(nil)) == "nil")
+assert(describe(Box(2)) == "small" and describe(Box(3)) == "none")
+assert(describe(Box(true)) == "true" and describe(Box(false)) == "none")
+assert(describe(Pair(Box(1), 5)) == "pair 5" and describe(Pair(Box(2), 5)) == "none")
+assert(describe(Pair(Pair(1, 2), 3)) == "123")
+assert(describe(.(1, "x")) == "bundle x" and describe(.(2, "x")) == "none")
+
+-- `local` names can be assigned without changing what they were read from
+const function count(value: unknown): number
+    if value is Pair(local total is number, const step is number) then
+        for _ = 1, 3 do
+            total += step
+        end
+        return total
+    end
+    if value is Box(Box(local inner is number)) then
+        const function bump()
+            inner += 1
+        end
+        bump()
+        bump()
+        return inner
+    end
+    if value is Box {local value} then
+        value = 9
+        return value
+    end
+    return 0
+end
+
+const pair = Pair(10, 2)
+assert(count(pair) == 16 and pair.first == 10)
+const box = Box(Box(1))
+assert(count(box) == 3 and (box.value :: any).value == 1)
+const flat = Box("s")
+assert(count(flat) == 9 and flat.value == "s")
+
+-- alternatives share a binding, which `local` in any of them makes mutable
+const function either(value: unknown): unknown
+    if value is Box(local x is number) | Pair(x is number, _) then
+        x += 1
+        return x
+    end
+    return nil
+end
+assert(either(Box(1)) == 2 and either(Pair(5, 0)) == 6 and either(Box("a")) == nil)
+
+-- `const` binds a name that's taken
+const limit = 5
+const function shadowing(value: unknown): unknown
+    if value is Box(const limit) then
+        return limit
+    end
+    return limit
+end
+assert(shadowing(Box(1)) == 1 and shadowing(1) == 5)
+
+-- the values after a bundle pattern's elements
+const function after(values: unknown): unknown
+    if values is .(1, .. as local rest) then
+        const count = #rest
+        rest = nil
+        return count
+    end
+    return nil
+end
+assert(after(.(1, 2, 3)) == 2)
+
+-- a pattern can bind the names `typeof` gives the builtin classes' objects
+const function named(value: unknown): unknown
+    return match value
+        case Box(bundle is number | string) then bundle
+        case Pair(vec, orderedmap) then .(vec, orderedmap)
+        case vecdeque then vecdeque
+end
+assert(named(Box(3)) == 3 and named(Box("a")) == "a" and named(4) == 4)
+assert(named(Pair(1, 2)) == .(1, 2))
+
+return "OK"

@@ -1,0 +1,59 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+
+print("testing the traceback of an error that a try expression catches above inlined functions")
+
+const function fail()
+    error("failed")
+end
+
+const function middle()
+    fail()
+    return 1
+end
+
+const function outer()
+    middle()
+    return 2
+end
+
+const function catcher(): string
+    const result = try outer()
+    return result.traceback
+end
+
+const expected = catcher()
+assert(string.find(expected, "function catcher"), expected)
+
+for _ = 1, 100 do
+    const actual = catcher()
+    assert(actual == expected, `expected:\n{expected}\ngot:\n{actual}`)
+end
+
+assert(has_inlined_version(outer))
+
+-- the test harness defines catchbugs: a plain `try` doesn't catch the bugs below
+catchbugs()
+
+--- Raises a Misuse. It has to be reported at the caller's line with and without inlining.
+const function checked(n: number)
+    error(Error.Negative("n", n))
+end
+
+const function calls_checked()
+    checked(-1)
+    return 1
+end
+
+const function misuse_line(): number
+    const result = try calls_checked()
+    return result.line
+end
+
+for _ = 1, 100 do
+    const line = misuse_line()
+    assert(line == 43, `expected the line of the call to 'checked', got {line}`)
+end
+
+assert(has_inlined_version(calls_checked))
+
+return "OK"

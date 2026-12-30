@@ -1139,6 +1139,9 @@ static void enumproto(EnumContext* ctx, Proto* p)
 
     if (p->deoptimized)
         enumedge(ctx, obj2gco(p), obj2gco(p->deoptimized), "deoptimized");
+
+    if (p->traitorigin)
+        enumedge(ctx, obj2gco(p), obj2gco(p->traitorigin), "traitorigin");
 }
 
 static void enumupval(EnumContext* ctx, UpVal* uv)
@@ -1297,6 +1300,33 @@ static void enumglobaledges(EnumContext* ctx, global_State* g)
         enumedge(ctx, root, obj2gco(g->ttname[i]), "[type name]");
         enumedge(ctx, root, obj2gco(g->ttypename[i]), "[type name]");
     }
+
+    enumedge(ctx, root, obj2gco(g->traittypename), "[type name]");
+
+    for (int i = 0; i <= IntegerMode_U64; ++i)
+    {
+        enumedge(ctx, root, obj2gco(g->integermodename[i]), "[type name]");
+
+        if (g->integermodes[i])
+            enumedge(ctx, root, obj2gco(g->integermodes[i]), "[integer mode]");
+    }
+
+    for (int i = 0; i < LUWU_BUILTIN__COUNT; ++i)
+    {
+        if (g->builtinclasses[i])
+            enumedge(ctx, root, obj2gco(g->builtinclasses[i]), "[builtin class]");
+    }
+
+    if (g->nativeclassids)
+        enumedge(ctx, root, obj2gco(g->nativeclassids), "[native class ids]");
+
+    if (g->errortrait)
+        enumedge(ctx, root, obj2gco(g->errortrait), "[error trait]");
+
+    if (g->uncatchabletrait)
+        enumedge(ctx, root, obj2gco(g->uncatchabletrait), "[error trait]");
+
+    enumedges(ctx, root, g->errorblames, LUWU_BLAME__COUNT, "[error blame]");
 
     for (int i = 0; i < TM_N; ++i)
         enumedge(ctx, root, obj2gco(g->tmname[i]), "[metamethod name]");

@@ -610,6 +610,15 @@ static void findTailBranches(const AstStat* stat, const AstStatIf* chainHead, De
     {
         findTailBranches(repeat->body, nullptr, branches);
     }
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `match` without a catch-all arm
+    else if (const AstStatMatch* match = stat->as<AstStatMatch>())
+    {
+        for (const AstMatchArm& arm : match->arms)
+            findTailBranches(arm.body, nullptr, branches);
+
+        if (!matchesEveryValue(match->subject, match->arms))
+            branches[match] = nullptr;
+    }
 }
 
 // Luwu exhaustive fallthrough: the locals a condition tests directly. A local only read through a field (`t.kind`) or
@@ -655,6 +664,18 @@ static std::vector<DefId> chainTestedLocals(const DataFlowGraph& dfg, const AstS
     }
 
     return tested;
+}
+
+// Luwu exhaustive fallthrough: the local a `match` statement's arms test
+static std::vector<DefId> matchSubjectDefs(const DataFlowGraph& dfg, const AstMatchSubject& subject)
+{
+    if (subject.declaration && subject.local)
+        return {dfg.getDef(subject.local)};
+
+    if (std::optional<DefId> def = subject.value ? dfg.getDefOptional(subject.value) : std::nullopt)
+        return {*def};
+
+    return {};
 }
 
 // The `require(...)` call that `local` is declared with by a statement of `block`, if it is
@@ -1707,6 +1728,9 @@ void ConstraintGenerator::applyRefinements(const ScopePtr& scope, Location locat
 
         if (defTy)
         {
+            if (!unrefinedTypes.contains(def))
+                unrefinedTypes[def] = *defTy;
+
             TypeId ty = *defTy;
             // Intersect ty with every discriminant type. If either type is not
             // sufficiently solved, we queue the intersection up via an
@@ -2797,6 +2821,9 @@ void ConstraintGenerator::prototypeClass(
     bool hasPositions = !positions.objects.empty() || (classDecl->primaryConstructor && !classDecl->isTrait);
     if (hasPositions)
         classFieldUserData->positionalFields = positionNames(positions.objects);
+    // Luwu Tags (rfcs/tags.md): a tag's one field is its position, whether it's a parameter or declared in a tag class's body
+    if (classDecl->tagKind != AstTagKind::None && classFieldUserData->fieldNames.size() == 1)
+        classFieldUserData->positionalFields = std::vector<Name>{*classFieldUserData->fieldNames.begin()};
     classFieldUserData->classValuePositionalFields = positionNames(positions.classValues);
 
     // the positions the class or trait value reads, like its objects'
@@ -3307,7 +3334,7 @@ std::optional<TypeFun> ConstraintGenerator::lookupTraitRef(const ScopePtr& scope
     AstExprIndexName* path = ref.trait->as<AstExprIndexName>();
     AstExprLocal* root = path ? pathRoot(path)->as<AstExprLocal>() : nullptr;
     std::optional<TypeId> local = root ? scope->lookup(dfg->getDef(root)) : std::nullopt;
-    const TypeIds* assigned = local ? localTypes.find(*local) : nullptr;
+    const TypeIds* assigned = local ? localTypes.get(*local) : nullptr;
     if (!assigned || assigned->size() != 1)
         return std::nullopt;
 
@@ -4182,15 +4209,140 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStat* stat)
     }
 }
 
-// Luwu Destructuring (rfcs/destructuring.md): the types of a module held by a local are imported under the local's name.
-// The hidden locals of `.{...}` patterns all have the same name. The position tells them apart.
-static Name importPath(const AstLocal* local)
+ConstraintGenerator::ResolvedAnnotation ConstraintGenerator::resolveLocalAnnotation(const ScopePtr& scope, AstLocal* local)
 {
-    if (local->name != kDestructuredLocalName)
-        return local->name.value;
+    if (ResolvedAnnotation* resolved = bundleElementAnnotations.find(local))
+        return *resolved;
 
-    const Position& begin = local->location.begin;
-    return format("%s %u:%u", kDestructuredLocalName, begin.line, begin.column);
+    polarity = Polarity::Positive;
+    if (FFlag::DebugLuwuLiteralTypes)
+        return resolveLiteralCheckAnnotation(scope, local->annotation, /* inTypeArguments */ false, /* replaceErrorWithFresh */ false);
+    return ResolvedAnnotation{resolveType(scope, local->annotation, /* inTypeArguments */ false), std::nullopt};
+}
+
+// Luwu bundles: each `.(...)` (Parser::parseDotPositional) that `expr` can evaluate to, looking through parentheses,
+// if-else branches, the values a `do` expression gives and a `match`'s arms
+static void collectDotPositionals(AstExpr* expr, std::vector<AstExprCall*>& out)
+{
+    if (AstExprGroup* group = expr->as<AstExprGroup>())
+    {
+        collectDotPositionals(group->expr, out);
+    }
+    else if (AstExprIfElse* ifElse = expr->as<AstExprIfElse>())
+    {
+        collectDotPositionals(ifElse->trueExpr, out);
+        collectDotPositionals(ifElse->falseExpr, out);
+    }
+    else if (AstExprDo* doExpr = expr->as<AstExprDo>(); doExpr && !doExpr->shorthand)
+    {
+        for (AstStatGive* give : doExpr->gives())
+        {
+            if (!give->item)
+                collectDotPositionals(give->value, out);
+        }
+    }
+    else if (AstExprMatch* match = expr->as<AstExprMatch>())
+    {
+        for (const AstMatchArm& arm : match->arms)
+            collectDotPositionals(arm.value, out);
+    }
+    else if (AstExprCall* call = expr->as<AstExprCall>(); call && call->fromDotPositional)
+    {
+        out.push_back(call);
+    }
+}
+
+// Luwu bundles: how many values the `.(...)` that `expr` evaluates to holds, the first of collectDotPositionals whose size
+// is known. 0 when there's none.
+static size_t dotPositionalSize(AstExpr* expr)
+{
+    std::vector<AstExprCall*> calls;
+    collectDotPositionals(expr, calls);
+
+    for (AstExprCall* call : calls)
+    {
+        if (call->args.size == 0)
+            continue;
+
+        // a last value that's a call or `...` decides the size at runtime
+        AstExpr* last = call->args.data[call->args.size - 1];
+        if (!last->is<AstExprCall>() && !last->is<AstExprVarargs>())
+            return call->args.size;
+    }
+    return 0;
+}
+
+// Luwu Destructuring (rfcs/destructuring.md): a positional pattern on a `.(...)` value gives the bundle its elements'
+// annotations as its expected type, so `const .(format: Format, extension: string) = .("Zip", "zip")` checks "Zip"
+// against `Format` instead of widening it to `string`. An element without an annotation expects nothing, and is `unknown`
+// in the bundle's expected type, which pushes nothing into its value.
+std::optional<TypeId> ConstraintGenerator::expectedBundleType(const ScopePtr& scope, AstStatLocal* statLocal)
+{
+    AstDestructurePattern* pattern = statLocal->destructure;
+    if (!pattern || !pattern->positional || statLocal->vars.size != 1 || statLocal->values.size != 1 || statLocal->vars.data[0]->annotation)
+        return std::nullopt;
+
+    // the bundle class of each fixed size, as the `bundle` library exports them, then `BigBundle` for any larger one
+    static const char* const kBundles[] = {
+        "Bundle0", "Bundle1", "Bundle2", "Bundle3", "Bundle4", "Bundle5", "Bundle6",
+    };
+    static constexpr size_t kBundleCount = sizeof(kBundles) / sizeof(kBundles[0]);
+
+    size_t size = dotPositionalSize(statLocal->values.data[0]);
+    const char* className = size < kBundleCount ? kBundles[size] : "BigBundle";
+    if (size == 0 || pattern->fields.size != size || !globalScope->lookupImportedType("bundle", className))
+        return std::nullopt;
+
+    std::vector<std::optional<TypeId>> elements;
+    std::vector<TypeId> positions;
+    bool annotated = false;
+    for (const AstDestructureField& field : pattern->fields)
+    {
+        AstLocal* local = field.target.location ? nullptr : field.target.local;
+        if (!local || !local->annotation)
+        {
+            elements.push_back(std::nullopt);
+            positions.push_back(builtinTypes->unknownType);
+            continue;
+        }
+
+        ResolvedAnnotation annotation = resolveLocalAnnotation(scope, local);
+        bundleElementAnnotations[local] = annotation;
+        elements.push_back(annotation.type);
+        positions.push_back(annotation.type);
+        annotated = true;
+    }
+
+    if (!annotated)
+        return std::nullopt;
+
+    expectDotPositionalElements(statLocal->values.data[0], elements);
+
+    // a `BigBundle`'s positions are its one type pack
+    std::vector<TypeId> typeArguments;
+    std::vector<TypePackId> packArguments;
+    if (size < kBundleCount)
+        typeArguments = std::move(positions);
+    else
+        packArguments.push_back(arena->addTypePack(std::move(positions)));
+
+    TypeId bundle =
+        arena->addType(PendingExpansionType{AstName{"bundle"}, AstName{className}, std::move(typeArguments), std::move(packArguments)});
+    addConstraint(globalScope, statLocal->location, TypeAliasExpansionConstraint{/* target */ bundle});
+    return bundle;
+}
+
+// Each `.(...)` that `expr` evaluates to (collectDotPositionals) with as many values as there are elements
+void ConstraintGenerator::expectDotPositionalElements(AstExpr* expr, const std::vector<std::optional<TypeId>>& elements)
+{
+    std::vector<AstExprCall*> calls;
+    collectDotPositionals(expr, calls);
+
+    for (AstExprCall* call : calls)
+    {
+        if (call->args.size == elements.size())
+            dotPositionalElementTypes[call] = elements;
+    }
 }
 
 // The type a declaration gives a value to. A final binding has it from the start of its block.
@@ -4247,13 +4399,7 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatLocal* stat
 
         ResolvedAnnotation annotation{nullptr, std::nullopt};
         if (local->annotation)
-        {
-            polarity = Polarity::Positive;
-            if (FFlag::DebugLuwuLiteralTypes)
-                annotation = resolveLiteralCheckAnnotation(scope, local->annotation, /* inTypeArguments */ false, /* replaceErrorWithFresh */ false);
-            else
-                annotation.type = resolveType(scope, local->annotation, /* inTypeArguments */ false);
-        }
+            annotation = resolveLocalAnnotation(scope, local);
 
         if (annotation.check)
         {
@@ -4291,6 +4437,9 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatLocal* stat
             scope->lvalueTypes[def] = assignee;
         }
     }
+
+    if (std::optional<TypeId> bundle = expectedBundleType(scope, statLocal))
+        expectedTypes[0] = bundle;
 
     Checkpoint start = checkpoint(this);
     TypePackId rvaluePack = checkPack(scope, statLocal->values, expectedTypes).tp;
@@ -4395,6 +4544,18 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatLocal* stat
     return ControlFlow::None;
 }
 
+// Luwu Destructuring (rfcs/destructuring.md): the types of a module held by a local are imported under the local's name.
+// The hidden locals of `.{...}` patterns all have the same name. The position tells them apart.
+static Name hiddenImportPath(const Position& position)
+{
+    return format("%s %u:%u", kDestructuredLocalName, position.line, position.column);
+}
+
+static Name importPath(const AstLocal* local)
+{
+    return local->name == kDestructuredLocalName ? hiddenImportPath(local->location.begin) : Name{local->name.value};
+}
+
 void ConstraintGenerator::importRequiredTypes(const ScopePtr& scope, AstStatLocal* statLocal)
 {
     if (importedRequires.contains(statLocal))
@@ -4425,22 +4586,8 @@ void ConstraintGenerator::importRequiredTypes(const ScopePtr& scope, AstStatLoca
             continue;
         }
 
-        scope->importedTypeBindings[name] = module->exportedTypeBindings;
+        std::vector<Name> prefixes = importTypes(scope, name, module->exportedTypeBindings);
         scope->importedModules[name] = moduleInfo->name;
-
-        // Luwu Nested Declarations (rfcs/nested-declarations.md): a module exports `Response.Success` by its qualified name,
-        // so `m.Response.Success` resolves through the prefix `m.Response`
-        std::vector<Name> prefixes{name};
-        for (const auto& [exportedName, tf] : module->exportedTypeBindings)
-        {
-            size_t dot = exportedName.rfind('.');
-            if (dot == Name::npos)
-                continue;
-
-            Name prefix = name + "." + exportedName.substr(0, dot);
-            scope->importedTypeBindings[prefix][exportedName.substr(dot + 1)] = tf;
-            prefixes.push_back(std::move(prefix));
-        }
 
         // Imported typeArguments of requires that transitively refer to current module have to be replaced with 'any'
         for (const auto& [location, path] : requireCycles)
@@ -4460,6 +4607,31 @@ void ConstraintGenerator::importRequiredTypes(const ScopePtr& scope, AstStatLoca
 
     if (FFlag::LuwuClasses)
         bindImportedTypes(scope, statLocal);
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): a module exports `Response.Success` by its qualified name, so
+// `m.Response.Success` resolves through the prefix `m.Response`
+std::vector<Name> ConstraintGenerator::importTypes(
+    const ScopePtr& scope,
+    const Name& path,
+    const std::unordered_map<Name, TypeFun>& types
+)
+{
+    scope->importedTypeBindings[path] = types;
+
+    std::vector<Name> paths{path};
+    for (const auto& [exportedName, tf] : types)
+    {
+        size_t dot = exportedName.rfind('.');
+        if (dot == Name::npos)
+            continue;
+
+        Name outerPath = path + "." + exportedName.substr(0, dot);
+        scope->importedTypeBindings[outerPath][exportedName.substr(dot + 1)] = tf;
+        paths.push_back(std::move(outerPath));
+    }
+
+    return paths;
 }
 
 // Luwu Destructuring (rfcs/destructuring.md): how deep `hub.a.b` paths to modules a required module exports go, and how
@@ -4491,7 +4663,7 @@ void ConstraintGenerator::bindModuleAliases(const ScopePtr& scope, AstStatLocal*
         {
             if (const std::unordered_map<Name, TypeFun>* types = findImportedTypes(scope, *path))
             {
-                scope->importedTypeBindings[name] = *types;
+                importTypes(scope, name, *types);
                 scope->importedModules[name] = *moduleName;
             }
         }
@@ -4501,7 +4673,7 @@ void ConstraintGenerator::bindModuleAliases(const ScopePtr& scope, AstStatLocal*
 
         if (!isRequire)
         {
-            scope->importedTypeBindings[name] = imported->exportedTypeBindings;
+            importTypes(scope, name, imported->exportedTypeBindings);
             scope->importedModules[name] = *moduleName;
         }
 
@@ -4553,7 +4725,7 @@ void ConstraintGenerator::importExportedModules(
             ++importedPaths;
 
             const Name path = current.path + "." + field;
-            scope->importedTypeBindings[path] = nested->exportedTypeBindings;
+            importTypes(scope, path, nested->exportedTypeBindings);
             scope->importedModules[path] = nestedName;
 
             std::vector<ModuleName> modules = current.modules;
@@ -4613,62 +4785,122 @@ std::optional<ModuleName> ConstraintGenerator::findImportedModule(const ScopePtr
 // class's for a class, and any type the module exports under the field's name otherwise. A builtin library's types come
 // the same way (`const .{ option } = collections`). An exported local exports the type too. A type the scope already
 // declares under that name wins.
+//
+// Luwu Nested Declarations (rfcs/nested-declarations.md): the types nested in a class, trait, or enum come the same way.
+// `const .{Node} = List` brings the type `Node`. `const L = List` brings the type `L.Node`.
 void ConstraintGenerator::bindImportedTypes(const ScopePtr& scope, AstStatLocal* statLocal)
 {
     for (size_t i = 0; i < statLocal->values.size && i < statLocal->vars.size; ++i)
     {
-        const AstExprIndexName* index = statLocal->values.data[i]->as<AstExprIndexName>();
-        if (!index)
-            continue;
-
-        std::optional<TypeFun> imported = importedFieldType(scope, index);
-        if (!imported)
-            continue;
-
         AstLocal* local = statLocal->vars.data[i];
-        const Name name{local->name.value};
+        const AstExpr* value = statLocal->values.data[i];
+
+        const Name name = importPath(local);
         if (scope->privateTypeBindings.count(name) || scope->exportedTypeBindings.count(name))
             continue;
 
-        if (local->isExported)
-            scope->exportedTypeBindings[name] = *imported;
-        else
-            scope->privateTypeBindings[name] = *imported;
+        const AstExprIndexName* index = value->as<AstExprIndexName>();
+        std::optional<TypeFun> imported = index ? importedFieldType(scope, index) : std::nullopt;
+        if (imported)
+        {
+            if (local->isExported)
+                scope->exportedTypeBindings[name] = *imported;
+            else
+                scope->privateTypeBindings[name] = *imported;
 
-        importedTypeLocals.insert(local);
+            importedTypeLocals.insert(local);
+        }
+
+        // bindModuleAliases has imported a module's types already
+        bool holdsModule = value->is<AstExprCall>() || importedModulePath(scope, value);
+        std::optional<Name> path = holdsModule ? std::nullopt : memberTypePath(scope, value);
+        if (!path)
+            continue;
+
+        copyMemberTypes(scope, *path, name, local->isExported);
+        memberTypeLocals.insert(local);
     }
 }
 
-// The type a required module exports under `index`'s field name, read through a local holding the module
-// (`geometry.Point`), a module it exports (`hub.t.Point`), a builtin library (`collections.option`) or straight off the
-// require (`require(...).Point`)
+// The type nested under `index`'s field name in a required module (`geometry.Point`), a module it exports (`hub.t.Point`),
+// a builtin library (`collections.option`), or a class, trait, or enum (`List.Node`). The path can start at a require
+// (`require(...).Point`).
 std::optional<TypeFun> ConstraintGenerator::importedFieldType(const ScopePtr& scope, const AstExprIndexName* index)
 {
-    const Name field{index->index.value};
-    std::optional<TypeFun> imported;
+    std::optional<Name> path = memberTypePath(scope, index->expr);
+    return path ? scope->lookupImportedType(*path, index->index.value) : std::nullopt;
+}
 
-    if (std::optional<Name> modulePath = importedModulePath(scope, index->expr))
-        imported = scope->lookupImportedType(*modulePath, field);
-    else if (const AstExprCall* call = index->expr->as<AstExprCall>())
+std::optional<Name> ConstraintGenerator::memberTypePath(const ScopePtr& scope, const AstExpr* expr)
+{
+    if (std::optional<Name> modulePath = importedModulePath(scope, expr))
+        return modulePath;
+
+    if (const AstExprLocal* local = expr->as<AstExprLocal>(); local && memberTypeLocals.contains(local->local))
+        return importPath(local->local);
+
+    // prototypeClassMemberTypes binds the types nested in a class of this module under the name of the class
+    if (const AstExprGlobal* global = expr->as<AstExprGlobal>(); global && classGlobalNames.contains(global->name))
+        return Name{global->name.value};
+
+    if (const AstExprIndexName* index = expr->as<AstExprIndexName>())
     {
-        std::optional<AstExpr*> require = TypeChecker::matchRequire(*call);
-        std::optional<ModuleInfo> moduleInfo = require ? moduleResolver->resolveModuleInfo(module->name, **require) : std::nullopt;
-        ModulePtr required = moduleInfo ? moduleResolver->getModule(moduleInfo->name) : nullptr;
-        if (!required)
-            return std::nullopt;
-
-        // A module in a require cycle with this one has no types to give yet
-        for (const RequireCycle& cycle : requireCycles)
-        {
-            if (!cycle.path.empty() && cycle.path.front() == moduleInfo->name)
-                return std::nullopt;
-        }
-
-        if (auto it = required->exportedTypeBindings.find(field); it != required->exportedTypeBindings.end())
-            imported = it->second;
+        std::optional<Name> outer = memberTypePath(scope, index->expr);
+        bool isType = outer && scope->lookupImportedType(*outer, index->index.value);
+        return isType ? std::optional<Name>{*outer + "." + index->index.value} : std::nullopt;
     }
 
-    return imported;
+    const AstExprCall* call = expr->as<AstExprCall>();
+    std::optional<AstExpr*> require = call ? TypeChecker::matchRequire(*call) : std::nullopt;
+    std::optional<ModuleInfo> moduleInfo = require ? moduleResolver->resolveModuleInfo(module->name, **require) : std::nullopt;
+    ModulePtr required = moduleInfo ? moduleResolver->getModule(moduleInfo->name) : nullptr;
+    if (!required)
+        return std::nullopt;
+
+    // A module in a require cycle with this one has no types to give yet
+    for (const RequireCycle& cycle : requireCycles)
+    {
+        if (!cycle.path.empty() && cycle.path.front() == moduleInfo->name)
+            return std::nullopt;
+    }
+
+    // No local holds the module. Its types get a path that no code can write, like a hidden local's.
+    Name path = hiddenImportPath(call->location.begin);
+    if (!scope->importedTypeBindings.count(path))
+        importTypes(scope, path, required->exportedTypeBindings);
+    return path;
+}
+
+// Copies the types nested in the class, trait, or enum at the path `from` to the path `to`, at every depth: `from.Node.Deep`
+// becomes `to.Node.Deep`
+void ConstraintGenerator::copyMemberTypes(const ScopePtr& scope, const Name& from, const Name& to, bool exported)
+{
+    std::vector<std::pair<Name, Name>> queue{{from, to}};
+    for (size_t i = 0; i < queue.size(); ++i)
+    {
+        // a copy: pushing to the queue can move its entries
+        const auto [source, target] = queue[i];
+
+        // The types of one path can be in several scopes: private types are bound in the scope of the class's body
+        std::unordered_map<Name, TypeFun> types;
+        for (const Scope* s = scope.get(); s; s = s->parent.get())
+        {
+            if (auto it = s->importedTypeBindings.find(source); it != s->importedTypeBindings.end())
+                types.insert(it->second.begin(), it->second.end());
+        }
+
+        if (types.empty())
+            continue;
+
+        for (const auto& [name, tf] : types)
+        {
+            queue.emplace_back(source + "." + name, target + "." + name);
+            if (exported)
+                scope->exportedTypeBindings[target + "." + name] = tf;
+        }
+
+        scope->importedTypeBindings[target] = std::move(types);
+    }
 }
 
 // Luwu Destructuring (rfcs/destructuring.md): a module that returns its classes in a table, `return { Cat = Cat }` or
@@ -4715,6 +4947,10 @@ void ConstraintGenerator::exportReturnedTypes(const ScopePtr& scope, AstStatRetu
             continue;
 
         scope->exportedTypeBindings[name] = *classType;
+
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): the types nested in the class are exported with it
+        if (std::optional<Name> nested = memberTypePath(scope, item.value))
+            copyMemberTypes(scope, *nested, name, /* exported= */ true);
     }
 }
 
@@ -5012,7 +5248,7 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatFunction* f
         visitLValue(scope, localName, generalizedType);
 
         scope->bindings[localName->local] = Binding{sig.signature, localName->location};
-        scope->lvalueTypes[def] = sig.signature;
+        setAssignedType(scope, def, sig.signature);
     }
     else if (AstExprGlobal* globalName = function->name->as<AstExprGlobal>())
     {
@@ -5030,7 +5266,7 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatFunction* f
 
 
         scope->bindings[globalName->name] = Binding{sig.signature, globalName->location};
-        scope->lvalueTypes[def] = sig.signature;
+        setAssignedType(scope, def, sig.signature);
     }
     else if (AstExprIndexName* indexName = function->name->as<AstExprIndexName>())
     {
@@ -5110,10 +5346,20 @@ static void bindFreeType(TypeId a, TypeId b)
 
 // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): every value of a statement runs, so after a value that is `x or return`
 // (asLeaveGuard), `x` is truthy, and after `x and return`, falsy.
+// Luwu ok operators: after `x ? return` (asOkLeave), `x` is ok.
 void ConstraintGenerator::applyOrLeaveRefinements(const ScopePtr& scope, const AstArray<AstExpr*>& values)
 {
     for (AstExpr* value : values)
     {
+        if (AstExprOkCoalesce* okLeave = asOkLeave(value))
+        {
+            const RefinementKey* key = dfg->getRefinementKey(okLeave->left);
+            TypeId* okTy = okLeaveTypes.find(okLeave);
+            if (key && okTy)
+                updateRValueRefinements(scope, key->def, *okTy);
+            continue;
+        }
+
         AstExprBinary* guard = asLeaveGuard(value);
         if (!guard)
             continue;
@@ -5517,7 +5763,9 @@ ScopePtr ConstraintGenerator::matchRestScope(
         location = Location{arms.data[index + 1].keywordLocation, matchLocation};
 
     ScopePtr rest = childScope(location, scope);
-    applyRefinements(rest, location, refinementArena.negation(refinement));
+    // Luwu try expressions: an `Err` with a bug gets past an arm that doesn't test the error
+    if (arms.data[index].errors != AstMatchArm::Failures)
+        applyRefinements(rest, location, refinementArena.negation(refinement));
     return rest;
 }
 
@@ -5560,7 +5808,9 @@ ControlFlow ConstraintGenerator::visitMatchArms(const ScopePtr& scope, AstStatMa
 
     std::vector<Branch> branches;
     ScopePtr armScope = scope;
-    ControlFlow flow = ControlFlow::None;
+    // Luwu try expressions: `try` raises the errors that reach the end of arms that take every `Ok`
+    bool raisesAfterArms = match->subject.tried && matchesEveryValue(match->subject, match->arms);
+    ControlFlow flow = raisesAfterArms ? ControlFlow::Throws : ControlFlow::None;
 
     for (size_t index = 0; index < match->arms.size; ++index)
     {
@@ -5578,6 +5828,10 @@ ControlFlow ConstraintGenerator::visitMatchArms(const ScopePtr& scope, AstStatMa
         branches.push_back({armScope, std::move(then), rest, thencf});
         armScope = std::move(rest);
     }
+
+    // Luwu exhaustive fallthrough: `armScope` is where no arm matched
+    if (tailBranches.contains(match))
+        recordSkipPathTypes(armScope, match, matchSubjectDefs(*dfg, match->subject));
 
     // The last arm joins first: each join adds what the later arms did to the scope the arm before them reads
     for (auto branch = branches.rbegin(); branch != branches.rend(); ++branch)
@@ -7222,6 +7476,10 @@ InferencePack ConstraintGenerator::checkExprCall(
 
     std::vector<std::optional<TypeId>> expectedTypesForCall = getExpectedCallTypesForFunctionOverloads(fnType);
 
+    // Luwu Destructuring (rfcs/destructuring.md): a `.(...)` value destructured by an annotated positional pattern
+    if (const std::vector<std::optional<TypeId>>* elements = call->fromDotPositional ? dotPositionalElementTypes.find(call) : nullptr)
+        expectedTypesForCall.assign(elements->begin(), elements->end());
+
     module->astOriginalCallTypes[call->func] = fnType;
 
     Checkpoint argBeginCheckpoint = checkpoint(this);
@@ -7772,7 +8030,8 @@ Inference ConstraintGenerator::checkIndexName(
     const RefinementKey* key,
     AstExpr* indexee,
     const std::string& index,
-    Location indexLocation
+    Location indexLocation,
+    std::optional<TypeId> patternSubject
 )
 {
     TypeId obj = check(scope, indexee).ty;
@@ -7806,7 +8065,9 @@ Inference ConstraintGenerator::checkIndexName(
     {
         result = arena->addType(BlockedType{});
 
-        auto c = addConstraint(scope, indexee->location, HasPropConstraint{result, obj, index, ValueContext::RValue, inConditional(typeContext)});
+        HasPropConstraint hasProp{result, obj, index, ValueContext::RValue, inConditional(typeContext)};
+        hasProp.patternSubject = patternSubject;
+        auto c = addConstraint(scope, indexee->location, std::move(hasProp));
         getMutable<BlockedType>(result)->setOwner(c);
         propIndexPairsSeen[{obj, index}] = result;
     }
@@ -7904,7 +8165,23 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprIndexName* in
     }
 
     const RefinementKey* key = dfg->getRefinementKey(indexName);
-    return checkIndexName(scope, key, indexName->expr, indexName->index.value, indexName->indexLocation);
+    std::optional<TypeId> patternSubject = recordPatternSubject(scope, indexName, indexName->expr, indexName->patternRead);
+    return checkIndexName(scope, key, indexName->expr, indexName->index.value, indexName->indexLocation, patternSubject);
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the type `table` had before any pattern refined it,
+// when `read` reads a table pattern's key from it. The refined type can hold only what an earlier arm tested (`{ read
+// kind: ~"Join" }`). That can't tell a misspelled key from one the type never knew about.
+std::optional<TypeId> ConstraintGenerator::recordPatternSubject(const ScopePtr& scope, AstExpr* read, AstExpr* table, AstPatternRead patternRead)
+{
+    if (patternRead == AstPatternRead::None)
+        return std::nullopt;
+
+    const RefinementKey* key = dfg->getRefinementKey(table);
+    const TypeId* unrefined = key ? unrefinedTypes.find(key->def) : nullptr;
+    TypeId subject = unrefined ? *unrefined : check(scope, table).ty;
+    module->astPatternSubjects[read] = subject;
+    return subject;
 }
 
 Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprIndexExpr* indexExpr)
@@ -7913,8 +8190,11 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprIndexExpr* in
     {
         module->astTypes[indexExpr->index] = builtinTypes->stringType;
         const RefinementKey* key = dfg->getRefinementKey(indexExpr);
-        return checkIndexName(scope, key, indexExpr->expr, constantString->value.data, indexExpr->location);
+        std::optional<TypeId> patternSubject = recordPatternSubject(scope, indexExpr, indexExpr->expr, indexExpr->patternRead);
+        return checkIndexName(scope, key, indexExpr->expr, constantString->value.data, indexExpr->location, patternSubject);
     }
+
+    recordPatternSubject(scope, indexExpr, indexExpr->expr, indexExpr->patternRead);
 
     TypeId obj = check(scope, indexExpr->expr).ty;
     TypeId indexType = check(scope, indexExpr->index).ty;
@@ -7937,12 +8217,14 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprIndexExpr* in
     {
         // Luwu Destructuring (rfcs/destructuring.md): the parser writes the position as a constant
         const AstExprConstantNumber* number = indexExpr->index->as<AstExprConstantNumber>();
-        LUAU_ASSERT(number && number->value >= 1);
+        LUAU_ASSERT(number && number->value >= 0);
+        // Luwu Tags (rfcs/tags.md): `.0` reads a tag's field, its first position
         if (number)
-            position = size_t(number->value) - 1;
+            position = number->value >= 1 ? size_t(number->value) - 1 : 0;
     }
 
-    auto c = addConstraint(scope, indexExpr->expr->location, HasIndexerConstraint{result, obj, indexType, position});
+    bool inTablePattern = indexExpr->patternRead != AstPatternRead::None;
+    auto c = addConstraint(scope, indexExpr->expr->location, HasIndexerConstraint{result, obj, indexType, position, inTablePattern});
     getMutable<BlockedType>(result)->setOwner(c);
 
     if (key)
@@ -8035,7 +8317,44 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprUnary* unary)
 
 Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprBinary* binary, std::optional<TypeId> expectedType)
 {
-    return checkAstExprBinary(scope, binary->location, binary->op, binary->left, binary->right, expectedType);
+    Inference result = checkAstExprBinary(scope, binary->location, binary->op, binary->left, binary->right, expectedType);
+    if (RefinementId size = bundleSizeRefinement(scope, binary))
+        result.refinement = result.refinement ? refinementArena.conjunction(result.refinement, size) : size;
+    return result;
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a bundle pattern's size test (`#value == 2`) narrows
+// `value` to the bundles of that size, so `.(x, y) | .(x, y, z)` reads `z` only from the bundles that have it. Its
+// discriminant is the bundle class of that size with every position `unknown`, which every bundle of the size is. Bundles
+// past the fixed sizes, and `..` patterns, keep what `typeof(value) == "bundle"` narrowed them to.
+RefinementId ConstraintGenerator::bundleSizeRefinement(const ScopePtr& scope, AstExprBinary* binary)
+{
+    static const char* const kBundles[] = {"Bundle0", "Bundle1", "Bundle2", "Bundle3", "Bundle4", "Bundle5", "Bundle6"};
+    static constexpr size_t kBundleCount = sizeof(kBundles) / sizeof(kBundles[0]);
+
+    if (!binary->fromBundlePattern || binary->op != AstExprBinary::CompareEq)
+        return nullptr;
+
+    AstExprUnary* size = binary->left->as<AstExprUnary>();
+    AstExprConstantNumber* count = binary->right->as<AstExprConstantNumber>();
+    if (!size || size->op != AstExprUnary::Op::Len || !count || count->value < 0 || count->value >= double(kBundleCount))
+        return nullptr;
+
+    const RefinementKey* key = dfg->getRefinementKey(size->expr);
+    std::optional<TypeFun> sized = key ? globalScope->lookupImportedType("bundle", kBundles[size_t(count->value)]) : std::nullopt;
+    if (!sized)
+        return nullptr;
+
+    TypeId sizedTemplate = follow(sized->type);
+    std::vector<TypeId> positions(size_t(count->value), builtinTypes->unknownType);
+    if (positions.empty())
+        return refinementArena.proposition(key, sizedTemplate);
+
+    std::vector<TypeId> copiedReferences;
+    TypeId anyOfSize = instantiateGenericNominal(arena, sizedTemplate, std::move(positions), {}, copiedReferences);
+    for (TypeId reference : copiedReferences)
+        addConstraint(scope, binary->location, TypeAliasExpansionConstraint{reference});
+    return refinementArena.proposition(key, anyOfSize);
 }
 
 Inference ConstraintGenerator::checkAstExprBinary(
@@ -8152,6 +8471,19 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprIfElse* ifEls
 {
     InConditionalContext inContext(&typeContext, TypeContext::Default);
 
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the condition was checked with its owner
+    if (ifElse->repeatsCondition())
+    {
+        ConditionScopes owner = conditionOwnerScopes[ifElse->conditionOwner];
+        LUAU_ASSERT(owner.thenScope && owner.elseScope);
+        module->astScopes[ifElse->trueExpr] = owner.thenScope.get();
+        module->astScopes[ifElse->falseExpr] = owner.elseScope.get();
+
+        TypeId thenType = check(owner.thenScope, ifElse->trueExpr, expectedType).ty;
+        TypeId elseType = check(owner.elseScope, ifElse->falseExpr, expectedType).ty;
+        return Inference{makeUnion(scope, ifElse->location, thenType, elseType)};
+    }
+
     ScopePtr thenScope;
     RefinementId refinement = nullptr;
 
@@ -8183,6 +8515,9 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprIfElse* ifEls
     applyRefinements(elseScope, ifElse->falseExpr->location, refinementArena.negation(refinement));
     TypeId elseType = check(elseScope, ifElse->falseExpr, expectedType).ty;
 
+    if (ifElse->conditionOwner)
+        conditionOwnerScopes[ifElse] = {thenScope, elseScope};
+
     // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): a `do` in a branch can assign, and the code after the expression reads
     // the join of both branches (see DataFlowGraphBuilder::visitExpr(AstExprIfElse*))
     scope->inheritAssignments(thenScope);
@@ -8200,10 +8535,34 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprMatch* match,
     ScopePtr matchScope = childScope(match, scope);
     checkMatchSubject(matchScope, match->subject);
 
+    // Luwu ok operators: the arms of `x ? case ...` see only the part of x that isn't ok, and the rest is the match's value
+    std::optional<TypeId> okTy;
+    if (match->okPosition)
+        okTy = narrowOkMatchSubject(matchScope, match);
+
     Inference result = checkMatchArms(matchScope, match, expectedType);
 
     scope->inheritAssignments(matchScope);
+    if (okTy)
+        return Inference{makeUnion(scope, match->location, *okTy, result.ty)};
     return result;
+}
+
+// Luwu ok operators: narrows the subject of `x ? case ...` to the part of x that isn't ok, and gives the part that is
+TypeId ConstraintGenerator::narrowOkMatchSubject(const ScopePtr& scope, AstExprMatch* match)
+{
+    // The parser gives these matches a hidden local for their subject (parseMatchSubject)
+    AstLocal* subject = match->subject.local;
+    if (!subject)
+        return builtinTypes->errorType;
+
+    DefId def = dfg->getDef(subject);
+    std::optional<TypeId> subjectTy = scope->lookup(def);
+    if (!subjectTy)
+        return builtinTypes->errorType;
+
+    updateRValueRefinements(scope, def, refineOk(scope, match->location, *subjectTy, /* ok= */ false));
+    return refineOk(scope, match->location, *subjectTy, /* ok= */ true);
 }
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the union of each arm's value and the union of the values
@@ -8260,7 +8619,19 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprDo* doExpr, s
 {
     InConditionalContext inContext(&typeContext, TypeContext::Default);
 
-    ScopePtr bodyScope = childScope(doExpr->body, scope);
+    ScopePtr bodyScope;
+    if (doExpr->repeatedDeclaration())
+    {
+        bodyScope = declarationOwnerScopes[doExpr->declarationOwner];
+        LUAU_ASSERT(bodyScope);
+        module->astScopes[doExpr->body] = bodyScope.get();
+    }
+    else
+    {
+        bodyScope = childScope(doExpr->body, scope);
+    }
+    if (doExpr->declarationOwner == doExpr)
+        declarationOwnerScopes[doExpr] = bodyScope;
 
     // `x or give v` gives from the enclosing `do` expression, and has no value of its own
     if (doExpr->shorthand)
@@ -8514,7 +8885,11 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprInterpString*
 // error hints when expr is a call.
 Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprTry* tryExpr)
 {
+    Scope* enclosingTryScope = tryScope;
+    if (!tryScope)
+        tryScope = scope.get();
     TypeId valueTy = check(scope, tryExpr->expr).ty;
+    tryScope = enclosingTryScope;
 
     TypeId errorTy = builtinTypes->weakUnknownType;
     if (AstExprCall* call = tryExpr->expr->as<AstExprCall>())
@@ -8535,6 +8910,15 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprTry* tryExpr)
     TypeId resultTy = arena->addType(PendingExpansionType{std::nullopt, result, {valueTy, errorTy}, {}});
     addConstraint(globalScope, tryExpr->location, TypeAliasExpansionConstraint{/* target */ resultTy});
     return Inference{resultTy};
+}
+
+// Luwu try expressions: sets the type of a def an assignment made. After a `try` every def assigned in it can be read, even
+// one on a path that raised, so the scope around the `try` gets its type too.
+void ConstraintGenerator::setAssignedType(const ScopePtr& scope, DefId def, TypeId ty)
+{
+    scope->lvalueTypes[def] = ty;
+    if (tryScope)
+        tryScope->lvalueTypes[def] = ty;
 }
 
 TypeId ConstraintGenerator::refineOk(const ScopePtr& scope, const Location& location, TypeId ty, bool ok)
@@ -8603,7 +8987,11 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprOkCoalesce* c
     TypeId leftTy = check(scope, coalesce->left).ty;
     TypeId rightTy = check(scope, coalesce->right, expectedType).ty;
 
-    return Inference{makeUnion({refineOk(scope, coalesce->location, leftTy, /* ok= */ true), rightTy})};
+    TypeId okTy = refineOk(scope, coalesce->location, leftTy, /* ok= */ true);
+    if (asLeave(coalesce->right))
+        okLeaveTypes[coalesce] = okTy;
+
+    return Inference{makeUnion({okTy, rightTy})};
 }
 
 Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprInstantiate* explicitTypeInstantiation)
@@ -8932,7 +9320,7 @@ void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExprLocal* local
             }
         }
 
-        scope->lvalueTypes[defId] = *ty;
+        setAssignedType(scope, defId, *ty);
     }
 
     recordInferredBinding(local->local, *ty);
@@ -9825,6 +10213,7 @@ ConstraintGenerator::ResolvedAnnotation ConstraintGenerator::resolveLiteralCheck
             }
         }
 
+        weakenUnknownMembers(options, members);
         TypeId unionTy = arena->addType(UnionType{std::move(members)});
         module->astResolvedTypes[options] = unionTy;
         // Every member literal (reported above) leaves no alternatives
@@ -10424,31 +10813,6 @@ TypeId ConstraintGenerator::resolveTableType(const ScopePtr& outerScope, AstType
     TableType::Props props;
     std::optional<TableIndexer> indexer;
     std::vector<std::pair<Name, LiteralCheck>> literalFields;
-
-    // Luwu Nested Declarations (rfcs/nested-declarations.md): a type alias's entries are its member types, prototyped with
-    // it. Anywhere else, only the table's braces name its entries.
-    ScopePtr scope = outerScope;
-    bool hasLocalEntries = false;
-    for (AstStatTypeAlias* entry : tab->declarations)
-        hasLocalEntries |= !memberTypeDeclarations.contains(entry);
-
-    if (ScopePtr* entryScope = tableEntryScopes.find(tab))
-    {
-        scope = *entryScope;
-    }
-    else if (hasLocalEntries)
-    {
-        scope = childScope(tab, outerScope);
-        tableEntryScopes[tab] = scope;
-        MemberTypeParent parent{scope, {}, {}, /* exported */ false};
-        MemberTypeParents parents;
-
-        for (AstStatTypeAlias* entry : tab->declarations)
-            prototypeMemberType(scope, scope, "", parent, entry, /* exported */ false, scope, parents);
-    }
-
-    for (AstStatTypeAlias* entry : tab->declarations)
-        resolveMemberType(entry);
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): a type alias's entries are its member types, prototyped with
     // it. Anywhere else, only the table's braces name its entries.

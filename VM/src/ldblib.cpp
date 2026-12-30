@@ -5,6 +5,7 @@
 #include "ldebug.h"
 #include "lstate.h"
 #include "lclass.h"
+#include "ldo.h"
 #include "lgc.h"
 #include "lvm.h"
 
@@ -181,6 +182,9 @@ static int db_rescue(lua_State* L)
 
 static int db_rescuecont(lua_State* L, int status)
 {
+    if (status != LUA_OK)
+        luaD_interruptaftercatch(L);
+
     // the protected call made the `Err` already, unless there was no room for one
     if (status == LUA_ERRRUN)
         return 1;
