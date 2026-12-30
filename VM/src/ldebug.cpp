@@ -1446,21 +1446,27 @@ l_noret luaG_methoderror(lua_State* L, const TValue* p1, const TString* p2)
 }
 
 // Luwu Destructuring (rfcs/destructuring.md): a positional pattern `.(a, b)` on an object without that position
-l_noret luaG_positionalerror(lua_State* L, const LuauClass* classdef, int position)
+l_noret luaG_positionalerror(lua_State* L, const Class* classdef, int position)
 {
     const char* className = getstr(classdef->name);
+    int count = classdef->objectpositioncount;
 
-    if (classdef->numberofpositional < 0)
-        luaG_runerrorL(L, "can't destructure an object of class '%s' positionally: '%s' has no primary constructor", className, className);
+    TString* message = NULL;
+    if (count < 0)
+        message = luaG_errortext(L, "can't destructure an object of class '%s' positionally: '%s' has no primary constructor", className, className);
+    else
+        message = luaG_errortext(
+            L,
+            "can't destructure an object of class '%s' at position %d: its primary constructor has %d parameter%s",
+            className,
+            position + 1,
+            count,
+            count == 1 ? "" : "s"
+        );
 
-    luaG_runerrorL(
-        L,
-        "can't destructure an object of class '%s' at position %d: its primary constructor has %d parameter%s",
-        className,
-        position + 1,
-        classdef->numberofpositional,
-        classdef->numberofpositional == 1 ? "" : "s"
-    );
+    // `class.member` names a position the same way
+    TString* name = luaG_errortext(L, "%d", position + 1);
+    luaG_raiseclassmember(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_MISSINGMEMBER, classdef, name, message);
 }
 
 l_noret luaG_readonlyerror(lua_State* L, const TValue* target)
