@@ -1,5 +1,5 @@
 # The code of the headers tools/c_api/main.luwu wrote. The build compares the headers with this file.
-c_api.luwon 2e55b6ec3f113d3ef9188987ae02db42c42b383725b69cd298e13063c6ad2efa
+c_api.luwon 3a6f87c6fc77c78032cd2a60d32fd1c45f6ba0e81508c4b3f28f2f0c25f24bb9
 == VM/include/lua.h
 #pragma once
 #include <stdarg.h>
@@ -504,6 +504,7 @@ typedef struct luwu_CompileOptions luwu_CompileOptions;
 typedef void* lua_CompileConstant;
 typedef int (*lua_LibraryMemberTypeCallback)(const char* library, const char* member);
 typedef void (*lua_LibraryMemberConstantCallback)(const char* library, const char* member, lua_CompileConstant* constant);
+typedef int (*luwu_CompileBudgetCallback)(void* context, unsigned long long work);
 struct lua_CompileOptions
 {
 int optimizationLevel;
@@ -537,6 +538,8 @@ lua_LibraryMemberConstantCallback libraryMemberConstantCb;
 const char* const* disabledBuiltins;
 int vectorPrecision;
 int language;
+luwu_CompileBudgetCallback budget;
+void* budgetContext;
 };
 enum lua_Language
 {
