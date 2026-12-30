@@ -74,6 +74,15 @@ struct TraitConstraints
 // Luwu Traits (rfcs/classes/traits.md): links the traits each trait needs and gives a class the members of the traits it
 // implements, reporting what breaks the rules of either. Constraint generation calls it while it prototypes a block's
 // traits and while it checks a class.
+// The types a class's traits give its fields, by field name. They type a field written without an annotation.
+struct TraitFieldTypes
+{
+    // Fields objects read, `shared` ones included
+    std::map<Name, TypeId> onObjects;
+    // Fields only the class's value reads, such as `static` ones
+    std::map<Name, TypeId> onClassValue;
+};
+
 class TraitResolver
 {
 public:
@@ -90,8 +99,8 @@ public:
     // Luwu Enums (rfcs/nested-declarations.md): the object types of an enum's variants, for TraitInfo::variants
     std::vector<TypeId> variantsOf(const AstStatClass& enumDecl, const ExternType& enumType) const;
     // Record the traits a class implements and give it the members they provide. `implemented` is the type each
-    // `implements` entry names. Returns the types of the fields the traits expect, by name.
-    std::map<Name, TypeId> implementTraits(
+    // `implements` entry names. Returns the types the traits give the class's fields.
+    TraitFieldTypes implementTraits(
         const ScopePtr& scope,
         AstStatClass* cls,
         ClassDeclRecord* record,
