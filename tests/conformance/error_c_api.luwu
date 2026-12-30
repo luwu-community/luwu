@@ -39,6 +39,9 @@ const POSITIONS = {
     TimedOut = 1,
     ContractBroken = 2,
     Disconnected = 2,
+    Full = 2,
+    Empty = 2,
+    Unavailable = 2,
 }
 
 --- Checks that `built` is what the constructor gave as `expected`.
@@ -80,7 +83,7 @@ do
         const got = misuse(Error.InvalidValue, pusherror, variant, table.unpack({ 1, 2, 3, 4, 5 }, 1, positions + 1))
         equals(got, `'lua_pusherror': argument 'nargs' must be at most {positions} for Error.{name}, got {positions + 1}`)
     end
-    assert(checked == 32)
+    assert(checked == 35)
     assert(VARIANTS.Runtime == nil)
 end
 
