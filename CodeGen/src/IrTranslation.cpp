@@ -2944,6 +2944,8 @@ bool translateInstNamecall(IrBuilder& build, const Instruction* pc, int pcpos)
 
     // The CALL as the builder translates it, which every path but the inline method reaches
     build.function.blockOp(next).startpc = uint32_t(callpc);
+    // The builder only records where the instructions it translates start. A thread paused at this INTERRUPT resumes here.
+    build.function.bcMapping[callpc].irLocation = uint32_t(build.function.instructions.size());
     build.inst(IrCmd::INTERRUPT, build.constUint(callpc));
     build.inst(IrCmd::SET_SAVEDPC, build.constUint(callpc + getOpLength(LuauOpcode(LUAU_INSN_OP(call)))));
     build.inst(IrCmd::CALL, build.vmReg(LUAU_INSN_A(call)), build.constInt(LUAU_INSN_B(call) - 1), build.constInt(LUAU_INSN_C(call) - 1));

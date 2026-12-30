@@ -3889,6 +3889,9 @@ return f
 
 TEST_CASE("Interrupt")
 {
+    // Native code translates some method calls together with the method lookup only when classes are on
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+
     luwu_CompileOptions copts = defaultOptions();
     copts.optimizationLevel = 1; // disable loop unrolling to get fixed expected hit results
 
@@ -3967,6 +3970,34 @@ TEST_CASE("Interrupt")
         CHECK(index == 11);
 
         // abandon the thread
+        lua_pop(L, 1);
+    }
+
+    // break at every third safe point. Breaking at every one would never finish because the interrupted instruction runs
+    // the interrupt again when it resumes.
+    lua_callbacks(L)->interrupt = [](lua_State* L, int gc)
+    {
+        if (gc < 0 && ++index % 3 == 0)
+            lua_break(L);
+    };
+
+    {
+        lua_State* T = lua_newthread(L);
+
+        lua_getglobal(T, "pausedmethodcalls");
+
+        index = 0;
+        int breaks = 0;
+        int status = lua_resume(T, nullptr, 0);
+        while (status == LUA_BREAK)
+        {
+            breaks++;
+            status = lua_resume(T, nullptr, 0);
+        }
+
+        CHECK(status == LUA_OK);
+        CHECK(breaks > 100);
+
         lua_pop(L, 1);
     }
 
