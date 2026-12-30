@@ -298,6 +298,7 @@ static int luaB_pcallcont(lua_State* L, int status)
     }
     else
     {
+        luaD_interruptaftercatch(L);
         lua_rawcheckstack(L, 1);
         lua_pushboolean(L, false);
         lua_insert(L, -2); // insert status before error object
@@ -330,6 +331,7 @@ static int luaB_xpcallcont(lua_State* L, int status)
     }
     else
     {
+        luaD_interruptaftercatch(L);
         lua_rawcheckstack(L, 1);
         lua_pushboolean(L, false);
         lua_insert(L, -2); // place status before the error that was on top of the stack

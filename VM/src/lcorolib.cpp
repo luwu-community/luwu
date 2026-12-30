@@ -135,6 +135,9 @@ static int coresumey(lua_State* L)
     if (r == CO_STATUS_BREAK)
         return interruptThread(L, co);
 
+    if (r == CO_STATUS_ERROR)
+        luaD_interruptaftercatch(L);
+
     return coresumefinish(L, r);
 }
 
