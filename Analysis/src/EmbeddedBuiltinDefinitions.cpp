@@ -655,7 +655,8 @@ declare trait Error
     associated trait Uncatchable(private const why: string) needs Error
     end
 
-    expect blame: Error.Blame
+    -- Whose fault this error is. It's `Error.Blame.Failure` unless the class gives it another value.
+    blame: Error.Blame
     @nodiscard function failure(self): Self
     @nodiscard function misuse(self): Self
     @nodiscard function defect(self): Self
@@ -692,14 +693,12 @@ declare trait Error
 
     variant class Runtime(public const kind: "library", public const message: string)
         public const context: Error.Context<unknown>?
-        public blame: Error.Blame
         public function __tostring(self): string
         public static function with<U>(context: Error.Context<U>, kind: "library", message: string): Error.Runtime
     end
 
     variant class NotIndexable(public const name: string?, public const kind: ("local" | "global" | "field" | "upvalue" | "method" | "result")?, public const indexed: unknown, public const index: unknown)
         public const context: Error.Context<unknown>?
-        public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.NotIndexable
         public function __tostring(self): string
         public static function with<U>(context: Error.Context<U>, name: string?, kind: ("local" | "global" | "field" | "upvalue" | "method" | "result")?, indexed: unknown, index: unknown): Error.NotIndexable
@@ -707,7 +706,6 @@ declare trait Error
 
     variant class InvalidKey(public const indexed: unknown, public const key: unknown)
         public const context: Error.Context<unknown>?
-        public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.InvalidKey
         public function __tostring(self): string
         public static function with<U>(context: Error.Context<U>, indexed: unknown, key: unknown): Error.InvalidKey
@@ -715,7 +713,6 @@ declare trait Error
 
     variant class NotCallable(public const name: string?, public const kind: ("local" | "global" | "field" | "upvalue" | "method" | "result")?, public const called: unknown)
         public const context: Error.Context<unknown>?
-        public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.NotCallable
         public function __tostring(self): string
         public static function with<U>(context: Error.Context<U>, name: string?, kind: ("local" | "global" | "field" | "upvalue" | "method" | "result")?, called: unknown): Error.NotCallable
@@ -723,7 +720,6 @@ declare trait Error
 
     variant class InvalidOperation(public const operator: string, public const left: unknown, public const right: unknown)
         public const context: Error.Context<unknown>?
-        public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.InvalidOperation
         public function __tostring(self): string
         public static function with<U>(context: Error.Context<U>, operator: string, left: unknown, right: unknown): Error.InvalidOperation
@@ -731,7 +727,6 @@ declare trait Error
 
     variant class MissingMember(public const object: unknown, public const name: string)
         public const context: Error.Context<unknown>?
-        public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.MissingMember
         public function __tostring(self): string
         public static function with<U>(context: Error.Context<U>, object: unknown, name: string): Error.MissingMember
@@ -739,7 +734,6 @@ declare trait Error
 
     variant class ReadOnly(public const target: unknown, public const name: string?)
         public const context: Error.Context<unknown>?
-        public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.ReadOnly
         public function __tostring(self): string
         public static function with<U>(context: Error.Context<U>, target: unknown, name: string?): Error.ReadOnly
@@ -747,7 +741,6 @@ declare trait Error
 
     variant class DivisionByZero
         public const context: Error.Context<unknown>?
-        public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.DivisionByZero
         public function __tostring(self): string
         public static function with<U>(context: Error.Context<U>): Error.DivisionByZero
@@ -755,7 +748,6 @@ declare trait Error
 
     variant class NotYieldable
         public const context: Error.Context<unknown>?
-        public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.NotYieldable
         public function __tostring(self): string
         public static function with<U>(context: Error.Context<U>): Error.NotYieldable
@@ -763,7 +755,6 @@ declare trait Error
 
     variant class StackOverflow
         public const context: Error.Context<unknown>?
-        public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.StackOverflow
         public function __tostring(self): string
         public static function with<U>(context: Error.Context<U>): Error.StackOverflow
@@ -771,7 +762,6 @@ declare trait Error
 
     variant class InvalidValue<T = unknown>(public const subject: bundle.Bundle2<string, number> | string | number, public const expected: string, public const got: T, public const reason = string?)
         public const context: Error.Context<T>?
-        public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.InvalidValue<T>
         public function __tostring(self): string
         public static function with<U>(context: Error.Context<U>, expected: string, reason: string?): Error.InvalidValue<U>
@@ -779,7 +769,6 @@ declare trait Error
 
     variant class InvalidType<T = unknown>(public const subject: bundle.Bundle2<string, number> | string | number, public const expected: string, public const got: T, public const reason = string?)
         public const context: Error.Context<T>?
-        public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.InvalidType<T>
         public function __tostring(self): string
         public static function with<U>(context: Error.Context<U>, expected: string, reason: string?): Error.InvalidType<U>
@@ -787,7 +776,6 @@ declare trait Error
 
     variant class AssertionFailed(public const err = unknown, public const reason = string?)
         public const context: Error.Context<unknown>?
-        public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.AssertionFailed
         public function __tostring(self): string
         public static function with<U>(context: Error.Context<U>, err: unknown, reason: string?): Error.AssertionFailed
@@ -795,7 +783,6 @@ declare trait Error
 
     variant class Overflow<T, Info = nil>(public const value: T, public const info = Info, public const reason = string?)
         public const context: Error.Context<T>?
-        public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.Overflow<T, Info>
         public function __tostring(self): string
         public static function with<U, I>(context: Error.Context<U>, info: I?, reason: string?): Error.Overflow<U, I>
@@ -803,7 +790,6 @@ declare trait Error
 
     variant class Underflow<T, Info = nil>(public const value: T, public const info = Info, public const reason = string?)
         public const context: Error.Context<T>?
-        public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.Underflow<T, Info>
         public function __tostring(self): string
         public static function with<U, I>(context: Error.Context<U>, info: I?, reason: string?): Error.Underflow<U, I>
@@ -811,7 +797,6 @@ declare trait Error
 
     variant class CannotBeParsed<T = unknown>(public const text: T, public const reason = string?)
         public const context: Error.Context<T>?
-        public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.CannotBeParsed<T>
         public function __tostring(self): string
         public static function with<U>(context: Error.Context<U>, reason: string?): Error.CannotBeParsed<U>
@@ -819,7 +804,6 @@ declare trait Error
 
     variant class Fractional<T = number>(public const subject: bundle.Bundle2<string, number> | string | number, public const got: T, public const reason = string?)
         public const context: Error.Context<T>?
-        public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.Fractional<T>
         public function __tostring(self): string
         public static function with<U>(context: Error.Context<U>, reason: string?): Error.Fractional<U>
@@ -827,7 +811,6 @@ declare trait Error
 
     variant class NaN<T = number>(public const subject: bundle.Bundle2<string, number> | string | number, public const got: T, public const reason = string?)
         public const context: Error.Context<T>?
-        public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.NaN<T>
         public function __tostring(self): string
         public static function with<U>(context: Error.Context<U>, reason: string?): Error.NaN<U>
@@ -835,7 +818,6 @@ declare trait Error
 
     variant class Infinite<T = number>(public const subject: bundle.Bundle2<string, number> | string | number, public const got: T, public const reason = string?)
         public const context: Error.Context<T>?
-        public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.Infinite<T>
         public function __tostring(self): string
         public static function with<U>(context: Error.Context<U>, reason: string?): Error.Infinite<U>
@@ -843,7 +825,6 @@ declare trait Error
 
     variant class Negative<T = number>(public const subject: bundle.Bundle2<string, number> | string | number, public const got: T, public const reason = string?)
         public const context: Error.Context<T>?
-        public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.Negative<T>
         public function __tostring(self): string
         public static function with<U>(context: Error.Context<U>, reason: string?): Error.Negative<U>
@@ -851,7 +832,6 @@ declare trait Error
 
     variant class Positive<T = number>(public const subject: bundle.Bundle2<string, number> | string | number, public const got: T, public const reason = string?)
         public const context: Error.Context<T>?
-        public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.Positive<T>
         public function __tostring(self): string
         public static function with<U>(context: Error.Context<U>, reason: string?): Error.Positive<U>
@@ -862,7 +842,6 @@ declare trait Error
         public const invariants = unknown
     ) implements Error.Uncatchable("Report it to the maintainer")
         public const context: Error.Context<unknown>?
-        public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.Unreachable
         public function __tostring(self): string
         public static function with<U>(context: Error.Context<U>, reason: string | Error, invariants: unknown): Error.Unreachable
@@ -870,7 +849,6 @@ declare trait Error
 
     variant class Unimplemented(public const reason = string?)
         public const context: Error.Context<unknown>?
-        public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.Unimplemented
         public function __tostring(self): string
         public static function with<U>(context: Error.Context<U>, reason: string?): Error.Unimplemented
@@ -878,7 +856,6 @@ declare trait Error
 
     variant class Unsupported(public const reason = string?)
         public const context: Error.Context<unknown>?
-        public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.Unsupported
         public function __tostring(self): string
         public static function with<U>(context: Error.Context<U>, reason: string?): Error.Unsupported
@@ -886,7 +863,6 @@ declare trait Error
 
     variant class NotFound<T = unknown>(public const subject = T, public const reason = string?)
         public const context: Error.Context<T>?
-        public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.NotFound<T>
         public function __tostring(self): string
         public static function with<U>(context: Error.Context<U>, reason: string?): Error.NotFound<U>
@@ -894,7 +870,6 @@ declare trait Error
 
     variant class AlreadyExists<T = unknown>(public const subject = T, public const reason = string?)
         public const context: Error.Context<T>?
-        public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.AlreadyExists<T>
         public function __tostring(self): string
         public static function with<U>(context: Error.Context<U>, reason: string?): Error.AlreadyExists<U>
@@ -902,7 +877,6 @@ declare trait Error
 
     variant class PermissionDenied<T = unknown>(public const subject = T, public const reason = string?)
         public const context: Error.Context<T>?
-        public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.PermissionDenied<T>
         public function __tostring(self): string
         public static function with<U>(context: Error.Context<U>, reason: string?): Error.PermissionDenied<U>
@@ -910,7 +884,6 @@ declare trait Error
 
     variant class OutOfRange<T>(public const value: T, public const min = T?, public const max = T?, public const reason = string?)
         public const context: Error.Context<T>?
-        public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.OutOfRange<T>
         public function __tostring(self): string
         public static function with<U>(context: Error.Context<U>, min: U?, max: U?, reason: string?): Error.OutOfRange<U>
@@ -918,7 +891,6 @@ declare trait Error
 
     variant class InvalidState(public const reason = string?)
         public const context: Error.Context<unknown>?
-        public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.InvalidState
         public function __tostring(self): string
         public static function with<U>(context: Error.Context<U>, reason: string?): Error.InvalidState
@@ -926,7 +898,6 @@ declare trait Error
 
     variant class TimedOut(public const reason = string?)
         public const context: Error.Context<unknown>?
-        public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.TimedOut
         public function __tostring(self): string
         public static function with<U>(context: Error.Context<U>, reason: string?): Error.TimedOut
@@ -936,7 +907,6 @@ declare trait Error
     -- that a trait needs, or a function that has to give the same answer each time and doesn't.
     variant class ContractBroken<T = unknown>(public const subject = T, public const reason = string?)
         public const context: Error.Context<T>?
-        public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.ContractBroken<T>
         public function __tostring(self): string
         public static function with<U>(context: Error.Context<U>, reason: string?): Error.ContractBroken<U>
@@ -946,7 +916,6 @@ declare trait Error
     -- it, and `catch err` doesn't.
     variant class Interrupt(public const reason = string?)
         public const context: Error.Context<unknown>?
-        public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.Interrupt
         public function __tostring(self): string
         public static function with<U>(context: Error.Context<U>, reason: string?): Error.Interrupt
