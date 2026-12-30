@@ -625,10 +625,10 @@ static int tfind(lua_State* L)
 }
 
 // Luwu table.discard (rfcs/table-discard.md): whether comparing `value` with an element can call an `__eq` metamethod.
-// `equalobj` only calls one when `value` is a table, userdata or object whose metatable has `__eq`.
+// `equalobj` only calls one when `value` is a table, userdata, object, or class value whose metatable has `__eq`.
 static bool cancalleq(lua_State* L, const TValue* value)
 {
-    bool comparedbymetamethod = ttistable(value) || ttisuserdata(value) || ttisobject(value);
+    bool comparedbymetamethod = ttistable(value) || ttisuserdata(value) || ttisobject(value) || ttisclass(value);
     return comparedbymetamethod && !ttisnil(luaT_gettmbyobj(L, value, TM_EQ));
 }
 

@@ -1758,7 +1758,7 @@ ControlFlow TypeChecker::check(const ScopePtr& scope, const AstStatDeclareExtern
         TypeId propTy = resolveType(scope, *prop.ty);
 
         bool assignToMetatable = isMetamethod(propName);
-        Luau::ExternType::Props& assignTo = assignToMetatable ? metatable->props : etv->props;
+        Luau::ExternType::Props& assignTo = assignToMetatable ? metatable->props : etv->props();
 
         // Function typeArguments always take 'self', but this isn't reflected in the
         // parsed annotation. Add it here.
@@ -1943,6 +1943,9 @@ WithPredicate<TypeId> TypeChecker::checkExpr(const ScopePtr& scope, const AstExp
         result = checkExpr(scope, *a);
     else if (auto a = expr.as<AstExprInstantiate>())
         result = checkExpr(scope, *a);
+    // Luwu Traits (rfcs/classes/traits.md): `Self` in a trait method is its `class.of(self)` call
+    else if (auto a = expr.as<AstExprSelfClass>())
+        result = checkExpr(scope, *a->classOf);
     else
         ice("Unhandled AstExpr?");
 
@@ -5155,7 +5158,7 @@ TypeId TypeChecker::checkRequire(const ScopePtr& scope, const ModuleInfo& module
 
     if (module->type != SourceCode::Module)
     {
-        reportError(location, IllegalRequire{module->humanReadableName, "Module is not a ModuleScript.  It cannot be required."});
+        reportError(location, IllegalRequire{module->humanReadableName, "it isn't a ModuleScript"});
         return errorRecoveryType(scope);
     }
 
@@ -5167,7 +5170,7 @@ TypeId TypeChecker::checkRequire(const ScopePtr& scope, const ModuleInfo& module
     std::optional<TypeId> moduleType = first(modulePack);
     if (!moduleType)
     {
-        reportError(location, IllegalRequire{module->humanReadableName, "Module does not return exactly 1 value.  It cannot be required."});
+        reportError(location, IllegalRequire{module->humanReadableName, {}, IllegalRequire::Returns::Nothing});
         return errorRecoveryType(scope);
     }
 
@@ -5451,7 +5454,7 @@ void TypeChecker::diagnoseMissingTableKey(UnknownProperty* utk, TypeErrorData& d
     {
         while (etv)
         {
-            accumulate(etv->props);
+            accumulate(etv->props());
 
             if (!etv->parent)
                 break;
