@@ -2655,11 +2655,14 @@ static int errorraise(lua_State* L)
 // A variant's context, which isn't one of its positions
 static const uint32_t kContextField = LBC_CLASSMEMBER_CONST;
 
+// A variant overrides the `blame` of `Error`. An override needs a value, and `ErrorVariant::blame` is that value.
+static const uint32_t kBlameField = LBC_CLASSMEMBER_HASDEFAULT;
+
 // The members after a variant's positions. `Error` provides the methods that change its blame and raise it. Its objects
 // print through `varianttostring`, and the variant itself like every builtin class.
 #define LUWU_VARIANT_MEMBERS(kind) \
     {"context", NULL, kContextField}, \
-    {"blame", NULL, 0}, \
+    {"blame", NULL, kBlameField}, \
     {"replacement", NULL, LBC_CLASSMEMBER_PRIVATE}, \
     {"message", variantmessage<kind>, 0}, \
     {"__tostring", varianttostring<kind>, 0}, \
@@ -2671,7 +2674,7 @@ static const luaR_NativeMember kRuntimeMembers[] = {
     {"kind", NULL, kPayloadField},
     {"message", NULL, kPayloadField},
     {"context", NULL, kContextField},
-    {"blame", NULL, 0},
+    {"blame", NULL, kBlameField},
     {"__tostring", varianttostring<LUWU_BUILTIN_ERR_RUNTIME>, 0},
     {"with", variantwith<LUWU_BUILTIN_ERR_RUNTIME>, LBC_CLASSMEMBER_ONVALUE},
     {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE},
@@ -3524,9 +3527,9 @@ int luaopen_result(lua_State* L)
 
     // `Error` is a trait whose `own const` members are its variants and `Context`
     constexpr int variantcount = int(sizeof(kErrorVariants) / sizeof(kErrorVariants[0]));
-    // `Error` expects `blame` and provides the methods, then has its nested declarations
+    // `Error` provides `blame` and the methods. Its nested declarations come last.
     const luaR_NativeMember provided[] = {
-        {"blame", NULL, LBC_CLASSMEMBER_EXPECTED},
+        {"blame", NULL, 0},
         {"failure", errorblame<LUWU_BLAME_FAILURE>, 0},
         {"misuse", errorblame<LUWU_BLAME_MISUSE>, 0},
         {"defect", errorblame<LUWU_BLAME_DEFECT>, 0},
@@ -3551,6 +3554,8 @@ int luaopen_result(lua_State* L)
     Class* error = luaR_newbuiltintrait(L, "Error", errormembers, providedcount + variantcount + 3);
     L->global->errortrait = error;
     addblame(L, error, kNestedFlags);
+    // An error is a failure unless its class gives `blame` another value
+    luaR_setnativedefault(L, error, "blame", &L->global->errorblames[LUWU_BLAME_FAILURE]);
     adduncatchable(L, error);
 
     for (const ErrorVariant& variant : kErrorVariants)

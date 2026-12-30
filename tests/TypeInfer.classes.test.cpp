@@ -10477,6 +10477,49 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "error_blame_and_raise")
     LUAU_REQUIRE_NO_ERRORS(ownType);
 }
 
+// Luwu structured runtime errors: `Error` gives `blame` a value, and a class that implements it can leave the field out
+TEST_CASE_FIXTURE(BuiltinsFixture, "a_class_that_implements_error_can_leave_out_blame")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuauSubtypingMissingPropertiesAsNil, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        class Offline(host: string) implements Error end
+        class Closed implements Error
+            reason: string
+        end
+        class Misused implements Error
+            blame: Error.Blame = Error.InvalidState().blame
+        end
+        class Custom(blame: Error.Blame) implements Error end
+
+        local blame: Error.Blame = Offline("example.com").blame
+        local errors: { Error } = { Offline("a"), Closed { reason = "done" }, Misused {}, Custom(blame) }
+        local bug: Offline = Offline("example.com"):defect()
+        local variant: Error.Blame = Error.NotFound("a.txt").blame
+    )");
+    LUAU_REQUIRE_NO_ERRORS(result);
+
+    // a field of the same name still has to hold a blame
+    CheckResult wrongType = check(R"(
+        --!strict
+        class Offline implements Error
+            blame: string = "the network"
+        end
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(1, wrongType);
+    CHECK_EQ(wrongType.errors[0].location.begin.line, 3);
+}
+
 // Luwu structured runtime errors: a variant is generic over the value it's about, so `Error.NotFound(path)` is an
 // `Error.NotFound<string>`, and its trailing positions can be left out
 TEST_CASE_FIXTURE(BuiltinsFixture, "error_variants_are_generic_over_their_values")
