@@ -8,6 +8,8 @@
 #include "Luau/OptimizeFinalX64.h"
 #include "ScopedFlags.h"
 
+#include "Luau/BytecodeUtils.h"
+
 #include "doctest.h"
 
 #include <limits.h>
