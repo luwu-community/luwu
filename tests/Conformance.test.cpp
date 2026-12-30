@@ -1805,7 +1805,7 @@ TEST_CASE("RuntimeInliningDuringMarking")
     ScopedFastInt hitsThreshold{FInt::LuauInlineHitsThreshold, 32};
     ScopedFastInt noCompilerInlining{FInt::LuauCompileInlineDepth, 0};
 
-    // the collector marks a closure's upvalues before its function, so the long list keeps the function waiting
+    // the function stays gray while the collector walks the long list, because a closure's upvalues are marked first
     const std::string source = R"(
         local list = {}
         for i = 1, 1000 do

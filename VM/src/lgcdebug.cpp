@@ -68,9 +68,9 @@ static void validatetable(global_State* g, LuaTable* h)
     }
 }
 
-// Luwu: luaF_promoteproto points a closure at the inlined copy of its function without a write barrier, so a black closure
-// can point at a white copy. The collector still reaches the copy when a function it was made from is gray, because marking
-// that function marks its copy.
+// Luwu: a black closure may point at a white inlined copy, because luaF_promoteproto switches the closure over without a
+// write barrier. The copy is still collected correctly while one of the functions it was made from is gray: propagating that
+// gray function marks the copy.
 static bool isawaitedcopy(Proto* p)
 {
     for (Proto* original = p->deoptimized; original; original = original->deoptimized)
