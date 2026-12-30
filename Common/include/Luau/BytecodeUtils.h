@@ -2,6 +2,7 @@
 #pragma once
 
 #include "Luau/Bytecode.h"
+#include "Luau/Common.h"
 
 #include <stdint.h>
 
@@ -160,6 +161,54 @@ inline bool isLoopJump(LuauOpcode op)
     default:
         return false;
     }
+}
+
+// The name dumps give an LBC_TYPE_*. It ignores LBC_TYPE_OPTIONAL_BIT. A tagged userdata type is "userdata" here. Its name is in
+// the embedder's list of userdata types.
+// allow(similar-code): the others turn names into types or types into VM tags
+inline const char* getBytecodeTypeName(uint8_t type)
+{
+    type = type & ~LBC_TYPE_OPTIONAL_BIT;
+
+    if (type >= LBC_TYPE_TAGGED_USERDATA_BASE && type < LBC_TYPE_TAGGED_USERDATA_END)
+        return "userdata";
+
+    switch (type)
+    {
+    case LBC_TYPE_NIL:
+        return "nil";
+    case LBC_TYPE_BOOLEAN:
+        return "boolean";
+    case LBC_TYPE_NUMBER:
+        return "number";
+    case LBC_TYPE_INTEGER:
+        return "integer";
+    case LBC_TYPE_STRING:
+        return "string";
+    case LBC_TYPE_TABLE:
+        return "table";
+    case LBC_TYPE_FUNCTION:
+        return "function";
+    case LBC_TYPE_THREAD:
+        return "thread";
+    case LBC_TYPE_USERDATA:
+        return "userdata";
+    case LBC_TYPE_VECTOR:
+        return "vector";
+    case LBC_TYPE_BUFFER:
+        return "buffer";
+    case LBC_TYPE_SYMNONE:
+        return "none";
+    case LBC_TYPE_CLASS:
+        return "class";
+    case LBC_TYPE_OBJECT:
+        return "object";
+    case LBC_TYPE_ANY:
+        return "any";
+    }
+
+    LUAU_ASSERT(!"Unhandled type in getBytecodeTypeName");
+    return nullptr;
 }
 
 } // namespace Luau

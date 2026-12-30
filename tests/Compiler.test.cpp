@@ -3617,6 +3617,42 @@ a
 )");
 }
 
+// Luwu: the instructions after an inlined call get the same debug line as they do after a CALL
+TEST_CASE("DebugLineInfoAfterInlinedCall")
+{
+    Luau::BytecodeBuilder bcb;
+    bcb.setDumpFlags(Luau::BytecodeBuilder::Dump_Code | Luau::BytecodeBuilder::Dump_Lines);
+
+    Luau::CompileOptions options;
+    options.optimizationLevel = 2;
+    Luau::compileOrThrow(bcb, R"(
+local function g(x)
+    if x == nil then
+        return 1
+    end
+    return x
+end
+
+local function f(a, b)
+    return g(a)
+        + g(b)
+end
+)", options);
+
+    CHECK_EQ("\n" + bcb.dumpFunction(1), R"(
+3: JUMPXEQKNIL R0 L0 NOT
+4: LOADN R3 1
+4: JUMP L1
+6: L0: MOVE R3 R0
+3: L1: JUMPXEQKNIL R1 L2 NOT
+4: LOADN R4 1
+4: JUMP L3
+6: L2: MOVE R4 R1
+11: L3: ADD R2 R3 R4
+11: RETURN R2 1
+)");
+}
+
 TEST_CASE("DebugSource")
 {
     const char* source = R"(
@@ -10490,6 +10526,21 @@ end
     );
 }
 
+// The table of function types names a userdata type the way the dump of a function does
+TEST_CASE("TypeTableNamesUserdataTypes")
+{
+    static const char* kUserdataCompileTypes[] = {"vec2", nullptr};
+
+    Luau::BytecodeBuilder bcb;
+    bcb.setDumpFlags(Luau::BytecodeBuilder::Dump_Code);
+    Luau::CompileOptions options;
+    options.typeInfoLevel = 1;
+    options.userdataTypes = kUserdataCompileTypes;
+    Luau::compileOrThrow(bcb, "function f(a: vec2, b: vec2?, c: number) end", options);
+
+    CHECK_EQ(bcb.dumpTypeInfo(), "0: function(vec2, vec2?, number)\n");
+}
+
 TEST_CASE("BuiltinFoldMathK")
 {
     // Each value is doubled since the test source code multiplies by 2.
@@ -13882,6 +13933,32 @@ TEST_CASE("LBCConstantRegressionTest")
     CHECK_EQ(LBC_CONSTANT_VECTORD, 11);
 
     CHECK_EQ(LBC_CONSTANT__COUNT, 12);
+}
+
+TEST_CASE("ExportedClassesKeepDeclarationOrder")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuExportedClassIsNilWorkaround, false},
+    };
+
+    const std::vector<std::string> names = {"Ant", "Bee", "Cat", "Dog", "Eel", "Fox", "Gnu", "Hen"};
+
+    std::string source;
+    for (const std::string& name : names)
+        source += "export class " + name + "\nend\n";
+
+    const std::string bytecode = compileFunction0(source.c_str());
+
+    size_t previous = 0;
+    for (const std::string& name : names)
+    {
+        const size_t position = bytecode.find("['" + name + "']");
+        REQUIRE(position != std::string::npos);
+        CHECK_MESSAGE(position > previous, bytecode);
+        previous = position;
+    }
 }
 
 TEST_CASE("ExportClass")
