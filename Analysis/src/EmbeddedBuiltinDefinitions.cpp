@@ -978,6 +978,14 @@ declare trait Error
         public static function with<U>(context: Error.Context<U>, reason: string?): Error.TimedOut
     end
 
+    -- Raised when something that was connected goes away while it's in use, like a socket, a child process, or a player.
+    variant class Disconnected<T = unknown>(public const subject = T, public const reason = string?)
+        public const context: Error.Context<T>?
+        @nodiscard public function message(self, text: string): Error.Disconnected<T>
+        public function __tostring(self): string
+        public static function with<U>(context: Error.Context<U>, reason: string?): Error.Disconnected<U>
+    end
+
     -- Raised when something doesn't meet requirements that take more to check than its type or its value: a class without a function
     -- that a trait needs, or a function that has to give the same answer each time and doesn't.
     variant class ContractBroken<T = unknown>(public const subject = T, public const reason = string?)
