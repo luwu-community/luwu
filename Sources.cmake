@@ -13,6 +13,7 @@ target_sources(Luwu.Common PRIVATE
     Common/include/Luau/PageSize.h
     Common/include/Luau/Pcg32.h
     Common/include/Luau/SmallVector.h
+    Common/include/Luau/NativeNames.h
     Common/include/Luau/StringUtils.h
     Common/include/Luau/TimeTrace.h
     Common/include/Luau/Utf8.h
