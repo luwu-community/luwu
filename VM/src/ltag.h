@@ -41,7 +41,8 @@ struct LuwuTagInfo
     bool pinned;              // declared by the embedder or a builtin library, so the GC never frees it
     bool privatefield;        // only the code of the `with` body may read `field`
     bool privateconstructor;  // only the code of the `with` body may call the constructor
-    bool hookspending;        // the traits' `__implemented` hooks haven't run for this tag yet
+    bool hookspending : 1;    // the traits' `__implemented` hooks haven't run for this tag yet
+    bool isvariant : 1;       // a variant of the enum or trait it's declared in
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the class or trait a tag is declared in. NULL at the top
     // level.
     struct Class* outerclass;
@@ -79,6 +80,12 @@ inline TString* luaY_name(global_State* g, int id)
 inline TString* luaY_field(global_State* g, int id)
 {
     return luaY_isplain(id) ? NULL : luaY_info(g, id)->field;
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): whether the tag is a variant of the enum or trait it's declared in
+inline bool luaY_isvariant(global_State* g, const TValue* sym)
+{
+    return !luaY_isplain(tagid(sym)) && luaY_info(g, tagid(sym))->isvariant;
 }
 
 // The traits of the tag `sym` (LuwuTagInfo::traits), or NULL. A constructor (`Some`) isn't one of the values it makes. It
@@ -176,6 +183,17 @@ LUAU_FORCEINLINE bool luaY_readpublicfield(global_State* g, const TValue* sym, c
     const LuwuTagInfo* infos = g->tags.full.infos;
     int id = tagid(sym);
     if (tagpayloadtt(sym) >= LUAY_PAYLOAD_BOXED || key != infos[id].field || infos[id].privatefield)
+        return false;
+
+    luaY_unboxedpayload(sym, out);
+    return true;
+}
+
+// Reads the one field of `sym` into `out`, which may be `sym`. Gives false when the field is private, or the payload is
+// absent or boxed.
+LUAU_FORCEINLINE bool luaY_readpublicposition(global_State* g, const TValue* sym, TValue* out)
+{
+    if (tagpayloadtt(sym) >= LUAY_PAYLOAD_BOXED || luaY_info(g, tagid(sym))->privatefield)
         return false;
 
     luaY_unboxedpayload(sym, out);
