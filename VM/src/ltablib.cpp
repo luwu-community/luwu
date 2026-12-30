@@ -595,6 +595,8 @@ static int tcreate(lua_State* L)
     return 1;
 }
 
+static bool cancalleq(lua_State* L, const TValue* value);
+
 static int tfind(lua_State* L)
 {
     luaL_checktype(L, 1, LUA_TTABLE);
@@ -602,6 +604,17 @@ static int tfind(lua_State* L)
     int init = luaL_optinteger(L, 3, 1);
     if (init < 1)
         luaL_argerror(L, 3, "index out of range");
+
+    // The loop below looks up every element again because an `__eq` metamethod can change the table or move the stack
+    if (!cancalleq(L, L->base + 1))
+    {
+        if (int index = luaH_rawfind(hvalue(L->base), init, L->base + 1))
+            lua_pushinteger(L, index);
+        else
+            lua_pushnil(L);
+
+        return 1;
+    }
 
     LuaTable* t = hvalue(L->base);
 
