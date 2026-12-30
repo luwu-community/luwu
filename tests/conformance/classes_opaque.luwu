@@ -93,4 +93,14 @@ assert(not class.implements(Plain("hidden", "back door"), class.Opaque))
 assert(typeof(class.Opaque) == "trait")
 assert(tostring(class.Opaque) == "builtin trait Opaque")
 
+-- only a class or object can be marked, since a marked trait would count as implemented by every opaque class
+trait Secret
+    function f(self)
+        return "f"
+    end
+end
+
+assert(not pcall(markopaque, Secret), "a trait was marked opaque")
+assert(not class.implements(Locker(), Secret))
+
 return "OK"

@@ -1903,7 +1903,6 @@ struct Compiler
     uint64_t costModelInlinedCall(AstExprCall* expr, AstExprFunction* func, AstExpr* selfExpr = nullptr)
     {
         size_t selfCount = selfExpr ? 1 : 0;
-        size_t providedArgs = expr->args.size + selfCount;
         auto argAt = [&](size_t i) -> AstExpr*
         {
             if (selfExpr && i == 0)
