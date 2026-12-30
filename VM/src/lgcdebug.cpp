@@ -179,7 +179,7 @@ static void validateclass(global_State* g, Class* lco)
         return;
 
     const Trait* trait = luaR_astrait(lco);
-    for (LuaTable* table : {trait->scopedoffsetsbyname, trait->neededtraits, trait->copiesfromneeded, trait->copyowners})
+    for (LuaTable* table : {trait->scopedoffsetsbyname, trait->neededtraits, trait->copiesfromneeded, trait->copyowners, trait->nativeneeds})
         if (table)
             validateobjref(g, obj, obj2gco(table));
 }
@@ -654,9 +654,9 @@ static void dumpoptref(FILE* f, GCObject* o)
 static void dumpclass(FILE* f, Class* lco)
 {
     fprintf(f, R"({"type":"class","cat":%d,"size":%d)", lco->memcat, int(luaR_classsize(lco)));
-    fprintf(f, R"(,"name":)");
+    fprintf(f, R"(,"name":")");
     dumpstringdata(f, lco->name->data, lco->name->len);
-    fprintf(f, R"(,"membernames":[)");
+    fprintf(f, R"(","membernames":[)");
     if (lco->members)
     {
         for (uint32_t i = 0; i < lco->membercount; i++)
@@ -685,7 +685,7 @@ static void dumpclass(FILE* f, Class* lco)
 
 static void dumpobject(FILE* f, Object* inst)
 {
-    fprintf(f, R"({"type":"object","cat":%d,"size":%d)", inst->memcat, int(luaR_objectsize(inst->numberofmembers)));
+    fprintf(f, R"({"type":"object","cat":%d,"size":%d)", inst->memcat, int(luaR_objectmemory(inst)));
     fprintf(f, R"(,"class":)");
     dumpref(f, obj2gco(inst->lclass));
     fprintf(f, R"(,"members":[)");
@@ -1103,7 +1103,7 @@ static void enumobject(EnumContext* ctx, Object* inst)
     char buf[LUA_IDSIZE];
     GCObject* obj = obj2gco(inst);
     snprintf(buf, sizeof(buf), "object %s", getstr(inst->lclass->name));
-    enumnode(ctx, obj, luaR_objectsize(inst->numberofmembers), buf);
+    enumnode(ctx, obj, luaR_objectmemory(inst), buf);
     for (uint32_t i = 0; i < inst->lclass->fieldcount; i++)
     {
         // It's a bit strange that if we have a non-collectable static member,
@@ -1116,6 +1116,27 @@ static void enumobject(EnumContext* ctx, Object* inst)
         TString* name = inst->lclass->members[i].name;
         snprintf(membername, sizeof(membername), "%s", name ? getstr(name) : "scoped field");
         enumedge(ctx, obj, gcvalue(&luaR_members(inst)[i]), membername);
+    }
+
+    // Luwu bundles: the values aren't named fields of the class, so each is named by its position
+    for (uint32_t i = 0; luaR_isbundle(inst) && i < inst->numberofmembers; i++)
+    {
+        if (!iscollectable(&luaR_members(inst)[i]))
+            continue;
+
+        char position[32];
+        snprintf(position, sizeof(position), "[%u]", unsigned(i + 1));
+        enumedge(ctx, obj, gcvalue(&luaR_members(inst)[i]), position);
+    }
+
+    // Luwu collections: a `Vec`'s or `VecDeque`'s entries
+    LuauStorage* storage = luaR_storage(inst);
+    for (uint32_t i = 0; storage && i < storage->count; i++)
+    {
+        TValue entry;
+        luaR_storageread(storage, i, &entry);
+        if (iscollectable(&entry))
+            enumedge(ctx, obj, gcvalue(&entry), "entry");
     }
 }
 

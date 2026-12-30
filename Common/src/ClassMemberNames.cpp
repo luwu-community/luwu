@@ -41,6 +41,17 @@ const ClassMemberName kNames[] = {
     {"__pow", ClassMemberNameKind::Metamethod, kBoth, kSharedPlacement, kAnyPlacement, false, "(self, other)", ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
     {"__unm", ClassMemberNameKind::Metamethod, kBoth, kSharedPlacement, kAnyPlacement, false, "(self)", ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
     {"__concat", ClassMemberNameKind::Metamethod, kBoth, kSharedPlacement, kAnyPlacement, false, "(self, other)", ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
+    // Luwu Classes (rfcs/classes): reflected operators for an object, class or trait value on the right. `3 * v` calls
+    // `v:__rmul(3)` when `3` has no `__mul`. The left operand's operator always comes first.
+    {"__radd", ClassMemberNameKind::Metamethod, kBoth, kSharedPlacement, kAnyPlacement, false, "(self, other)", ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
+    {"__rsub", ClassMemberNameKind::Metamethod, kBoth, kSharedPlacement, kAnyPlacement, false, "(self, other)", ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
+    {"__rmul", ClassMemberNameKind::Metamethod, kBoth, kSharedPlacement, kAnyPlacement, false, "(self, other)", ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
+    {"__rdiv", ClassMemberNameKind::Metamethod, kBoth, kSharedPlacement, kAnyPlacement, false, "(self, other)", ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
+    {"__ridiv", ClassMemberNameKind::Metamethod, kBoth, kSharedPlacement, kAnyPlacement, false, "(self, other)", ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
+    {"__rmod", ClassMemberNameKind::Metamethod, kBoth, kSharedPlacement, kAnyPlacement, false, "(self, other)", ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
+    {"__rpow", ClassMemberNameKind::Metamethod, kBoth, kSharedPlacement, kAnyPlacement, false, "(self, other)", ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
+    {"__rconcat", ClassMemberNameKind::Metamethod, kBoth, kSharedPlacement, kAnyPlacement, false, "(self, other)", ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
+
     {"__call", ClassMemberNameKind::Metamethod, kBoth, kSharedPlacement, kNoPlacement, false, "(self, ...)", ClassMemberNameReturn::Anything, false, ClassMemberNameAccess::Public},
     {"__iter", ClassMemberNameKind::Metamethod, kBoth, kSharedPlacement, kAnyPlacement, false, "(self)", ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
 
@@ -53,6 +64,9 @@ const ClassMemberName kNames[] = {
 
     // The one field name that starts with `__`, in any placement. It's private, so only the class decides whether it's ok.
     {"__ok", ClassMemberNameKind::Field, kBoth, kSharedPlacement, kAnyPlacement, false, nullptr, ClassMemberNameReturn::Anything, false, ClassMemberNameAccess::Private},
+
+    // Luwu opaque values: `class.Opaque`'s mark, which classes get by implementing it
+    {"__opaque", ClassMemberNameKind::BuiltinTraitField, ClassMemberName_InTraits, kSharedPlacement, kNoPlacement, false, nullptr, ClassMemberNameReturn::Anything, false, ClassMemberNameAccess::Private},
 
     // What the compiler writes: a class's computed field defaults and its trait initialization without an `__init`, and a
     // trait's initializer and `needs` list. A trait's are the VM's, which implementing classes don't get.
