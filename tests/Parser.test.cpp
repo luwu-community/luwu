@@ -7683,7 +7683,11 @@ TEST_CASE_FIXTURE(Fixture, "attributes_on_exported_types_and_classes")
         {FFlag::LuauExportValueSyntax, true},
     };
 
-    AstStatBlock* root = parse(R"(
+    ParseOptions options;
+    options.analysisErrors = true;
+
+    AstStatBlock* root = parse(
+        R"(
 @[deprecated { use = "Dog" }]
 export type Puppy = string
 
@@ -7694,7 +7698,9 @@ export type Chick = string
 
 --@[deprecated]
 export class Duckling end
-)");
+)",
+        options
+    );
     REQUIRE_EQ(root->body.size, 4);
 
     AstStatTypeAlias* puppy = root->body.data[0]->as<AstStatTypeAlias>();
@@ -8518,6 +8524,7 @@ TEST_CASE_FIXTURE(Fixture, "comment_attributes_mean_the_same_as_written_ones")
 
     ParseOptions options;
     options.language = Language::Luau;
+    options.analysisErrors = true;
 
     ParseResult result = tryParse(
         R"(
@@ -8572,7 +8579,7 @@ TEST_CASE_FIXTURE(Fixture, "comment_attributes_are_checked_like_written_ones")
     ScopedFastFlag attributesEverywhere{FFlag::LuwuAttributesEverywhere, true};
 
     const char* source = R"(
---@[native]
+--@[deprecate]
 local x = 1
 
 --@[deprecated]
@@ -8590,13 +8597,11 @@ function g() end
     analysis.analysisErrors = true;
     ParseResult result = tryParse(source, analysis);
 
-    REQUIRE_EQ(result.errors.size(), 4);
-    CHECK_EQ(result.errors[0].getMessage(), "Attribute '@native' can only be applied to functions");
-    CHECK_EQ(result.errors[0].getLocation().begin, Position(1, 4));
-    CHECK_EQ(result.errors[1].getMessage(), "Attribute '@deprecated' cannot be applied to this statement");
-    CHECK_EQ(result.errors[1].getLocation().begin, Position(4, 4));
-    CHECK_EQ(result.errors[2].getMessage(), "@deprecated can be parametrized only by 1 argument");
-    CHECK_EQ(result.errors[3].getMessage(), "Cannot duplicate attribute '@deprecated'");
+    REQUIRE_EQ(result.errors.size(), 3);
+    CHECK_EQ(result.errors[0].getMessage(), "Attribute '@deprecated' cannot be applied to this statement");
+    CHECK_EQ(result.errors[0].getLocation().begin, Position(4, 4));
+    CHECK_EQ(result.errors[1].getMessage(), "@deprecated can be parametrized only by 1 argument");
+    CHECK_EQ(result.errors[2].getMessage(), "Cannot duplicate attribute '@deprecated'");
 
     // A compiler reports none of them: the source is valid Luau
     ParseOptions compiler;
@@ -8614,6 +8619,61 @@ local y = 1
     CHECK_EQ(result.errors.size(), 0);
     REQUIRE_EQ(result.root->body.size, 1);
     CHECK_EQ(result.root->body.data[0]->as<AstStatLocal>()->attributes.size, 0);
+}
+
+TEST_CASE_FIXTURE(Fixture, "commented_out_attributes_stay_off")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuwuNoinlineAttribute, true},
+        {FFlag::DebugLuwuEncourageInline, true},
+    };
+
+    const char* source = R"(
+--@[native]
+local function f() end
+
+--@[noinline]
+local function g() end
+
+--@[inline("hot")]
+local function h() end
+
+--@[native]
+local x = 1
+
+--@[some notes about y]
+local y = 1
+
+--@[deprecated, native]
+local z = 1
+
+--@[checked]
+local function k() end
+)";
+    auto attributeCounts = [](const ParseResult& result)
+    {
+        std::vector<size_t> counts;
+        for (AstStat* stat : result.root->body)
+        {
+            if (AstStatLocalFunction* function = stat->as<AstStatLocalFunction>())
+                counts.push_back(function->func->attributes.size);
+            else if (AstStatLocal* local = stat->as<AstStatLocal>())
+                counts.push_back(local->attributes.size);
+        }
+        return counts;
+    };
+
+    ParseOptions analysis;
+    analysis.analysisErrors = true;
+    ParseResult result = tryParse(source, analysis);
+    CHECK_EQ(result.errors.size(), 0);
+    CHECK(attributeCounts(result) == std::vector<size_t>{0, 0, 0, 0, 0, 1, 1});
+
+    // the compiler reads no comment at all
+    result = tryParse(source);
+    CHECK_EQ(result.errors.size(), 0);
+    CHECK(attributeCounts(result) == std::vector<size_t>{0, 0, 0, 0, 0, 0, 0});
 }
 
 TEST_CASE_FIXTURE(Fixture, "comment_attributes_are_comments_without_the_flag")

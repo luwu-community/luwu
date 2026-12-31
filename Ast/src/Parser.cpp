@@ -145,6 +145,9 @@ struct AttributeEntry
     // The arguments the attribute can't be written without, for editors to insert with its name; nullptr
     // when it needs none.
     const char* requiredArguments = nullptr;
+    // True for an attribute that changes how a function compiles. Written as a comment (`--@[native]`) it's off: people
+    // comment such an attribute out to turn it off.
+    bool changesCompilation = false;
 };
 
 // A table entry, in a value or a type, may itself *be* a table or a string, so `@deprecated {1, 2}`
@@ -246,7 +249,7 @@ std::vector<std::pair<Location, std::string>> inlineArgsValidator(Location attrL
 
 AttributeEntry kAttributeEntries[] = {
     {"checked", AstAttr::Type::Checked, AstAttr::Context::AnyFunction, "functions", nullptr, {}},
-    {"native", AstAttr::Type::Native, AstAttr::Context::AnyFunction, "functions", nullptr, {}},
+    {"native", AstAttr::Type::Native, AstAttr::Context::AnyFunction, "functions", nullptr, {}, nullptr, /* changesCompilation */ true},
     {"deprecated", AstAttr::Type::Deprecated, AstAttr::Context::Any, nullptr, kDeprecatedArgumentFields, deprecatedArgsValidator},
     {nullptr, AstAttr::Type::Checked, AstAttr::Context::None, nullptr, nullptr, {}}
 };
@@ -268,7 +271,9 @@ FlaggedAttributeEntry kFlaggedAttributeEntries[] = {
       AstAttr::Context::InlinableFunction,
       "a local function, a const function, a class method or a function expression",
       nullptr,
-      {}},
+      {},
+      nullptr,
+      /* changesCompilation */ true},
      &FFlag::LuwuNoinlineAttribute},
     {{"inline",
       AstAttr::Type::Inline,
@@ -276,7 +281,8 @@ FlaggedAttributeEntry kFlaggedAttributeEntries[] = {
       "a local function, a const function, a class method or a function expression",
       nullptr,
       inlineArgsValidator,
-      "(\"why this function should be inlined\")"},
+      "(\"why this function should be inlined\")",
+      /* changesCompilation */ true},
      &FFlag::DebugLuwuEncourageInline},
 };
 
@@ -318,6 +324,19 @@ static const AttributeEntry* findAttributeEntry(const char* attributeName)
     }
 
     return nullptr;
+}
+
+// Whether `text`, a comment that starts with `@[`, names an attribute that works as a comment.
+static bool startsWithCommentAttribute(std::string_view text)
+{
+    size_t start = 2;
+    while (start < text.size() && isSpace(text[start]))
+        start++;
+
+    size_t end = std::min(text.find_first_of(" \t,(){}[]\"'", start), text.size());
+
+    const AttributeEntry* entry = findAttributeEntry(std::string(text.substr(start, end - start)).c_str());
+    return entry && !entry->changesCompilation;
 }
 
 ParseError::ParseError(const Location& location, std::string message)
@@ -1386,6 +1405,9 @@ std::optional<AstAttr::Type> Parser::validateAttribute(
 
     if (const AttributeEntry* entry = findAttributeEntry(attributeName))
     {
+        if (parsingCommentAttributes && entry->changesCompilation)
+            return entry->type;
+
         type = entry->type;
         allowedContexts = entry->allowedContexts;
         allowedPositionsHint = entry->allowedPositionsHint;
@@ -1410,7 +1432,7 @@ std::optional<AstAttr::Type> Parser::validateAttribute(
         // check that attribute is not duplicated
         for (const AstAttr* attr : attributes)
         {
-            if (attr->type == *type && reportsAttributeErrors(attr))
+            if (attr->type == *type)
                 report(loc, "Cannot duplicate attribute '@%s'", attributeName);
         }
         if (argsValidator)
@@ -1742,9 +1764,6 @@ void Parser::validateAttributeContexts(const AstArray<AstAttr*>& attributes, Ast
         if (attr->type == AstAttr::Type::Unknown)
             continue;
 
-        if (!reportsAttributeErrors(attr))
-            continue;
-
         const AttributeEntry* entry = findAttributeEntry(attr->name.value);
         if (entry && !AstAttr::contextAllows(entry->allowedContexts, context))
             reportAttributeNotAllowed(attr->location, attr->name.value, entry->allowedPositionsHint, context);
@@ -1753,17 +1772,12 @@ void Parser::validateAttributeContexts(const AstArray<AstAttr*>& attributes, Ast
     }
 }
 
-bool Parser::reportsAttributeErrors(const AstAttr* attr) const
-{
-    return !attr->comment || options.analysisErrors;
-}
-
 void Parser::reportStatementAttributes(const AstArray<AstAttr*>& attributes)
 {
     for (const AstAttr* attr : attributes)
     {
         // An unknown attribute was already reported when it was parsed
-        if (attr->type != AstAttr::Type::Unknown && reportsAttributeErrors(attr))
+        if (attr->type != AstAttr::Type::Unknown)
             report(attr->location, "Attribute '@%s' cannot be applied to this statement", attr->name.value);
     }
 }
@@ -1806,12 +1820,16 @@ bool Parser::attributeLexemeFollows() const
 
 AstArray<AstAttr*> Parser::takeCommentAttributes(AstAttr::Context context)
 {
-    if (pendingCommentAttributes.empty())
+    // A compiler skips these comments. Only static analysis reads an attribute written as a comment.
+    if (pendingCommentAttributes.empty() || !options.analysisErrors)
         return {nullptr, 0};
 
     TempVector<AstAttr*> attributes(scratchAttr);
     for (const Lexeme& comment : pendingCommentAttributes)
     {
+        if (!startsWithCommentAttribute(std::string_view(comment.data, comment.getLength())))
+            continue;
+
         // Parsing the text after `--` at the comment's position makes every location point into the comment.
         const Position textStart(comment.location.begin.line, comment.location.begin.column + 2);
         FragmentParseResumeSettings resume{DenseHashMap<AstName, AstLocal*>{AstName()}, {}, textStart};
@@ -1827,13 +1845,12 @@ AstArray<AstAttr*> Parser::takeCommentAttributes(AstAttr::Context context)
         // Text after the closing `]` is ignored.
         AstArray<AstAttr*> parsed = parser.parseAttributes(context);
 
-        // A compiler skips a comment it can't read: valid Luau has to keep compiling. reportsAttributeErrors does the same
-        // for the checks made after parsing.
-        if (!parser.parseErrors.empty() && !options.analysisErrors)
-            continue;
-
         for (AstAttr* attribute : parsed)
         {
+            const AttributeEntry* entry = findAttributeEntry(attribute->name.value);
+            if (entry && entry->changesCompilation)
+                continue;
+
             attribute->comment = true;
             attributes.push_back(attribute);
         }

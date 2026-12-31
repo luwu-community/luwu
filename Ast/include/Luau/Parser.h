@@ -211,9 +211,6 @@ private:
     // no attribute applies to.
     void reportStatementAttributes(const AstArray<AstAttr*>& attributes);
 
-    // False for an attribute from a `--@[...]` comment when a compiler is parsing: valid Luau has to keep compiling.
-    bool reportsAttributeErrors(const AstAttr* attr) const;
-
     // "Attribute '@x' can only be applied to ..." / "... cannot be applied to ...".
     void reportAttributeNotAllowed(const Location& location, const char* attributeName, const char* allowedPositionsHint, AstAttr::Context context);
 
