@@ -84,6 +84,7 @@ namespace FFlag
 {
 Luau::FValue<bool> LuwuDecimalsNeedLeadingZero("LuwuDecimalsNeedLeadingZero", true, false);
 }
+LUAU_FASTFLAG(DebugLuwuNamelessFields)
 
 // Clip with DebugLuauReportReturnTypeVariadicWithTypeSuffix
 bool luau_telemetry_parsed_return_type_variadic_with_type_suffix = false;
@@ -2422,16 +2423,16 @@ bool Parser::isExprLValue(AstExpr* expr)
     // called.
     AstExprIndexName* index = expr->as<AstExprIndexName>();
     AstExprGlobal* global = expr->as<AstExprGlobal>();
-    // Luwu Destructuring (rfcs/destructuring.md): a position (`x.1`) can only be read
-    bool readsPosition = expr->is<AstExprIndexExpr>() && expr->as<AstExprIndexExpr>()->positional;
+    // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a position (`x.1`) is
+    // written like a field
 
     // the target was parsed just now, so it's the last name when it is one
     if (!bodyNames.empty() && bodyNames.back().node == expr)
         bodyNames.back().isAssigned = true;
 
     return (expr->is<AstExprLocal>() && !expr->as<AstExprLocal>()->local->isConst) ||
-           (global && !global->writtenAsSelf && !(FFlag::LuwuClasses && getMatchingClass(expr) != nullptr)) ||
-           (expr->is<AstExprIndexExpr>() && !readsPosition) || (index && (!index->qualifiedTrait || index->op == '.'));
+           (global && !global->writtenAsSelf && !(FFlag::LuwuClasses && getMatchingClass(expr) != nullptr)) || expr->is<AstExprIndexExpr>() ||
+           (index && (!index->qualifiedTrait || index->op == '.'));
 }
 
 // function funcname funcbody
@@ -4815,9 +4816,6 @@ void Parser::checkTypeName(const Name& name, bool declared)
 // names the variable (a class method's const `self` exists whatever that flag is).
 AstExprError* Parser::reportLValueError(AstExpr* expr)
 {
-    if (expr->is<AstExprIndexExpr>() && expr->as<AstExprIndexExpr>()->positional)
-        return reportExprError(expr->location, copy({expr}), "A position can only be read; assign the field by its name");
-
     if (expr->is<AstExprLocal>() && expr->as<AstExprLocal>()->local->isConst)
     {
         AstExprLocal* local = expr->as<AstExprLocal>();
@@ -5688,6 +5686,11 @@ Parser::Binding Parser::parseBinding(bool isConst, bool allowDefault, bool allow
     if (!name)
         name = Name(nameError, lexer.current().location);
 
+    return parseBindingAfterName(*name, isConst, allowDefault, attributes);
+}
+
+Parser::Binding Parser::parseBindingAfterName(const Name& name, bool isConst, bool allowDefault, const AstArray<AstAttr*>& attributes)
+{
     Position colonPosition = lexer.current().type == ':' ? lexer.current().location.begin : Position::missing();
     AstType* annotation = parseOptionalType();
 
@@ -5732,9 +5735,9 @@ Parser::Binding Parser::parseBinding(bool isConst, bool allowDefault, bool allow
     }
 
     if (options.storeCstData)
-        return Binding(*name, annotation, colonPosition, isConst, defaultValue, attributes);
+        return Binding(name, annotation, colonPosition, isConst, defaultValue, attributes);
     else
-        return Binding(*name, annotation, Position::missing(), isConst, defaultValue, attributes);
+        return Binding(name, annotation, Position::missing(), isConst, defaultValue, attributes);
 }
 
 AstArray<Position> Parser::extractAnnotationColonPositions(const TempVector<Binding>& bindings)
