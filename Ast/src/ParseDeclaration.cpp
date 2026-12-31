@@ -1445,8 +1445,13 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         return qualifier;
     };
 
-    // Luwu Traits (rfcs/classes/traits.md): whether the class body continues with `Animal.species = value`, a listed trait's
-    // name and a `.`, which would otherwise read as an assignment statement after a missing `end`
+    // The first `Name.field =` at or left of the `class` line whose `Name` isn't a listed trait. It's where a missing `end` is
+    // reported if the class turns out to have none.
+    std::optional<Lexeme> dedentedField;
+
+    // Luwu Traits (rfcs/classes/traits.md): whether the class body continues with `Animal.species = value`, which would otherwise
+    // read as an assignment statement after a missing `end`. The trait may be one reached through a listed trait's `needs`, which
+    // the parser can't look up in another module, so a class or trait that lists any trait takes `Name.field =` as a member.
     auto startsQualifiedField = [&]()
     {
         if (lexer.current().type != Lexeme::Name || lexer.lookahead().type != '.')
@@ -1466,7 +1471,13 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 return true;
         }
 
-        return false;
+        if (qualifierTraits().size == 0 || first == "self" || !assignsDottedName())
+            return false;
+
+        if (!dedentedField && lexer.current().location.begin.column <= start.begin.column)
+            dedentedField = lexer.current();
+
+        return true;
     };
 
     // Luwu Traits (rfcs/classes/traits.md): the qualified implementations, `Json.encode`, which don't share the class's names
@@ -1561,6 +1572,11 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         return next == Lexeme::Name || next == Lexeme::ReservedFunction;
     };
 
+    auto reportMissingEnd = [&](const Lexeme& at)
+    {
+        report(at.location, "Expected 'end' (to close '%s' at line %d), got %s", kind, classKeywordLocation.begin.line + 1, at.toString().c_str());
+    };
+
     while (!classBodyEnds())
     {
         // A class body and a statement list overlap: `const x = f()` is valid as either. So a class
@@ -1570,13 +1586,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         if (!isLocalMember() && !startsQualifiedField() && classBodyLooksLikeStatement(start))
         {
             if (!reportDedentedClassEnd(start, kind, classKeywordLocation))
-                report(
-                lexer.current().location,
-                "Expected 'end' (to close '%s' at line %d), got %s",
-                kind,
-                classKeywordLocation.begin.line + 1,
-                lexer.current().toString().c_str()
-            );
+                reportMissingEnd(dedentedField ? *dedentedField : lexer.current());
             unterminated = true;
             break;
         }
@@ -3010,6 +3020,13 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                     );
             }
         }
+    }
+
+    if (!unterminated && dedentedField && lexer.current().type != Lexeme::ReservedEnd)
+    {
+        if (!reportDedentedClassEnd(start, kind, classKeywordLocation))
+            reportMissingEnd(*dedentedField);
+        unterminated = true;
     }
 
     // TODO: We should use `expectMatchEndAndConsume`. It is difficult as we
