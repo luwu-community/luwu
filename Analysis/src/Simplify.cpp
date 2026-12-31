@@ -34,6 +34,9 @@ struct TypeSimplifier
 
     DenseHashSet<TypeId> blockedTypes{nullptr};
 
+    // Luwu: the tables `intersectWithSimpleDiscriminant` may change in place (see Simplify.h). Null when it must copy.
+    DenseHashSet<TypeId>* copiedTables = nullptr;
+
     int recursionDepth = 0;
 
     TypeId mkNegation(TypeId ty) const;
@@ -84,6 +87,8 @@ struct TypeSimplifier
     std::optional<TypeId> intersectWithSimpleDiscriminant(TypeId target, TypeId discriminant, DenseHashSet<TypeId>& seen) const;
 
     std::optional<TypeId> intersectWithSimpleDiscriminant(TypeId target, TypeId discriminant) const;
+
+    TypeId copyTableToNarrow(TypeId target) const;
 };
 
 // Match the exact type false|nil
@@ -1178,7 +1183,8 @@ TypeId TypeSimplifier::intersectTypeWithNegation(TypeId left, TypeId right)
     {
         // ~A & (B | C)
         bool changed = false;
-        std::set<TypeId> newParts;
+        // Luwu: a TypeIds keeps insertion order. Upstream's std::set orders the parts by address.
+        TypeIds newParts;
 
         for (TypeId part : rightUnion)
         {
@@ -1207,9 +1213,9 @@ TypeId TypeSimplifier::intersectTypeWithNegation(TypeId left, TypeId right)
         else if (0 == newParts.size())
             return builtinTypes->neverType;
         else if (1 == newParts.size())
-            return *begin(newParts);
+            return newParts.front();
         else
-            return arena->addType(UnionType{std::vector<TypeId>{begin(newParts), end(newParts)}});
+            return arena->addType(UnionType{newParts.take()});
     }
 
     if (auto pt = get<PrimitiveType>(right); pt && pt->type == PrimitiveType::Boolean)
@@ -2096,6 +2102,25 @@ std::optional<Property> TypeSimplifier::intersectProperty(const Property& target
     return {prop};
 }
 
+// Luwu: upstream copies the table for every discriminant. Narrowing by N keys then copies N tables of up to N properties.
+TypeId TypeSimplifier::copyTableToNarrow(TypeId target) const
+{
+    if (copiedTables && copiedTables->contains(target))
+        return target;
+
+    CloneState cs{builtinTypes};
+    TypeId result = shallowClone(target, *arena, cs, /* clonePersistentTypes */ true);
+    // Shallow cloning clears out scopes, so let's put back the
+    // scope from the original type.
+    TableType* copy = getMutable<TableType>(result);
+    LUAU_ASSERT(copy);
+    copy->scope = get<TableType>(target)->scope;
+
+    if (copiedTables)
+        copiedTables->insert(result);
+    return result;
+}
+
 std::optional<TypeId> TypeSimplifier::intersectWithSimpleDiscriminant(TypeId target, TypeId discriminant, DenseHashSet<TypeId>& seen) const
 {
     if (seen.contains(target))
@@ -2182,25 +2207,13 @@ std::optional<TypeId> TypeSimplifier::intersectWithSimpleDiscriminant(TypeId tar
                 if (tyProp->second.readTy == property->readTy && tyProp->second.writeTy == property->writeTy)
                     return target;
 
-                CloneState cs{builtinTypes};
-                TypeId result = shallowClone(target, *arena, cs, /* clonePersistentTypes */ true);
-                auto resultTtv = getMutable<TableType>(result);
-                LUAU_ASSERT(resultTtv);
-                resultTtv->props[tyProp->first] = *property;
-                // Shallow cloning clears out scopes, so let's put back the
-                // scope from the original type.
-                resultTtv->scope = ttv->scope;
+                TypeId result = copyTableToNarrow(target);
+                getMutable<TableType>(result)->props[tyProp->first] = *property;
                 return result;
             }
 
-            CloneState cs{builtinTypes};
-            TypeId result = shallowClone(target, *arena, cs, /* clonePersistentTypes */ true);
-            // Shallow cloning clears out scopes, so let's put back the
-            // scope from the original type.
-            auto resultTtv = getMutable<TableType>(result);
-            LUAU_ASSERT(resultTtv);
-            resultTtv->props.emplace(discProp->first, discProp->second);
-            resultTtv->scope = ttv->scope;
+            TypeId result = copyTableToNarrow(target);
+            getMutable<TableType>(result)->props.emplace(discProp->first, discProp->second);
             return result;
         }
 
@@ -2283,17 +2296,23 @@ std::optional<TypeId> intersectWithSimpleDiscriminant(
     NotNull<BuiltinTypes> builtinTypes,
     NotNull<TypeArena> arena,
     TypeId target,
-    TypeId discriminant
+    TypeId discriminant,
+    DenseHashSet<TypeId>* copiedTables
 )
 {
     if (!isSimpleDiscriminant(discriminant))
     {
+        // The result can hold one of `target`'s tables in several places. A later change in place would show up in each place.
+        if (copiedTables)
+            copiedTables->clear();
+
         if (isSimpleDiscriminant(target))
             return intersectWithSimpleDiscriminant(builtinTypes, arena, discriminant, target);
         return std::nullopt;
     }
 
     TypeSimplifier s{builtinTypes, arena};
+    s.copiedTables = copiedTables;
 
     return s.intersectWithSimpleDiscriminant(target, discriminant);
 }
