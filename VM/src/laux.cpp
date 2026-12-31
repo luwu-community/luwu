@@ -5,6 +5,7 @@
 
 #include "lobject.h"
 #include "lstate.h"
+#include "ltag.h"
 #include "lstring.h"
 #include "ltable.h"
 #include "lapi.h"
@@ -12,6 +13,7 @@
 #include "lgc.h"
 #include "lnumutils.h"
 #include "ldebug.h"
+#include "ldo.h"
 
 #include <string.h>
 
@@ -303,11 +305,21 @@ int luaL_getmetafield(lua_State* L, int obj, const char* event)
     // nothing new. That includes a private `__tostring`, since C code can read private members.
     // Luwu Traits (rfcs/classes/traits.md): a class or trait value's own metamethods (`function __tostring(Self)`) are in its
     // metatable, which lua_getmetatable doesn't expose either
-    if (lua_isobject(L, obj) || lua_isclass(L, obj))
+    // Luwu Tags (rfcs/tags.md): a tag has the metamethods of its traits
+    if (lua_isobject(L, obj) || lua_isclass(L, obj) || lua_istag(L, obj))
     {
         const TValue* value = luaA_toobject(L, obj);
-        LuaTable* mt = ttisobject(value) ? objectvalue(value)->lclass->objectmetatable : classvalue(value)->classmetatable;
-        const TValue* field = mt ? luaH_getstr(mt, luaS_new(L, event)) : luaO_nilobject;
+        TString* name = luaS_new(L, event);
+        const TValue* field;
+        if (ttistag(value))
+        {
+            field = luaR_tagmetamethod(L, value, name);
+        }
+        else
+        {
+            LuaTable* mt = ttisobject(value) ? objectvalue(value)->lclass->objectmetatable : classvalue(value)->classmetatable;
+            field = mt ? luaH_getstr(mt, name) : luaO_nilobject;
+        }
         if (ttisnil(field))
             return 0;
         luaC_threadbarrier(L);
@@ -740,6 +752,38 @@ void luaL_pushresultsize(luaL_Strbuf* B, size_t size)
 
 // }======================================================
 
+// Luwu Tags (rfcs/tags.md): the constructor call, `Wins(40)`, or the bare name of a tag without a field,
+// `Continue`
+static void pushtagstring(lua_State* L, int idx)
+{
+    // A payload can be another tag, nested as deep as a list: each level is a C call
+    if (++L->nCcalls >= LUAI_MAXCCALLS)
+        luaD_checkCstack(L);
+
+    // the payload and the text of each level stay on the stack until the outermost one finishes
+    luaL_checkstack(L, 4, "nested tags");
+
+    idx = lua_absindex(L, idx);
+    luaL_Strbuf b;
+    luaL_buffinit(L, &b);
+    luaL_addstring(&b, lua_gettagname(L, idx));
+
+    // a private field is shown only to its class's code
+    if (luaR_hidestagfield(L, luaA_toobject(L, idx)))
+    {
+        luaL_addstring(&b, "(<private>)");
+    }
+    else if (lua_gettagpayload(L, idx) != LUA_TNONE)
+    {
+        luaL_addchar(&b, '(');
+        luaR_addshowntop(&b);
+        luaL_addchar(&b, ')');
+    }
+
+    luaL_pushresult(&b);
+    L->nCcalls--;
+}
+
 static const char* tolstring(lua_State* L, int idx, size_t* len)
 {
     // Luwu Classes (rfcs/classes): a private `__tostring` only gives its text to code inside its class. Everywhere else the
@@ -801,6 +845,10 @@ static const char* tolstring(lua_State* L, int idx, size_t* len)
     case LUA_TINTEGER:
     case LUA_THEAPINTEGER:
         luaZ_pushstring(L, luaA_toobject(L, idx));
+        break;
+    case LUA_TTAG:
+    case LUA_TGCTAG:
+        pushtagstring(L, idx);
         break;
     default:
     {

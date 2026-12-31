@@ -45,6 +45,7 @@ LUAU_FASTFLAG(DebugLuwuEncourageInline)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuwuBundles)
 LUAU_FASTFLAG(LuwuDefaultArguments)
+LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(DebugLuwuMatchExpressions)
@@ -15976,8 +15977,9 @@ TEST_CASE("LBCConstantRegressionTest")
     CHECK_EQ(LBC_CONSTANT_CLASS_SHAPE, 10);
     CHECK_EQ(LBC_CONSTANT_VECTORD, 11);
     CHECK_EQ(LBC_CONSTANT_INTEGER_HEAP, 12);
+    CHECK_EQ(LBC_CONSTANT_TAG, 13);
 
-    CHECK_EQ(LBC_CONSTANT__COUNT, 13);
+    CHECK_EQ(LBC_CONSTANT__COUNT, 14);
 }
 
 TEST_CASE("ExportedClassesKeepDeclarationOrder")
@@ -17824,6 +17826,246 @@ return t
     CHECK_EQ(budgeted, unbudgeted);
     CHECK_EQ(lastWork, budget.work);
     CHECK_GT(budget.work, 40);
+}
+
+// Luwu Tags (rfcs/tags.md): `__wrap` and the methods of a `with` body inline where the tag is known. A method that reads the
+// tag's private field stays a call. The read checks which function is running.
+TEST_CASE("TagBodiesInline")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
+
+    const char* source = R"(
+tag Sum(value: number) with
+    function __wrap(a: number, b: number): number return a + b end
+    function get(self): number return self.value end
+end
+
+tag Hidden(private value: number) with
+    function get(self): number return self.value end
+    function one(self): number return 1 end
+end
+
+local function f(n)
+    return Sum(n, 2):get() + Hidden(n):one()
+end
+
+local function g(n)
+    return Hidden(n):get()
+end
+)";
+
+    std::string f = compileFunction(source, 4, 2);
+    CHECK_MESSAGE(f.find("MAKETAG") != std::string::npos, f);
+    CHECK_MESSAGE(f.find("CALL") == std::string::npos, f);
+
+    std::string g = compileFunction(source, 5, 2);
+    CHECK_MESSAGE(g.find("NAMECALL") != std::string::npos, g);
+}
+
+// Luwu Tags (rfcs/tags.md): a tag has no class, and a default is evaluated where the tag is made. Only a tag that's read as a
+// value stores a function for its default.
+TEST_CASE("TagMethodsInlineByDeclaration")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
+
+    // The three tags named A are different declarations. Each call inlines the function from the trait of the tag it names.
+    const char* source = R"(
+trait One
+    function id(self) return 1 end
+end
+trait Two needs One
+    function id(self) return 2 end
+end
+
+local function f()
+    tag A implements One
+    local first = A:id()
+    do
+        tag A(value: number) implements Two
+        first += A(5):id()
+    end
+    return first
+end
+
+local function g()
+    tag A implements Two
+    return A:id()
+end
+)";
+
+    CHECK_EQ("\n" + compileFunction(source, 2, 2), R"(
+LOADK R0 K0 [tag A]
+GETUPVAL R1 0
+LOADN R2 0
+NEWCLASSMEMBER R0 IMPLEMENTS R1 1
+DECLARETAG R0 K0 [tag A]
+NEWCLASSMEMBER R0 IMPLEMENTED
+LOADN R1 1
+LOADK R2 K1 [tag A]
+GETUPVAL R3 1
+LOADN R4 0
+NEWCLASSMEMBER R2 IMPLEMENTS R3 1
+DECLARETAG R2 K1 [tag A]
+NEWCLASSMEMBER R2 IMPLEMENTED
+LOADN R5 5
+MAKETAG R4 R2 R5
+LOADN R3 2
+ADD R1 R1 R3
+RETURN R1 1
+)");
+
+    CHECK_EQ("\n" + compileFunction(source, 3, 2), R"(
+LOADK R0 K0 [tag A]
+GETUPVAL R1 0
+LOADN R2 0
+NEWCLASSMEMBER R0 IMPLEMENTS R1 1
+DECLARETAG R0 K0 [tag A]
+NEWCLASSMEMBER R0 IMPLEMENTED
+LOADN R1 2
+RETURN R1 1
+)");
+}
+
+TEST_CASE("TagsCompileWithoutAClass")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}, {FFlag::LuwuDefaultArguments, true}};
+
+    CHECK_EQ("\n" + compileFunction(R"(
+local function f(n)
+    tag Ready
+    tag Fits(v: number = n + 1)
+    return Ready, Fits(), Fits(3)
+end
+)", 0), R"(
+DECLARETAG R1 K0 [tag Ready]
+DECLARETAG R2 K1 [tag Fits]
+MOVE R3 R1
+ADDK R5 R0 K2 [1]
+MAKETAG R4 R2 R5
+LOADN R6 3
+MAKETAG R5 R2 R6
+RETURN R3 3
+)");
+
+    CHECK_EQ("\n" + compileFunction(R"(
+local function g(n)
+    tag Kept(v: number = n)
+    return Kept
+end
+)", 1), R"(
+NEWCLOSURE R2 P0
+CAPTURE VAL R0
+DECLARETAG R1 K0 [tag Kept] DEFAULT R2
+RETURN R1 1
+)");
+}
+
+// Luwu Tags (rfcs/tags.md): a default calls the constructors of other tags. A chain of defaults must not copy each default
+// into the next.
+TEST_CASE("NestedTagDefaultsCompileInLinearSpace")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}, {FFlag::LuwuDefaultArguments, true}};
+
+    std::string source = "local function f(n)\ntag T0(v: unknown = n)\n";
+    for (int i = 1; i <= 60; ++i)
+    {
+        std::string previous = "T" + std::to_string(i - 1) + "()";
+        source += "tag T" + std::to_string(i) + "(v: unknown = { " + previous + ", " + previous + " })\n";
+    }
+    source += "return T60()\nend\n";
+
+    for (int level = 0; level <= 2; ++level)
+    {
+        Luau::BytecodeBuilder bcb;
+        Luau::CompileOptions options;
+        options.optimizationLevel = level;
+        Luau::compileOrThrow(bcb, source, options);
+        CHECK_LT(bcb.getBytecode().size(), 20000);
+    }
+}
+
+// Luwu Tags (rfcs/tags.md): a comparison that can't match stops the module from compiling at every optimization level. A tag
+// that only might be compared with another call's doesn't.
+TEST_CASE("ComparingWithAnotherCallsTagIsACompileError")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}};
+
+    auto errorLine = [](const std::string& source, int level) -> int
+    {
+        try
+        {
+            Luau::BytecodeBuilder bcb;
+            Luau::CompileOptions options;
+            options.optimizationLevel = level;
+            Luau::compileOrThrow(bcb, source, options);
+        }
+        catch (Luau::CompileError& e)
+        {
+            return int(e.getLocation().begin.line);
+        }
+        return -1;
+    };
+
+    for (int level = 0; level <= 2; ++level)
+    {
+        CHECK_EQ(errorLine("local function walk(n)\ntag Done\nif walk(n - 1) == Done then return end\nreturn Done\nend", level), 2);
+        CHECK_EQ(errorLine("local function walk(n)\ntag Done\nlocal r\nrepeat r = walk(n)\nuntil r == Done\nreturn Done\nend", level), 4);
+        CHECK_EQ(errorLine("local function walk(n)\ntag Done\nif n == 0 then return Done end\nreturn walk(n - 1)\nend", level), -1);
+    }
+}
+
+/// The compiler refuses `function Point()` above `class Point` with the error it gives for `Point = nil`.
+TEST_CASE("DefiningAFunctionNamedLikeALaterClassIsAnError")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}};
+
+    for (const char* source : {"function Point() end\nclass Point end", "function Point() end\ntag Point", "do function Point() end end\nclass Point end"})
+    {
+        CAPTURE(source);
+        try
+        {
+            compileFunction(source, 0, 1);
+            FAIL("Expected compile error");
+        }
+        catch (const Luau::CompileError& e)
+        {
+            CHECK_EQ(std::string(e.what()), "'Point' refers to a class and cannot be used as a variable name (defined on line 2)");
+        }
+    }
+}
+
+// Luwu Tags (rfcs/tags.md): a tag that `continue` jumps over has no value in the `until` condition. A skipped `local` has none either.
+TEST_CASE("LoopContinueUntilCantReadASkippedTag")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}};
+
+    auto errorOf = [](const char* source, int level) -> std::string
+    {
+        try
+        {
+            Luau::BytecodeBuilder bcb;
+            Luau::CompileOptions options;
+            options.optimizationLevel = level;
+            Luau::compileOrThrow(bcb, source, options);
+        }
+        catch (Luau::CompileError& e)
+        {
+            return e.what();
+        }
+        return "";
+    };
+
+    const std::string message =
+        "Local Stop used in the repeat..until condition is undefined because continue statement on line 2 jumps over it";
+    for (int level = 0; level <= 2; ++level)
+    {
+        CHECK_EQ(errorOf("repeat\nif skip() then continue end\ntag Stop\nuntil check(Stop)", level), message);
+        CHECK_EQ(errorOf("repeat\nif skip() then continue end\ntag Go, Stop\nuntil check(Stop)", level), message);
+        CHECK_EQ(errorOf("repeat\nif skip() then continue end\ntag Stop(value: number)\nuntil check(Stop(1))", level), message);
+        CHECK_EQ(errorOf("repeat\nif skip() then continue end\ntag Stop\nuntil check(function() return Stop end)", level), message);
+        CHECK_EQ(errorOf("repeat\ntag Stop\nif skip() then continue end\nuntil check(Stop)", level), "");
+        CHECK_EQ(errorOf("repeat\nif skip() then continue end\ntag Stop\nuntil check()", level), "");
+    }
 }
 
 TEST_CASE("CompileBudgetCountsEveryNodeTheFactsWalkReaches")
