@@ -30,7 +30,7 @@ export HEADERS: { Header } = {
     Header("lapix.h", "VM/include/lapix.h", "LUA_API"),
     Header("luacode.h", "Compiler/include/luacode.h", "LUACODE_API"),
     Header("luacodegen.h", "CodeGen/include/luacodegen.h", "LUACODEGEN_API"),
-    Header("luajitinliner.h", "Inliner/include/luajitinliner.h", "LUAJITINLINER_API"),
+    Header("luaruntimeinliner.h", "Inliner/include/luaruntimeinliner.h", "LUARUNTIMEINLINER_API"),
     Header("luaanalysis.h", "AnalysisApi/include/luaanalysis.h", "LUAANALYSIS_API"),
     Header("luwon.h", "Serialization/include/luwon.h", ""),
     Header("luwuserialization.h", "Serialization/include/luwuserialization.h", "LUALIB_API"),
