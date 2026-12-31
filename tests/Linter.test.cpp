@@ -2029,10 +2029,63 @@ print(pets.Kitten, a, b, c, d)
     CHECK_EQ(result.warnings[3].text, "Member 'Kitten' is deprecated, use 'Missing' instead");
     CHECK_EQ(result.warnings[3].location.begin, Position(6, 6));
 
-    // uses inside the declaring module are reported there
-    LintResult declaring = lintModule("game/pets");
+    // the module that declares them can use them without a warning
+    CHECK(lintModule("game/pets").warnings.empty());
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "DeprecatedExportedFunctionWarnsWhereItIsImported")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuauExportValueTypecheck, true},
+    };
+
+    fileResolver.source["game/sounds"] = R"(
+@[deprecated { use = "bark", reason = "Puppies grow up" }]
+export function yip() end
+export function bark() yip() end
+
+@deprecated
+local function growl() end
+growl()
+bark()
+)";
+    fileResolver.source["game/uses"] = R"(
+local sounds = require(game.sounds)
+sounds.yip()
+sounds.yip()
+
+local yip = sounds.yip
+yip()
+local again = yip
+again()
+)";
+    // a function returned in a table isn't an export: every use warns
+    fileResolver.source["game/returned"] = R"(
+@deprecated
+local function yip() end
+return { yip = yip }
+)";
+    fileResolver.source["game/usesReturned"] = R"(
+local yip = require(game.returned).yip
+yip()
+)";
+
+    LintResult result = lintModule("game/uses");
+    REQUIRE_EQ(result.warnings.size(), 3);
+    CHECK_EQ(result.warnings[0].text, "Member 'yip' is deprecated, use 'bark' instead. Puppies grow up");
+    CHECK_EQ(result.warnings[0].location.begin.line, 2);
+    CHECK_EQ(result.warnings[1].location.begin.line, 3);
+    CHECK_EQ(result.warnings[2].location.begin, Position(5, 12));
+
+    // only the function that isn't exported warns where it's declared
+    LintResult declaring = lintModule("game/sounds");
     REQUIRE_EQ(declaring.warnings.size(), 1);
-    CHECK_EQ(declaring.warnings[0].location.begin.line, 11);
+    CHECK_EQ(declaring.warnings[0].location.begin.line, 7);
+
+    CHECK_EQ(lintModule("game/usesReturned").warnings.size(), 2);
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "DeprecatedAttributeOnForwardedTypes")
