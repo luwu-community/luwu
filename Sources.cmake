@@ -235,6 +235,7 @@ target_sources(Luwu.Analysis PRIVATE
     Analysis/include/Luau/ApplyTypeFunction.h
     Analysis/include/Luau/AstJsonEncoder.h
     Analysis/include/Luau/AstQuery.h
+    Analysis/include/Luau/ArmChain.h
     Analysis/include/Luau/AstUtils.h
     Analysis/include/Luau/Autocomplete.h
     Analysis/include/Luau/AutocompleteTypes.h
@@ -342,6 +343,7 @@ target_sources(Luwu.Analysis PRIVATE
     Analysis/src/ApplyTypeFunction.cpp
     Analysis/src/AstJsonEncoder.cpp
     Analysis/src/AstQuery.cpp
+    Analysis/src/ArmChain.cpp
     Analysis/src/AstUtils.cpp
     Analysis/src/Autocomplete.cpp
     Analysis/src/AutocompleteCore.cpp
@@ -622,6 +624,7 @@ if(TARGET Luwu.UnitTest)
         tests/Typewriter.cpp
         tests/Typewriter.h
         tests/Typewriter.test.cpp
+        tests/UnreachableArms.test.cpp
         tests/TypeFunction.test.cpp
         tests/TypeFunction.user.test.cpp
         tests/TypeInfer.aliases.test.cpp
@@ -637,6 +640,10 @@ if(TARGET Luwu.UnitTest)
         tests/TypeInfer.externTypes.test.cpp
         tests/TypeInfer.functions.test.cpp
         tests/TypeInfer.generics.test.cpp
+        tests/TypeInfer.doExpr.test.cpp
+        tests/TypeInfer.match.test.cpp
+        tests/TypeInfer.tableComprehensions.test.cpp
+        tests/TypeInfer.ifLocal.test.cpp
         tests/TypeInfer.intersectionTypes.test.cpp
         tests/TypeInfer.docRefs.test.cpp
         tests/TypeInfer.loops.test.cpp
