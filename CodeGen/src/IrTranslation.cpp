@@ -14,6 +14,7 @@
 #include "ltm.h"
 
 #include <iterator>
+#include <math.h>
 
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(DebugLuwuIntegers)
@@ -1054,7 +1055,11 @@ static void translateInstBinaryNumeric(IrBuilder& build, int ra, int rb, int rc,
 
         // VM has special cases for exponentiation with constants
         if (tm == TM_POW && protok.value.n == 0.5)
-            result = build.inst(IrCmd::SQRT_NUM, vb);
+        {
+            // Luwu: this matches luai_numpowhalf. Upstream uses SQRT_NUM alone and differs from pow for -0 and -inf.
+            IrOp root = build.inst(IrCmd::SQRT_NUM, build.inst(IrCmd::ADD_NUM, vb, build.constDouble(0.0)));
+            result = build.inst(IrCmd::SELECT_NUM, root, build.constDouble(HUGE_VAL), vb, build.constDouble(-HUGE_VAL));
+        }
         else if (tm == TM_POW && protok.value.n == 2.0)
             result = build.inst(IrCmd::MUL_NUM, vb, vb);
         else if (tm == TM_POW && protok.value.n == 3.0)
@@ -1355,6 +1360,19 @@ IrOp translateFastCallN(IrBuilder& build, const Instruction* pc, int pcpos, bool
     IrOp builtinArg3 = customParams ? customArg3 : build.vmReg(ra + 3);
 
     IrOp fallback = build.fallbackBlock(pcpos);
+
+    // Luwu: from upstream's LuauCodegenFastcallArgumentLiveness (0.751). The VM exit reads
+    // every argument, including those the inline builtin doesn't.
+    if (nparams > 0)
+    {
+        build.inst(IrCmd::MARK_USED, build.vmReg(arg), build.constInt(customParams ? 1 : nparams));
+
+        if (customParams && nparams >= 2 && args.kind == IrOpKind::VmReg)
+            build.inst(IrCmd::MARK_USED, args, build.constInt(1));
+
+        if (customParams && nparams >= 3 && customArg3.kind == IrOpKind::VmReg)
+            build.inst(IrCmd::MARK_USED, customArg3, build.constInt(1));
+    }
 
     auto invokeBuiltin = [&]()
     {
