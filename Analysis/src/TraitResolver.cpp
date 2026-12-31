@@ -899,7 +899,7 @@ TraitFieldTypes TraitResolver::implementTraits(
         for (const auto& [name, _] : classValueType->props())
             ownStatics.insert(name);
 
-        // the class's own metamethods of its value are in the metatable, next to the `__call` that constructs
+        // metamethods the class defines for its class value are in the metatable, which also holds the `__call` that constructs
         const TableType* metatable = classValueType->metatable ? get<TableType>(follow(*classValueType->metatable)) : nullptr;
         if (metatable)
         {
