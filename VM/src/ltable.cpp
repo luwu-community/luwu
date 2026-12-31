@@ -171,7 +171,7 @@ LUAU_FORCEINLINE static unsigned int keyhash(const TValue* key)
         return numhash(nvalue(key));
     case LUA_TINTEGER:
     case LUA_THEAPINTEGER:
-        // equal bigints are separate objects, so the hash comes from the value
+        // two objects can hold the same bigint, and equal keys need the same hash
         return luaZ_hash(key);
     case LUA_TTAG:
     case LUA_TGCTAG:
