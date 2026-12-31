@@ -583,6 +583,15 @@ Lexeme Lexer::lookaheadSecond()
     return result;
 }
 
+void Lexer::splitNotEqual()
+{
+    LUAU_ASSERT(lexeme.type == Lexeme::NotEqual);
+
+    Position begin = lexeme.location.begin;
+    begin.column += 1;
+    lexeme = Lexeme(Location(begin, lexeme.location.end), '=');
+}
+
 bool Lexer::isReserved(const std::string& word)
 {
     for (int i = Lexeme::Reserved_BEGIN; i < Lexeme::Reserved_END; ++i)
