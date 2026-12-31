@@ -1,0 +1,280 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+print("testing errors that C functions build with lua_pusherror")
+
+class AppError() implements Error end
+
+-- Values for the longest constructor. A shorter one takes the first few.
+const ARGS = { "count", "a number", 12, "a reason" }
+--- How many values the constructor of each variant takes.
+const POSITIONS = {
+    NotIndexable = 4,
+    InvalidKey = 2,
+    NotCallable = 3,
+    InvalidOperation = 3,
+    MissingMember = 2,
+    ReadOnly = 2,
+    DivisionByZero = 0,
+    NotYieldable = 0,
+    StackOverflow = 0,
+    InvalidValue = 4,
+    InvalidType = 4,
+    AssertionFailed = 2,
+    Overflow = 3,
+    Underflow = 3,
+    CannotBeParsed = 2,
+    Fractional = 3,
+    NaN = 3,
+    Infinite = 3,
+    Negative = 3,
+    Positive = 3,
+    Unreachable = 2,
+    Unimplemented = 1,
+    Unsupported = 1,
+    NotFound = 2,
+    AlreadyExists = 2,
+    PermissionDenied = 2,
+    OutOfRange = 4,
+    InvalidState = 1,
+    Interrupt = 1,
+    TimedOut = 1,
+    ContractBroken = 2,
+    Disconnected = 2,
+    Full = 2,
+    Empty = 2,
+    Unavailable = 2,
+}
+
+--- Checks that `built` is what the constructor gave as `expected`.
+const function same(name: string, built, expected)
+    assert(class.isinstance(built, Error[name]), name)
+    assert(typeof(built) == typeof(expected), name)
+    assert(tostring(built) == tostring(expected), `{name}: {built} and {expected}`)
+    assert(built.blame == expected.blame, name)
+    for _, field in { "operation", "subject", "kind", "value", "label" } do
+        assert(built.context[field] == expected.context[field], `{name}.context.{field}`)
+    end
+end
+
+--- Checks that `f` raises a `variant` blamed on its caller, and gives the message.
+const function misuse(variant, f, ...): string
+    const ok, err = rawpcall(f, ...)
+    assert(not ok, "it didn't raise")
+    const _, message = pcall(f, ...)
+    assert(message == tostring(err), message)
+    assert(class.isinstance(err, variant), tostring(err))
+    assert(class.isinstance(err.blame, Error.Blame.Misuse))
+    return tostring(err)
+end
+
+const function equals(got: string, expected: string)
+    assert(got == expected, got)
+end
+
+-- each variant builds from any number of the values that its constructor takes
+do
+    local checked = 0
+    for name, variant in VARIANTS do
+        const positions = assert(POSITIONS[name], name)
+        for count = 0, positions do
+            same(name, pusherror(variant, table.unpack(ARGS, 1, count)), Error[name](table.unpack(ARGS, 1, count)))
+        end
+        checked += 1
+
+        const got = misuse(Error.InvalidValue, pusherror, variant, table.unpack({ 1, 2, 3, 4, 5 }, 1, positions + 1))
+        equals(got, `'lua_pusherror': argument 'nargs' must be at most {positions} for Error.{name}, got {positions + 1}`)
+    end
+    assert(checked == 35)
+    assert(VARIANTS.Runtime == nil)
+end
+
+-- the values are the constructor's parameters in order
+do
+    const err = pusherror(VARIANTS.OutOfRange, 12, 1, 10, "too many cats")
+    assert(err.value == 12 and err.min == 1 and err.max == 10 and err.reason == "too many cats")
+    assert(err.context.value == Some(12))
+
+    -- nil can be the wrong value of an InvalidValue, and means that a NotFound has no value
+    assert(pusherror(VARIANTS.InvalidValue, "count", "a number", nil).context.value == Some(nil))
+    assert(pusherror(VARIANTS.NotFound, nil).context.value == None)
+end
+
+-- each field of the context
+do
+    const err = pusherror(VARIANTS.NotFound, "a.txt")
+    assert(setcontext(err, FIELDS.operation, "fs.read") == err)
+    setcontext(err, FIELDS.subject, "path")
+    setcontext(err, FIELDS.kind, "argument")
+    setcontext(err, FIELDS.value, "b.txt")
+    setcontext(err, FIELDS.label, "(a config file)")
+
+    const context = err.context
+    assert(context.operation == "fs.read" and context.subject == "path" and context.kind == "argument")
+    assert(context.value == Some("b.txt") and context.label == "(a config file)")
+    -- NotFound's constructor takes the value as `subject`
+    assert(err.subject == "b.txt")
+    equals(tostring(err), "fs.read: \"b.txt\" (a config file) was not found")
+
+    -- nil clears a field
+    for _, field in FIELDS do
+        setcontext(err, field, nil)
+    end
+    same("NotFound", err, Error.NotFound())
+    assert(err.subject == nil)
+end
+
+-- a subject is a name, a position, or both
+do
+    const err = pusherror(VARIANTS.InvalidValue, "size", "positive", -3)
+    setcontext(err, FIELDS.operation, "resize")
+    equals(tostring(err), "'resize': argument 'size' must be positive, got -3")
+
+    setcontext(err, FIELDS.subject, "count")
+    assert(err.subject == "count" and err.context.subject == "count")
+    equals(tostring(err), "'resize': argument 'count' must be positive, got -3")
+
+    setbundlesubject(err, "count", 2)
+    assert(err.context.subject == bundle.pack("count", 2))
+    equals(tostring(err), "'resize': argument 'count' (#2) must be positive, got -3")
+
+    setcontext(err, FIELDS.subject, 2)
+    assert(err.context.subject == 2)
+
+    for _, kind in { "argument", "field", "value" } do
+        setcontext(err, FIELDS.kind, kind)
+        assert(err.context.kind == kind)
+    end
+end
+
+-- the value can be anything
+do
+    const err = pusherror(VARIANTS.InvalidValue, "size", "positive", -3)
+    const object = {}
+    for _, value in { 1, "a", true, object, Some(1), none, Error.NotFound("a") } do
+        setcontext(err, FIELDS.value, value)
+        assert(err.context.value == Some(value) and rawequal(err.got, value))
+    end
+    setcontext(err, FIELDS.value, nil)
+    assert(err.context.value == Some(nil) and err.got == nil)
+
+    -- a variant whose constructor takes no value has one in its context
+    const state = pusherror(VARIANTS.InvalidState, "closed")
+    setcontext(state, FIELDS.value, 5)
+    assert(state.context.value == Some(5) and state.reason == "closed")
+end
+
+-- a context that several errors have isn't changed for the others
+do
+    const shared = Error.Context {
+        subject = "path",
+        value = "a.txt",
+    }
+    const first, second = Error.NotFound.with(shared), Error.PermissionDenied.with(shared)
+    setcontext(first, FIELDS.operation, "fs.read")
+    assert(first.context.operation == "fs.read")
+    assert(shared.operation == nil and second.context == shared)
+end
+
+-- an error that the VM raised without a context gets one
+do
+    const ok, err = rawpcall(function()
+        -- allow(cast, any): the indexing has to fail
+        return (nil :: any).field
+    end)
+    assert(not ok and class.isinstance(err, Error.NotIndexable) and err.context == nil)
+    const message = tostring(err)
+    setcontext(err, FIELDS.operation, "load")
+    assert(err.context.operation == "load" and err.context.value == None and err.context.subject == nil)
+    equals(tostring(err), `load: {message}`)
+end
+
+-- the blame of any object that implements `Error` can change
+do
+    for _, err in { pusherror(VARIANTS.NotFound, "a.txt"), AppError() } do
+        for name, blame in BLAMES do
+            assert(setblame(err, blame) == err)
+            assert(class.isinstance(err.blame, Error.Blame[name]), name)
+        end
+    end
+
+    const err = pusherror(VARIANTS.NotFound, "a.txt")
+    equals(tostring(setblame(err, BLAMES.Misuse)), "\"a.txt\" must exist, but it was not found")
+
+    for _, wrong in { 5, "text", {}, Error, Error.NotFound, Some(1) } do
+        misuse(Error.InvalidType, setblame, wrong, BLAMES.Misuse)
+        misuse(Error.InvalidType, setcontext, wrong, FIELDS.operation, "f")
+    end
+    equals(misuse(Error.InvalidType, setblame, 5, BLAMES.Misuse), "'lua_seterrorblame': argument 'idx' must be an object that implements Error, got a number")
+
+    -- only the builtin variants have a context
+    misuse(Error.InvalidType, setcontext, AppError(), FIELDS.operation, "f")
+    equals(misuse(Error.InvalidType, setcontext, 5, FIELDS.value, 1), "'lua_seterrorcontext': argument 'idx' must be a builtin Error variant, got a number")
+end
+
+-- a value that a field doesn't take leaves the error as it was
+do
+    const err = pusherror(VARIANTS.NotFound, "a.txt")
+    for _, wrong in { 5, true, {}, bundle.pack("a", 1) } do
+        for _, name in { "operation", "kind", "label" } do
+            misuse(Error.InvalidType, setcontext, err, FIELDS[name], wrong)
+        end
+    end
+    for _, wrong in { true, {}, bundle.pack("a", "b"), bundle.pack(1, "a"), bundle.pack("a", 1, 2), bundle.pack("a") } do
+        misuse(Error.InvalidType, setcontext, err, FIELDS.subject, wrong)
+    end
+    same("NotFound", err, Error.NotFound("a.txt"))
+
+    equals(misuse(Error.InvalidType, setcontext, err, FIELDS.label, 5), "'lua_seterrorcontext': field 'context.label' must be a string, got a number")
+    equals(
+        misuse(Error.InvalidType, setcontext, err, FIELDS.subject, true),
+        "'lua_seterrorcontext': field 'context.subject' must be a string, a number, or a bundle of both, got a boolean"
+    )
+    equals(
+        misuse(Error.InvalidValue, setcontext, err, FIELDS.kind, "cat"),
+        "'lua_seterrorcontext': field 'context.kind' must be \"argument\", \"field\", or \"value\", got \"cat\""
+    )
+end
+
+-- `try` and `pcall` catch a raised one
+do
+    const result = try raiseerror(VARIANTS.NotFound, "a.txt")
+    assert(class.isinstance(result, Err))
+    same("NotFound", result.error, Error.NotFound("a.txt"))
+    assert(string.find(result.module, "error_c_api", 1, true) and result.line > 0)
+    assert(result.error:Error.line == result.line)
+
+    for name, variant in VARIANTS do
+        const count = POSITIONS[name]
+        const ok, err = pcall(raiseerror, variant, table.unpack(ARGS, 1, count))
+        assert(not ok)
+        same(name, err, Error[name](table.unpack(ARGS, 1, count)))
+    end
+
+    -- a `try` doesn't catch a bug
+    const ok, err = pcall(function()
+        return try raiseerror(VARIANTS.OutOfRange, 12, 1, 10)
+    end)
+    assert(not ok and class.isinstance(err, Error.OutOfRange))
+end
+
+-- the calls store new values in errors that the collector has marked
+for i = 1, 2000 do
+    collectgarbage("step", 1)
+    const err = pusherror(VARIANTS.OutOfRange, `value {i}`, `min {i}`, `max {i}`, `reason {i}`)
+    collectgarbage("step", 1)
+    setcontext(err, FIELDS.operation, `operation {i}`)
+    collectgarbage("step", 1)
+    setcontext(err, FIELDS.value, `changed {i}`)
+    collectgarbage("step", 1)
+    setbundlesubject(err, `subject {i}`, i)
+    collectgarbage("step", 1)
+    setblame(err, BLAMES.Failure)
+    if i % 100 == 0 then
+        collectgarbage("collect")
+    end
+
+    assert(err.value == `changed {i}` and err.min == `min {i}` and err.max == `max {i}` and err.reason == `reason {i}`)
+    assert(err.context.operation == `operation {i}` and err.context.value == Some(`changed {i}`))
+    assert(err.context.subject == bundle.pack(`subject {i}`, i) and class.isinstance(err.blame, Error.Blame.Failure))
+end
+
+return "OK"
