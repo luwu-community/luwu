@@ -2756,6 +2756,20 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                     nullptr
                 );
 
+            // Luwu Serialization (rfcs/serialization.md): a special field the registry puts on the class value (`__tag`) is
+            // written `static`, since nothing applies the registry's placement for it
+            bool classField = fieldName && !qualifiedTrait && special->placement == kStaticPlacement;
+            if (classField && placementKeyword != PlacementKeyword::Static)
+            {
+                report(propName->location, "Write 'static %s': it belongs to the class, not to each object", propName->name.value);
+                Position before = constLocation ? constLocation->begin : propName->location.begin;
+                std::optional<Location> placedAt = inheritPattern ? inheritPattern->location : placementLocation;
+                if (placedAt)
+                    addEditToReported(propName->location, *placedAt, "static");
+                else
+                    addEditToReported(propName->location, Location(before, before), "static ");
+            }
+
             if (expectLocation && equalsLocation)
                 report(*equalsLocation, "Expected fields can't have default values");
 

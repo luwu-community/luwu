@@ -10,6 +10,7 @@
 #include "Luau/Helpifier.h"
 #include "Luau/LuwuFlags.h"
 #include "Luau/IntegerParsing.h"
+#include "Luau/LuwonSyntax.h"
 #include "Luau/StringUtils.h"
 #include "Luau/TimeTrace.h"
 
@@ -598,6 +599,9 @@ ParseResult Parser::parseOnce(
 
 ParseResult Parser::finishParse(Parser& p, AstStatBlock* root, const char* buffer, size_t bufferSize)
 {
+    if (p.options.luwon)
+        checkLuwonSyntax(root, p.parseErrors);
+
     if (!p.globs.empty())
         p.useCamelCaseInGlobs(root);
 

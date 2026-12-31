@@ -67,6 +67,10 @@ const ClassMemberName kNames[] = {
     // The one field name that starts with `__`, in any placement. It's private, so only the class decides whether it's ok.
     {"__ok", ClassMemberNameKind::Field, kBoth, kSharedPlacement, kAnyPlacement, false, nullptr, ClassMemberNameReturn::Anything, false, ClassMemberNameAccess::Private},
 
+    // Luwu Serialization (rfcs/serialization.md): the tag every format writes a class's objects with and decodes them by:
+    // a class name, or a namespace, `.` and a class name. It's the class's, so it's written `static`.
+    {"__tag", ClassMemberNameKind::Field, ClassMemberName_InClasses, kStaticPlacement, 1 << int(PlacementKeyword::Static), false, nullptr, ClassMemberNameReturn::Anything, false, ClassMemberNameAccess::Any},
+
     // Luwu opaque values: `class.Opaque`'s mark, which classes get by implementing it
     {"__opaque", ClassMemberNameKind::BuiltinTraitField, ClassMemberName_InTraits, kSharedPlacement, kNoPlacement, false, nullptr, ClassMemberNameReturn::Anything, false, ClassMemberNameAccess::Private},
 
