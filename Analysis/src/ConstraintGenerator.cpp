@@ -2380,9 +2380,10 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatAssign* ass
             getMutable<BlockedType>(t)->setOwner(uc);
     }
 
+    const DeprecatedInfoPtr deprecatedInfo = shareDeprecatedInfo(assign->attributes);
     for (size_t i = 0; i < assign->vars.size; ++i)
     {
-        visitLValue(scope, assign->vars.data[i], valueTypes[i]);
+        visitLValue(scope, assign->vars.data[i], valueTypes[i], deprecatedInfo);
     }
 
     return ControlFlow::None;
@@ -4515,16 +4516,16 @@ std::tuple<TypeId, TypeId, RefinementId> ConstraintGenerator::checkBinary(
     }
 }
 
-void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExpr* expr, TypeId rhsType)
+void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExpr* expr, TypeId rhsType, const DeprecatedInfoPtr& deprecatedInfo)
 {
     if (auto e = expr->as<AstExprLocal>())
         visitLValue(scope, e, rhsType);
     else if (auto e = expr->as<AstExprGlobal>())
         visitLValue(scope, e, rhsType);
     else if (auto e = expr->as<AstExprIndexName>())
-        visitLValue(scope, e, rhsType);
+        visitLValue(scope, e, rhsType, deprecatedInfo);
     else if (auto e = expr->as<AstExprIndexExpr>())
-        visitLValue(scope, e, rhsType);
+        visitLValue(scope, e, rhsType, deprecatedInfo);
     else if (auto e = expr->as<AstExprError>())
     {
         // If we end up with some sort of error expression in an lvalue
@@ -4620,7 +4621,7 @@ void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExprGlobal* glob
     }
 }
 
-void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExprIndexName* expr, TypeId rhsType)
+void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExprIndexName* expr, TypeId rhsType, const DeprecatedInfoPtr& deprecatedInfo)
 {
     TypeId lhsTy = check(scope, expr->expr).ty;
     TypeId propTy = arena->addType(BlockedType{});
@@ -4629,7 +4630,7 @@ void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExprIndexName* e
     bool incremented = recordPropertyAssignment(lhsTy);
 
     auto apc =
-        addConstraint(scope, expr->location, AssignPropConstraint{lhsTy, expr->index.value, rhsType, expr->indexLocation, propTy, incremented});
+        addConstraint(scope, expr->location, AssignPropConstraint{lhsTy, expr->index.value, rhsType, expr->indexLocation, propTy, incremented, deprecatedInfo});
     getMutable<BlockedType>(propTy)->setOwner(apc);
 
     forgetPropertyTests(scope, expr, expr->expr, expr->index.value);
@@ -4657,7 +4658,7 @@ void ConstraintGenerator::forgetPropertyTests(const ScopePtr& scope, AstExpr* as
     updateRValueRefinements(scope, *propertyDef, declared);
 }
 
-void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExprIndexExpr* expr, TypeId rhsType)
+void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExprIndexExpr* expr, TypeId rhsType, const DeprecatedInfoPtr& deprecatedInfo)
 {
     if (auto constantString = expr->index->as<AstExprConstantString>())
     {
@@ -4670,7 +4671,7 @@ void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExprIndexExpr* e
         bool incremented = recordPropertyAssignment(lhsTy);
 
         auto apc = addConstraint(
-            scope, expr->location, AssignPropConstraint{lhsTy, propName, rhsType, expr->index->location, propTy, incremented}
+            scope, expr->location, AssignPropConstraint{lhsTy, propName, rhsType, expr->index->location, propTy, incremented, deprecatedInfo}
         );
         getMutable<BlockedType>(propTy)->setOwner(apc);
 

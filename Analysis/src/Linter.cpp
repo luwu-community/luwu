@@ -853,7 +853,12 @@ private:
         {
             AstStat* stmt = node->body.data[i];
 
-            Statement s = {stmt->location, stmt->location.begin.line, false};
+            // Attributes on the line above an assignment aren't part of its layout.
+            Location start = stmt->location;
+            if (AstStatAssign* assign = stmt->as<AstStatAssign>(); assign && assign->attributes.size > 0)
+                start = assign->vars.data[0]->location;
+
+            Statement s = {start, start.begin.line, false};
             stack.push_back(s);
 
             stmt->visit(this);
@@ -2602,6 +2607,15 @@ private:
     // Locals holding a deprecated export, as in `local bark = sounds.bark`. The declaration gets the warning in an importing
     // module, and later uses of the local get none.
     DenseHashSet<AstLocal*> localsHoldingExports{nullptr};
+
+    // A property that an assignment such as `@deprecated module.dog = "woof"` deprecates. Uses above `start` don't warn.
+    struct DeprecatedAssignment
+    {
+        const TableType* table;
+        AstName property;
+        Position start;
+    };
+    std::vector<DeprecatedAssignment> deprecatedAssignments;
     // The node whose children visitWithTypeNames is currently visiting; see there.
     AstNode* expandingNode = nullptr;
 
@@ -2624,6 +2638,22 @@ private:
             {
                 for (AstLocal* var : node->vars)
                     outer->deprecatedLocals[var] = AttributeDeprecation{*info, "Variable"};
+            }
+
+            return true;
+        }
+
+        bool visit(AstStatAssign* node) override
+        {
+            if (!findDeprecatedInfo(node->attributes))
+                return true;
+
+            for (AstExpr* var : node->vars)
+            {
+                AstExprIndexName* index = var->as<AstExprIndexName>();
+                const TableType* table = index ? outer->tableTypeOf(index->expr) : nullptr;
+                if (table)
+                    outer->deprecatedAssignments.push_back(DeprecatedAssignment{table, index->index, node->location.begin});
             }
 
             return true;
@@ -2825,14 +2855,49 @@ private:
         return false;
     }
 
+    const TableType* tableTypeOf(AstExpr* value)
+    {
+        std::optional<TypeId> type = context->getType(value);
+        return type ? getTableType(*type) : nullptr;
+    }
+
+    // Whether the property is only deprecated by an assignment below `use`.
+    bool isDeprecatedLater(const TableType* table, AstName property, Position use) const
+    {
+        for (const DeprecatedAssignment& assignment : deprecatedAssignments)
+        {
+            if (assignment.table == table && assignment.property == property)
+                return use < assignment.start;
+        }
+
+        return false;
+    }
+
+    // The assignment with the attribute doesn't warn about the property it deprecates.
+    bool visit(AstStatAssign* node) override
+    {
+        if (!findDeprecatedInfo(node->attributes))
+            return true;
+
+        for (AstExpr* var : node->vars)
+        {
+            AstExprIndexName* index = var->as<AstExprIndexName>();
+            AstExpr* visited = index ? index->expr : var;
+            visited->visit(this);
+        }
+        for (AstExpr* value : node->values)
+            value->visit(this);
+
+        return false;
+    }
+
     bool holdsDeprecatedExport(AstExpr* value)
     {
         if (AstExprLocal* local = value->as<AstExprLocal>())
             return local->local->isExported || localsHoldingExports.contains(local->local);
 
         AstExprIndexName* index = value->as<AstExprIndexName>();
-        std::optional<TypeId> receiver = index ? context->getType(index->expr) : std::nullopt;
-        const TableType* table = receiver ? get<TableType>(follow(*receiver)) : nullptr;
+        const TableType* table = index ? tableTypeOf(index->expr) : nullptr;
         if (!table)
             return false;
 
@@ -3123,6 +3188,9 @@ private:
             {
                 if (prop->second.deprecated)
                 {
+                    if (isDeprecatedLater(tty, node->index, node->location.begin))
+                        return;
+
                     // strip synthetic typeof() for builtin tables
                     LintWarning* warning;
                     if (tty->name && tty->name->compare(0, 7, "typeof(") == 0 && tty->name->back() == ')')

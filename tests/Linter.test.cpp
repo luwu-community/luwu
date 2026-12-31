@@ -2088,6 +2088,70 @@ yip()
     CHECK_EQ(lintModule("game/usesReturned").warnings.size(), 2);
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "DeprecatedAttributeOnAssignments")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuwuAttributesEverywhere, true},
+    };
+
+    fileResolver.source["game/sounds"] = R"(
+local module = {}
+module.cat = "meow"
+print(module.cat)
+
+@[deprecated { use = "bark", reason = "Puppies grow up" }]
+module.dog = "woof"
+module.bark = "bark"
+print(module.dog)
+
+module.dog = "ruff"
+print(module.dog)
+
+@deprecated
+module.cat = "purr"
+print(module.cat)
+
+local function play()
+    @deprecated
+    module.volume, module.pitch = 1, 2
+    return module.volume
+end
+play()
+return module
+)";
+    fileResolver.source["game/uses"] = R"(
+local sounds = require(game.sounds)
+print(sounds.dog, sounds.bark, sounds.pitch)
+)";
+    // the type belongs to every value annotated with it, so assigning to one value doesn't deprecate the property
+    fileResolver.source["game/declared"] = R"(
+type Sounds = { dog: string }
+local first: Sounds = { dog = "woof" }
+local second: Sounds = { dog = "woof" }
+@deprecated
+first.dog = "bark"
+print(second.dog)
+)";
+
+    LintResult result = lintModule("game/sounds");
+    REQUIRE_EQ(result.warnings.size(), 5);
+    checkDeprecatedWarning(
+        result.warnings[0], Position(8, 6), Position(8, 16), "Member 'dog' is deprecated, use 'bark' instead. Puppies grow up"
+    );
+    CHECK_EQ(result.warnings[1].location.begin, Position(10, 0));
+    CHECK_EQ(result.warnings[2].location.begin, Position(11, 6));
+    CHECK_EQ(result.warnings[3].location.begin, Position(15, 6));
+    CHECK_EQ(result.warnings[4].location.begin, Position(20, 11));
+
+    LintResult uses = lintModule("game/uses");
+    REQUIRE_EQ(uses.warnings.size(), 2);
+    CHECK_EQ(uses.warnings[0].location.begin, Position(2, 6));
+    CHECK_EQ(uses.warnings[1].location.begin, Position(2, 31));
+
+    CHECK(lintModule("game/declared").warnings.empty());
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "DeprecatedAttributeOnForwardedTypes")
 {
     ScopedFastFlag sffs[] = {
