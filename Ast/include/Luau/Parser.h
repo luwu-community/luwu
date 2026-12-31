@@ -403,7 +403,7 @@ private:
     // an enum declared there. Given a top-level class or trait.
     void reportEnumRefs(AstStatClass* root);
 
-    // Luwu Traits (rfcs/classes/traits.md): whether the tokens here are a qualified field, `A.b = v` or `A.b: T = v`
+    // Luwu Traits (rfcs/classes/traits.md): whether a qualified field starts here, as in `A.b = v`
     bool assignsDottedName();
 
     // Luwu Traits (rfcs/classes/traits.md): reports a placement or `scoped`, written as `modifier`, on a constructor parameter or
