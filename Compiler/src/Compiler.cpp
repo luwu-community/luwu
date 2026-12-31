@@ -323,6 +323,8 @@ struct Compiler
 
         // The locals declared without a value whose only assignment is a class (see classHeldBy)
         DenseHashMap<AstLocal*, ClassAssignment> assignments{nullptr};
+        // the innermost function around each class statement, or null at the top level
+        DenseHashMap<AstStatClass*, AstExprFunction*> enclosingFunctions{nullptr};
         // some class statement is in a function or loop (AstStatClass::isNewEachRun)
         bool anyIsNewEachRun = false;
     };
@@ -6681,6 +6683,100 @@ struct Compiler
         return copy;
     }
 
+    // Luwu Traits (rfcs/classes/traits.md): whether a trait's function has the statement of `decl` in it, at any depth
+    bool isDeclaredInTraitFunction(AstStatClass* decl)
+    {
+        while (AstStatClass* owner = lexicalClassOf(bindings.enclosingFunctions[decl]))
+        {
+            if (owner->isTrait)
+                return true;
+            decl = owner;
+        }
+
+        return false;
+    }
+
+    // Luwu Classes (rfcs/classes): moves the functions that a class statement creates ahead of each function with the
+    // statement in it. Those functions are:
+    // - the ones the compiler adds to a class, like its constructor. A class's copy of a trait's function (FunctionCopies) can
+    //   be deeper than the functions added to a class that the trait's function declares.
+    // - the copies of trait functions
+    // Each function in `functions` already comes after the functions written in it.
+    void moveClassFunctionsUp(AstStatBlock* root, std::vector<AstExprFunction*>& functions)
+    {
+        DenseHashMap<AstExprFunction*, std::vector<AstStatClass*>> classesIn{nullptr};
+        moduleIndex.forEachIn<AstStatClass>(
+            root,
+            [&](AstStatClass* decl)
+            {
+                if (AstExprFunction* enclosing = bindings.enclosingFunctions[decl])
+                    classesIn[enclosing].push_back(decl);
+            }
+        );
+
+        DenseHashMap<AstExprFunction*, AstStatClass*> addedTo{nullptr};
+        for (const auto* added : {&classPrimaryInitFn, &classPodDefaultsFn, &traitInitFn, &traitNeedsFn, &classImplementsFn})
+            for (const auto& [decl, function] : *added)
+                addedTo[function] = decl;
+        for (const auto& [decl, constructor] : classConstructors)
+            addedTo[constructor.function] = decl;
+
+        // each list is in the order of `functions`: a copy comes after the copies of the functions written in it
+        std::unordered_map<AstStatClass*, std::vector<AstExprFunction*>> addedFunctions;
+        std::unordered_map<const FunctionCopies*, std::vector<AstExprFunction*>> copiedTogether;
+        for (AstExprFunction* function : functions)
+        {
+            if (AstStatClass* const* decl = addedTo.find(function))
+                addedFunctions[*decl].push_back(function);
+            else if (const FunctionCopies* const* copies = functionCopiesOf.find(function))
+                copiedTogether[*copies].push_back(function);
+        }
+
+        std::vector<AstExprFunction*> ordered;
+        ordered.reserve(functions.size());
+        DenseHashSet<AstExprFunction*> visited{nullptr};
+
+        // The recursion is a few calls deep whatever the source nests. The functions written in a class are visited innermost
+        // first, and a class in a trait's function has no copies (buildTraitFunctionCopies).
+        auto visit = [&](auto& visit, AstExprFunction* function) -> void
+        {
+            if (visited.contains(function))
+                return;
+            visited.insert(function);
+
+            if (const std::vector<AstStatClass*>* found = classesIn.find(writtenFunction(function)))
+            {
+                for (AstStatClass* decl : *found)
+                {
+                    // `functions` can have the trait after the class that needs the copy
+                    if (functionCopiesOf.contains(function))
+                    {
+                        std::vector<AstExprFunction*> written;
+                        gatherFunctionsIn(decl, written);
+                        for (AstExprFunction* inner : written)
+                            visit(visit, inner);
+                    }
+
+                    if (const ClassTraits* known = classTraits.find(decl))
+                        for (const TraitFunctionCopy& copy : known->copies)
+                            for (AstExprFunction* copied : copiedTogether[functionCopiesOf[copy.function]])
+                                visit(visit, copied);
+
+                    for (AstExprFunction* added : addedFunctions[decl])
+                        visit(visit, added);
+                }
+            }
+
+            ordered.push_back(function);
+        };
+
+        for (AstExprFunction* function : functions)
+            visit(visit, function);
+
+        LUAU_ASSERT(ordered.size() == functions.size());
+        functions = std::move(ordered);
+    }
+
     // Luwu Traits (rfcs/classes/traits.md): for each class, creates its copy of every function it gets from a trait declared
     // earlier in this file (ClassTraits::copies). Those copies are compiled ahead of time and can run natively.
     // - Why: each class implementing a trait runs its own copy of the trait's functions, as a method of that class. Without
@@ -6693,6 +6789,8 @@ struct Compiler
     //   version with `Trait.method(self)`, and that runs the trait's code through this copy. Skips `expect` functions
     //   (no body), and `own` functions (a factory's `__create` and the `__implemented` hook among them), which belong
     //   to the trait, not the class.
+    // - Skips the classes declared in a trait's function. A copy of that function would need the copies made for those classes,
+    //   and a class can implement the trait it's declared in: the copy would need itself. The VM copies the traits' functions for those classes.
     // - Also copies each trait's `__traitinit`, which construction runs for every object (LOP_INITTRAITS), so the trait's
     //   fields are computed natively too.
     // Luwu Traits (rfcs/classes/traits.md): whether a trait has a member that the traits needing it get a copy of, or have to
@@ -6796,6 +6894,12 @@ struct Compiler
 
             ClassTraits known;
             known.traits = sameFileTraits(decl, known.complete);
+
+            if (isDeclaredInTraitFunction(decl))
+            {
+                classTraits[decl] = std::move(known);
+                continue;
+            }
 
             for (AstStatClass* trait : known.traits)
             {
@@ -14057,8 +14161,7 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
 
     ErasedFacts moduleFacts;
     moduleFacts.facts.push_back(makeFunctionOrderFact(functions, hasNativeFunction));
-    DenseHashMap<AstStatClass*, AstExprFunction*> classEnclosingFunction{nullptr};
-    moduleFacts.facts.push_back(makeClassLexicalOwnersFact(compiler.classLexicalOwner, classEnclosingFunction));
+    moduleFacts.facts.push_back(makeClassLexicalOwnersFact(compiler.classLexicalOwner, compiler.bindings.enclosingFunctions));
     if (!privateNestedClasses.empty())
         moduleFacts.facts.push_back(makePrivateNestedReadsFact(privateNestedClasses, compiler.privateNestedReads));
     moduleFacts.facts.push_back(makeDeclarationsFact(compiler.bindings.declarations));
@@ -14086,7 +14189,7 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
         root,
         [&](AstStatClass* decl)
         {
-            AstStatClass* enclosingOwner = compiler.lexicalClassOf(classEnclosingFunction[decl]);
+            AstStatClass* enclosingOwner = compiler.lexicalClassOf(compiler.bindings.enclosingFunctions[decl]);
             for (const AstClassMember& member : decl->members)
             {
                 const AstClassProperty* prop = member.get_if<AstClassProperty>();
@@ -14366,6 +14469,7 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
             return a->functionDepth > b->functionDepth;
         };
         std::stable_sort(functions.begin(), functions.end(), isDeeper);
+        compiler.moveClassFunctionsUp(root, functions);
     }
 
     for (AstExprFunction* expr : functions)

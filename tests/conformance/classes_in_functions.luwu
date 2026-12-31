@@ -495,4 +495,57 @@ for _, Built in { BuilderA, BuilderB } :: { any } do
     assert(Built.count() == 3 and #Built() == 4 and Built().needed == 5)
 end
 
+--- Makes a class nested deeper than the trait it implements, whose functions declare classes
+const function make_builder(): any
+    class DeepBuilder implements Builder
+    end
+    return DeepBuilder
+end
+for _, Deep in { make_builder(), make_builder() } do
+    const In = Deep():build(6)
+    const c, d, text = In():get()
+    assert(c == 7 and d == 6 and text == "text" and In():named() == "named text" and In.make().fixed == 6)
+    assert(Deep.count() == 3 and #Deep() == 4 and Deep().needed == 5)
+end
+
+--- A class declared in a trait's function can implement that trait
+trait Repeats
+    function depth(self, left: number): number
+        class Again implements Repeats
+            private one = 1
+            public function add(self, rest: number): number return self.one + rest end
+        end
+        return if left == 0 then 0 else Again():add(Again():depth(left - 1))
+    end
+end
+class Repeater implements Repeats
+end
+assert(Repeater():depth(3) == 3)
+
+-- two traits whose functions each declare a class that implements the other
+do
+    trait Ping
+        function ping(self, left: number): string
+            class FromPing implements Pong
+                label = "ping "
+            end
+            return if left == 0 then "end" else FromPing().label .. FromPing():pong(left - 1)
+        end
+    end
+    trait Pong
+        function pong(self, left: number): string
+            class FromPong implements Ping
+                label = "pong "
+            end
+            return if left == 0 then "end" else FromPong().label .. FromPong():ping(left - 1)
+        end
+    end
+    const function start(): any
+        class Starts implements Ping, Pong
+        end
+        return Starts()
+    end
+    assert(start():ping(3) == "ping pong ping end" and start():pong(2) == "pong ping end")
+end
+
 return "OK"
