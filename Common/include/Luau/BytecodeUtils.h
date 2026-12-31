@@ -53,6 +53,7 @@ inline int getOpLength(LuauOpcode op)
     case LOP_JUMPXTYPE:
     case LOP_JUMPXMATCH:
     case LOP_SETQUALIFIED:
+    case LOP_DECLARETAG:
     case LOP_GLOBDESTRUCTURE:
         return 2;
 
