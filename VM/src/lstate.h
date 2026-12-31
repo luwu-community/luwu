@@ -67,6 +67,9 @@ typedef struct CallInfo
         int errfunc; // For C functions, the error function index in the stack
     };
 
+    Proto* tailp;                   // Proto of the last tail-called frame (valid when LUA_CALLINFO_TAIL is set)
+    const Instruction* tailsavedpc; // savedpc of the last tail-called frame (valid when LUA_CALLINFO_TAIL is set)
+
     int nresults;       // expected number of results from this function
     unsigned int flags; // call frame flags, see LUA_CALLINFO_*
 } CallInfo;
@@ -76,6 +79,7 @@ typedef struct CallInfo
 #define LUA_CALLINFO_HANDLE (1 << 1) // should the error thrown during execution get handled by continuation from this callinfo? func must be C
 #define LUA_CALLINFO_NATIVE (1 << 2) // should this function be executed using execution callback for native code
 #define LUA_CALLINFO_OPYIELD (1 << 3) // call frame has yielded on a non-call opcode and requires luaV_finishop
+#define LUA_CALLINFO_TAIL (1 << 4)   // frame was reached via a tail call
 
 #define curr_func(L) (clvalue(L->ci->func))
 #define ci_func(ci) (clvalue((ci)->func))
