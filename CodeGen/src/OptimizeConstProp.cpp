@@ -368,7 +368,8 @@ struct ConstPropState
         bufferLoadStoreInfo.clear();
     }
 
-    void invalidateUserCall()
+    // Luwu: forgets the values that INTERRUPT and user calls don't preserve
+    void invalidateSuspend()
     {
         invalidateHeap();
         invalidateCapturedRegisters();
@@ -379,6 +380,11 @@ struct ConstPropState
         invalidateValuePropagation();
 
         upvalueMap.clear();
+    }
+
+    void invalidateUserCall()
+    {
+        invalidateSuspend();
 
         inSafeEnv = false;
     }
@@ -3661,6 +3667,7 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
         break;
     case IrCmd::INTERRUPT:
         // While interrupt can observe state and yield/error, interrupt handlers must never change state
+        state.invalidateSuspend();
         break;
     case IrCmd::SETLIST:
         // Find array size information through the pointer stored in the 'B' VM register
