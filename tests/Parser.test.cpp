@@ -6399,6 +6399,24 @@ TEST_CASE_FIXTURE(Fixture, "trait_value_and_object_metamethods_share_a_name")
     );
 }
 
+// Luwu Traits (rfcs/classes/traits.md): an expected metamethod of the trait's value clashes with the metamethod the trait gives
+// classes, like two functions with an ordinary name do
+TEST_CASE_FIXTURE(Fixture, "expected_own_metamethod_clashes_with_the_one_for_classes")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    matchParseError(
+        "trait T expect own function __unm(Self): any inherit(classes) function __unm(Self) return 1 end end", "Duplicate trait member '__unm'"
+    );
+    matchParseError(
+        "trait T inherit(classes) function __unm(Self) return 1 end expect own function __unm(Self): any end", "Duplicate trait member '__unm'"
+    );
+
+    // the metamethod of objects is a different one
+    parse("trait T expect own function __unm(Self): any function __unm(self) return 1 end end");
+    parse("trait T own function __unm(Self) return 1 end inherit(classes) function __unm(Self) return 2 end end");
+}
+
 // Luwu Traits (rfcs/classes/traits.md): a placement gives a trait's metamethod to every value it names. Without one, objects
 // get it.
 TEST_CASE_FIXTURE(Fixture, "trait_metamethods_follow_their_placement")
