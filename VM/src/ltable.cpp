@@ -27,6 +27,7 @@
 #include "linteger.h"
 
 #include "lstate.h"
+#include "ltag.h"
 #include "ldebug.h"
 #include "lgc.h"
 #include "lclass.h"
@@ -162,9 +163,9 @@ static LUAU_MAYBE_UNUSED unsigned int vechash(const double* v)
 // allow(similar-code): luaO_rawequalObj and the others compare two keys, and this hashes one
 LUAU_FORCEINLINE static unsigned int keyhash(const TValue* key)
 {
-    // The default case hashes a pointer to a GC object. A new type needs a case here and in keyvaluehash
+    // The default case hashes a pointer to a GC object. A new type needs a case here and in luaR_valuehash
     // (lclass.cpp) when the TValue holds the whole value or when two GC objects can be the same key.
-    static_assert(LUA_T_COUNT == 16, "add the new type to keyhash and keyvaluehash");
+    static_assert(LUA_T_COUNT == 18, "add the new type to keyhash and luaR_valuehash");
 
     switch (ttype(key))
     {
@@ -174,6 +175,9 @@ LUAU_FORCEINLINE static unsigned int keyhash(const TValue* key)
     case LUA_THEAPINTEGER:
         // equal bigints are separate objects, so the hash comes from the value
         return luaZ_hash(key);
+    case LUA_TTAG:
+    case LUA_TGCTAG:
+        return luaY_hash(key);
     case LUA_TVECTOR:
         return vechash(vvalue(key));
     case LUA_TSTRING:
@@ -254,7 +258,11 @@ static int findindex(lua_State* L, LuaTable* t, StkId key)
         for (;;)
         { // check whether `key' is somewhere in the chain
             // key may be dead already, but it is ok to use it in `next'
-            if (luaO_rawequalKey(gkey(n), key) || (ttype(gkey(n)) == LUA_TDEADKEY && iscollectable(key) && gcvalue(gkey(n)) == gcvalue(key)))
+            // Luwu Tags (rfcs/tags.md): `Wins(t)` and `Losses(t)` point at the same `t`, and a dead key keeps its
+            // `extra`, which tells them apart
+            bool deadmatch = ttype(gkey(n)) == LUA_TDEADKEY && iscollectable(key) && gcvalue(gkey(n)) == gcvalue(key) &&
+                             (!ttistag(key) || gkey(n)->extra[0] == key->extra[0]);
+            if (luaO_rawequalKey(gkey(n), key) || deadmatch)
             {
                 i = cast_int(n - gnode(t, 0)); // key index in hash table
                 // hash elements are numbered after array ones
@@ -951,7 +959,8 @@ TValue* luaH_set(lua_State* L, LuaTable* t, const TValue* key)
 
 TValue* luaH_newkey(lua_State* L, LuaTable* t, const TValue* key)
 {
-    bool invalid = ttisnil(key) || (ttisnumber(key) && luai_numisnan(nvalue(key))) || (ttisvector(key) && luai_vecisnan(vvalue(key)));
+    bool isnan = (ttisnumber(key) && luai_numisnan(nvalue(key))) || (ttisvector(key) && luai_vecisnan(vvalue(key)));
+    bool invalid = ttisnil(key) || isnan || (ttistag(key) && luaY_hasnan(key));
     if (invalid)
     {
         TValue indexed;

@@ -390,6 +390,19 @@ int32_t BytecodeBuilder::addConstantIntegerHeap(StringRef value, uint8_t mode)
     return addConstant(k, c);
 }
 
+int32_t BytecodeBuilder::addConstantTag(StringRef name, StringRef field, uint32_t flags, uint32_t declaration)
+{
+    Constant c = {Constant::Type_Tag};
+    c.valueTag.name = addStringTableEntry(name);
+    c.valueTag.field = field.data ? addStringTableEntry(field) : 0;
+    c.valueTag.flags = flags;
+
+    ConstantKey k = {Constant::Type_Tag};
+    k.value = declaration;
+
+    return addConstant(k, c);
+}
+
 int32_t BytecodeBuilder::addConstantVectorf(float x, float y, float z, float w)
 {
     Constant c = {Constant::Type_Vectorf};
@@ -1145,6 +1158,12 @@ void BytecodeBuilder::writeFunction(std::string& ss, uint32_t id, uint8_t flags,
             writeClassShape(ss, classShapes[c.valueClassShape]);
             break;
 
+        case Constant::Type_Tag:
+            writeByte(ss, LBC_CONSTANT_TAG);
+            writeVarInt(ss, c.valueTag.name);
+            writeVarInt(ss, c.valueTag.field);
+            writeVarInt(ss, c.valueTag.flags);
+            break;
 
         default:
             LUAU_ASSERT(!"Unsupported constant type");
@@ -2224,7 +2243,7 @@ void BytecodeBuilder::validateInstructions() const
 
             if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_IMPLEMENTS)
             {
-                VREGRANGE(LUAU_INSN_C(insn), int(insns[i + 1]) * 2);
+                VREGRANGE(LUAU_INSN_C(insn), int(LBC_IMPLEMENTS_COUNT(insns[i + 1])) * 2);
             }
             else if (LBC_NEWCLASSMEMBER_ISTRAITCOPY(LUAU_INSN_B(insn)) || LBC_NEWCLASSMEMBER_ISQUALIFIED(LUAU_INSN_B(insn)))
             {
@@ -2241,9 +2260,7 @@ void BytecodeBuilder::validateInstructions() const
             else
             {
                 LUAU_ASSERT(
-                    LUAU_INSN_B(insn) == 0 || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_FIELD || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_SCOPED ||
-                    LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_OBJECTS ||
-                    LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_SCOPEDFIELD || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_OBJECTSFIELD ||
+                    LBC_NEWCLASSMEMBER_ISFUNCTION(LUAU_INSN_B(insn)) || LBC_NEWCLASSMEMBER_ISFIELD(LUAU_INSN_B(insn)) ||
                     LBC_NEWCLASSMEMBER_ISVALUEMETAMETHOD(LUAU_INSN_B(insn))
                 );
                 VREG(LUAU_INSN_C(insn));
@@ -2384,6 +2401,20 @@ void BytecodeBuilder::validateInstructions() const
         case LOP_POP:
             VREG(LUAU_INSN_A(insn));
             VREG(LUAU_INSN_B(insn));
+            break;
+
+        case LOP_MAKETAG:
+            VREG(LUAU_INSN_A(insn));
+            VREG(LUAU_INSN_B(insn));
+            VREG(LUAU_INSN_C(insn));
+            break;
+
+        case LOP_DECLARETAG:
+            VREG(LUAU_INSN_A(insn));
+            if (LUAU_INSN_B(insn) & LBC_DECLARETAG_DEFAULT)
+                VREG(LUAU_INSN_C(insn));
+            if (LUAU_INSN_B(insn) & LBC_DECLARETAG_NEW)
+                VCONST(insns[i + 1], Tag);
             break;
 
         case LOP_GETTABLEBUNDLE:
@@ -2563,6 +2594,12 @@ void BytecodeBuilder::dumpConstant(std::string& result, int k, bool detailed) co
     {
         const StringRef& str = debugStrings[data.valueString - 1];
         formatAppend(result, "%.*sint", int(str.length), str.data);
+        break;
+    }
+    case Constant::Type_Tag:
+    {
+        const StringRef& name = debugStrings[data.valueTag.name - 1];
+        formatAppend(result, "tag %.*s", int(name.length), name.data);
         break;
     }
     case Constant::Type_Vectorf:
@@ -3168,7 +3205,17 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
     case LOP_NEWCLASSMEMBER:
         if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_IMPLEMENTS)
         {
-            formatAppend(result, "NEWCLASSMEMBER R%d IMPLEMENTS R%d %d\n", LUAU_INSN_A(insn), LUAU_INSN_C(insn), int(*code));
+            const char* variant = (*code & LBC_IMPLEMENTS_TAGVARIANT) ? " VARIANT" : "";
+            const char* body = (*code & LBC_IMPLEMENTS_TAGBODY) ? " BODY" : "";
+            formatAppend(
+                result,
+                "NEWCLASSMEMBER R%d IMPLEMENTS R%d %d%s%s\n",
+                LUAU_INSN_A(insn),
+                LUAU_INSN_C(insn),
+                int(LBC_IMPLEMENTS_COUNT(*code)),
+                variant,
+                body
+            );
         }
         else if (LBC_NEWCLASSMEMBER_ISTRAITCOPY(LUAU_INSN_B(insn)) || LBC_NEWCLASSMEMBER_ISQUALIFIED(LUAU_INSN_B(insn)))
         {
@@ -3212,6 +3259,10 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
                 form = "SCOPEDFIELD";
             else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_OBJECTSFIELD)
                 form = "OBJECTSFIELD";
+            else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_TAGS)
+                form = "TAGS";
+            else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_TAGSFIELD)
+                form = "TAGSFIELD";
             else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_VALUEMETAMETHOD)
                 form = "VALUEMETAMETHOD";
             else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_PRIVATEVALUEMETAMETHOD)
@@ -3245,7 +3296,7 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
         const char* form = "";
         if (LUAU_INSN_C(insn) == LBC_SELFCLASS_CLASSMETHOD)
             form = " CLASS";
-        else if (LUAU_INSN_C(insn) != 0)
+        else if (LUAU_INSN_C(insn) & 1)
             form = " SELF";
 
         formatAppend(result, "]%s\n", form);
@@ -3366,6 +3417,24 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
 
     case LOP_POP:
         formatAppend(result, "POP R%d R%d\n", LUAU_INSN_A(insn), LUAU_INSN_B(insn));
+        break;
+
+    case LOP_MAKETAG:
+        formatAppend(result, "MAKETAG R%d R%d R%d\n", LUAU_INSN_A(insn), LUAU_INSN_B(insn), LUAU_INSN_C(insn));
+        break;
+
+    case LOP_DECLARETAG:
+        formatAppend(result, "DECLARETAG R%d", LUAU_INSN_A(insn));
+        if (LUAU_INSN_B(insn) & LBC_DECLARETAG_NEW)
+        {
+            formatAppend(result, " K%d [", *code);
+            dumpConstant(result, *code, false);
+            result.append("]");
+        }
+        if (LUAU_INSN_B(insn) & LBC_DECLARETAG_DEFAULT)
+            formatAppend(result, " DEFAULT R%d", LUAU_INSN_C(insn));
+        result.append("\n");
+        code++;
         break;
 
     default:

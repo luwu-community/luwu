@@ -14,6 +14,7 @@
 #include "lnumutils.h"
 #include "lstate.h"
 #include "lstring.h"
+#include "ltag.h"
 #include "ltable.h"
 #include "ludata.h"
 #include "lvector.h"
@@ -74,6 +75,15 @@ namespace Luau
 {
 namespace CodeGen
 {
+
+void barrierTag(lua_State* L, uint64_t value, int extra, int tag)
+{
+    TValue v;
+    memcpy(&v.value, &value, sizeof(value));
+    v.extra[0] = extra;
+    v.tt = tag;
+    luaC_barriertag(L, &v);
+}
 
 bool forgLoopTableIter(lua_State* L, LuaTable* h, int index, TValue* ra)
 {
@@ -971,7 +981,8 @@ const Instruction* executeFORGPREP(lua_State* L, const Instruction* pc, StkId ba
         // Luwu collections: a builtin container's loop needs no `__iter` (luaR_collectionprep)
         bool collection = false;
         // Luwu Traits (rfcs/classes/traits.md): a class or trait value's `__iter` is in the value's metatable
-        if (FFlag::LuwuClasses && LUAU_UNLIKELY(fn == NULL && (ttisobject(ra) || ttisclass(ra))))
+        // Luwu Tags (rfcs/tags.md): a tag's comes from its traits
+        if (FFlag::LuwuClasses && LUAU_UNLIKELY(fn == NULL && (ttisobject(ra) || ttisclass(ra) || ttistag(ra))))
         {
             // a `v:groups(n)` loop raises when its container doesn't split into whole groups
             VM_PROTECT_PC();
@@ -1168,7 +1179,7 @@ const Instruction* executeNEWCLASSMEMBER(lua_State* L, const Instruction* pc, St
     // Luwu Traits (rfcs/classes/traits.md): the class's `implements` list
     if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_IMPLEMENTS)
     {
-        VM_PROTECT(luaR_implementtraits(L, classvalue(ra), rc, aux));
+        VM_PROTECT(luaR_implementlisted(L, ra, rc, LBC_IMPLEMENTS_COUNT(aux), aux));
         return pc;
     }
 
@@ -1182,7 +1193,7 @@ const Instruction* executeNEWCLASSMEMBER(lua_State* L, const Instruction* pc, St
     // Luwu Traits (rfcs/classes/traits.md): the `__implemented` hooks of the class's traits
     if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_IMPLEMENTED)
     {
-        VM_PROTECT(luaR_runimplementedhooks(L, classvalue(ra)));
+        VM_PROTECT(luaR_runimplementedhooks(L, ra));
         return pc;
     }
 
@@ -1235,7 +1246,7 @@ const Instruction* executeNEWCLASSMEMBER(lua_State* L, const Instruction* pc, St
 
     TValue* membername = VM_KV(aux);
     LUAU_ASSERT(ttisstring(membername));
-    LUAU_ASSERT(LUAU_INSN_B(insn) == 0 || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_SCOPED || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_OBJECTS);
+    LUAU_ASSERT(LBC_NEWCLASSMEMBER_ISFUNCTION(LUAU_INSN_B(insn)));
 
     VM_PROTECT_PC();
     luaR_addclassmember(L, classvalue(ra), tsvalue(membername), rc, luaR_newmemberlookup(LUAU_INSN_B(insn)));
@@ -1257,6 +1268,24 @@ const Instruction* executeGETQUALIFIED(lua_State* L, const Instruction* pc, StkI
     LUAU_ASSERT(ttisstring(name));
 
     VM_PROTECT(luaR_getqualified(L, ra, rb, rc, tsvalue(name)));
+    return pc;
+}
+
+// Luwu Tags (rfcs/tags.md): LOP_DECLARETAG for native code (see FALLBACK_DECLARETAG)
+const Instruction* executeDECLARETAG(lua_State* L, const Instruction* pc, StkId base, TValue* k)
+{
+    [[maybe_unused]] Closure* cl = clvalue(L->ci->func);
+    Instruction insn = *pc++;
+    uint32_t aux = *pc++;
+    StkId ra = VM_REG(LUAU_INSN_A(insn));
+    uint8_t flags = LUAU_INSN_B(insn);
+
+    VM_PROTECT(luaY_declare(
+        L,
+        ra,
+        flags & LBC_DECLARETAG_NEW ? VM_KV(aux) : NULL,
+        flags & LBC_DECLARETAG_DEFAULT ? VM_REG(LUAU_INSN_C(insn)) : NULL
+    ));
     return pc;
 }
 

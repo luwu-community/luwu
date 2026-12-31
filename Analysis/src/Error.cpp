@@ -111,15 +111,15 @@ static const std::unordered_set<std::string> kUnreachableTypeFunctions{"refine",
 // hierarchy root rather than telling someone that `Dog` is an external type.
 static const char* externTypeNoun(TypeId t)
 {
-    const char* kind = get<ExternType>(t) ? luwuNominalKind(t) : nullptr;
-    return kind ? kind : "external type";
+    std::optional<LuwuNominalKind> kind = get<ExternType>(t) ? luwuNominalKindOf(t) : std::nullopt;
+    return kind ? luwuNominalKindName(*kind) : "external type";
 }
 
-// Luwu Classes (rfcs/classes): objects, classes and traits have members (fields and functions). Tables and embedder
-// types have keys.
+// Luwu Classes (rfcs/classes): objects, tags, classes, traits and vectors have members (fields and functions).
+// Tables and embedder types have keys.
 static const char* memberNoun(TypeId t)
 {
-    return luwuNominalKind(t) ? "Member" : "Key";
+    return luwuNominalKindOf(t) ? "Member" : "Key";
 }
 
 // Luwu: the libraries every Luau runtime has. Their tables are named `typeof(debug)` and so on, which is what
@@ -298,10 +298,15 @@ static std::optional<std::string> nominalDisplayName(TypeId t)
     return std::string(kind) + "<" + etv->name + ">";
 }
 
-// Luwu Traits (rfcs/classes/traits.md): what to call the declaration `t` (a class or trait value, or an object) comes
+// Luwu Traits (rfcs/classes/traits.md): what to call the declaration `t` (a class, trait, tag, or object) comes
 // from in a message about one of its members
 static const char* declarationKind(TypeId t)
 {
+    std::optional<LuwuNominalKind> kind = luwuNominalKindOf(t);
+    bool isTag = kind == LuwuNominalKind::Tag || kind == LuwuNominalKind::TagConstructor;
+    if (isTag)
+        return "tag";
+
     const ExternType* etv = get<ExternType>(follow(t));
     if (!etv)
         return "class";
@@ -337,7 +342,7 @@ static std::optional<std::string> classTraitValueMismatch(TypeId given, TypeId w
     if (!givenIsValue)
         return std::nullopt;
 
-    bool otherRoot = (givenRoot->name == "class" || givenRoot->name == "trait") && givenRoot->name != wantedEtv->name;
+    bool otherRoot = (givenRoot->name == "class" || givenRoot->name == "trait" || givenRoot->name == "tag") && givenRoot->name != wantedEtv->name;
     if (!otherRoot)
         return std::nullopt;
 
@@ -362,16 +367,53 @@ static std::string valueOrObjectInWords(TypeId t, const char* kind, bool endsMes
     const bool isValue = etv && nominalValueKind(*etv);
     const std::string name = "'" + toString(t) + "'";
 
+    // Luwu Tags (rfcs/tags.md): the wanted side has already named the singleton
+    const bool isSingleton = luwuNominalKindOf(t) == LuwuNominalKind::TagConstructor;
+    if (isSingleton && endsMessage)
+        return "the singleton itself";
+
     std::string words;
     if (isValue)
-        words = std::string("the ") + kind + " " + name;
+        words = std::string("the ") + kind + (isSingleton ? " singleton " : " ") + name;
     else if (std::string(kind) == "trait")
         words = "an object that implements " + name;
+    else if (luwuNominalKindOf(t) == LuwuNominalKind::Tag)
+        words = endsMessage ? "a tag value made by it" : "a tag value made by the tag singleton " + name;
     else
         words = "an object of class " + name;
 
     if (endsMessage)
         words += isValue ? " itself" : " instead";
+    return words;
+}
+
+// Luwu Tags (rfcs/tags.md): the end of the message when a tag's singleton is given where a union or an enum is wanted.
+// Suggests the call when a tag it makes would fit. nullopt for any other mismatch.
+// allow(similar-code): isLuwuNominalValue only says whether a type is declared by Luwu code. This writes the message's text.
+static std::optional<std::string> givenTagSingletonInWords(TypeId given, TypeId wanted)
+{
+    if (luwuNominalKindOf(given) != LuwuNominalKind::TagConstructor)
+        return std::nullopt;
+
+    wanted = follow(wanted);
+    const ExternType* wantedEtv = get<ExternType>(wanted);
+    const UnionType* wantedUnion = get<UnionType>(wanted);
+    const bool wantsEnum = wantedEtv && wantedEtv->traitInfo && wantedEtv->traitInfo->isEnum;
+    if (!wantedUnion && !wantsEnum)
+        return std::nullopt;
+
+    const ExternType* givenEtv = get<ExternType>(follow(given));
+    const ExternType* made = get<ExternType>(follow(givenEtv->relation->get_if<Obj>()->ty));
+    auto acceptsMade = [&](TypeId option)
+    {
+        const ExternType* optionEtv = get<ExternType>(follow(option));
+        return made && optionEtv && isSubclass(made, optionEtv);
+    };
+    const bool fits = wantedUnion ? std::any_of(begin(wantedUnion), end(wantedUnion), acceptsMade) : acceptsMade(wanted);
+
+    std::string words = "the tag singleton '" + givenEtv->name + "' itself";
+    if (fits)
+        words += ". Call '" + givenEtv->name + "(...)' to make a tag value";
     return words;
 }
 
@@ -418,7 +460,7 @@ static std::optional<std::string> tableOrStringNoun(TypeId wanted)
 // parameter as a table shape (`next` wants `{+ [K]: V +}`). Say what the value is instead of comparing it to that shape.
 static std::optional<std::string> luwuNominalWhereTableExpected(TypeId given, TypeId wanted)
 {
-    const char* kind = luwuNominalKind(given);
+    std::optional<LuwuNominalKind> kind = luwuNominalKindOf(given);
     if (!kind)
         return std::nullopt;
 
@@ -426,11 +468,26 @@ static std::optional<std::string> luwuNominalWhereTableExpected(TypeId given, Ty
     if (!wantedNoun)
         return std::nullopt;
 
-    std::string_view plural = "objects";
-    if (std::string_view(kind) == "class")
+    std::string_view plural;
+    switch (*kind)
+    {
+    case LuwuNominalKind::Object:
+        plural = "objects";
+        break;
+    case LuwuNominalKind::Tag:
+    case LuwuNominalKind::TagConstructor:
+        plural = "tags";
+        break;
+    case LuwuNominalKind::Class:
         plural = "classes";
-    else if (std::string_view(kind) == "trait")
+        break;
+    case LuwuNominalKind::Trait:
         plural = "traits";
+        break;
+    case LuwuNominalKind::Vector:
+        plural = "vectors";
+        break;
+    }
 
     return "Expected this to be " + *wantedNoun + ", but got " + describeLuwuNominalValue(given) + "; " + std::string(plural) + " are not tables";
 }
@@ -473,17 +530,15 @@ static std::optional<ObjectAgainstDeclaration> classifyObjectAgainstDeclaration(
             continue;
         }
 
-        const char* kind = luwuNominalKind(option);
         const ExternType* etv = get<ExternType>(option);
-        if (!etv || !kind || std::string_view(kind) != "object")
+        if (!etv || !isMadeByClass(option))
             return std::nullopt;
 
         ++objectCount;
 
         // the `object` root itself has no relation
         std::optional<TypeId> declaration = declaringValueOf(option);
-        const char* declarationKind = declaration ? luwuNominalKind(*declaration) : nullptr;
-        bool typedByTrait = declarationKind && std::string_view(declarationKind) == "trait";
+        bool typedByTrait = declaration && luwuNominalKindOf(*declaration) == LuwuNominalKind::Trait;
 
         // isSubclass also answers whether the object's class implements a trait, through `needs` too
         if (declarationObject && isSubclass(etv, declarationObject))
@@ -526,14 +581,16 @@ static std::optional<std::string> classComparisonHelp(const CannotCompareUnrelat
     if (!declarationEtv || !relation)
         return std::nullopt;
 
-    const char* kind = luwuNominalKind(declarationValue);
-    bool isTrait = kind && std::string_view(kind) == "trait";
+    bool isTrait = luwuNominalKindOf(declarationValue) == LuwuNominalKind::Trait;
     const std::string& name = declarationEtv->name;
     std::string display = nominalDisplayName(declarationValue).value_or(name);
+    const std::optional<LuwuNominalKind> madeByDeclaration = luwuNominalKindOfMade(declarationValue);
 
     std::string checkFunction = isTrait ? "class.implements" : "class.isinstance";
     std::string check = checkFunction + "(" + objectName.value_or("value") + ", " + declarationSpelling.value_or(name) + ")";
     std::string subject = objectName ? "'" + *objectName + "'" : "the value";
+    const bool comparesTag = luwuNominalKindOf(objectSide) == LuwuNominalKind::Tag;
+    const std::string noun = comparesTag ? "tag" : "object";
     std::string narrowLine = "To narrow " + subject + " into a '" + name + "', use '" + check + "'";
 
     std::vector<std::string> lines;
@@ -545,7 +602,7 @@ static std::optional<std::string> classComparisonHelp(const CannotCompareUnrelat
         if (std::optional<TypeId> declaration = declaringValueOf(objectSide))
         {
             std::string objectClass = nominalDisplayName(*declaration).value_or(objectEtv->name);
-            lines.push_back("the type annotation '" + toString(objectSide) + "' refers to an object of '" + objectClass + "'");
+            lines.push_back("the type annotation '" + toString(objectSide) + "' refers to " + (comparesTag ? "a tag" : "an object") + " of '" + objectClass + "'");
         }
         if (isTrait)
         {
@@ -554,20 +611,20 @@ static std::optional<std::string> classComparisonHelp(const CannotCompareUnrelat
         }
         else
         {
-            lines.push_back("'" + display + "' is a class itself (what you call to make '" + name + "' objects)");
+            lines.push_back("'" + display + "' is a class itself (what you call to make '" + name + "' " + (madeByDeclaration == LuwuNominalKind::Tag ? "tags" : "objects") + ")");
             lines.push_back("A '" + toString(objectSide) + "' cannot be a '" + name + "'");
         }
         break;
     }
     case ObjectAgainstDeclaration::AnyObject:
-        lines.push_back(isTrait ? "An object cannot be a trait" : "An object cannot be a class");
+        lines.push_back((comparesTag ? "A tag" : "An object") + std::string(isTrait ? " cannot be a trait" : " cannot be a class"));
         lines.push_back(narrowLine);
         break;
     case ObjectAgainstDeclaration::CouldBe:
     case ObjectAgainstDeclaration::Is:
     {
         bool is = *relation == ObjectAgainstDeclaration::Is;
-        std::string object = objectName ? "the object '" + *objectName + "'" : "the object";
+        std::string object = "the " + noun + (objectName ? " '" + *objectName + "'" : "");
 
         std::string claim = is ? " is a '" : " could be a '";
         std::string itself = "the class itself";
@@ -583,7 +640,7 @@ static std::optional<std::string> classComparisonHelp(const CannotCompareUnrelat
     }
     }
 
-    std::string help = std::string("Help (") + (isTrait ? "comparing trait with object" : "comparing class with object of class") + "):";
+    std::string help = std::string("Help (") + (isTrait ? "comparing trait with " + noun : "comparing class with " + noun + " of class") + "):";
     for (const std::string& line : lines)
         help += "\n  - " + line;
 
@@ -1197,6 +1254,12 @@ struct ErrorConverter
                      valueOrObjectInWords(tm.givenType, kind, /* endsMessage */ true);
         }
 
+        if (result.empty() && !hasContextDisplay && wantedTypeName.find('\n') == std::string::npos)
+        {
+            if (std::optional<std::string> singleton = givenTagSingletonInWords(tm.givenType, tm.wantedType))
+                result = "Expected " + subjectFor(givenTypeName, wantedTypeName) + " to be " + quote(wantedTypeName) + ", " + butGot + " " + *singleton;
+        }
+
         const bool disambiguateByModule = result.empty() && !hasContextDisplay && givenTypeName == wantedTypeName;
         if (disambiguateByModule)
         {
@@ -1301,13 +1364,21 @@ struct ErrorConverter
             if (e.fieldOfItsObjects)
             {
                 std::string name = Luau::toString(t);
-                Helpifier{e.showHelp}.appendTo(
-                    message,
-                    "object field",
-                    {std::string(e.functionOfItsObjects ? "Function '" : "Field '") + e.key + "' is a member of objects of class '" + name +
-                     "'; did you mean to access it on an object of '" +
-                     name + "' instead of the class?"}
-                );
+                // Luwu Tags (rfcs/tags.md): `Some.value` reads the field of the tags `Some` makes
+                bool isConstructor = luwuNominalKindOf(t) == LuwuNominalKind::TagConstructor;
+                const bool makesTags = luwuNominalKindOfMade(t) == LuwuNominalKind::Tag;
+                if (isConstructor)
+                    Helpifier{e.showHelp}.appendTo(
+                        message, "tag field", {"'" + e.key + "' is a member of the tags '" + name + "(...)' makes, not of '" + name + "' itself"}
+                    );
+                else
+                    Helpifier{e.showHelp}.appendTo(
+                        message,
+                        makesTags ? "tag field" : "object field",
+                        {std::string(e.functionOfItsObjects ? "Function '" : "Field '") + e.key + "' is a member of " +
+                         (makesTags ? "tags" : "objects") + " of class '" + name + "'; did you mean to access it on " +
+                         (makesTags ? "a tag" : "an object") + " of '" + name + "' instead of the class?"}
+                    );
             }
             return message;
         }
@@ -2228,6 +2299,11 @@ struct ErrorConverter
         );
     }
 
+    std::string operator()(const UnsharedTagComparison& e) const
+    {
+        return toString(e.problem);
+    }
+
     std::string operator()(const NoTypeUse& e) const
     {
         Helpifier helpifier{e.showHelp};
@@ -2332,7 +2408,10 @@ struct ErrorConverter
 
     std::string operator()(const PrivateConstructorAccess& e) const
     {
-        return "This class's constructor is private; call a factory function instead of calling the constructor directly";
+        const ExternType* cls = get<ExternType>(follow(e.classTy));
+        const ExternType* root = cls && cls->root ? get<ExternType>(follow(*cls->root)) : nullptr;
+        std::string kind = root && root->name == "tag" ? "tag" : "class";
+        return "This " + kind + "'s constructor is private; call a factory function instead of calling the constructor directly";
     }
 
     std::string operator()(const UninitializableClassField& e) const
@@ -2871,6 +2950,11 @@ bool LoopVariableMistake::operator==(const LoopVariableMistake& rhs) const
 bool EnumImplemented::operator==(const EnumImplemented& rhs) const
 {
     return user == rhs.user && userIsTrait == rhs.userIsTrait && enumName == rhs.enumName;
+}
+
+bool UnsharedTagComparison::operator==(const UnsharedTagComparison& rhs) const
+{
+    return problem == rhs.problem;
 }
 
 bool NoTypeUse::operator==(const NoTypeUse& rhs) const
@@ -3519,6 +3603,7 @@ void copyError(T& e, TypeArena& destArena, CloneState& cloneState)
     else if constexpr (std::is_same_v<T, LoopVariableMistake> || std::is_same_v<T, ClassTypeofSpelling> ||
                        std::is_same_v<T, ScopedFieldPlacement> || std::is_same_v<T, MetamethodMissingSelf> ||
                        std::is_same_v<T, EnumImplemented> || std::is_same_v<T, ContradictoryMemberWords> ||
+                       std::is_same_v<T, UnsharedTagComparison> ||
                        std::is_same_v<T, ExpandingTraitEntry> || std::is_same_v<T, UnlistedNeededTrait>)
     {
     }

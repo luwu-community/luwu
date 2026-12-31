@@ -1,0 +1,391 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+-- Luwu Tags (rfcs/tags.md): the GC frees a declaration once nothing holds a value, class or constant of it
+print("testing tags and the GC")
+
+const source = [[
+tag Tick(n: unknown) with
+    function next(self): Tick
+        return Tick(self.n + 1)
+    end
+end
+tag Done
+return Tick, Done
+]]
+
+const function declare()
+    const chunk = loadstring(source)
+    return chunk()
+end
+
+const function tick_of(n: unknown)
+    const Tick = declare()
+    return Tick(n)
+end
+
+-- A tag declared in a function lives as long as its values
+do
+    const function make_local()
+        return loadstring([[
+            return function(n)
+                tag Local(n: unknown)
+                return Local(n)
+            end
+        ]])()
+    end
+
+    const kept_local = make_local()({ "payload" })
+    collectgarbage()
+    validate_gc()
+    assert(kept_local.n[1] == "payload" and tostring(class.of(kept_local)) ~= "nil")
+end
+
+-- The traits a tag implements live as long as the tag, and so do the recorded values of the traits' fields
+do
+    const function make_member()
+        return loadstring([[
+trait Holder
+    shared held = { "kept" }
+    function get_held(self) return self.held end
+end
+tag Holds implements Holder
+return Holds]])()
+    end
+
+    const holds = make_member()
+    collectgarbage()
+    validate_gc()
+    assert(holds:get_held()[1] == "kept")
+
+    -- also for a tag declared in a function that's gone, whose traits changed between two of its runs
+    const function make_local(trait: any)
+        tag Local implements trait
+        return Local
+    end
+    const first = make_local(loadstring('trait T shared held = { "first" } end return T')())
+    const second = make_local(loadstring('trait T shared held = { "second" } end return T')())
+    collectgarbage()
+    collectgarbage()
+    validate_gc()
+    assert(first.held[1] == "first" and second.held[1] == "second")
+end
+
+const function call_repeatedly(fn: (n: number) -> ...unknown, calls: number)
+    for i = 1, calls do
+        fn(i)
+    end
+end
+
+-- The bytes one call of `fn` allocates, averaged over 1000. The calls before the measurement let runtime
+-- inlining make its copies first because each copy allocates.
+const function allocated_by(fn: (n: number) -> ...unknown): number
+    const calls = 1000
+    call_repeatedly(fn, 100)
+
+    collectgarbage()
+    collectgarbage("stop")
+    const start = collectgarbage("count")
+    call_repeatedly(fn, calls)
+    const kilobytes = collectgarbage("count") - start
+    collectgarbage("restart")
+    return kilobytes * 1024 / calls
+end
+
+const function check_allocation(what: string, limit: number, fn: (n: number) -> ...unknown)
+    const bytes = allocated_by(fn)
+    print(what, bytes)
+    assert(bytes <= limit, `{what} allocated {bytes} bytes, over {limit}`)
+end
+
+trait Marked
+    shared mark = { "mark" }
+    function get_mark(self) return self.mark end
+end
+trait Remarked needs Marked
+    function get_mark(self) return Marked.get_mark(self) end
+end
+
+-- A tag without the `class` keyword has nothing on the heap besides an entry in the state's list of declarations. The
+-- limits leave room for the list's growth. A class would take about 1000 bytes.
+do
+    const NOTHING = 1
+    const PER_DECLARATION = 80
+
+    tag Top(v: unknown)
+    tag TopDefault(v: unknown = 4)
+    tag Single
+    const makers = { Top }
+
+    -- making and matching tags declared outside
+    check_allocation("reading a singleton", NOTHING, function()
+        return Single, Single == Single, class.isinstance(Single, Single)
+    end)
+    check_allocation("making a tag", NOTHING, function(n)
+        return Top(n), TopDefault()
+    end)
+    check_allocation("making a tag through a value", NOTHING, function(n)
+        return makers[1](n), pcall(Top, n)
+    end)
+    check_allocation("matching a tag", NOTHING, function(n)
+        const value = Top(n)
+        return value == Top(n), class.isinstance(value, Top), value.v
+    end)
+
+    -- declaring one in each call
+    check_allocation("declaring a singleton", PER_DECLARATION, function()
+        tag Here
+        return Here
+    end)
+    check_allocation("declaring a tag with a value", PER_DECLARATION, function()
+        tag Here(v: unknown)
+        return Here
+    end)
+    check_allocation("declaring, making and matching", PER_DECLARATION, function(n)
+        tag Here(v: unknown)
+        const value = Here(n)
+        return value == Here(n), class.isinstance(value, Here)
+    end)
+    check_allocation("a default read where the tag is made", PER_DECLARATION, function(n)
+        tag Here(v: unknown = n)
+        return Here()
+    end)
+    -- every run after the first shares the table of traits that the first one built
+    check_allocation("declaring a tag that implements a trait", PER_DECLARATION, function()
+        tag Here implements Marked
+        return Here
+    end)
+    check_allocation("declaring and calling a tag with a value and two traits", PER_DECLARATION, function(n)
+        tag Here(v: unknown) implements Remarked
+        return Here(n):get_mark()
+    end)
+    check_allocation("four declarations", 4 * PER_DECLARATION, function()
+        tag A, B
+        tag C(v: unknown)
+        tag D(v: unknown)
+        return A, B, C, D
+    end)
+
+    -- What does allocate: the function for a default when the tag itself is passed around, as any closure would, and a box
+    -- for a value that doesn't fit beside the tag's id
+    const CLOSURE = allocated_by(function(n)
+        return function()
+            return n
+        end
+    end)
+    check_allocation("storing a default with the tag", PER_DECLARATION + CLOSURE, function(n)
+        tag Here(v: unknown = n)
+        return Here
+    end)
+    check_allocation("holding a vector", 80, function(n)
+        return Top(vector.create(n, 0, 0))
+    end)
+    check_allocation("holding a tag", 80, function(n)
+        return Top(Top(n))
+    end)
+end
+
+-- Declarations count as garbage. A loop that only declares tags frees them without help and never runs out of ids.
+do
+    const function declare_and_drop(n: number)
+        tag Here(v: unknown = n)
+        const makers = { Here }
+        return makers[1]()
+    end
+
+    collectgarbage()
+    const start = collectgarbage("count")
+    local peak = 0
+    for i = 1, 200000 do
+        declare_and_drop(i)
+        if i % 1000 == 0 then
+            peak = math.max(peak, collectgarbage("count") - start)
+        end
+    end
+    assert(peak < 16 * 1024, `the heap grew by {peak} KB`)
+    collectgarbage()
+    validate_gc()
+end
+
+-- A constructor holds its default function and everything that function captured
+do
+    const function with_default()
+        const held = { "kept" }
+        tag Here(v: unknown = held)
+        return Here
+    end
+
+    const Here = with_default()
+    for _ = 1, 4 do
+        collectgarbage()
+    end
+    validate_gc()
+    assert(Here().v[1] == "kept")
+
+    -- also when only a tag it made is left
+    const made = with_default()(1)
+    collectgarbage()
+    collectgarbage()
+    validate_gc()
+    assert(class.of(made)().v[1] == "kept")
+end
+
+-- Values outlive the chunk that declared them, in plain and weak tables
+const kept = {}
+const weak = setmetatable({}, { __mode = "kv" })
+do
+    const Tick, Done = declare()
+    table.insert(kept, Tick(1))
+    table.insert(kept, Done)
+    table.insert(kept, Tick({ "payload" }))
+    weak[Tick(2)] = Done
+    weak[1] = Tick(3)
+end
+
+-- Declaring again and again frees the declarations nothing holds, so memory stays flat
+collectgarbage()
+const before = collectgarbage("count")
+for i = 1, 2000 do
+    const Tick, Done = declare()
+    assert(Tick(i):next() == Tick(i + 1))
+    assert(Done ~= kept[2])
+
+    if i % 250 == 0 then
+        collectgarbage()
+        validate_gc()
+    end
+end
+collectgarbage()
+const grown = collectgarbage("count") - before
+assert(grown < 1024, `2000 declarations kept {grown} KB`)
+
+-- The kept values still have their declarations, though their ids may have been reused since
+assert(tostring(kept[1]) == "Tick(1)")
+assert(kept[1]:next().n == 2)
+assert(tostring(kept[2]) == "Done")
+assert(kept[3].n[1] == "payload")
+
+const Tick, Done = declare()
+assert(Tick(1) ~= kept[1])
+assert(Done ~= kept[2])
+
+-- A weak table keeps tags, as it keeps strings
+local weak_count = 0
+for key, value in weak do
+    weak_count += 1
+    assert(tostring(key) == "Tick(2)" and value == kept[2] or key == 1 and tostring(value) == "Tick(3)")
+end
+assert(weak_count == 2)
+
+-- Tags moved into a table while marking is under way keep their declarations. The values are a cycle old, so only
+-- the write barrier can keep them once they leave `stage`.
+const sink = {}
+for round = 1, 4 do
+    const stage = {}
+    for i = 1, 100 do
+        stage[i] = tick_of(round * 1000 + i)
+    end
+    collectgarbage()
+
+    for i = 1, 100 do
+        sink[round * 1000 + i] = stage[i]
+        stage[i] = nil
+        collectgarbage("step", 1)
+    end
+end
+collectgarbage()
+validate_gc()
+
+local sunk = 0
+for n, tick in sink do
+    sunk += 1
+    assert(tostring(tick) == `Tick({n})`)
+    assert(tick:next().n == n + 1)
+end
+assert(sunk == 400)
+
+-- An empty Vec still holds its element type's declaration, so the id isn't reused for another
+const function empty_vec_of_done()
+    const _, Done = declare()
+    const v = collections.Vec()
+    v:push(Done)
+    v:pop()
+    return v
+end
+const empty_dones = empty_vec_of_done()
+for i = 1, 500 do
+    const _, Done = declare()
+    assert(not pcall(function()
+        empty_dones:push(Done)
+        return true
+    end))
+    if i % 100 == 0 then
+        collectgarbage()
+    end
+end
+assert(tostring(empty_dones.type) == "Done")
+
+-- Tags without a field or traits are registered apart from the others. Their ids are reused separately, and a tag of one kind
+-- never equals a tag of the other.
+trait Labeled
+    function label(self): string
+        return tostring(self)
+    end
+end
+
+const function declare_both()
+    tag Plain
+    tag Holder(value: number)
+    tag Labelled implements Labeled
+    return Plain, Holder, Labelled
+end
+
+const first_plain, first_holder, first_labelled = declare_both()
+const kept = {}
+for i = 1, 600 do
+    const plain, holder, labelled = declare_both()
+    assert(plain ~= first_plain and plain ~= holder and plain ~= labelled)
+    assert(holder(i).value == i and labelled:label() == "Labelled")
+    if i % 7 == 0 then
+        kept[plain] = i
+        kept[holder] = -i
+        kept[holder(i)] = i * 2
+    end
+    if i % 50 == 0 then
+        collectgarbage()
+        validate_gc()
+    end
+end
+
+local counted = 0
+for key, value in kept do
+    counted += 1
+    assert(tostring(key) == "Plain" or tostring(key) == "Holder" or (key :: any).value * 2 == value)
+end
+assert(counted == 255)
+assert(tostring(first_plain) == "Plain" and first_holder(3).value == 3 and first_labelled:label() == "Labelled")
+assert(not pcall(function()
+    return (first_plain :: any).value
+end))
+assert(not pcall(function()
+    return (first_plain :: any)()
+end))
+assert(not pcall(function()
+    return (first_plain :: any)[1]
+end))
+assert(class.name(first_plain) == "Plain")
+assert(class.isinstance(first_plain, first_plain) and not class.isinstance(first_plain, first_holder))
+assert((first_plain :: any) ~= first_holder)
+
+-- a Vec of plain tags finds them by declaration
+const stops = collections.Vec()
+for _ = 1, 100 do
+    stops:push(first_plain)
+end
+for _, stop in stops do
+    assert(stop == first_plain)
+end
+assert(not pcall(function()
+    stops:push(declare_both())
+    return true
+end))
+
+return "OK"
