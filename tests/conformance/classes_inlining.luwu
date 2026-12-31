@@ -791,4 +791,40 @@ expectpass("a write after the assert takes the proof away again", function()
     assert(not (pcall(assertInsideIf, AssertedOther("a"), true)))
 end)
 
+--- A method called on a constructor call runs the constructor, then the arguments, each once.
+class Parcel(label: string)
+    function describe(self, size: string?, color: string?): string
+        return `{self.label} {size} {color}`
+    end
+    function itself(self): Parcel
+        return self
+    end
+end
+
+expectpass("a method called on a constructor call", function()
+    const order = {}
+    const function note(what: string): string
+        table.insert(order, what)
+        return what
+    end
+
+    const described = Parcel(note("box")):describe(note("big"), note("red"))
+    assert(described == "box big red" and table.concat(order, " ") == "box big red")
+    -- the receiver gives `self` a value and no other parameter
+    assert(Parcel("bag"):describe() == "bag nil nil")
+    const itself = (Parcel("tin")):itself()
+    assert(itself.label == "tin")
+end)
+
+const function describe_early(): string
+    return Late("late"):describe()
+end
+assert(not pcall(describe_early), "a constructor call before its class is declared must raise")
+class Late(label: string)
+    function describe(self): string
+        return self.label
+    end
+end
+assert(describe_early() == "late")
+
 return 'OK'
