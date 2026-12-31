@@ -121,6 +121,9 @@ struct ConstraintSolver
     DenseHashMap<InstantiationSignature, TypeId, HashInstantiationSignature> instantiatedAliases{{}};
     // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): pending expansions already bound or given a constraint by queueExpansion
     DenseHashSet<TypeId> queuedExpansions{nullptr};
+    // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): the type each call written as an argument is expected to
+    // make. The outer call's check records it from the parameter's type before any argument is solved.
+    DenseHashMap<const AstExprCall*, TypeId> expectedCallResults{nullptr};
     // Breadcrumbs for where a free type's upper bound was expanded. We use
     // these to provide more helpful error messages when a free type is solved
     // as never unexpectedly.
@@ -227,6 +230,12 @@ public:
      */
     bool tryDispatch(NotNull<const Constraint> c, bool force);
 
+    // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): records that the result of `call` goes where an
+    // `expectedType` is wanted: into a parameter, a property, or a callback's return. A type that mentions the generics of
+    // the function `call` is an argument of (`calleeGenerics`) isn't recorded because that function's call infers them
+    // from this argument.
+    void expectCallResult(const AstExprCall* call, TypeId expectedType, NotNull<DenseHashSet<const void*>> calleeGenerics);
+
     bool tryDispatch(const SubtypeConstraint& c, NotNull<const Constraint> constraint);
     bool tryDispatch(const PackSubtypeConstraint& c, NotNull<const Constraint> constraint);
     bool dispatchInferredReturn(const PackSubtypeConstraint& c, NotNull<const Constraint> constraint);
@@ -257,6 +266,7 @@ public:
     bool tryDispatch(const AssignPropConstraint& c, NotNull<const Constraint> constraint);
     bool tryDispatch(const AssignIndexConstraint& c, NotNull<const Constraint> constraint);
     bool tryDispatch(const PushConstraint& c, NotNull<const Constraint> constraint);
+    bool tryDispatch(const ExpectAssignedTypeConstraint& c, NotNull<const Constraint> constraint, bool force);
     bool tryDispatch(const UnpackConstraint& c, NotNull<const Constraint> constraint);
     bool tryDispatch(const ReduceConstraint& c, NotNull<const Constraint> constraint, bool force);
     bool tryDispatch(const ReducePackConstraint& c, NotNull<const Constraint> constraint, bool force);
@@ -455,6 +465,18 @@ public:
     NotNull<ConstraintGraph> cgraph;
 
     NotNull<Subtyping> subtyping;
+
+    // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): the type a call is expected to make. `written` is the one
+    // the constraint generator read from an annotation.
+    std::optional<TypeId> expectedTypeOfCall(const AstExprCall* call, std::optional<TypeId> written) const;
+    // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): blocks `constraint` until the type aliases are expanded that
+    // hide which type arguments make `callee` return an `expectedType`. Returns whether there was one to wait for.
+    bool blockOnExpectedType(TypeId callee, TypeId expectedType, NotNull<const Constraint> constraint);
+    // The function type that a call to `callee` uses: `callee` itself or its `__call`. Nullopt when that is overloaded.
+    std::optional<TypeId> onlyCallSignature(TypeId callee, Location location);
+    // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): `callee` with the generics filled in that `expectedType`
+    // decides (see matchExpectedType), once for each way to do it. Empty when it decides none.
+    std::vector<TypeId> signaturesForExpectedType(TypeId callee, TypeId expectedType, NotNull<const Constraint> constraint);
 
     TypeId instantiateTruthyRefinement(const FunctionType& fn, TypePackId arguments);
     TypeId reduceTruthyRefinement(TypeId target, NotNull<const Constraint> constraint);
