@@ -1303,6 +1303,8 @@ void applyDeprecatedAttribute(Property& prop, const AstArray<AstAttr*>& attribut
     prop.deprecated = true;
     if (info->use)
         prop.deprecatedSuggestion = *info->use;
+    if (info->reason)
+        prop.deprecatedReason = std::make_shared<const std::string>(*info->reason);
 }
 
 void applyDeprecatedAttribute(TypeFun& typeFun, const AstArray<AstAttr*>& attributes)

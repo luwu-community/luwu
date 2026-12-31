@@ -3157,13 +3157,14 @@ private:
 
     LintWarning* report(const Location& location, const Property& prop, const char* container, const char* field)
     {
-        std::string suggestion = prop.deprecatedSuggestion.empty() ? "" : format(", use '%s' instead", prop.deprecatedSuggestion.c_str());
+        AstAttr::DeprecatedInfo info;
+        info.deprecated = true;
+        if (!prop.deprecatedSuggestion.empty())
+            info.use = prop.deprecatedSuggestion;
+        if (prop.deprecatedReason)
+            info.reason = *prop.deprecatedReason;
 
-        if (container)
-            return emitWarning(
-                *context, LintWarning::Code_DeprecatedApi, location, "Member '%s.%s' is deprecated%s", container, field, suggestion.c_str()
-            );
-        return emitWarning(*context, LintWarning::Code_DeprecatedApi, location, "Member '%s' is deprecated%s", field, suggestion.c_str());
+        return report(location, container, field, info);
     }
 
     void report(const Location& location, const char* tableName, const char* functionName)

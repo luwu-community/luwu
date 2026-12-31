@@ -1874,6 +1874,24 @@ return f
         );
     }
 
+    // The reason is reported for a property of a table type and of a table literal.
+    {
+        LintResult result = lint(R"(
+type PetSounds = { @[deprecated { use = "dog", reason = "puppies grow up" }] puppy: string, dog: string }
+
+local function f(sounds: PetSounds)
+    return sounds.puppy
+end
+
+local cats = { @[deprecated { reason = "kittens grow up" }] kitten = "mew" }
+return f, cats.kitten
+)");
+
+        REQUIRE_EQ(2, result.warnings.size());
+        CHECK_EQ(result.warnings[0].text, "Member 'PetSounds.puppy' is deprecated, use 'dog' instead. puppies grow up");
+        CHECK_EQ(result.warnings[1].text, "Member 'kitten' is deprecated. kittens grow up");
+    }
+
     // A field with no attribute is untouched.
     {
         LintResult result = lint(R"(
