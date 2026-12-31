@@ -7510,6 +7510,37 @@ LUAU_NOINLINE void Parser::expectMatchAndConsumeFail(Lexeme::Type type, const Ma
         );
 }
 
+bool Parser::assignsDottedName()
+{
+    if (lexer.current().type != Lexeme::Name)
+        return false;
+
+    Lexer probe = lexer;
+    const Lexeme* next = &nextToken(probe);
+    if (next->type != '.')
+        return false;
+
+    while (next->type == '.')
+    {
+        if (nextToken(probe).type != Lexeme::Name)
+            return false;
+        next = &nextToken(probe);
+    }
+
+    // `A.b` alone is a half typed field: it isn't a statement
+    if (next->type == '=' || next->type == Lexeme::ReservedEnd || next->type == Lexeme::Eof)
+        return true;
+    if (next->type != ':')
+        return false;
+
+    // `obj.x:method(` is a call, and anything else after the `:` starts a type annotation
+    if (nextToken(probe).type != Lexeme::Name)
+        return true;
+
+    Lexeme::Type after = nextToken(probe).type;
+    return after != '(' && after != '{' && after != Lexeme::RawString && after != Lexeme::QuotedString;
+}
+
 // LUAU_NOINLINE is used to limit the stack cost of callers inlining it
 LUAU_NOINLINE bool Parser::expectMatchEndAndConsume(Lexeme::Type type, const MatchLexeme& begin)
 {
