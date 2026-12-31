@@ -2,6 +2,7 @@
 #include "Luau/CodeAllocator.h"
 
 #include "Luau/CodeGenCommon.h"
+#include "Luau/PageSize.h"
 
 #include <string.h>
 
@@ -14,18 +15,11 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-
-const size_t kPageSize = 4096;
 #else
 #include <sys/mman.h>
-#include <unistd.h>
+#endif
 
-#if defined(__FreeBSD__) && !(_POSIX_C_SOURCE >= 200112L)
-const size_t kPageSize = getpagesize();
-#else
-const size_t kPageSize = sysconf(_SC_PAGESIZE);
-#endif
-#endif
+static const size_t kPageSize = Luau::getPageSize();
 
 #ifdef __APPLE__
 extern "C" void sys_icache_invalidate(void* start, size_t len);
@@ -35,14 +29,14 @@ extern "C" void sys_icache_invalidate(void* start, size_t len);
 #if defined(_WIN32)
 static uint8_t* allocatePagesImpl(size_t size)
 {
-    CODEGEN_ASSERT(size == Luau::CodeGen::CodeAllocator::alignToPageSize(size));
+    CODEGEN_ASSERT(size == Luau::alignToPageSize(size));
 
     return (uint8_t*)VirtualAlloc(nullptr, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
 }
 
 static void freePagesImpl(uint8_t* mem, size_t size)
 {
-    CODEGEN_ASSERT(size == Luau::CodeGen::CodeAllocator::alignToPageSize(size));
+    CODEGEN_ASSERT(size == Luau::alignToPageSize(size));
 
     if (VirtualFree(mem, 0, MEM_RELEASE) == 0)
         CODEGEN_ASSERT(!"failed to deallocate block memory");
@@ -51,7 +45,7 @@ static void freePagesImpl(uint8_t* mem, size_t size)
 [[nodiscard]] static bool makePagesExecutable(uint8_t* mem, size_t size)
 {
     CODEGEN_ASSERT((uintptr_t(mem) & (kPageSize - 1)) == 0);
-    CODEGEN_ASSERT(size == Luau::CodeGen::CodeAllocator::alignToPageSize(size));
+    CODEGEN_ASSERT(size == Luau::alignToPageSize(size));
 
     DWORD oldProtect;
     return VirtualProtect(mem, size, PAGE_EXECUTE_READ, &oldProtect) != 0;
@@ -60,7 +54,7 @@ static void freePagesImpl(uint8_t* mem, size_t size)
 [[nodiscard]] static bool makePagesNotExecutable(uint8_t* mem, size_t size)
 {
     CODEGEN_ASSERT((uintptr_t(mem) & (kPageSize - 1)) == 0);
-    CODEGEN_ASSERT(size == Luau::CodeGen::CodeAllocator::alignToPageSize(size));
+    CODEGEN_ASSERT(size == Luau::alignToPageSize(size));
 
     DWORD oldProtect;
     return VirtualProtect(mem, size, PAGE_READWRITE, &oldProtect) != 0;
@@ -69,7 +63,7 @@ static void freePagesImpl(uint8_t* mem, size_t size)
 [[nodiscard]] static bool makePagesReadOnly(uint8_t* mem, size_t size)
 {
     CODEGEN_ASSERT((uintptr_t(mem) & (kPageSize - 1)) == 0);
-    CODEGEN_ASSERT(size == Luau::CodeGen::CodeAllocator::alignToPageSize(size));
+    CODEGEN_ASSERT(size == Luau::alignToPageSize(size));
 
     DWORD oldProtect;
     return VirtualProtect(mem, size, PAGE_READONLY, &oldProtect) != 0;
@@ -85,7 +79,7 @@ static void flushInstructionCache(uint8_t* mem, size_t size)
 #else
 static uint8_t* allocatePagesImpl(size_t size)
 {
-    CODEGEN_ASSERT(size == Luau::CodeGen::CodeAllocator::alignToPageSize(size));
+    CODEGEN_ASSERT(size == Luau::alignToPageSize(size));
 
 #ifdef __APPLE__
     void* result = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
@@ -98,7 +92,7 @@ static uint8_t* allocatePagesImpl(size_t size)
 
 static void freePagesImpl(uint8_t* mem, size_t size)
 {
-    CODEGEN_ASSERT(size == Luau::CodeGen::CodeAllocator::alignToPageSize(size));
+    CODEGEN_ASSERT(size == Luau::alignToPageSize(size));
 
     if (munmap(mem, size) != 0)
         CODEGEN_ASSERT(!"Failed to deallocate block memory");
@@ -107,7 +101,7 @@ static void freePagesImpl(uint8_t* mem, size_t size)
 [[nodiscard]] static bool makePagesExecutable(uint8_t* mem, size_t size)
 {
     CODEGEN_ASSERT((uintptr_t(mem) & (kPageSize - 1)) == 0);
-    CODEGEN_ASSERT(size == Luau::CodeGen::CodeAllocator::alignToPageSize(size));
+    CODEGEN_ASSERT(size == Luau::alignToPageSize(size));
 
     return mprotect(mem, size, PROT_READ | PROT_EXEC) == 0;
 }
@@ -115,7 +109,7 @@ static void freePagesImpl(uint8_t* mem, size_t size)
 [[nodiscard]] static bool makePagesNotExecutable(uint8_t* mem, size_t size)
 {
     CODEGEN_ASSERT((uintptr_t(mem) & (kPageSize - 1)) == 0);
-    CODEGEN_ASSERT(size == Luau::CodeGen::CodeAllocator::alignToPageSize(size));
+    CODEGEN_ASSERT(size == Luau::alignToPageSize(size));
 
     return mprotect(mem, size, PROT_READ | PROT_WRITE) == 0;
 }
@@ -123,7 +117,7 @@ static void freePagesImpl(uint8_t* mem, size_t size)
 [[nodiscard]] static bool makePagesReadOnly(uint8_t* mem, size_t size)
 {
     CODEGEN_ASSERT((uintptr_t(mem) & (kPageSize - 1)) == 0);
-    CODEGEN_ASSERT(size == Luau::CodeGen::CodeAllocator::alignToPageSize(size));
+    CODEGEN_ASSERT(size == Luau::alignToPageSize(size));
 
     return mprotect(mem, size, PROT_READ) == 0;
 }
@@ -143,11 +137,6 @@ namespace Luau
 {
 namespace CodeGen
 {
-
-size_t CodeAllocator::alignToPageSize(size_t size)
-{
-    return (size + kPageSize - 1) & ~(kPageSize - 1);
-}
 
 CodeAllocator::CodeAllocator(size_t blockSize, size_t maxTotalSize)
     : CodeAllocator(blockSize, maxTotalSize, nullptr, nullptr)

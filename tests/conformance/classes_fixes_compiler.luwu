@@ -745,4 +745,30 @@ end
 local defaultRead = defaultReader("p")
 assert(defaultRead == 1)
 
+--- Its static function calls an unknown value. Inlined into the main chunk, that call couldn't use the private constructor.
+class MadeInside private ()
+    static function make(cls: any): any
+        return cls()
+    end
+end
+const made_inside = MadeInside.make(MadeInside)
+assert(class.of(made_inside) == MadeInside)
+
+--- Its static function constructs any class. Inlined into another class, it could use that class's private constructor.
+class AnyFactory
+    static function make(cls: any): any
+        return cls()
+    end
+end
+--- Passes itself to `AnyFactory`
+class Guarded private ()
+    static function leak(): any
+        const made = AnyFactory.make(Guarded)
+        return made
+    end
+end
+expectfail("another class's static function calls a private constructor", "the constructor of 'Guarded' is private", function()
+    return Guarded.leak()
+end)
+
 return 'OK'
