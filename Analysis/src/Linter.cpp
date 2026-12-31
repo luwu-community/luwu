@@ -7946,20 +7946,20 @@ private:
                 *context,
                 LintWarning::Code_LuwuOnlyAttribute,
                 location,
-                "'@%s' only exists in Luwu, but this is a %s file; rename it to '.luwu' if it's Luwu code",
-                info.name,
-                language
+                "Rename this %s file to '.luwu' to use the Luwu-only attribute '@%s'",
+                language,
+                info.name
             );
         else
             emitWarning(
                 *context,
                 LintWarning::Code_LuwuOnlyAttribute,
                 location,
-                "'@%s' only exists in Luwu, but this is a %s file; write it as the comment '--@[%s%s]' on the line above",
+                "Write the Luwu-only attribute '@%s' as the comment '--@[%s%s]' in a %s file",
                 info.name,
-                language,
                 info.name,
-                hasArguments ? "(...)" : ""
+                hasArguments ? "(...)" : "",
+                language
             );
     }
 

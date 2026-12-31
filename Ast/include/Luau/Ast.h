@@ -353,7 +353,8 @@ struct AttributeInfo
     // The arguments the attribute can't be written without, as an editor inserts them after its name
     // (`("reason")`); nullptr when it needs none.
     const char* requiredArguments;
-    // The attribute changes how a function compiles, so it does nothing written as a comment (`--@[native]`).
+    // True for an attribute that changes how a function compiles. It does nothing when it's written as a comment, such as
+    // `--@[native]`.
     bool changesCompilation;
     // Upstream Luau has the attribute too. Otherwise only Luwu can parse it.
     bool inLuau;

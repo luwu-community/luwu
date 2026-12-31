@@ -4910,13 +4910,9 @@ local function j() end
     std::vector<LintWarning> inLuau = luwuOnly("game/a", Language::Luau);
     REQUIRE_EQ(inLuau.size(), 5);
     CHECK_EQ(inLuau[0].location, Location({1, 0}, {1, 9}));
-    CHECK_EQ(inLuau[0].text, "'@noinline' only exists in Luwu, but this is a Luau file; rename it to '.luwu' if it's Luwu code");
-    CHECK_EQ(
-        inLuau[1].text, "'@nodiscard' only exists in Luwu, but this is a Luau file; write it as the comment '--@[nodiscard]' on the line above"
-    );
-    CHECK_EQ(
-        inLuau[2].text, "'@nolint' only exists in Luwu, but this is a Luau file; write it as the comment '--@[nolint(...)]' on the line above"
-    );
+    CHECK_EQ(inLuau[0].text, "Rename this Luau file to '.luwu' to use the Luwu-only attribute '@noinline'");
+    CHECK_EQ(inLuau[1].text, "Write the Luwu-only attribute '@nodiscard' as the comment '--@[nodiscard]' in a Luau file");
+    CHECK_EQ(inLuau[2].text, "Write the Luwu-only attribute '@nolint' as the comment '--@[nolint(...)]' in a Luau file");
     CHECK_EQ(inLuau[3].location, Location({12, 4}, {12, 12}));
     CHECK_EQ(inLuau[4].location, Location({14, 16}, {14, 22}));
 

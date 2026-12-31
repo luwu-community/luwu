@@ -205,7 +205,7 @@ struct AttributeEntry
     // True for an attribute that changes how a function compiles. Written as a comment (`--@[native]`) it's off: people
     // comment such an attribute out to turn it off.
     bool changesCompilation = false;
-    // True for an attribute that upstream Luau has too. Any other attribute is Luwu's own, and Luau can't parse it.
+    // True for an attribute that upstream Luau has too. Upstream can't parse any other attribute.
     bool inLuau = false;
 };
 
