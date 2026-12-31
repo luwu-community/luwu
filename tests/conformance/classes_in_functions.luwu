@@ -379,4 +379,120 @@ const function make_size(): any
 end
 fails(function() return 10 - make_size()(1) end, "'Size' needs a '__rsub' method to be on the right of '-'")
 
+-- a class declared in the value of another class's `static` field is still the owner of its methods
+do
+    class Outer
+        static made = (function()
+            local other = "a string"
+            class Inner
+                private c: number = 7
+                public function get(self) return self.c, other end
+            end
+            fails(function() return (Inner() :: any).c end, "private")
+            return Inner
+        end)()
+    end
+    const c, other = Outer.made():get()
+    assert(c == 7 and other == "a string")
+    fails(function() return Outer.made.get({} :: any) end, "get")
+
+    trait Holder
+        own first = (function()
+            class Inner
+                function me(self) return self end
+            end
+            return Inner():me()
+        end)()
+        shared second: any = (function()
+            class Inner
+                function me(self) return self end
+            end
+            return Inner():me()
+        end)()
+    end
+    class Held implements Holder
+    end
+    assert(class.name(class.of(Holder.first)) == "Inner" and class.name(class.of(Held().second)) == "Inner")
+end
+
+-- a function in the value of a `static` field belongs to the class whose method declares the field's class
+const function make_vault(secret: string): any
+    class Vault
+        private code = secret
+        public function opener(self): any
+            class Key
+                static open = function(vault: any) return vault.code end
+            end
+            return Key
+        end
+    end
+    return Vault
+end
+const Vault = make_vault("1234")
+const OtherVault = make_vault("5678")
+const key = Vault():opener()
+assert(key.open(Vault()) == "1234")
+fails(function() return key.open(OtherVault()) end, "private")
+
+-- each class that implements a trait has a copy of its functions, and a class declared in one is still the owner of its methods
+trait Builder
+    needed: any = (function()
+        class InField
+            private c = 5
+            public function get(self) return self.c end
+        end
+        return InField():get()
+    end)()
+    function build(self, extra: any): any
+        const text = "text"
+        trait Named
+            private label = "named " .. text
+            public function named(self) return self.label end
+        end
+        class In implements Named
+            private c: number = 7
+            public d: any = extra
+            public const fixed: any
+            public function __init(self) self.fixed = extra end
+            public function get(self) return self.c, self.d, text end
+            public function peek(self, other: any) return other.c end
+            public static function make() return In() end
+        end
+        return In
+    end
+    static function count(): number
+        class Counter
+            private n = 1
+            public function next(self)
+                self.n += 1
+                return self.n
+            end
+        end
+        const counter = Counter()
+        counter:next()
+        return counter:next()
+    end
+    function __len(self): any
+        class Size(private n: number)
+            public function get(self) return self.n end
+        end
+        return Size(4):get()
+    end
+end
+class BuilderA implements Builder
+end
+class BuilderB implements Builder
+end
+for _, Built in { BuilderA, BuilderB } :: { any } do
+    const In, Again = Built():build(3), Built():build(4)
+    const c, d, text = In():get()
+    assert(c == 7 and d == 3 and text == "text")
+    assert(In.make().fixed == 3 and Again().fixed == 4)
+    assert(In():named() == "named text" and In():peek(In()) == 7)
+    fails(function() return In():peek(Again()) end, "private")
+    fails(function() return In().c end, "private")
+    fails(function() return In.get({}) end, "get")
+    assert(Built.count() == 3 and #Built() == 4 and Built().needed == 5)
+end
+
 return "OK"

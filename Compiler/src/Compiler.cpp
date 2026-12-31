@@ -1495,7 +1495,7 @@ struct Compiler
         for (const AstClassMember& member : cls->members)
         {
             const AstClassMethod* m = member.get_if<AstClassMethod>();
-            if (m && m->function == func)
+            if (m && m->function == writtenFunction(func))
                 return cls;
         }
         return nullptr;
@@ -2558,7 +2558,7 @@ struct Compiler
         if (!cls)
             return nullptr;
 
-        if (const AstClassMethod* init = findClassInit(cls); init && init->function == func)
+        if (const AstClassMethod* init = findClassInit(cls); init && init->function == writtenFunction(func))
             return cls;
 
         AstExprFunction* const* primaryInit = classPrimaryInitFn.find(cls);
@@ -6604,6 +6604,26 @@ struct Compiler
         functions = std::move(result);
     }
 
+    // Luwu Traits (rfcs/classes/traits.md): makes `copy` start like `original`, a function of a class that a trait's function
+    // declares: with the same `self` check, field defaults, and trait fields
+    void copyMethodFacts(AstExprFunction* original, AstExprFunction* copy)
+    {
+        auto copyFact = [&](auto& facts)
+        {
+            if (const auto* found = facts.find(original))
+            {
+                // read before inserting, which may move the entry `found` points to
+                auto fact = *found;
+                facts[copy] = std::move(fact);
+            }
+        };
+
+        copyFact(classMethodSelfChecks);
+        copyFact(classMethodOwner);
+        copyFact(classInitFieldDefaults);
+        copyFact(traitInitHosts);
+    }
+
     // Luwu Traits (rfcs/classes/traits.md): `cls`'s copy of the trait function `function`, whose name is at `nameLocation`.
     // - The copy is a second AstExprFunction over the same body. Every analysis of the body applies to it unchanged,
     //   and its line info points into the trait, where the code is written, so errors and breakpoints do too.
@@ -6612,6 +6632,7 @@ struct Compiler
     //   offsets the compiler knows.
     // - The functions nested in it are copied as well (see FunctionCopies). The copies go in `functionsToCompile` in
     //   the order gatherFunctionsIn gives, nested functions first.
+    // - A class declared in the function isn't copied. The copies of that class's functions are still its methods.
     AstExprFunction* copyTraitFunction(
         AstStatClass* cls,
         AstExprFunction* function,
@@ -6636,8 +6657,13 @@ struct Compiler
             copies[original] = copy;
             functionCopiesOf[copy] = &copies;
             copiedFunctionOriginal[copy] = original;
-            classLexicalOwner[copy] = cls;
             functionsToCompile.push_back(copy);
+
+            AstStatClass* owner = lexicalClassOf(original);
+            bool isCodeOfNestedClass = owner != lexicalClassOf(function);
+            classLexicalOwner[copy] = isCodeOfNestedClass ? owner : cls;
+            if (isCodeOfNestedClass)
+                copyMethodFacts(original, copy);
         }
 
         AstExprFunction* copy = copies[function];
@@ -14031,7 +14057,8 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
 
     ErasedFacts moduleFacts;
     moduleFacts.facts.push_back(makeFunctionOrderFact(functions, hasNativeFunction));
-    moduleFacts.facts.push_back(makeClassLexicalOwnersFact(compiler.classLexicalOwner));
+    DenseHashMap<AstStatClass*, AstExprFunction*> classEnclosingFunction{nullptr};
+    moduleFacts.facts.push_back(makeClassLexicalOwnersFact(compiler.classLexicalOwner, classEnclosingFunction));
     if (!privateNestedClasses.empty())
         moduleFacts.facts.push_back(makePrivateNestedReadsFact(privateNestedClasses, compiler.privateNestedReads));
     moduleFacts.facts.push_back(makeDeclarationsFact(compiler.bindings.declarations));
@@ -14052,12 +14079,14 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
     FactsWalk<ErasedFacts> moduleWalk{compiler.moduleIndex, moduleFacts};
     moduleWalk.run(root);
 
-    // Luwu Traits (rfcs/classes/traits.md): a field on the class value gets its value in the enclosing function, not in
-    // the class's code, so the functions in its default have no class
+    // Luwu Traits (rfcs/classes/traits.md): the function around a class statement computes the values of the fields on the
+    // class value. The functions in those values belong to the class which that function belongs to. A class declared in
+    // a value still has its functions. This visits outer classes first because the inner ones read their result.
     compiler.moduleIndex.forEachIn<AstStatClass>(
         root,
         [&](AstStatClass* decl)
         {
+            AstStatClass* enclosingOwner = compiler.lexicalClassOf(classEnclosingFunction[decl]);
             for (const AstClassMember& member : decl->members)
             {
                 const AstClassProperty* prop = member.get_if<AstClassProperty>();
@@ -14069,7 +14098,8 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
                     prop->defaultValue,
                     [&](AstExprFunction* func)
                     {
-                        compiler.classLexicalOwner[func] = nullptr;
+                        if (AstStatClass*& owner = compiler.classLexicalOwner[func]; owner == decl)
+                            owner = enclosingOwner;
                     }
                 );
             }
