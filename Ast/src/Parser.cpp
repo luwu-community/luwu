@@ -1885,6 +1885,10 @@ void Parser::checkAttributeLanguage(const Location& location, const char* attrib
 // at `location` as a comment. It needs an attribute that starts its line, alone in its brackets.
 void Parser::addCommentAttributeFix(const Location& location)
 {
+    // A `--@[...]` comment ends with its line.
+    if (location.begin.line != location.end.line)
+        return;
+
     size_t begin = lexer.offsetOf(location.begin);
     size_t end = lexer.offsetOf(location.end);
     Location written = location;

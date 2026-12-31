@@ -8564,6 +8564,14 @@ TEST_CASE("parse_error_fixes_allow_attributes")
     )",
         luau
     );
+
+    // A comment ends with its line, so it can't hold arguments written on several lines.
+    const std::string severalLines = "type T = {\n@[deprecated {\nuse = \"y\",\n}]\nx: number }";
+    Allocator allocator;
+    AstNameTable names(allocator);
+    ParseResult result = Parser::parse(severalLines.c_str(), severalLines.size(), names, allocator, luau);
+    REQUIRE_EQ(result.errors.size(), 1);
+    CHECK(result.errors[0].getFixes().empty());
 }
 
 TEST_CASE_FIXTURE(Fixture, "comment_attributes_mean_the_same_as_written_ones")
