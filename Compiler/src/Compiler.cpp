@@ -4722,12 +4722,6 @@ struct Compiler
         return isOneOf(name, kFunctions);
     }
 
-    static bool isStringAnnotation(AstType* annotation)
-    {
-        AstTypeReference* ref = annotation ? annotation->as<AstTypeReference>() : nullptr;
-        return ref && !ref->prefix && !ref->hasParameterList && ref->name == "string";
-    }
-
     bool isNumberConstant(AstExpr* expr)
     {
         return isConstant(expr) && getConstant(expr).type == Constant::Type_Number;
@@ -4756,7 +4750,7 @@ struct Compiler
             return true;
 
         if (AstExprTypeAssertion* assertion = expr->as<AstExprTypeAssertion>())
-            return (trustsTypeAnnotations() && isStringAnnotation(assertion->annotation)) || isProvenString(assertion->expr, depth + 1, viaInit);
+            return (trustsTypeAnnotations() && isTypeNamed(assertion->annotation, "string")) || isProvenString(assertion->expr, depth + 1, viaInit);
 
         if (AstExprBinary* binary = expr->as<AstExprBinary>(); binary && binary->op == AstExprBinary::Concat)
         {
@@ -4785,7 +4779,7 @@ struct Compiler
             if (!viaInit && isFrameLocal(le) && isStringProvenLocal(le->local))
                 return true;
 
-            if (trustsTypeAnnotations() && isStringAnnotation(le->local->annotation))
+            if (trustsTypeAnnotations() && isTypeNamed(le->local->annotation, "string"))
                 return true;
 
             const Variable* v = variables.find(le->local);
