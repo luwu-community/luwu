@@ -909,12 +909,39 @@ bool isRecord(const AstExprTable::Item& item)
         return false;
 }
 
-AstExpr* unwrapGroup(AstExpr* expr)
+std::optional<std::string_view> runtimeTypeName(TypeId ty)
 {
-    while (auto group = expr->as<AstExprGroup>())
-        expr = group->expr;
+    ty = follow(ty);
 
-    return expr;
+    if (const PrimitiveType* pt = get<PrimitiveType>(ty))
+    {
+        switch (pt->type)
+        {
+        case PrimitiveType::NilType:
+            return "nil";
+        case PrimitiveType::Boolean:
+            return "boolean";
+        case PrimitiveType::Number:
+            return "number";
+        case PrimitiveType::String:
+            return "string";
+        case PrimitiveType::Thread:
+            return "thread";
+        case PrimitiveType::Function:
+            return "function";
+        case PrimitiveType::Buffer:
+            return "buffer";
+        case PrimitiveType::Integer:
+        case PrimitiveType::Table:
+        case PrimitiveType::NoneType:
+            return std::nullopt;
+        }
+    }
+    if (const SingletonType* st = get<SingletonType>(ty))
+        return get<BooleanSingleton>(st) ? "boolean" : "string";
+    if (get<FunctionType>(ty))
+        return "function";
+    return std::nullopt;
 }
 
 bool isOptionalType(TypeId ty, NotNull<BuiltinTypes> builtinTypes)
@@ -924,7 +951,7 @@ bool isOptionalType(TypeId ty, NotNull<BuiltinTypes> builtinTypes)
     if (ty == builtinTypes->nilType || ty == builtinTypes->anyType || ty == builtinTypes->unknownType)
         return true;
     else if (const PrimitiveType* pt = get<PrimitiveType>(ty))
-        return pt->type == PrimitiveType::NilType || pt->type == PrimitiveType::NoneType;
+        return pt->type == PrimitiveType::NilType;
     else if (const UnionType* ut = get<UnionType>(ty))
     {
         for (TypeId option : ut)
@@ -933,7 +960,7 @@ bool isOptionalType(TypeId ty, NotNull<BuiltinTypes> builtinTypes)
 
             if (option == builtinTypes->nilType || option == builtinTypes->anyType || option == builtinTypes->unknownType)
                 return true;
-            else if (const PrimitiveType* pt = get<PrimitiveType>(option); pt && (pt->type == PrimitiveType::NilType || pt->type == PrimitiveType::NoneType))
+            else if (const PrimitiveType* pt = get<PrimitiveType>(option); pt && pt->type == PrimitiveType::NilType)
                 return true;
         }
 
@@ -1129,6 +1156,7 @@ struct ContainsGenerics : public IterativeTypeVisitor
         : IterativeTypeVisitor("ContainsGenerics", /* skipBoundTypes */ true)
         , generics{generics}
     {
+        ignoresCycles = true;
     }
 
     bool found = false;
