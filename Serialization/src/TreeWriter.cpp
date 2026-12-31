@@ -224,7 +224,8 @@ public:
     // Writes the value at `idx`, an absolute index, or sets `problem` and returns false
     bool writeValue(int idx)
     {
-        if (!sharedConsts.empty())
+        // a tag's address is its payload's
+        if (!sharedConsts.empty() && !lua_istag(L, idx))
         {
             auto shared = sharedConsts.find(lua_topointer(L, idx));
             if (shared != sharedConsts.end() && !consts[shared->second].writing)
@@ -246,12 +247,28 @@ public:
             writeNumber(lua_tonumber(L, idx));
             return true;
         case LUA_TINTEGER:
+        case LUA_THEAPINTEGER:
         {
+            // Luwu Integers (rfcs/integers.md): Luwon writes an integer's literal (`7u8`, `-5int`, `integer.dynamic.max`).
+            // JSON writes its digits, since a JSON number can be any length, and can't write the limits of `int`.
+            size_t length = 0;
+            lua_pushintegerliteral(L, idx);
+            const char* literal = lua_tolstring(L, -1, &length);
+            size_t sign = literal[0] == '-' ? 1 : 0;
+            size_t digits = sign + strspn(literal + sign, "0123456789");
+            bool limit = digits == sign;
+            bool smallest = limit && strcmp(literal, "integer.dynamic.min") == 0;
             if (luwon)
-                return fail("Luwon can't hold integers yet");
-            char buffer[24];
-            std::to_chars_result result = std::to_chars(buffer, buffer + sizeof(buffer), lua_tointeger64(L, idx, nullptr));
-            out.append(buffer, result.ptr);
+                out.append(literal, length);
+            else if (!limit)
+                out.append(literal, digits);
+            lua_pop(L, 1);
+
+            if (limit && !luwon)
+                return fail(
+                    smallest ? "can't write integer.dynamic.min as JSON: an int has no smallest value"
+                             : "can't write integer.dynamic.max as JSON: an int has no largest value"
+                );
             return true;
         }
         case LUA_TSTRING:
@@ -427,6 +444,16 @@ private:
         const void* object;
     };
 
+    // Luwu Tags (rfcs/tags.md): the declaration of a tag the text uses
+    struct WrittenTag
+    {
+        int id;
+        // the name of the declared field, or ""
+        std::string field;
+        // false for a tag that holds a value and implements a trait or has a `with` body: a data file can't declare its functions
+        bool declarable;
+    };
+
     std::vector<StreamFrame> stream;
     std::vector<Call> calls;
 
@@ -434,6 +461,8 @@ private:
     int itemComments = 0;
     // Luwon: the tags with a namespace written so far, by class name
     std::map<std::string, std::string> declaredTags;
+    // Luwu Tags (rfcs/tags.md): the tags written so far, by name
+    std::map<std::string, WrittenTag> writtenTags;
 
     // Sets `itemComments` to 0 for a scope, and back to what it was when the scope ends
     struct CommentsOff
@@ -863,7 +892,7 @@ private:
     // otherwise, with a number after it when it's taken
     std::vector<std::string> nameConsts()
     {
-        for (const char* name : {"vector", "buffer", "None", "none", "const", "continue", "export", "type", "declare", "class", "trait", "collections"})
+        for (const char* name : {"vector", "buffer", "None", "none", "const", "continue", "export", "type", "declare", "class", "trait", "tag", "collections"})
             takenNames.insert(name);
         for (const LuwonBuiltinClass& builtin : luwonBuiltinClasses())
             takenNames.insert(builtin.library);
@@ -1314,6 +1343,8 @@ private:
             return writeCollection(idx, collection);
         if (type == LUA_TOBJECT && implementsFormat(idx))
             return writeSerialized(idx);
+        if (luwon && lua_istag(L, idx))
+            return writeLuwuTag(idx);
         if (luwon && isTagged(idx))
             return writeTagged(idx);
         if (isTagged(idx))
@@ -1546,6 +1577,66 @@ private:
         return true;
     }
 
+    // Luwu Tags (rfcs/tags.md): writes a tag the way Luwu code makes one: `Common`, or `Score(3)` with a value. The file
+    // declares every tag in the text except the ones that hold a value and have functions. A decode gets those tags from
+    // `options.classes`.
+    bool writeLuwuTag(int idx)
+    {
+        const char* name = lua_gettagname(L, idx);
+        if (!isLuwonName(name))
+            return fail(std::string("can't write the tag '") + name + "' as Luwon: its name isn't a name a data file can declare");
+
+        const char* field = lua_gettagfield(L, idx);
+        int top = lua_gettop(L);
+        int hasfunctions = 0;
+        lua_getclassdatashape(L, idx, &hasfunctions);
+        lua_settop(L, top);
+        WrittenTag tag = {lua_tagid(L, idx), field ? field : "", /* declarable= */ !field || !hasfunctions};
+        auto [found, added] = writtenTags.try_emplace(name, tag);
+        if (!added && found->second.id != tag.id)
+            return fail(std::string("two tags in this value are named '") + name + "'; rename one of them");
+        takenNames.insert(name);
+        out += name;
+
+        if (lua_gettagpayload(L, idx) == LUA_TNONE)
+            return true;
+        if (depth() >= size_t(kJsonMaxDepth))
+        {
+            lua_settop(L, top);
+            return fail("tables nest too deeply to write");
+        }
+
+        openBundles++;
+        out.push_back('(');
+        bool written = writeValue(top + 1);
+        out.push_back(')');
+        openBundles--;
+        lua_settop(L, top);
+        if (!written)
+            problemPath = "." + std::string(tag.field) + problemPath;
+        return written;
+    }
+
+    // The `tag` statements for the tags the text uses, ahead of a Luwon file's `return`: `tag Common, Library`, then
+    // `tag Score(count: unknown)` for each tag with a field
+    std::string tagStatements() const
+    {
+        std::string plain;
+        std::string holders;
+        for (const auto& [name, tag] : writtenTags)
+        {
+            if (!tag.declarable || fileDeclaredClasses.count(name) != 0)
+                continue;
+            if (tag.field.empty())
+                plain += (plain.empty() ? "tag " : ", ") + name;
+            else
+                holders += "tag " + name + "(" + tag.field + ": unknown)\n";
+        }
+
+        std::string text = plain.empty() ? holders : plain + "\n" + holders;
+        return text.empty() ? text : text + "\n";
+    }
+
     // Writes a bundle's `count` values, which lua_unpackbundle pushed above `base`, as an array on one line
     bool writeBundle(int base, int count)
     {
@@ -1578,6 +1669,9 @@ private:
     // The names of the values of `types` and the integer modes of `integer`, by address, found the first time a value
     // might be one
     std::unordered_map<const void*, std::string> typeNames;
+    // Luwu Tags (rfcs/tags.md): the name of each tag in the `types` library by its declaration id.
+    // A tag has no address to look it up by.
+    std::unordered_map<int, std::string> tagTypeNames;
     bool typeNamesFound = false;
 
     void findTypeNames()
@@ -1595,13 +1689,16 @@ private:
             {
                 int type = lua_type(L, -1);
                 // `integer.suffixes` is a bundle, not a mode
-                bool typeValue = type == LUA_TLIGHTUSERDATA || (type == LUA_TOBJECT && !lua_isbundle(L, -1));
+                bool typeValue = type == LUA_TLIGHTUSERDATA || lua_istag(L, -1) || (type == LUA_TOBJECT && !lua_isbundle(L, -1));
                 // the globals are the script's to replace, so a key is written only when it reads back as a name
                 size_t length = 0;
                 const char* key = lua_type(L, -2) == LUA_TSTRING ? lua_tolstring(L, -2, &length) : nullptr;
                 bool named = typeValue && key && isLuwonName(std::string_view(key, length));
-                if (named)
-                    typeNames.emplace(lua_topointer(L, -1), std::string(library) + "." + std::string(key, length));
+                std::string name = named ? std::string(library) + "." + std::string(key, length) : std::string();
+                if (named && lua_istag(L, -1))
+                    tagTypeNames.emplace(lua_tagid(L, -1), std::move(name));
+                else if (named)
+                    typeNames.emplace(lua_topointer(L, -1), std::move(name));
                 lua_settop(L, table);
             }
             lua_pop(L, 1);
@@ -1629,26 +1726,32 @@ private:
             return written;
         }
 
-        if (type != LUA_TLIGHTUSERDATA && type != LUA_TOBJECT)
-            return std::nullopt;
-        if (!typeNamesFound)
-            findTypeNames();
-        auto found = typeNames.find(lua_topointer(L, idx));
-        if (found == typeNames.end())
+        std::string_view name = typeNameOf(idx);
+        if (name.empty())
             return std::nullopt;
         if (luwon)
         {
-            out += found->second;
+            out += name;
             return true;
         }
-        return writeString(found->second.data(), found->second.size());
+        return writeString(name.data(), name.size());
     }
 
     // The name of the type at `idx` in `types` or `integer`, like "integer.u8", or "" for any other value
     std::string_view typeNameOf(int idx)
     {
+        int type = lua_type(L, idx);
+        bool tag = lua_istag(L, idx);
+        if (type != LUA_TLIGHTUSERDATA && type != LUA_TOBJECT && !tag)
+            return std::string_view();
         if (!typeNamesFound)
             findTypeNames();
+
+        if (tag)
+        {
+            auto found = tagTypeNames.find(lua_tagid(L, idx));
+            return found == tagTypeNames.end() ? std::string_view() : std::string_view(found->second);
+        }
         auto found = typeNames.find(lua_topointer(L, idx));
         return found == typeNames.end() ? std::string_view() : std::string_view(found->second);
     }
@@ -2447,9 +2550,9 @@ private:
             if (isnan(lua_tonumber(L, idx)))
                 return fail("a table key in Luwon can't be NaN");
         }
-        else if (type != LUA_TBOOLEAN)
+        else if (type != LUA_TBOOLEAN && type != LUA_TINTEGER && type != LUA_THEAPINTEGER)
         {
-            return fail(std::string("a table key in Luwon must be a string, number or boolean, not a ") + lua_typename(L, type));
+            return fail(std::string("a table key in Luwon must be a string, number, integer or boolean, not a ") + lua_typename(L, type));
         }
 
         out.push_back('[');
@@ -2865,6 +2968,7 @@ public:
             , pendingAfter(writer.pendingAfter)
             , afterItem(writer.afterItem)
             , declaredTags(writer.declaredTags)
+            , writtenTags(writer.writtenTags)
             , constOrder(writer.constOrder.size())
         {
         }
@@ -2905,6 +3009,7 @@ public:
             writer.pendingAfter = pendingAfter;
             writer.afterItem = afterItem;
             writer.declaredTags = declaredTags;
+            writer.writtenTags = writtenTags;
             for (size_t i = constOrder; i < writer.constOrder.size(); i++)
             {
                 writer.consts[writer.constOrder[i]].defined = false;
@@ -2930,6 +3035,7 @@ public:
         std::string pendingAfter;
         std::string afterItem;
         std::map<std::string, std::string> declaredTags;
+        std::map<std::string, WrittenTag> writtenTags;
         size_t constOrder;
     };
 };
@@ -3136,6 +3242,8 @@ TreeWriteResult writeTree(lua_State* L, int valueidx, int optionsidx, const Writ
         std::map<std::string, std::string> undeclared = writer.declaredTags;
         for (const std::string& name : writer.fileDeclaredClasses)
             undeclared.erase(name);
+        if (options.statement)
+            writer.out.insert(0, writer.tagStatements());
         if (options.statement && !undeclared.empty())
             writer.out.insert(0, luwonTagDeclarations(undeclared));
         writer.out.insert(0, headerText);

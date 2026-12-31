@@ -12,6 +12,8 @@
 #include "Luau/Cst.h"
 
 #include <initializer_list>
+#include <functional>
+#include <memory>
 #include <optional>
 #include <tuple>
 
@@ -132,6 +134,7 @@ private:
     struct TagBodyHeader;
     struct Binding;
     struct PatternName;
+    struct PatternBinding;
 
     Parser(const char* buffer, std::size_t bufferSize, AstNameTable& names, Allocator& allocator, const ParseOptions& options);
 
@@ -333,21 +336,40 @@ private:
     bool dotTableMissingBraceFollows();
     bool destructuringAvailable();
     AstStat* parseDestructuring(const Location& start, const Location& keywordLocation, bool isConst, std::optional<Name> name = {});
+    std::vector<AstStat*> declareDestructured(
+        const DestructureTarget& target,
+        AstExpr* value,
+        const Location& location,
+        const Location& keywordLocation,
+        const Location& equalsLocation,
+        bool isConst,
+        AstExpr* source = nullptr
+    );
+    AstExpr* parseDestructuringDeclaration(const Location& start, DestructureTarget& target, Location& equalsLocation);
     void parseDestructurePattern(DestructureTarget& target);
     struct DestructureField;
-    DestructureField parseDestructureField();
-    DestructureField parseDestructureKeyField();
+    DestructureField parseDestructureField(bool inTablePattern);
+    DestructureField parseDestructureKeyField(bool inTablePattern);
+    void parseNestedPattern(DestructureTarget& target, const Location& key, bool inTablePattern);
+    bool arrayElementFollows();
+    void skipArrayElements();
+    void parseTestWithEquals(const DestructureField& field);
+    void requireTableKey(DestructureField& field);
     // The position `written` names, or 0 after reporting why it isn't one. `example` is a position written right.
     unsigned parsePositionNumber(const Location& location, const std::string& written, const char* example);
-    void reportDestructureKeyError();
+    void reportEmptyTablePattern(const Location& location);
+    void reportDestructureKeyError(bool inTablePattern);
     void skipDestructureField();
+    bool blockKeywordFollows() const;
+    // `tested`: the condition of the table pattern the binding is in has its test already (testedByTable)
     AstDestructurePattern desugarDestructuring(
         const DestructureTarget& target,
         AstExpr* value,
         const Location& location,
         const Location& equalsLocation,
         bool isConst,
-        std::vector<AstStat*>& out
+        std::vector<AstStat*>& out,
+        bool tested = false
     );
     AstDestructurePattern desugarDestructureFields(const DestructureTarget& target, AstLocal* local, bool isConst, std::vector<AstStat*>& out);
 
@@ -359,6 +381,7 @@ private:
     void describeGlobs(const AstDestructurePattern& pattern, const GlobSource& source, std::optional<Location> declaration);
     void addWrittenFields(const AstDestructurePattern& pattern, GlobSource& source) const;
     void addBoundNames(const AstDestructurePattern& pattern, std::set<std::string>& names) const;
+    void describeDeclaredGlobs(const AstDestructurePattern& pattern, AstExpr* value, const Location& declaration);
     void useCamelCaseInGlobs(AstStatBlock* root);
 
     // Luwu Destructuring (rfcs/destructuring.md): patterns in a `for ... in` loop's bindings
@@ -383,14 +406,6 @@ private:
     // return [explist]
     AstStat* parseReturn();
     AstStatReturn* finishReturn(const Location& start, TempVector<AstExpr*>& list, TempVector<Position>& commaPositions);
-
-    // Luwu Nested Declarations (rfcs/nested-declarations.md): `[export] type Slot = T` as a table type's entry
-    bool typeEntryFollows();
-    AstStatTypeAlias* parseTypeEntry();
-    // Luwu Nested Declarations (rfcs/nested-declarations.md): `type Reason = T` where a type is expected, which is an error.
-    // Called with the `type` keyword parsed; returns the declared type.
-    bool misplacedTypeDeclarationFollows(const Location& typeKeywordLocation);
-    AstType* parseMisplacedTypeDeclaration(const Location& typeKeywordLocation);
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): `[export] type Slot = T` as a table type's entry
     bool typeEntryFollows();
@@ -789,6 +804,10 @@ private:
     AstExpr* parseOkTest(Position start, AstExpr* expr);
     void reportOkFallbackSpacing(const Location& question);
     AstExpr* parseOkCoalesce(const Location& start, AstExpr* left);
+    // Luwu ok operators: what follows a `?`: a value, a leave (`? return v`, `? break`, `? continue`) or `case` arms
+    bool okLeaveFollows();
+    bool okArmFollows();
+    AstExpr* parseOkRight(const Location& start, AstExpr* left, Position opPosition);
     AstStat* parseOkAssign(AstExpr* initial);
 
     // asexp -> simpleexp [`::' Type]
@@ -815,6 +834,8 @@ private:
     // dottable ::= `.' `{' [dotfield {fieldsep dotfield} [fieldsep]] `}'
     // dotfield ::= Name | Name `=' exp
     AstExpr* parseDotTableConstructor();
+    AstExpr* parseDotPositional();
+    AstType* parseDotPositionalType();
 
     // TODO: Add grammar rules here?
     // `guardCondition` is set for the `if` right after `return`: the condition of a `return if c` guard
@@ -826,7 +847,7 @@ private:
     AstStatIf* makeLeaveGuard(AstStat* leave, const Location& ifLocation, AstExpr* condition);
 
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): one alternative of a pattern after `is`, parsed
-    // before anything is tested
+    // before anything is tested or bound, so a pattern nested in a field can be built once the field is bound
     struct PatternAlternative
     {
         Location location;
@@ -835,8 +856,13 @@ private:
         AstExpr* operand = nullptr;
         bool isClass = false;
         bool isTrait = false;
-        // The name `type(value)` gives
+        // The name `type(value)` (or `typeof(value)` for a builtin class) gives
         std::optional<std::string> tag;
+        bool tagIsTypeof = false;
+        // `{ kind is "Join" }`, whose keys are in `destructure`
+        bool isTable = false;
+        // The fields or elements a class pattern binds (`Cat(name)`, `Pod {x}`), or a bundle pattern's elements
+        std::shared_ptr<DestructureTarget> destructure;
     };
     // `is <alternatives>`, `is not <alternatives>` or `implements <traits>`
     struct Pattern
@@ -848,6 +874,8 @@ private:
         bool implements = false;
         // Whether it tests an expression on its left (`x is Point`). No name can bind the tested value there.
         bool ofExpression = false;
+        // The `is not nil` that a key without a test has in a table pattern (`{ player }`)
+        bool implicit = false;
         std::vector<PatternAlternative> alternatives;
     };
 
@@ -856,19 +884,22 @@ private:
     bool patternFollows();
     bool inheritsPatternFollows();
     bool patternWithoutValueFollows();
+    bool reportPatternBindingName(const Name& binding);
+    void skipBindingAlternatives();
+    bool testWithoutNameFollows();
+    void parsePatternBindingName(DestructureTarget& target);
     AstExpr* parsePatternWithoutValue();
-    AstExpr* parseMatchPatternExpr(AstExpr* value, AstLocal* subject, const Location& start);
-    Pattern parsePattern(bool ofExpression);
-    void parsePatternAlternatives(Pattern& pattern);
-    PatternAlternative parsePatternAlternative();
+    AstExpr* parseMatchPatternExpr(AstExpr* value, AstLocal* subject, const Location& start, const std::string& written);
+    Pattern parsePattern(const std::string& subject, bool ofExpression);
+    void parsePatternAlternatives(Pattern& pattern, const std::string& subject);
+    PatternAlternative parsePatternAlternative(const std::optional<std::string>& subject);
     PatternAlternative parseTraitAlternative();
     bool patternAlternativeFollows(const Pattern& pattern, bool& implements);
     bool nameBeforePatternFollows();
     void skipNameAfterPipe(const Pattern& pattern, const Location& pipe);
     void skipKeywordAfterPipe(const Pattern& pattern, bool reported);
-    // The names a pattern wrongly binds after a `|`. Each was reported when it was read.
-    std::vector<Name> namesAfterPipe;
-    void declareNamesAfterPipe(std::vector<AstIfClause>& chain);
+    void declareNamesAfterPipe(std::vector<AstIfClause>& chain, const std::vector<Name>& names);
+    void appendSkippedAlternatives(std::vector<AstIfClause>& chain, AstLocal* subject);
     AstIfClause makeCaseBinding(
         const Name& name,
         AstExpr* value,
@@ -877,40 +908,136 @@ private:
     );
     // Set while skipping the alternatives of a pattern that was already reported
     bool skippingAlternatives = false;
-    AstExpr* parsePatternClass(bool implements);
-    void reportPatternTypeArguments();
+    void parsePatternFields(DestructureTarget& target);
+    void parseBindingTest(DestructureTarget& target);
+    void rejectPatternAnnotation(DestructureTarget& target);
+    AstExpr* parsePatternClass(bool implements, const std::optional<std::string>& subject);
+    void reportPatternTypeArguments(AstExpr* cls, const std::optional<std::string>& subject);
+    AstStatClass* patternClassDeclaration(AstExpr* cls);
+    std::optional<std::string> typeArgumentPattern(AstStatClass* declaration, const AstArray<AstTypeOrPack>& arguments, AstType* annotation);
+    std::optional<std::string> fieldTestsForTypeArguments(AstExpr* cls, const AstArray<AstTypeOrPack>& arguments);
+    void parseClassPatternFields(PatternAlternative& alternative);
+    const PatternAlternative* bindingAlternative(const Pattern& pattern);
     AstExpr* buildMatchPattern(AstExpr* value, AstLocal* subject, const Pattern& pattern, const Location& start);
+    AstExprMatchPattern* makeMatchPattern(AstExpr* value, AstLocal* subject, const Pattern& pattern, const Location& start);
+    bool testsWithoutBinding(const Pattern& pattern);
+    AstExprMatchPattern* makeFieldTestPattern(AstExpr* value, AstLocal* subject, const Pattern& pattern, const Location& start);
     AstArray<AstPatternAlternative> patternAlternatives(const Pattern& pattern);
     AstExpr* makePatternCheck(AstExpr* value, const Pattern& pattern, const Location& start);
     AstExpr* makeAlternativeTest(AstExpr* value, const PatternAlternative& alternative, bool negated, const Location& start);
+    AstExpr* bindPattern(AstExpr* value, AstLocal* subject, const Pattern& pattern, const PatternAlternative& binding, const Location& location);
+    AstExprMatchPattern* appendPatternTest(
+        const Pattern& pattern,
+        AstLocal* local,
+        std::vector<AstStat*>& out,
+        const Location& location,
+        bool tested = false
+    );
+    AstExpr* makeBundleRest(AstExpr* bundle, size_t count, const Location& location);
+    AstExpr* cloneOperand(AstExpr* operand);
+    AstExpr* useOperand(AstExpr* operand);
+    AstDestructurePattern sourceDestructurePattern(const DestructureTarget& target, const std::vector<AstLocal*>& bound);
+    AstExprMatchPattern* sourcePattern(const Pattern& pattern, AstLocal* local, const std::vector<AstLocal*>& bound);
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): alternatives that bind (appendAlternativesTest)
+    using FieldBody = std::function<AstExpr*(AstLocal*)>;
+    // Which field tests go in a pattern's condition: all of them, or those that aren't separate clauses (testedByTable)
+    enum class FieldTests
+    {
+        All,
+        OfTableKeys,
+    };
+
+    AstExpr* readTableKey(AstExpr* value, const DestructureField& field);
+    static bool isPatternRead(AstExpr* value);
+    void addSourceFields(AstExprMatchPattern* node, const Pattern& pattern, const std::vector<AstLocal*>& bound);
+    AstExpr* readAgain(AstExpr* value, const Location& location);
+    template<typename IndexNode>
+    IndexNode* markKeyRead(IndexNode* read, const DestructureField& field);
+    // What the values of a pattern's names share. A copy per name would grow the tree with the number of names times the
+    // number of tests.
+    struct SharedReads
+    {
+        // The first if-else expression built for each alternative (AstExprIfElse::conditionOwner)
+        DenseHashMap<const PatternAlternative*, AstExprIfElse*> conditions{nullptr};
+        // The first `do` that reads each field into a hidden local (AstExprDo::declarationOwner)
+        DenseHashMap<const DestructureField*, AstExprDo*> fields{nullptr};
+    };
+    AstExpr* withField(
+        AstExpr* value,
+        const DestructureTarget& target,
+        size_t i,
+        const Location& location,
+        const FieldBody& body,
+        SharedReads* shared = nullptr
+    );
+    AstExprDo* giveFromField(const std::vector<AstStat*>& declarations, AstExpr* result, const Location& location);
+    AstExpr* patternCondition(AstExpr* value, const Pattern& pattern, const Location& location, FieldTests tests = FieldTests::All);
+    AstExpr* alternativeCondition(AstExpr* value, const PatternAlternative& alternative, const Location& location, FieldTests tests);
+    AstExpr* fieldsCondition(AstExpr* value, const DestructureTarget& target, const Location& location, FieldTests tests);
+    static bool canRefineKey(const DestructureTarget& target, const DestructureField& field);
+    bool testedByTable(const DestructureTarget& target, const DestructureField& field);
+    bool fieldsHaveTests(const DestructureTarget& target);
+    bool targetBinds(const DestructureTarget& target, AstName name);
+    bool fieldBinds(const DestructureTarget& field, AstName name);
+    bool patternBinds(const Pattern& pattern, AstName name);
+    AstExpr* makeUnreachable(const Location& location);
+    AstExpr* patternValue(AstExpr* value, const Pattern& pattern, AstName name, const Location& location, SharedReads& shared);
+    AstExpr* targetValue(AstExpr* value, const DestructureTarget& target, AstName name, const Location& location, SharedReads& shared);
+    AstExprMatchPattern* appendAlternativesTest(const Pattern& pattern, AstLocal* local, std::vector<AstStat*>& out, const Location& location);
+    void collectBoundNames(const DestructureTarget& target, std::vector<PatternBinding>& names);
+    void appendPatternKeys(const DestructureTarget& target, const std::vector<Name>& names, std::vector<AstStat*>& out);
     bool literalPatternFollows();
     std::optional<AstExpr*> parseNothingValue();
+    struct PatternBindings;
+    struct PatternBindingsFrame;
+    void reportTryAroundPattern(AstExprTry* tryExpr, const PatternBindings& bindings);
+    PatternBindingsFrame allowPatternBindings();
+    void appendConditionClauses(
+        std::vector<AstIfClause>& chain,
+        AstExpr* condition,
+        const std::optional<Location>& whenLocation,
+        PatternBindingsFrame outer
+    );
     bool matchExpressionFollows();
-    AstExpr* parseMatchExpr();
-    AstStat* parseMatchStat();
+    struct TryBinding;
+    AstExpr* parseMatchExpr(
+        AstExprTry* tried = nullptr,
+        AstExpr* okSubject = nullptr,
+        std::optional<Position> okPosition = std::nullopt,
+        const TryBinding* binding = nullptr,
+        bool writtenAsMatch = false
+    );
+    // Luwu try expressions: the openBracketDepth a `match` subject is parsed at, so a `try` there leaves the `case` arms
+    // to the `match`. A `try` inside brackets in the subject takes its own arms.
+    std::optional<unsigned int> matchSubjectBracketDepth;
+    bool inMatchSubject() const;
+    bool isUnfinished(const TryBinding& binding);
+    AstStat* parseMatchStat(AstExprTry* tried = nullptr, const TryBinding* binding = nullptr, bool writtenAsMatch = false);
     bool matchStatementFollows();
     bool matchArmFollows();
-    AstMatchSubject parseMatchSubject(const Location& start);
-    AstMatchArm parseMatchArmHead(AstLocal* subject);
+    AstMatchSubject parseMatchSubject(const Location& start, AstExprTry* tried = nullptr, AstExpr* okSubject = nullptr);
+    AstMatchArm parseMatchArmHead(const AstMatchSubject& subject);
+    void parseWhenClauses(std::vector<AstIfClause>& chain);
+    void storeArmClauses(AstMatchArm& arm, const std::vector<AstIfClause>& chain, bool tried);
     AstExpr* parseMatchArmValue(const char* introducer, bool& isContinue);
     AstStatBlock* parseMatchArmBlock(bool isElse);
     bool skipArmBeingTyped(bool report, const char* message);
     void recordArmContinues(AstArray<AstMatchArm>& arms, const std::vector<size_t>& continues);
-    bool parseCaseHead(AstLocal* subject, std::vector<AstIfClause>& chain);
+    bool parseCaseHead(AstLocal* subject, std::vector<AstIfClause>& chain, const char* arm);
     bool patternWithoutKeywordFollows();
     bool patternBindingKeywordFollows();
     Name parsePatternBindingAfterKeyword();
-    void reportAlternativesOfBinding(const Name& name, bool hasKeyword, bool afterCase);
+    void reportAlternativesOfBinding(const Name& name, bool hasKeyword, const char* arm);
     void skipCaseAlternatives(AstLocal* subject);
     std::optional<std::string> nameTakenInPattern(AstName name);
-    bool checkPatternName(const Name& name, bool afterCase);
+    bool checkPatternName(const Name& name, const char* arm);
     void reportTakenPatternName(const PatternName& written, const std::string& kind);
     void reportPatternNamesOfLaterClasses();
     AstLocal* hideTestedValue(AstExpr* value, AstStatLocal*& declaration);
     AstExprLocal* readLocal(const Location& location, AstLocal* local);
     AstExpr* declareBefore(AstStatLocal* declaration, AstExpr* test, const Location& start);
-    AstExpr* parseCasePattern(AstLocal* subject);
-    AstExpr* parseCaseAlternative(AstLocal* subject, bool reportMissingIs);
+    AstExpr* parseCasePattern(AstLocal* subject, const char* arm);
+    AstExpr* parseCaseAlternative(AstLocal* subject, bool reportMissingIs, const char* arm = "case");
     AstExprCall* makeGlobalCall(AstName library, std::optional<AstName> function, const Location& location, std::initializer_list<AstExpr*> args);
     // Luwu: a missing `then`/`else` in an if-else expression is reported on its keyword (see parseIfElseExpr)
     enum class IfElseKeyword
@@ -944,6 +1071,22 @@ private:
     // Luwu try expressions
     bool tryExpressionFollows();
     AstExpr* parseTryExpr();
+    Location parseTryKeyword();
+    AstExprTry* parseTried(const Location& tryLocation, bool startsStatement);
+    AstStat* parseTryStat();
+    bool armKeywordBeingTyped();
+    bool catchArmFollows();
+
+    TryBinding parseTryBinding(const Location& tryLocation);
+    bool leaveNextDeclaration(const Location& tryLocation, const TryBinding& binding);
+    AstIfClause testResult(AstLocal* result, AstName variant, const Location& location);
+    AstExpr* readResult(AstLocal* result, AstName field, const Location& location);
+    void bindTriedValue(const TryBinding& binding, AstLocal* result, std::vector<AstIfClause>& chain);
+    void classifyTryArm(AstMatchArm& arm);
+    void checkTryArm(const AstMatchArm& arm, const std::vector<AstMatchArm>& before, const TryBinding* binding);
+    AstMatchArm parseTryThenHead(const TryBinding& binding, AstLocal* result, bool blockMayBeMissing);
+    std::optional<AstMatchArm> parseTryElseHead(const AstMatchArm& then, AstLocal* result, bool isStatement);
+    AstMatchArm makeTryOkArm(AstExprTry* tried, AstLocal* result);
 
     // stringinterp ::= <INTERP_BEGIN> exp {<INTERP_MID> exp} <INTERP_END>
     AstExpr* parseInterpString();
@@ -1185,8 +1328,8 @@ private:
     struct PatternName
     {
         Name name;
-        // After `case`, not in a pattern's fields
-        bool afterCase;
+        // The `case` or `catch` the name follows, or empty for a name in a pattern's fields
+        const char* arm;
         // `name is <pattern>`
         bool tested;
     };
@@ -1235,6 +1378,32 @@ private:
         // Where the `*` of `.{ * }` or `.{ a, * }` is
         std::optional<Location> starLocation;
         std::vector<DestructureField> fields;
+        // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `name is <pattern>` in a pattern after `is`,
+        // which tests the bound value
+        std::shared_ptr<Pattern> test;
+        // The `_` written in place of the name (`_ is Some(x)`), which binds nothing
+        std::optional<Location> placeholder;
+        // `const name` or `local name` in a pattern. Only `local` makes the binding mutable.
+        bool hasKeyword = false;
+        bool isMutable = false;
+        // `.(a, b)` after `is`, which tests for a bundle of that many values. `..` after the elements (`openEnded`)
+        // allows more, and `.. as rest` binds them as a bundle.
+        bool bundle = false;
+        bool openEnded = false;
+        // `{ kind is "Join", player }` after `is` or `case` matches a plain table. `dotted` when it's written `.{`
+        // after the key it's nested in.
+        bool table = false;
+        bool dotted = false;
+        std::optional<Name> rest;
+        bool restHasKeyword = false;
+        bool restIsMutable = false;
+    };
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a name a pattern binds (collectBoundNames)
+    struct PatternBinding
+    {
+        Name name;
+        bool hasKeyword;
+        bool isMutable;
     };
     struct DestructureField
     {
@@ -1245,6 +1414,24 @@ private:
         // `[key] as name` reads `value[key]`, and `5 as name` reads position 5 (keyIsPosition)
         AstExpr* keyExpr = nullptr;
         bool keyIsPosition = false;
+        // Whether plain code that reads the key was built already (markKeyRead)
+        mutable bool keyRead = false;
+    };
+    // Luwu try expressions: `try const target = e`, up to the end of `e`
+    struct TryBinding
+    {
+        // `e` with the `try` around it. A NULL one stands for `local x` without a value, on the line after the `try`.
+        AstExprTry* tried = nullptr;
+        DestructureTarget target;
+        // The names and values after the first of a declaration
+        std::vector<Binding> otherNames;
+        std::vector<AstExpr*> otherValues;
+        // The `const` or `local`
+        Location keywordLocation;
+        Location equalsLocation;
+        bool isConst = true;
+        // Whether `e` is missing. That's reported already.
+        bool withoutValue = false;
     };
 
     ParseOptions options;
@@ -1352,8 +1539,39 @@ private:
     AstName nameIsinstance;
     AstName nameImplements;
     AstName nameMatched;
+    // Luwu try expressions: the classes `Ok` and `Err` and the names of their fields `value` and `error`
+    AstName nameOk;
+    AstName nameErr;
+    AstName nameValue;
+    AstName nameErrorField;
     AstName nameNone;
     AstName nameNoneGlobal;
+
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the clauses a binding pattern (`x is Point {x, y}`)
+    // adds to the condition it's in: a hidden local holding the tested value when it isn't a local already, the test,
+    // then one untested binding per name, each followed by the test of a binding tested in turn. `test` is the expression
+    // the condition must be for the bindings to apply.
+    struct PatternBindings
+    {
+        AstExpr* test = nullptr;
+        Location location;
+        // `(...)`, `{...}` or `.(...)`, for messages
+        const char* form = nullptr;
+        std::vector<AstIfClause> clauses;
+    };
+    // Whether a type test here may bind (the condition being parsed is a whole `if`, `when` or `case` condition), and
+    // the bindings it made. Saved and restored around each condition, so a nested one has its own.
+    struct PatternBindingsFrame
+    {
+        bool allowed = false;
+        std::optional<PatternBindings> bindings;
+        // The names a pattern wrongly binds after a `|`. Each was reported when it was read.
+        std::vector<Name> namesAfterPipe;
+    };
+    PatternBindingsFrame patternBindings;
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): set while parsing the fields or elements of a pattern
+    // after `is`, where a binding can be tested (`age is number`) and a bundle pattern can end in `..`
+    bool parsingPattern = false;
     AstName nameNumber;
     AstName nameAny;
     AstName nameError;
@@ -1362,6 +1580,20 @@ private:
     AstName nameNil;
     AstName nameContinue;
     AstName nameTrait;
+    // Luwu bundles: `.(a, b)` calls `bundle.pack`, and a `.(A, B)` type names the bundle class of its size
+    static constexpr size_t kFixedBundleSizes = 7;
+    AstName nameBundle;
+    AstName nameBundleClasses[kFixedBundleSizes];
+    AstName nameBigBundle;
+    AstName nameBundlePack;
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `.. as rest` in a bundle pattern reads `bundle.sub(value, n)`
+    AstName nameBundleSub;
+    // and is cast to `.(...unknown)`, which every bundle is
+    AstName nameUnknown;
+    // `error("unreachable")` ends the if-else expression a binding of alternatives reads (Parser::patternValue)
+    AstName nameErrorFunction;
+    // Luwu builtin classes: `is bundle` calls `typeof`
+    AstName nameTypeof;
 
     MatchLexeme endMismatchSuspect;
 
@@ -1383,6 +1615,12 @@ private:
     DenseHashMap<AstName, AstLocal*> localMap;
     std::vector<AstLocal*> localStack;
     DenseHashMap<AstName, AstStatClass*> classesWithinModule{{}};
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the operands of patterns whose node a pattern's
+    // plain-code meaning already uses (useOperand)
+    DenseHashSet<AstExpr*> usedPatternOperands{nullptr};
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the hidden local holding each computed key that
+    // appendPatternKeys read once
+    DenseHashMap<AstExpr*, AstLocal*> patternKeyLocals{nullptr};
 
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the names patterns have bound without `const` or
     // `local`, checked again once every class in the module is known

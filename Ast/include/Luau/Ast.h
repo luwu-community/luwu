@@ -75,10 +75,6 @@ class AstTypePack;
 class AstAttr;
 class AstExprTable;
 
-// Luwu Destructuring (rfcs/destructuring.md): the name of the hidden local an unnamed pattern (`local .{x} = v`)
-// binds its value to. Code can't spell it, so nothing can refer to it.
-constexpr const char* kDestructuredLocalName = "(destructured)";
-
 template<typename T>
 struct AstArray
 {
@@ -105,6 +101,10 @@ struct AstArray
         return std::make_reverse_iterator(begin());
     }
 };
+
+// Luwu Destructuring (rfcs/destructuring.md): the name of the hidden local an unnamed pattern (`local .{x} = v`)
+// binds its value to. Code can't spell it, so nothing can refer to it.
+constexpr const char* kDestructuredLocalName = "(destructured)";
 
 struct AstLocal
 {
@@ -665,6 +665,8 @@ public:
     void visit(AstVisitor* visitor) override;
 };
 
+struct AstDestructurePattern;
+
 class AstExprCall : public AstExpr
 {
 public:
@@ -689,9 +691,21 @@ public:
     AstArray<AstExpr*> args;
     bool self;
     Location argLocation;
+    // Luwu bundles: `.(a, b)`, which the parser writes as `bundle.pack(a, b)` (Parser::parseDotPositional)
+    bool fromDotPositional = false;
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a call the parser wrote for a pattern (`x is Point`
     // is `class.isinstance(x, Point)`), not one in the code. Editor features that show a call's parameters skip it.
     bool fromPattern = false;
+};
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a read of a table pattern's key in the plain code the
+// pattern means (AstExprMatchPattern::checked and the clauses after it). That code reads a key several times where the
+// source names it once. Only the First read reports what's wrong with the key.
+enum class AstPatternRead
+{
+    None,
+    First,
+    Again,
 };
 
 class AstExprIndexName : public AstExpr
@@ -715,6 +729,7 @@ public:
     Location indexLocation;
     Position opPosition;
     char op = '.';
+    AstPatternRead patternRead = AstPatternRead::None;
     // Luwu Traits (rfcs/classes/traits.md): the trait in a qualified read, `obj:Trait:name` or `Class:Trait.name`, which
     // reads the class's version of the trait's member `name`. `op` is the second operator. nullptr for a plain index.
     AstExpr* qualifiedTrait = nullptr;
@@ -749,6 +764,7 @@ public:
     // constant position `index`. For an object, that's the member its class's primary constructor takes at that position
     // (LOP_GETPOSITIONAL); for anything else it's `expr[index]`.
     bool positional = false;
+    AstPatternRead patternRead = AstPatternRead::None;
 };
 
 class AstExprFunction : public AstExpr
@@ -890,6 +906,11 @@ public:
     Op op;
     AstExpr* left;
     AstExpr* right;
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the size test of a bundle pattern (`#value == 2`),
+    // which narrows `value` to the bundles of that size
+    bool fromBundlePattern = false;
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the test of a table pattern, `type(value) == "table"`
+    bool fromTablePattern = false;
 };
 
 std::string toString(AstExprBinary::Op op);
@@ -1001,8 +1022,17 @@ public:
     // condition has to go through the clauses instead.
     AstArray<AstIfClause> clauses{nullptr, 0};
 
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): set when several names of a pattern read their values
+    // under the same `condition` node. It's the first if-else with that condition, which can be this one.
+    AstExprIfElse* conditionOwner = nullptr;
+    // Whether an if-else before this one has the same `condition` node. The condition is visited and checked there.
+    bool repeatsCondition() const
+    {
+        return conditionOwner && conditionOwner != this;
+    }
+
     // Visits the condition: `condition`, or every clause of the `when` chain (a binding's declaration, or a
-    // plain condition).
+    // plain condition). Visits nothing when an earlier if-else has the condition (repeatsCondition).
     void visitCondition(AstVisitor* visitor);
     // Where the condition is written: `condition`, or the whole `when` chain from its first keyword.
     Location conditionLocation() const;
@@ -1054,6 +1084,9 @@ public:
     // The `try` keyword
     Location tryLocation;
     AstExpr* expr;
+    // Whether `case` or `catch` arms follow (AstMatchSubject::tried). Without arms, bugs pass the `try`. With arms, each
+    // arm decides which errors it takes.
+    bool hasArms = false;
 };
 
 // Luwu ok operators: `x?` before the `.`, `:` or `[` of a chain step (`x?.y`, `x?:m()`, `x?[k]`). The step runs only
@@ -1400,6 +1433,12 @@ struct AstDestructurePattern
     // Set for `.{ * }` and `.{ a, * }`
     AstExprGlobDestructure* glob = nullptr;
     AstArray<AstDestructureField> fields{nullptr, 0};
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the pattern the bound value matches in a pattern that
+    // tests its fields (`Cat(name is string)`), or null
+    class AstExprMatchPattern* test = nullptr;
+    // The `_` written in place of a name in a pattern (`_ is Some(x)`), which binds nothing. An element tested without
+    // one (`Err(is NotFound)`) binds nothing either.
+    std::optional<Location> placeholder;
 };
 
 struct AstDestructureField
@@ -1414,6 +1453,10 @@ struct AstDestructureField
     // `[key] as name` reads `value[key]`, and `5 as name` reads position 5 (keyIsPosition)
     AstExpr* keyExpr = nullptr;
     bool keyIsPosition = false;
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): in a pattern whose alternatives bind, the hidden
+    // local a clause reads `keyExpr` into once. A visitor that sees the clauses doesn't visit `keyExpr` here, and the
+    // compiler reads the key from the local.
+    AstLocal* keyLocal = nullptr;
 };
 
 class AstStatLocal : public AstStat
@@ -1535,14 +1578,14 @@ public:
     // Location of the leading 'for' keyword token only.
     Location forLocation;
 
+    // Luwu If Local (rfcs/control-flow/if-local.md): see AstStatFor::whenGuard. With destructured bindings, `body` starts with
+    // their fields and the guard follows them.
+    AstStatIf* whenGuard = nullptr;
+
     // Luwu Destructuring (rfcs/destructuring.md): the pattern of each binding written as one (`for _, p.{x, y} in ps`),
     // null for a plain name; empty when no binding is a pattern. The loop variable is the pattern's local (hidden for
     // `.{x, y}`), and `body` starts with one `local` per bound name (AstStatLocal::destructuredFromLoop).
     AstArray<AstDestructurePattern*> destructure{nullptr, 0};
-
-    // Luwu If Local (rfcs/control-flow/if-local.md): see AstStatFor::whenGuard. With destructured bindings, `body` starts with
-    // their fields and the guard follows them.
-    AstStatIf* whenGuard = nullptr;
 };
 
 class AstStatAssign : public AstStat
@@ -2516,6 +2559,8 @@ public:
     AstName name;
     Location nameLocation;
     AstArray<AstTypeOrPack> parameters;
+    // Luwu bundles: `.(A, B)`, which the parser writes as `bundle.Bundle2<A, B>` (Parser::parseDotPositionalType)
+    bool fromDotPositional = false;
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): every qualifier of `A.B.C` or `A<T>.B`, outermost first.
     // Empty for `name` and `prefix.name`; when it isn't, `prefix` is the first qualifier's name.
@@ -2674,6 +2719,13 @@ public:
     // local once (see Parser::makePatternCheck). The body is that value's hidden `local` and a `give` of the test.
     bool fromPattern = false;
 
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): set when several names of a pattern are read from the
+    // same hidden local. It's the first `do` that reads from it, which can be this one, and its body starts with the
+    // local's declaration. The body of each later `do` is only its `give`.
+    AstExprDo* declarationOwner = nullptr;
+    // The declaration this `do` runs before its body, or nullptr when the body holds every statement
+    class AstStat* repeatedDeclaration() const;
+
     // Does every path leave it with `return`, `break` or `continue`, so it never has a value? True for the shorthand,
     // and for a `do` expression with no `give` of its own.
     bool alwaysLeaves() const;
@@ -2697,6 +2749,10 @@ struct AstPatternAlternative
         Class,
         // A trait after `implements`: the value's class implements it
         Trait,
+        // Luwu bundles: `.(a, b)`, a bundle of exactly that many values (or at least that many, ending in `..`)
+        Bundle,
+        // `{ kind is "Join", player }`, a plain table whose keys match. Its keys are in `fields`.
+        Table,
     };
 
     Kind kind = Value;
@@ -2705,6 +2761,17 @@ struct AstPatternAlternative
     AstExpr* operand = nullptr;
     // A Tag's name
     AstName tag;
+    // Luwu builtin classes: the Tag is what `typeof` names an object of a builtin class (`bundle`, `vec`), not `type`
+    bool tagIsTypeof = false;
+    // Luwu Destructuring (rfcs/destructuring.md): what the alternative binds, as written (`Cat(name)`, `Pod {x}`,
+    // `vector {x, y, z}`, `.(a, b)`), or null. It's kept with no fields yet too, so autocomplete can offer them.
+    const AstDestructurePattern* fields = nullptr;
+    // Luwu bundles: a Bundle ending in `..` matches a bundle of at least as many values as it has elements, and
+    // `.. as rest` binds the values after them
+    bool openEnded = false;
+    AstLocal* rest = nullptr;
+    // A Table written `.{x}` after the key it's nested in (`pos.{x}`), which means `pos is { x }`
+    bool dotted = false;
 };
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `value is <pattern>`, `value is not <pattern>` or
@@ -2742,7 +2809,17 @@ public:
     bool negated;
     // `implements`: every alternative is a Trait
     bool implements;
+    // The `is not nil` that the parser adds to a key without a test in a table pattern (`{ player }`)
+    bool implicit = false;
     AstArray<AstPatternAlternative> alternatives;
+    // Luwu Destructuring (rfcs/destructuring.md): the patterns nested in its fields (`Cat(name is string)`) are clauses of
+    // their own after it, so matching it only tests each alternative itself. Otherwise matching it tests them too.
+    bool nestedPatternsAreClauses = false;
+    // The names bound by a pattern with several alternatives (`Cat {name} | Dog {name}`). The clauses after the pattern
+    // declare the names in this order. For the type checker, a clause's value finds the alternative that matched and
+    // reads the name from it. The compiler reads each field once, into the local of its name, while it tests the
+    // alternatives.
+    AstArray<AstLocal*> bound{nullptr, 0};
 
     // What the pattern means as plain code, which the type checker checks: `x is 1 | string` is
     // `x == 1 or type(x) == "string"`, and `x is Point` is `class.isinstance(x, Point)`. The value is read in it once for
@@ -2761,6 +2838,9 @@ struct AstMatchSubject
     AstLocal* local = nullptr;
     // The declaration of `local` that runs before the arms, or null when `value` is a local tested as itself
     AstStatLocal* declaration = nullptr;
+    // Luwu try expressions: `value` as the `try` of `try e case ...`, null for a `match`. `try` raises an error again after
+    // the arms when none of them matches it.
+    AstExprTry* tried = nullptr;
 };
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): one arm of a `match`
@@ -2774,10 +2854,43 @@ struct AstMatchArm
         When,
         // `else`
         Else,
+        // Luwu try expressions: `catch err then`, the same as `case is Err(err) then`. The parser writes the first two clauses:
+        // one tests for an `Err` and one declares a hidden local with the error. The pattern tests that local.
+        Catch,
+        // Luwu try expressions: `then` after `try const x = e`. The clauses are the test for an `Ok`, the binding, then the
+        // `when`s.
+        TryThen,
+        // Luwu try expressions: `else` after that `then`, for an `Ok` that a `when` turned down
+        TryElse,
+        // Luwu try expressions: the last arm of an expression whose other arms don't take every `Ok`. It gives the value of the
+        // `Ok` and isn't in the source.
+        TryOk,
+    };
+
+    // Luwu try expressions: which errors an arm after a `try` takes when its pattern matches. No arm takes a bug.
+    enum ErrorTest
+    {
+        // The arm never matches an error, or doesn't belong to a `try`
+        NoErrors,
+        // The pattern doesn't test the error (`catch err`, `case other`)
+        Failures,
+        // The pattern tests the error (`catch err is string`). An `Error.Uncatchable` that passes the test is raised again.
+        TestedFailures,
+        // The same for a pattern that names the class of every error object it matches (`catch Error.Interrupt`). No other arm
+        // takes an interrupt.
+        NamedErrors,
     };
 
     Kind kind = Case;
-    // The `case`, `when` or `else` that opens the arm
+    ErrorTest errors = NoErrors;
+    // How many of `clauses` come before the first `when`. The compiler asks whether the arm takes the error before that
+    // `when` runs. Set for the arms of a `try`.
+    size_t headClauses = 0;
+    // Luwu try expressions: whether the arm of a `try` takes every `Ok`
+    bool takesEveryOk = false;
+    // Luwu try expressions: whether the arm of a `try` takes every failure, as `catch err` does
+    bool takesEveryFailure = false;
+    // The keyword that opens the arm: `case`, `when`, `catch`, or `else`
     Location keywordLocation;
     // The arm's test of the subject followed by its `when` chain, in AstStatIf's convention: `condition` is the first
     // clause's expression and `clauses` is the whole chain when it has more than one clause. Null for `else`.
@@ -2804,9 +2917,10 @@ struct AstMatchArm
     AstExpr* pattern() const;
 };
 
-// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): does the last of `arms` match every value? It does when it's
-// an `else`, or a `case name` with no `when`.
-bool matchesEveryValue(const AstArray<AstMatchArm>& arms);
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): does an arm run for every value that reaches the code
+// after `arms`? The last arm of a `match` has to be an `else`, or a `case name` with no `when`. The arms of a `try` only
+// have to take every `Ok`. `try` raises an error again when none of them matches it.
+bool matchesEveryValue(const AstMatchSubject& subject, const AstArray<AstMatchArm>& arms);
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `match subject case ... then value ... else value`. The
 // arms are tested in order and the first that matches gives the value. The last arm is an `else` or a catch-all.
@@ -2827,6 +2941,12 @@ public:
 
     // Attributes written in front of it, like `@nonexhaustive`. Empty when there are none.
     AstArray<AstAttr*> attributes{nullptr, 0};
+    // Luwu ok operators: the `?` of `value ? case ...`, which matches on a value that isn't ok. An ok value skips the
+    // arms and is the match's value.
+    std::optional<Position> okPosition;
+
+    // Luwu try expressions: `arms` without a last arm that isn't written (AstMatchArm::TryOk)
+    AstArray<AstMatchArm> writtenArms() const;
 };
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `match subject case ... then block ... end`. The first arm
@@ -2872,8 +2992,12 @@ class AstExprBinary* asOrLeave(AstExpr* expr);
 // never completes: its left side is never truthy, so the right side always runs.
 class AstExprBinary* asLeaveEitherWay(AstExpr* expr);
 
+// Luwu ok operators: `expr` as `x ? <leave>` (asLeave), or null. As a whole statement, or as a declaration's or
+// assignment's value, it only completes when `x` is ok.
+class AstExprOkCoalesce* asOkLeave(AstExpr* expr);
+
 // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): can `expr` be a statement? It can when it is a leave guard
-// (asLeaveGuard), or an `or` or `and` whose right operand can be one: `x or y and continue`.
+// (asLeaveGuard or asOkLeave), or an `or` or `and` whose right operand can be one: `x or y and continue`.
 bool isLeaveStatement(AstExpr* expr);
 
 // Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): `{ for ... in ... when ... give item }`, a table built by

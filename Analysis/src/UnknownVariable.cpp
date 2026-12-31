@@ -430,7 +430,7 @@ UnknownSymbol::FinalHint UnknownVariableExplainer::finalHintFor(const Declaratio
 // Words Luwu uses or reserves as keywords. A stray one is unfinished syntax, not a misspelling: `match x` isn't `math`.
 static bool isLuwuKeyword(const std::string& name)
 {
-    static const char* const keywords[] = {"match", "case", "class", "trait", "implements", "needs", "give", "when"};
+    static const char* const keywords[] = {"match", "case", "catch", "class", "trait", "implements", "needs", "give", "when"};
     return std::find(std::begin(keywords), std::end(keywords), name) != std::end(keywords);
 }
 

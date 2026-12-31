@@ -40,3 +40,11 @@ if const n = read() when n > 3 then
 end
 
 print(labels, kind)
+
+if read() is { kind is "Join", pos.{ x, y is number }, ["max hp"] as hp } | { kind is "Leave", x, y, pos, hp } then
+    print(x, y, function() return hp end)
+end
+
+while read() is { next as _ is { value } } do
+    print(value)
+end

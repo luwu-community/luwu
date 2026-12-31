@@ -257,8 +257,8 @@ static int construct(lua_State* L)
     LUAU_ASSERT(L->top > L->base && ttistagconstructor(L->base));
     const LuwuTagInfo* info = luaY_info(L->global, tagid(L->base));
 
-    if (info->privateconstructor && !luaR_ownstag(info->traits, luaR_callinglua(L)))
-        luaG_privateconstructorerror(L, L->base, info->name, luaR_ownerof(luaR_callinglua(L)));
+    if (info->privateconstructor && !luaR_ownstag(info->traits, luaR_accessor(L)))
+        luaG_privateconstructorerror(L, L->base, info->name, luaR_ownerof(luaR_accessor(L)));
 
     if (const TValue* wrap = info->traits ? luaR_tagwrap(L, info->traits) : NULL)
     {
