@@ -1072,34 +1072,36 @@ LUAU_FORCEINLINE static uint32_t omsearch(const LuauMapStorage* storage, uint32_
     }
 }
 
+// omlookup for a key that isn't a string. It's a separate function because string keys are the common case.
+LUAU_NOINLINE static uint32_t omlookupany(const LuauMapStorage* storage, const TValue* key)
+{
+    if (ttisnil(key))
+        return 0;
+
+    return omsearch(
+        storage,
+        luaH_hashkey(key),
+        [key](const TValue* other)
+        {
+            return omsamekey(other, key);
+        }
+    );
+}
+
 static uint32_t omlookup(const LuauMapStorage* storage, const TValue* key)
 {
-    switch (ttype(key))
-    {
-    case LUA_TNIL:
-        return 0;
-    case LUA_TSTRING:
-    {
-        const TString* string = tsvalue(key);
-        return omsearch(
-            storage,
-            string->hash,
-            [string](const TValue* other)
-            {
-                return ttisstring(other) && tsvalue(other) == string;
-            }
-        );
-    }
-    default:
-        return omsearch(
-            storage,
-            luaH_hashkey(key),
-            [key](const TValue* other)
-            {
-                return omsamekey(other, key);
-            }
-        );
-    }
+    if (!ttisstring(key))
+        return omlookupany(storage, key);
+
+    const TString* string = tsvalue(key);
+    return omsearch(
+        storage,
+        string->hash,
+        [string](const TValue* other)
+        {
+            return ttisstring(other) && tsvalue(other) == string;
+        }
+    );
 }
 
 // Adds the new entry `id` to the index. The entry already has its key.
@@ -1435,12 +1437,36 @@ static void omsplitchunk(LuauMapStorage* storage, const MapChunks& chunks, uint3
     ombuildtree(chunks);
 }
 
+// Whether an id at `position` needs one more chunk than the order can have. A new last position goes in the last chunk.
+static bool omoutofchunks(LuauMapStorage* storage, uint32_t position)
+{
+    if (!storage->chunked)
+        return false;
+
+    MapChunks chunks = omchunks(storage);
+    if (*chunks.used < luaR_mapchunks(storage->capacity))
+        return false;
+
+    bool last = position > storage->count;
+    uint32_t number = last ? chunks.numbers[*chunks.used - 1] : omslotat(storage, position) / LUAR_MAP_CHUNK;
+    return chunks.counts[number] == LUAR_MAP_CHUNK;
+}
+
 // Puts entry `id` at `position` after omtakeid or for a new entry. The entries from there on move back by one.
 static void omputid(LuauMapStorage* storage, uint32_t id, uint32_t position)
 {
     uint32_t count = storage->count;
     LUAU_ASSERT(count < storage->capacity && position >= 1 && position <= count + 1);
-    if (storage->chunked && *omchunks(storage).used == luaR_mapchunks(storage->capacity))
+    if (!storage->chunked && position > count)
+    {
+        // `set` adds most entries here, after every other one
+        omorder(storage)[count] = id;
+        omslots(storage)[id - 1] = count;
+        storage->count = count + 1;
+        return;
+    }
+
+    if (omoutofchunks(storage, position))
     {
         // After the join at least a third of the chunks are free. Those chunks take many changes before the next join.
         // omjoinorder writes the slot of every entry that has a key. This one gets the free slot after the run.
