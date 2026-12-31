@@ -5821,7 +5821,7 @@ static unsigned int mixkeyhash(unsigned int h, unsigned int value)
 }
 
 // A value's hash. Values that are raw equal hash the same: the sign of a zero is dropped. A nested bundle gives the hash it
-// was built with, and a tag hashes its declaration and payload.
+// was built with. The hash of a tag comes from the declaration and payload of that tag.
 unsigned int luaR_valuehash(const TValue* value)
 {
     switch (ttype(value))
