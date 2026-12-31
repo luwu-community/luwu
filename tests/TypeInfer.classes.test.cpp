@@ -9159,9 +9159,18 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "class_members_lists_members_of_classes_trait
         local of_class = class.members(Point)
         local of_trait = class.members(Named)
         local kind = class.members(Point(1))[1].kind
+
+        enum Shape
+            variant class Circle(public const r: number) end
+        end
+
+        local trait_fields = class.fields(Named)
+        local enum_fields = class.fields(Shape)
     )");
 
     LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("trait_fields")), "{Member<unknown>}");
+    CHECK_EQ(toString(requireType("enum_fields")), "{Member<unknown>}");
     CHECK_EQ(toString(requireType("of_class")), "{Member<unknown>}");
     CHECK_EQ(toString(requireType("of_trait")), "{Member<unknown>}");
     CHECK_EQ(toString(requireType("kind")), "\"field\" | \"function\"");

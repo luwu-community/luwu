@@ -684,6 +684,13 @@ assert(class.member(Placed, "a"):on("classes") and class.member(Placed, "b"):on(
 assert(named(Contract, "expect") == "label run" and named(Contract, "expect", "function") == "run")
 assert(named(Contract, "class to implement") == "stop" and named(Contract, "trait to implement") == "make")
 assert(tostring(class.member(Contract, "run")) == "public expect shared function run")
+
+-- class.fields lists the fields that a trait declares or expects. It leaves out an enum's variants.
+const contract_fields = class.fields(Contract)
+assert(#contract_fields == 1 and contract_fields[1].name == "label")
+assert(contract_fields[1]:is("expect") and contract_fields[1].value == none)
+assert(contract_fields == class.fields(Contract))
+assert(#class.fields(Shape) == 0)
 assert(tostring(class.member(Contract, "stop")) == "public expect class to implement shared function stop")
 assert(tostring(class.member(Contract, "make")) == "public expect trait to implement own function make")
 assert(class.member(Contract, "run").value == None and class.member(Contract, "label").value == None)

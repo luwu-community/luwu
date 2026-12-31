@@ -38,7 +38,7 @@ We add these functions to the `class` library and change what `class.fields` ret
 declare class: {
     member: (x: class | object | trait, name: string) -> class.Member<unknown>,
     members: (x: class | object | trait, include_private: boolean?) -> { class.Member<unknown> },
-    fields: (x: class | object, include_private: boolean?) -> { class.Member<unknown> },
+    fields: (x: class | object | trait, include_private: boolean?) -> { class.Member<unknown> },
     traits: (x: class | object | trait) -> { trait },
     path: (c: class | trait) -> class.Path,
 }
@@ -164,6 +164,9 @@ too, because class values can read `shared` members. `member:is("static")` is fa
 - The parameters of the primary constructor come first, and then the other fields of each object. Functions and the fields on the class value
   follow.
 - `class.fields(x)` lists only the fields of each object.
+- For a trait, `class.fields` lists the fields that the trait declares or expects. An enum is a trait, and its variants aren't in the list.
+- `class.fields` also takes a tag, a tag's constructor, and the values the constructor makes. The list holds the field that the tag is declared
+  with, or nothing when the tag has no field.
 - The positions of a bundle are `const` fields named `"1"`, `"2"`, and so on.
 - The lists are frozen. Listing the same class again returns the same list, unless the class value has a field that can be reassigned.
 
