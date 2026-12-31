@@ -3025,7 +3025,7 @@ static l_noret luaR_traitrequirementerror(
 // Luwu Traits (rfcs/classes/traits.md): whether `c` defines `name` as a member its value reads, which meets an `expect own`
 static bool luaR_definesown(const Class* c, TString* name)
 {
-    // a value's own metamethod is in its metatable, with no member slot
+    // metamethods of class and trait values are in their metatables and have no member slot
     if (luaR_findvaluemetamethod(c, name))
         return true;
 
@@ -3196,7 +3196,7 @@ static void luaR_checktraitexpectations(lua_State* L, const TraitImplementer& wh
             bool isstatic = luaR_isstaticat(trait, off, instances);
             uint32_t own = luaR_counterpart(who, name, trait, off);
             const TValue* provider = luaH_getstr(added[isstatic], name);
-            // the class's own metamethod of its class value: a public function with no member slot to compare
+            // a metamethod that the class defines for its class value is a public function and has no member slot to compare
             bool ownmetamethod = isstatic && who.classdef && luaR_findvaluemetamethod(who.classdef, name);
 
             if (ownmetamethod)
