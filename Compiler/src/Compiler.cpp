@@ -9670,7 +9670,7 @@ struct Compiler
             uint8_t regs = allocReg(expr, unsigned(args.size()));
 
             for (size_t i = 0; i < args.size(); ++i)
-                compileExprTemp(args[i], uint8_t(regs + i));
+                compileExprTempTop(args[i], uint8_t(regs + i));
 
             bytecode.emitABC(LOP_CONCAT, target, regs, uint8_t(regs + args.size() - 1));
         }
@@ -13006,6 +13006,13 @@ struct Compiler
             return false;
         }
 
+        // the cost model counts a loop that never runs as free: it has to compile to nothing whatever its body holds
+        if (tripCount == 0)
+        {
+            bytecode.addDebugRemark("loop unroll succeeded: empty loop");
+            return true;
+        }
+
         if (tripCount > thresholdBase)
         {
             bytecode.addDebugRemark("loop unroll failed: too many iterations (%d)", tripCount);
@@ -13747,7 +13754,7 @@ struct Compiler
             compileLValueUse(var, regs, /* set= */ false, stat->var);
 
             for (size_t i = 0; i < args.size(); ++i)
-                compileExprTemp(args[i], uint8_t(regs + 1 + i));
+                compileExprTempTop(args[i], uint8_t(regs + 1 + i));
 
             bytecode.emitABC(LOP_CONCAT, target, regs, uint8_t(regs + args.size()));
         }
@@ -13805,6 +13812,7 @@ struct Compiler
             if (FFlag::LuauExportValueSyntax)
                 blockDepth++;
 
+            bool terminatesEarly = false;
             std::vector<AssertProof> assertProofs;
 
             for (size_t i = 0; i < stat->body.size; ++i)
@@ -13813,7 +13821,10 @@ struct Compiler
                 compileStat(bodyStat);
 
                 if (alwaysTerminates(bodyStat))
+                {
+                    terminatesEarly = true;
                     break;
+                }
 
                 noteAssertProof(bodyStat, stat->body, i, assertProofs);
             }
@@ -13822,7 +13833,9 @@ struct Compiler
 
             if (FFlag::LuauExportValueSyntax)
                 blockDepth--;
-            closeLocals(oldLocals);
+            // the statement that left the block has closed them already
+            if (!terminatesEarly)
+                closeLocals(oldLocals);
 
             popLocals(oldLocals);
         }

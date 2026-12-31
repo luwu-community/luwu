@@ -168,6 +168,11 @@ again:
     eb->disable_undo = false;
     editor_undo_restore(eb, false);
   } 
+  else if (c == KEY_EVENT_STOP) {
+    // Luwu: end the search and leave the event to stop the main edit loop.
+    eb->disable_undo = false;
+    editor_undo_restore(eb, false);
+  }
   else if (c == KEY_ENTER) {
     c = 0;
     editor_undo_forget(eb);
