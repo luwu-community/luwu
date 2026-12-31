@@ -10,6 +10,7 @@
 #include "Luau/LogBuilder.h"
 #include "Luau/LoweringStats.h"
 #include "Luau/OptimizeConstProp.h"
+#include "Luau/Pcg32.h"
 #include "Luau/OptimizeDeadStore.h"
 #include "Luau/OptimizeFinalX64.h"
 
@@ -292,7 +293,7 @@ inline bool lowerImpl(
             if (!(blockFallsThrough && termInst.cmd == IrCmd::JUMP && nextBlock.useCount == 1))
             {
                 uint32_t maxNopBytes = blockFallsThrough ? 4 : 8;
-                uint32_t nopBytes = jitRngRandom(function.jitRngState) % maxNopBytes;
+                uint32_t nopBytes = pcg32Random(function.jitRngState) % maxNopBytes;
                 if (nopBytes > 0)
                     build.nop(nopBytes);
             }
@@ -377,7 +378,7 @@ inline bool lowerFunction(
     ir.function.recordCounters = options.compilationOptions.recordCounters;
 
     if (options.compilationOptions.nopPadding && proto != nullptr)
-        ir.function.jitRngState = jitRngSeed(uintptr_t(proto));
+        ir.function.jitRngState = pcg32Seed(uintptr_t(proto));
 
     killUnusedBlocks(ir.function);
 
