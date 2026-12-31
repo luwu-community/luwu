@@ -184,4 +184,32 @@ do
     assert(heard == "ba" and alone == "nilc" and extra == "nild" and table.concat(order) == "abcde")
 end
 
+-- a class's static function and its version of a trait's scoped function can have the same name. `Class.name` calls the
+-- first and `Class:Trait.name` the second.
+trait Baker
+    public scoped static function make(): string return "Baker.make" end
+end
+trait Potter
+    public scoped static function make(): string return "Potter.make" end
+end
+class Studio implements Baker, Potter
+    public static function Baker.make(): string return "Studio's Baker.make" end
+    public static function make(): string return "Studio.make" end
+    public static function Potter.make(): string return "Studio's Potter.make" end
+end
+class Kiosk implements Baker
+    public static function make(): string return "Kiosk.make" end
+end
+class Stall implements Baker
+    static function Baker.make(): string return "Stall's Baker.make" end
+end
+do
+    assert(Studio.make() == "Studio.make")
+    assert(Studio:Baker.make() == "Studio's Baker.make" and Studio:Potter.make() == "Studio's Potter.make")
+    assert(Kiosk.make() == "Kiosk.make" and Kiosk:Baker.make() == "Baker.make")
+    assert(Stall:Baker.make() == "Stall's Baker.make")
+    fails(function() return (Stall :: any).make() end, "make")
+    fails(function() return Stall.make() end, "make")
+end
+
 return "OK"
