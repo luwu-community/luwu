@@ -102,6 +102,8 @@ Class* luaR_newclass(
     classdef->overriddendefaults = NULL;
     classdef->compiledcopies = NULL;
     classdef->versionsbytrait = NULL;
+    classdef->objectpositions = NULL;
+    classdef->objectpositioncount = -1;
 
     if (istrait)
     {
@@ -224,6 +226,9 @@ void luaR_sealclassshape(lua_State* L, Class* classdef)
     initflags = (initflags & ~LBC_CLASSMEMBER_PLACEMENT) | LBC_CLASSMEMBER_UNREADABLE;
     classdef->members[initslot].name = NULL;
 
+    for (int i = 0; i < classdef->objectpositioncount; i++)
+        LUAU_ASSERT(classdef->objectpositions[i] < classdef->fieldcount);
+
     // Luwu Traits (rfcs/classes/traits.md): only the trait's static members whose placement has `own` can be read through
     // it (see luaR_addclassmember). Its object fields only exist in the objects of implementing classes, an expected
     // function only in those classes, a member without `own` only on implementing classes or their objects, and
@@ -250,6 +255,20 @@ void luaR_sealclassshape(lua_State* L, Class* classdef)
     classdef->offsetsbyname->readonly = true;
     if (classdef->istrait && luaR_astrait(classdef)->scopedoffsetsbyname)
         luaR_astrait(classdef)->scopedoffsetsbyname->readonly = true;
+}
+
+void luaR_newpositionalmembers(lua_State* L, Class* classdef, int count)
+{
+    LUAU_ASSERT(classdef->objectpositioncount == -1 && count >= 0);
+
+    if (count > 0)
+    {
+        classdef->objectpositions = luaM_newarray(L, count, uint32_t, classdef->memcat);
+        for (int i = 0; i < count; i++)
+            classdef->objectpositions[i] = UINT32_MAX;
+    }
+
+    classdef->objectpositioncount = count;
 }
 
 void luaR_mapmembername(
@@ -308,8 +327,10 @@ size_t luaR_classsize(const Class* classdef)
            (classdef->valuemetamethods.count * sizeof(Member)) +
            // ... plus the constant field defaults, when the class carries them ...
            (classdef->fielddefaults ? classdef->fieldcount * sizeof(TValue) : 0) +
-           // ... plus what it keeps about the traits it implements.
-           (classdef->traitcount * sizeof(ImplementedTrait)) + (classdef->constantoverridecount * sizeof(uint32_t));
+           // ... plus what it keeps about the traits it implements ...
+           (classdef->traitcount * sizeof(ImplementedTrait)) + (classdef->constantoverridecount * sizeof(uint32_t)) +
+           // ... plus the offsets of its positional members.
+           (classdef->objectpositions ? classdef->objectpositioncount * sizeof(uint32_t) : 0);
 }
 
 bool luaR_closureisinit(const Class* classdef, const Closure* cl)
@@ -1393,6 +1414,8 @@ void luaR_freeclass(lua_State* L, Class* classdef, lua_Page* page)
         luaM_freearray(L, classdef->valuemetamethods.records, classdef->valuemetamethods.count, Member, classdef->memcat);
     if (classdef->fielddefaults)
         luaM_freearray(L, classdef->fielddefaults, classdef->fieldcount, TValue, classdef->memcat);
+    if (classdef->objectpositions)
+        luaM_freearray(L, classdef->objectpositions, classdef->objectpositioncount, uint32_t, classdef->memcat);
     luaM_freegco(L, classdef, classdef->istrait ? sizeof(Trait) : sizeof(Class), classdef->memcat, page);
 }
 
