@@ -7946,9 +7946,9 @@ private:
                 *context,
                 LintWarning::Code_LuwuOnlyAttribute,
                 location,
-                "Rename this %s file to '.luwu' to use the Luwu-only attribute '@%s'",
-                language,
-                info.name
+                "'@%s' isn't supported in %s files. To use this Luwu attribute, rename the file to '.luwu'",
+                info.name,
+                language
             );
         else
             emitWarning(
