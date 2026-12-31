@@ -810,6 +810,7 @@ static int loadsafe(
                 uint32_t numMethods = readVarInt(data, size, offset);
                 uint32_t numMembers = numMethods + numProperties;
                 uint32_t shapeFlags = readVarInt(data, size, offset);
+                uint32_t linedefined = readVarInt(data, size, offset);
 
                 TString* initName = luaS_newlstr(L, "__init", 6);
                 bool hasCustomInit = false;
@@ -844,13 +845,17 @@ static int loadsafe(
 
                 // The class owns its shape buffers from here on, so nothing leaks if a later allocation fails.
                 bool isTrait = (shapeFlags & LBC_CLASSSHAPE_TRAIT) != 0;
-                Class* lco = luaR_newclass(L, tsvalue(classname), numProperties, numStaticWithInit, hasConstDefaults, isTrait);
+                Class* lco = luaR_newclass(L, tsvalue(classname), numProperties, numStaticWithInit, hasConstDefaults, isTrait, /* declaration= */ NULL);
                 if (shapeFlags & LBC_CLASSSHAPE_IMPLEMENTS)
                     lco->stage = ClassStage::AwaitingTraits;
                 // Luwu Enums (rfcs/nested-declarations.md): read by luaR_collecttraits
                 if (isTrait)
                     luaR_astrait(lco)->isenum = (shapeFlags & LBC_CLASSSHAPE_ENUM) != 0;
                 lco->isvariant = (shapeFlags & LBC_CLASSSHAPE_VARIANT) != 0;
+                lco->origin.source = source;
+                lco->origin.line = int(linedefined);
+                lco->origin.isinloop = (shapeFlags & LBC_CLASSSHAPE_INLOOP) != 0;
+                lco->origin.istagbody = (shapeFlags & LBC_CLASSSHAPE_TAGBODY) != 0;
 
 
                 // A reserved `__init` goes before the members only the class value can read (Placement::isValueOnly),

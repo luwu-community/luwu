@@ -1507,13 +1507,10 @@ struct Printer
                     writer.keyword(a->isConst && !a->exportWrittenAsLocal ? "const" : "local");
                 }
             }
-            else if (a->isConst)
-            {
-                writer.keyword("const");
-            }
             else
             {
-                writer.keyword("local");
+                bool isFinal = a->vars.size > 0 && a->vars.data[0]->isFinal;
+                writer.keyword(isFinal ? "final" : a->isConst ? "const" : "local");
             }
 
             if (a->destructure)
@@ -1777,13 +1774,9 @@ struct Printer
                     writer.keyword("const");
                 }
             }
-            else if (a->name->isConst)
-            {
-                writer.keyword("const");
-            }
             else
             {
-                writer.keyword("local");
+                writer.keyword(a->name->keyword());
             }
 
             if (cstNode)

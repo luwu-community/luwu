@@ -3976,6 +3976,15 @@ reentry:
                 VM_CASE_STKID ra = VM_REG(LUAU_INSN_A(insn));
                 VM_CASE_STKID rc = VM_REG(LUAU_INSN_C(insn));
 
+                // Luwu Classes (rfcs/classes): the class of this run of the statement
+                if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_NEWCLASS)
+                {
+                    VM_PROTECT_PC();
+                    setclassvalue(L, ra, luaR_newclassfor(L, classvalue(rc)));
+                    VM_PROTECT(luaC_checkGC(L));
+                    VM_NEXT();
+                }
+
                 // Luwu Traits (rfcs/classes/traits.md): the class's `implements` list
                 if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_IMPLEMENTS)
                 {
@@ -4123,6 +4132,15 @@ reentry:
                     VM_NEXT();
                 }
                 else if (classmethod && ttisclass(self) && classvalue(self) == classdef)
+                {
+                    VM_NEXT();
+                }
+
+                // Luwu Classes (rfcs/classes): the runs of a class statement share protos, whose owner is the class constant
+                if (LUAU_INSN_B(insn) == LBC_SELFCLASS_OWNER)
+                    classdef = const_cast<Class*>(luaR_ownerof(cl));
+
+                if (classmethod && ttisclass(self) && classvalue(self) == classdef)
                 {
                     VM_NEXT();
                 }

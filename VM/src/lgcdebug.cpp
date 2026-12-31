@@ -203,6 +203,8 @@ static void validateclass(global_State* g, Class* lco)
         validateobjref(g, obj, obj2gco(lco->objectmetatable));
     if (lco->reflectioncache)
         validateobjref(g, obj, obj2gco(lco->reflectioncache));
+    if (lco->origin.declaration)
+        validateobjref(g, obj, obj2gco(lco->origin.declaration));
     if (lco->outerclass)
         validateobjref(g, obj, obj2gco(lco->outerclass));
     if (lco->nameinouter)
@@ -1207,6 +1209,8 @@ static void enumclass(EnumContext* ctx, Class* lco)
         enumedge(ctx, obj, obj2gco(lco->classmetatable), "metatable");
     if (lco->objectmetatable)
         enumedge(ctx, obj, obj2gco(lco->objectmetatable), "instancemetatable");
+    if (lco->origin.declaration)
+        enumedge(ctx, obj, obj2gco(lco->origin.declaration), "declaration");
     if (lco->outerclass)
         enumedge(ctx, obj, obj2gco(lco->outerclass), "outerclass");
     if (lco->nameinouter)

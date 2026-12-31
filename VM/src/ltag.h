@@ -33,6 +33,9 @@ struct LuwuTagInfo
     // - a trait: `true`, or a table from the member offsets (plus 1) of its fields on the class value to the values the
     //   fields had when the tag implemented the trait
     // - the boolean true: the `with` body, an anonymous trait that several tags can share (luaR_tagbody)
+    // - the boolean false: what the entry of the `with` body would hold. The body has no entry.
+    // The constant of a tag whose body is made each run keeps a copy of the first run's table. The copy holds the body's
+    // class constant in place of the body (luaR_keeptagtraits).
     struct LuaTable* traits;
     int nextfree;             // once freed, the next freed entry, or -1
     bool pinned;              // declared by the embedder or a builtin library, so the GC never frees it
