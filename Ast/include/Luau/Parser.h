@@ -12,6 +12,7 @@
 #include <initializer_list>
 #include <optional>
 #include <tuple>
+#include <vector>
 
 namespace Luau
 {
@@ -256,7 +257,7 @@ private:
     AstStat* parseReturn();
 
     // Checks the attributes of a type declaration. The current token is the one after `type`.
-    void validateTypeAttributes(const Location& start, const Location& typeKeywordLocation, const AstArray<AstAttr*>& attributes);
+    void validateTypeAttributes(const AstArray<AstAttr*>& attributes);
 
     // Parses `export type ...` from `type` on. `start` is where the statement or its first attribute begins.
     AstStat* parseExportedType(const Location& start, const Location& exportLocation, const AstArray<AstAttr*>& attributes);
@@ -290,7 +291,12 @@ private:
     void pushClassPrimaryConstructorParams(AstClassPrimaryConstructor* primaryConstructor);
 
     // type function Name ... end
-    AstStat* parseTypeFunction(const Location& start, bool exported, Position typeKeywordPosition);
+    AstStat* parseTypeFunction(
+        const Location& start,
+        bool exported,
+        Position typeKeywordPosition,
+        const AstArray<AstAttr*>& attributes
+    );
 
     AstDeclaredExternTypeProperty parseDeclaredExternTypeMethod(const AstArray<AstAttr*>& attributes);
     AstDeclaredExternTypeProperty parseDeclaredExternTypeMethod_DEPRECATED();
@@ -359,6 +365,9 @@ private:
         bool allowAttributes = false
     );
 
+    // Parses the parameters of a declared function or method, up to the closing parenthesis.
+    std::tuple<bool, Location, AstTypePack*> parseDeclaredParameters(TempVector<Binding>& result);
+
     AstType* parseOptionalType();
 
     // TypeList ::= Type [`,' TypeList]
@@ -372,13 +381,16 @@ private:
     //      |   `{' [PropList] `}'
     //      |   `(' [TypeList] `)' `->` ReturnType
 
-    // Returns the variadic annotation, if it exists.
+    // Returns the variadic annotation, if it exists. `resultAttributes` ends at the last parameter with attributes.
     AstTypePack* parseTypeList(
         TempVector<AstType*>& result,
         TempVector<std::optional<AstArgumentName>>& resultNames,
+        std::vector<AstArray<AstAttr*>>& resultAttributes,
         TempVector<Position>* commaPositions = nullptr,
         TempVector<Position>* nameColonPositions = nullptr
     );
+
+    AstArray<AstAttr*> parseTypeParameterAttributes();
 
     AstTypePack* parseOptionalReturnType(Position* returnSpecifierPosition = nullptr);
     AstTypePack* parseReturnType();

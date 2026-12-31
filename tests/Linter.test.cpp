@@ -2152,6 +2152,160 @@ print(second.dog)
     CHECK(lintModule("game/declared").warnings.empty());
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "DeprecatedAttributeOnParameters")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuwuClasses, true},
+    };
+
+    fileResolver.source["game/sounds"] = R"(
+local module = {}
+function module.speak(@[deprecated { use = "sound" }] noise: string?, sound: string?)
+    return noise or sound
+end
+function module:play(@deprecated volume: number?, pitch: number?)
+    return self, volume, pitch
+end
+module.speak("woof")
+module.speak(nil, "woof")
+module.speak()
+return module
+)";
+    fileResolver.source["game/uses"] = R"(
+local sounds = require(game.sounds)
+sounds.speak("woof", "woof")
+sounds:play(1, 2)
+sounds:play(nil, 2)
+)";
+    fileResolver.source["game/constructor"] = R"(
+class Puppy(name: string, @deprecated age: number?) end
+class Kitten(public name: string, public @deprecated size: number?) end
+print(Puppy("Rex", 1).age, Kitten("Tom", 1).size)
+)";
+
+    LintResult result = lintModule("game/sounds");
+    REQUIRE_EQ(result.warnings.size(), 1);
+    checkDeprecatedWarning(result.warnings[0], Position(8, 13), Position(8, 19), "Parameter 'noise' is deprecated, use 'sound' instead");
+
+    LintResult uses = lintModule("game/uses");
+    REQUIRE_EQ(uses.warnings.size(), 2);
+    CHECK_EQ(uses.warnings[0].location.begin, Position(2, 13));
+    CHECK_EQ(uses.warnings[1].location.begin, Position(3, 12));
+
+    // `public` makes the attribute the field's
+    LintResult constructor = lintModule("game/constructor");
+    REQUIRE_EQ(constructor.warnings.size(), 2);
+    checkDeprecatedWarning(constructor.warnings[0], Position(3, 19), Position(3, 20), "Parameter 'age' is deprecated");
+    checkDeprecatedWarning(constructor.warnings[1], Position(3, 27), Position(3, 48), "Member 'Kitten.size' is deprecated");
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "DeprecatedAttributeOnFunctionTypeParameters")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuwuAttributesEverywhere, true},
+    };
+
+    LintResult result = lint(R"(
+type Speak = (@[deprecated { use = "sound" }] noise: string?, sound: string?) -> ()
+local function run(speak: Speak, dog: { speak: Speak })
+    speak("woof")
+    dog.speak("woof", "woof")
+    speak(nil, "woof")
+end
+run(print, { speak = print })
+)");
+
+    REQUIRE_EQ(result.warnings.size(), 2);
+    checkDeprecatedWarning(result.warnings[0], Position(3, 10), Position(3, 16), "Parameter 'noise' is deprecated, use 'sound' instead");
+    CHECK_EQ(result.warnings[1].location.begin, Position(4, 14));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "DeprecatedAttributeOnTypeFunctions")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuwuAttributesEverywhere, true},
+    };
+
+    LintResult result = lint(R"(
+@[deprecated { use = "keep" }]
+type function same(t) return t end
+type function keep(t) return t end
+local a: same<number> = 1
+local b: keep<number> = 2
+print(a, b)
+)");
+    REQUIRE_EQ(result.warnings.size(), 1);
+    checkDeprecatedWarning(result.warnings[0], Position(4, 9), Position(4, 21), "Type function 'same' is deprecated, use 'keep' instead");
+
+    fileResolver.source["game/types"] = R"(
+@deprecated
+export type function same(t) return t end
+export type Number = same<number>
+return {}
+)";
+    fileResolver.source["game/uses"] = R"(
+local types = require(game.types)
+local a: types.same<number> = 1
+print(a)
+)";
+    CHECK_EQ(lintModule("game/types").warnings.size(), 0);
+    LintResult uses = lintModule("game/uses");
+    REQUIRE_EQ(uses.warnings.size(), 1);
+    CHECK_EQ(uses.warnings[0].location.begin.line, 2);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "DeprecatedAttributeOnDeclaredParameters")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuwuAttributesEverywhere, true},
+    };
+
+    loadDefinition(R"(
+declare function speak(@deprecated noise: string?, sound: string?): ()
+declare extern type Dog with
+    function bark(self, @deprecated volume: number?): ()
+end
+declare dog: Dog
+)");
+
+    LintResult result = lint("speak('woof')\ndog:bark(1)\n");
+    REQUIRE_EQ(result.warnings.size(), 2);
+    CHECK_EQ(result.warnings[0].location.begin, Position(0, 6));
+    CHECK_EQ(result.warnings[1].location.begin, Position(1, 9));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "DeprecatedAttributeOnIndexers")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuwuAttributesEverywhere, true},
+    };
+
+    LintResult result = lint(R"(
+type Registry = { size: number, @[deprecated { reason = "Call find" }] [string]: number }
+type Scores = { @deprecated number }
+local function run(registry: Registry, scores: Scores, name: string)
+    registry[name] = 1
+    print(registry.puppy, registry["kitten"])
+    scores[1] = 2
+    print(registry.size, registry["size"], #scores)
+end
+run({ size = 1 }, {}, "puppy")
+)");
+
+    REQUIRE_EQ(result.warnings.size(), 4);
+    checkDeprecatedWarning(result.warnings[0], Position(4, 4), Position(4, 18), "Indexer '[string]' is deprecated. Call find");
+    CHECK_EQ(result.warnings[1].location.begin, Position(5, 10));
+    CHECK_EQ(result.warnings[2].location.begin, Position(5, 26));
+    checkDeprecatedWarning(result.warnings[3], Position(6, 4), Position(6, 13), "Indexer '[number]' is deprecated");
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "DeprecatedAttributeOnForwardedTypes")
 {
     ScopedFastFlag sffs[] = {

@@ -7739,7 +7739,7 @@ TEST_CASE_FIXTURE(Fixture, "attributes_an_exported_type_or_class_cannot_take")
     ParseResult result = tryParse(R"(
 @native export type Puppy = string
 @native export class Kitten end
-@deprecated export type function f(t) return t end
+@native export type function f(t) return t end
 )");
 
     REQUIRE_EQ(result.errors.size(), 3);
@@ -7759,7 +7759,7 @@ TEST_CASE_FIXTURE(Fixture, "attributes_an_exported_type_or_class_cannot_take")
     ParseOptions analysis;
     analysis.analysisErrors = true;
     result = tryParse("--@[deprecated]\nexport type function f(t) return t end", analysis);
-    CHECK_EQ(result.errors.size(), 1);
+    CHECK(result.errors.empty());
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "typing_attributes_on_exports_has_no_cascades")
@@ -7774,20 +7774,68 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "typing_attributes_on_exports_has_no_cascades
     checkTypewriting(*this, "", "@deprecated ", "export type Puppy = string\nlocal _x = 1\n");
 }
 
-TEST_CASE_FIXTURE(Fixture, "attributes_on_a_type_function_are_an_error")
+TEST_CASE_FIXTURE(Fixture, "attributes_on_a_type_function")
 {
     ScopedFastFlag betterAttributes{FFlag::LuwuAttributesEverywhere, true};
 
-    ParseResult result = tryParse(R"(
+    AstStatBlock* block = parse(R"(
 @deprecated
 type function f(t)
     return t
 end
 )");
 
-    REQUIRE_EQ(result.errors.size(), 1);
-    CHECK_EQ(result.errors[0].getMessage(), "Attributes cannot be applied to a type function");
-    CHECK_EQ(result.errors[0].getLocation(), Location{{1, 0}, {2, 4}});
+    REQUIRE_EQ(block->body.size, 1);
+    AstStatTypeFunction* function = block->body.data[0]->as<AstStatTypeFunction>();
+    REQUIRE(function);
+    CHECK_EQ(function->location.begin, Position(1, 0));
+    REQUIRE_EQ(function->attributes.size, 1);
+    CHECK_EQ(function->attributes.data[0]->type, AstAttr::Type::Deprecated);
+}
+
+TEST_CASE_FIXTURE(Fixture, "attributes_on_function_type_parameters")
+{
+    ScopedFastFlag betterAttributes{FFlag::LuwuAttributesEverywhere, true};
+
+    AstStatBlock* block = parse("type Speak = (string, @deprecated volume: number, pitch: number) -> ()");
+    AstStatTypeAlias* alias = block->body.data[0]->as<AstStatTypeAlias>();
+    REQUIRE(alias);
+    AstTypeFunction* function = alias->type->as<AstTypeFunction>();
+    REQUIRE(function);
+    REQUIRE_EQ(function->argNames.size, 3);
+    REQUIRE_EQ(function->argAttributes.size, 2);
+    CHECK_EQ(function->argAttributes.data[0].size, 0);
+    REQUIRE_EQ(function->argAttributes.data[1].size, 1);
+    CHECK_EQ(function->argAttributes.data[1].data[0]->type, AstAttr::Type::Deprecated);
+
+    // a function type inside the return type of a function
+    ParseResult nested = tryParse("local function f(): (@deprecated volume: number) -> () return print end");
+    CHECK(nested.errors.empty());
+
+    for (const char* unnamed : {
+             "type Speak = (@deprecated number) -> ()",
+             "type Speak = (@deprecated ...number) -> ()",
+             "type Speak = (@deprecated (volume: number) -> ()) -> ()",
+             "local function f(): (@deprecated number, string) return 1, 'woof' end",
+         })
+    {
+        CAPTURE(unnamed);
+        ParseResult result = tryParse(unnamed);
+        REQUIRE_EQ(result.errors.size(), 1);
+        CHECK(result.errors[0].getMessage().find("a parameter with a name") != std::string::npos);
+    }
+
+    ParseResult wrongAttribute = tryParse("type Speak = (@native number) -> ()");
+    REQUIRE_EQ(wrongAttribute.errors.size(), 1);
+    CHECK_EQ(wrongAttribute.errors[0].getMessage(), "Attribute '@native' can only be applied to functions");
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "attributes_on_function_type_parameters_typewriting")
+{
+    ScopedFastFlag sffs[] = {{FFlag::DebugLuauForceOldSolver, false}, {FFlag::LuwuAttributesEverywhere, true}};
+
+    checkTypewriting(*this, "type Speak = (", "@deprecated volume: number", ") -> ()\n");
+    checkTypewriting(*this, "type Speak = (pitch: number", ", @deprecated volume: number", ") -> ()\n");
 }
 
 TEST_CASE_FIXTURE(Fixture, "attributes_are_rejected_in_positions_they_do_not_allow")

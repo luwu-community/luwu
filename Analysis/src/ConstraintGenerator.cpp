@@ -1219,6 +1219,7 @@ void ConstraintGenerator::prototypeTypeDefinitions(const ScopePtr& scope, AstSta
             TypeFun typeFunction{std::move(quantifiedTypeParams), typeFunctionTy};
 
             typeFunction.definitionLocation = function->location;
+            applyDeprecatedAttribute(typeFunction, function->attributes);
 
             // Set type bindings and definition locations for this user-defined type function
             if (function->exported)
@@ -1443,6 +1444,10 @@ void ConstraintGenerator::prototypeTypeDefinitions(const ScopePtr& scope, AstSta
                         const AstClassPrimaryConstructorParamQualifiers& qualifiers = classDecl->primaryConstructor->argsQualifiers.data[i];
                         p.isPrivate = qualifiers.visibility == AstClassMemberVisibility::Private;
                         p.isConst = qualifiers.isConst;
+
+                        // without an access specifier, the attributes are the parameter's
+                        if (qualifiers.qualifierLocation)
+                            applyDeprecatedAttribute(p, param->attributes);
                     }
                 }
             }
@@ -2949,8 +2954,13 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatDeclareFunc
     }
 
     ftv->argNames.reserve(global->paramNames.size);
-    for (const auto& el : global->paramNames)
-        ftv->argNames.emplace_back(FunctionArgument{el.first.value, el.second});
+    for (size_t i = 0; i < global->paramNames.size; ++i)
+    {
+        const auto& [name, location] = global->paramNames.data[i];
+        ftv->argNames.emplace_back(
+            FunctionArgument{name.value, location, i < global->paramAttributes.size ? shareDeprecatedInfo(global->paramAttributes.data[i]) : nullptr}
+        );
+    }
     Name fnName(global->name.value);
 
     module->declaredGlobals[fnName] = fnType;
@@ -3235,7 +3245,11 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatClass* stat
 
             ctorArgs.push_back(argTy);
             initArgs.push_back(argTy);
-            argNames.push_back(FunctionArgument{param->name.value, param->location});
+            // with an access specifier, the attributes are the field's
+            const bool declaresField = i < primaryConstructor->argsQualifiers.size && primaryConstructor->argsQualifiers.data[i].qualifierLocation;
+            argNames.push_back(
+                FunctionArgument{param->name.value, param->location, declaresField ? nullptr : shareDeprecatedInfo(param->attributes)}
+            );
 
             // the parameter's own field, when the class body doesn't restate it (a restatement
             // resolves the member type itself, above)
@@ -5008,7 +5022,7 @@ ConstraintGenerator::FunctionSignature ConstraintGenerator::checkFunctionSignatu
 
             argTypes.push_back(argTy);
         }
-        argNames.emplace_back(FunctionArgument{local->name.value, local->location});
+        argNames.emplace_back(FunctionArgument{local->name.value, local->location, shareDeprecatedInfo(local->attributes)});
 
         signatureScope->bindings[local] = Binding{argTy, local->location};
 
@@ -5340,6 +5354,9 @@ TypeId ConstraintGenerator::resolveTableType(const ScopePtr& scope, AstType* ty,
         }
         else
             ice->ice("Unexpected property access " + std::to_string(int(astIndexer->access)));
+
+        if (indexer)
+            indexer->deprecatedInfo = shareDeprecatedInfo(astIndexer->attributes);
     }
 
     polarity = p;
@@ -5421,12 +5438,14 @@ TypeId ConstraintGenerator::resolveFunctionType(
     ftv.genericPacks = std::move(genericTypePacks);
 
     ftv.argNames.reserve(fn->argNames.size);
-    for (const auto& el : fn->argNames)
+    for (size_t i = 0; i < fn->argNames.size; ++i)
     {
-        if (el)
+        if (const std::optional<AstArgumentName>& el = fn->argNames.data[i])
         {
             const auto& [name, location] = *el;
-            ftv.argNames.emplace_back(FunctionArgument{name.value, location});
+            ftv.argNames.emplace_back(
+                FunctionArgument{name.value, location, i < fn->argAttributes.size ? shareDeprecatedInfo(fn->argAttributes.data[i]) : nullptr}
+            );
         }
         else
             ftv.argNames.emplace_back(std::nullopt);

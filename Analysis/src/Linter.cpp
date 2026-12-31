@@ -8,6 +8,7 @@
 #include "Luau/ParseResult.h"
 #include "Luau/PrettyPrinter.h"
 #include "Luau/Scope.h"
+#include "Luau/ToString.h"
 #include "Luau/TypeInfer.h"
 #include "Luau/TypeUtils.h"
 #include "Luau/UnknownVariable.h"
@@ -59,6 +60,20 @@ struct LintContext
     bool warningEnabled(LintWarning::Code code)
     {
         return (options.warningMask & (1ull << code)) != 0;
+    }
+
+    // The type of the function that `call` calls. Null when it isn't known.
+    const FunctionType* getCalledFunction(AstExprCall* call)
+    {
+        if (std::optional<TypeId> ty = getType(call->func))
+        {
+            if (const FunctionType* function = get<FunctionType>(follow(*ty)))
+                return function;
+        }
+
+        // For an overloaded function or a value with `__call`, the solver records the function it chose.
+        const TypeId* chosen = module ? module->astOverloadResolvedTypes.find(call) : nullptr;
+        return chosen ? get<FunctionType>(follow(*chosen)) : nullptr;
     }
 
     std::optional<TypeId> getType(AstExpr* expr)
@@ -2667,6 +2682,14 @@ private:
             return true;
         }
 
+        bool visit(AstStatTypeFunction* node) override
+        {
+            if (!node->exported && findDeprecatedInfo(node->attributes))
+                outer->anyDeprecatedTypeName = true;
+
+            return true;
+        }
+
         bool visit(AstStatClass* node) override
         {
             if (node->exported)
@@ -2789,7 +2812,7 @@ private:
             if (AstStatTypeAlias* alias = stat->as<AstStatTypeAlias>())
                 typeNames.push_back(TypeName{alias->name, declaredDeprecation(alias->attributes, "Type", alias->exported)});
             else if (AstStatTypeFunction* function = stat->as<AstStatTypeFunction>())
-                typeNames.push_back(TypeName{function->name, std::nullopt});
+                typeNames.push_back(TypeName{function->name, declaredDeprecation(function->attributes, "Type function", function->exported)});
             else if (AstStatClass* cls = stat->as<AstStatClass>())
                 typeNames.push_back(TypeName{cls->name->name, declaredDeprecation(cls->attributes, "Class", cls->exported)});
         }
@@ -3084,8 +3107,52 @@ private:
         return false;
     }
 
+    // Reports a read or assignment that goes through a deprecated indexer.
+    void checkIndexer(AstExpr* node, AstExpr* receiver, std::string_view property)
+    {
+        const TableType* table = tableTypeOf(receiver);
+        if (!table || !table->indexer || !table->indexer->deprecatedInfo || table->props.count(std::string(property)))
+            return;
+
+        const std::string name = "[" + toString(table->indexer->indexType) + "]";
+        reportAttributeDeprecation(node->location, "Indexer", name.c_str(), *table->indexer->deprecatedInfo, /* offersReplacement */ false);
+    }
+
+    // Reports the arguments passed for deprecated parameters. A `nil` argument only skips the parameter.
+    void checkArguments(AstExprCall* node)
+    {
+        const FunctionType* function = context->getCalledFunction(node);
+        if (!function)
+            return;
+
+        // The value before `:` is the first argument, and so is a called value with `__call`, such as a class.
+        std::optional<TypeId> called = context->getType(node->func);
+        const bool callsValue = called && !get<FunctionType>(follow(*called)) && !get<IntersectionType>(follow(*called));
+        const size_t firstParameter = size_t(node->self) + size_t(callsValue);
+
+        for (size_t i = 0; i < node->args.size && firstParameter + i < function->argNames.size(); ++i)
+        {
+            const std::optional<FunctionArgument>& parameter = function->argNames[firstParameter + i];
+            AstExpr* argument = node->args.data[i];
+            if (parameter && parameter->deprecatedInfo && !argument->is<AstExprConstantNil>())
+                reportAttributeDeprecation(
+                    argument->location, "Parameter", parameter->name.c_str(), *parameter->deprecatedInfo, /* offersReplacement */ false
+                );
+        }
+    }
+
+    bool visit(AstExprIndexExpr* node) override
+    {
+        AstExprConstantString* key = node->index->as<AstExprConstantString>();
+        checkIndexer(node, node->expr, key ? std::string_view(key->value.data, key->value.size) : std::string_view());
+
+        return true;
+    }
+
     bool visit(AstExprIndexName* node) override
     {
+        checkIndexer(node, node->expr, node->index.value);
+
         if (std::optional<TypeId> ty = context->getType(node->expr))
             check(node, follow(*ty));
         else if (AstExprGlobal* global = node->expr->as<AstExprGlobal>())
@@ -3096,6 +3163,8 @@ private:
 
     bool visit(AstExprCall* node) override
     {
+        checkArguments(node);
+
         // getfenv/setfenv are deprecated, however they are still used in some test frameworks and don't have a great general replacement
         // for now we warn about the deprecation only when they are used with a numeric first argument; this produces fewer warnings and makes use
         // of getfenv/setfenv a little more localized
@@ -4582,17 +4651,7 @@ private:
     // information nothing is known, so neither is reported.
     bool returnsSeveralValues(AstExprCall* call)
     {
-        const FunctionType* function = nullptr;
-        if (std::optional<TypeId> ty = context->getType(call->func))
-            function = get<FunctionType>(follow(*ty));
-
-        // An overloaded function's type is an intersection; the solver records the overload it chose.
-        if (!function && context->module)
-        {
-            if (const TypeId* chosen = context->module->astOverloadResolvedTypes.find(call))
-                function = get<FunctionType>(follow(*chosen));
-        }
-
+        const FunctionType* function = context->getCalledFunction(call);
         if (!function)
             return false;
 

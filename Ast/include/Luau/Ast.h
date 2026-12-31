@@ -262,6 +262,7 @@ public:
         // `function f()` is not one -- a global is never resolved statically -- and neither is a
         // declared function or a function type, which have no body at all.
         InlinableFunction = 1 << 10,
+        TypeFunction = 1 << 11,
 
         AnyFunction = Function | InlinableFunction,
 
@@ -280,9 +281,9 @@ public:
         // Every position a statement-level attribute could still turn out to be. Attributes are
         // parsed before the statement that follows them is known, so they are checked against this
         // set first and against the exact position once the statement has been identified.
-        Statement = AnyFunction | Local | TypeAlias | Class | Assignment,
+        Statement = AnyFunction | Local | TypeAlias | TypeFunction | Class | Assignment,
 
-        Any = AnyFunction | Local | TypeAlias | TableField | TableTypeField | TableIndexer | Class | ClassField | Parameter | Assignment,
+        Any = AnyFunction | Local | TypeAlias | TypeFunction | TableField | TableTypeField | TableIndexer | Class | ClassField | Parameter | Assignment,
     };
 
     // Is `one` (a single position) a member of `set` (an attribute's allowed positions)?
@@ -1215,7 +1216,12 @@ public:
     Location nameLocation;
     AstExprFunction* body = nullptr;
     bool exported = false;
+    // The `export` keyword, when the parser recorded where it's written. Attributes go before it.
+    std::optional<Location> exportLocation;
     bool hasErrors = false;
+
+    // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): attributes written above the type function.
+    AstArray<AstAttr*> attributes{nullptr, 0};
 };
 
 class AstStatDeclareGlobal : public AstStat
@@ -1290,6 +1296,9 @@ public:
     AstArray<AstGenericTypePack*> genericPacks;
     AstTypeList params;
     AstArray<AstArgumentName> paramNames;
+    // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): the attributes of each parameter, in order. Parameters
+    // past the end of the array have none.
+    AstArray<AstArray<AstAttr*>> paramAttributes{nullptr, 0};
     bool vararg = false;
     Location varargLocation;
     AstTypePack* retTypes;
@@ -1584,6 +1593,9 @@ public:
     AstArray<AstGenericTypePack*> genericPacks;
     AstTypeList argTypes;
     AstArray<std::optional<AstArgumentName>> argNames;
+    // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): the attributes of each parameter, in order. Parameters
+    // past the end of the array have none.
+    AstArray<AstArray<AstAttr*>> argAttributes{nullptr, 0};
     AstTypePack* returnTypes;
 };
 

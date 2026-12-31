@@ -2266,12 +2266,34 @@ end
 
 TEST_CASE("prettyPrint_attributes_beyond_functions")
 {
-    ScopedFastFlag fflags[] = {{FFlag::LuauCstAttr, true}, {FFlag::LuwuAttributesEverywhere, true}};
+    ScopedFastFlag fflags[] = {
+        {FFlag::LuauCstAttr, true},
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuauExportValueSyntax, true},
+    };
 
     // Type alias.
     std::string code = R"(
         @deprecated
         type Puppy = string
+    )";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+
+    // Type functions.
+    code = R"(
+        @deprecated
+        type function same(t)
+            return t
+        end
+        @deprecated
+        export type function exported(t) return t end
+    )";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+
+    // Parameters of a function type.
+    code = R"(
+        type Speak = (@deprecated volume: number) -> ()
+        type Sing = (string, @[deprecated { use = "pitch" }] volume: number, pitch: number) -> ()
     )";
     CHECK_EQ(code, prettyPrint(code, {}, true).code);
 
