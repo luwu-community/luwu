@@ -2184,6 +2184,18 @@ sounds.play()
     CHECK_EQ(result.warnings[0].fixes.size(), 1);
     CHECK_EQ(result.warnings[1].location.begin, Position(3, 6));
     CHECK_EQ(result.warnings[2].location.begin.line, 4);
+
+    // the module that declares a deprecated variable only gets warnings for one it doesn't export
+    result = lint(R"(
+@deprecated
+export puppy_sound = "whimper"
+@deprecated
+const kitten_sound = "mew"
+
+print(puppy_sound, kitten_sound)
+)");
+    REQUIRE_EQ(result.warnings.size(), 1);
+    CHECK_EQ(result.warnings[0].location.begin, Position(6, 19));
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "DeprecatedAttributeOnForwardedTypes")

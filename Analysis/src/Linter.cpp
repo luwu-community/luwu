@@ -2721,6 +2721,10 @@ private:
 
         bool visit(AstStatLocal* node) override
         {
+            // A deprecated exported variable only warns in the modules that import it.
+            if (node->isExported)
+                return true;
+
             if (std::optional<AstAttr::DeprecatedInfo> info = findDeprecatedInfo(node->attributes))
             {
                 for (AstLocal* var : node->vars)
