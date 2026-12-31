@@ -361,6 +361,8 @@ second way to write `@deprecated`.
 
 ## Future work
 
+- Checking an argument's type at runtime when the parameter has `@checked`.
+- An attribute like `@mut` for a parameter that the function mutates. It would remind the caller that the argument changes.
 - Attributes right after the `=` of a type alias. The original proposal mentions this position but doesn't describe it.
 
 ## Prior art
