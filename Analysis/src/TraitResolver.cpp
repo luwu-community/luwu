@@ -935,6 +935,17 @@ TraitFieldTypes TraitResolver::implementTraits(
     {
         for (const auto& [name, _] : classValueType->props())
             ownStatics.insert(name);
+
+        // the class's own metamethods of its value are in the metatable, next to the `__call` that constructs
+        const TableType* metatable = classValueType->metatable ? get<TableType>(follow(*classValueType->metatable)) : nullptr;
+        if (metatable)
+        {
+            for (const auto& [name, _] : metatable->props)
+            {
+                if (name != "__call")
+                    ownStatics.insert(name);
+            }
+        }
     }
 
     // A class may define a function a trait also defines, replacing the trait's, but not change whether it is public:

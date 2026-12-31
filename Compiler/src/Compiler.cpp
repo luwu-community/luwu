@@ -15118,8 +15118,13 @@ struct Compiler
             if (FFlag::LuauExportValueSyntax)
                 blockDepth++;
 
+<<<<<<< /tmp/traits-exp.nHa5/res.cpp
             preallocateHoistedBindings(stat);
 
+||||||| /tmp/traits-exp.nHa5/base.cpp
+=======
+            bool terminatesEarly = false;
+>>>>>>> /tmp/traits-exp.nHa5/ours.cpp
             std::vector<AssertProof> assertProofs;
 
             for (size_t i = 0; i < stat->body.size; ++i)
@@ -15128,7 +15133,10 @@ struct Compiler
                 compileStat(bodyStat);
 
                 if (alwaysTerminates(bodyStat))
+                {
+                    terminatesEarly = true;
                     break;
+                }
 
                 noteAssertProof(bodyStat, stat->body, i, assertProofs);
             }
@@ -15137,7 +15145,9 @@ struct Compiler
 
             if (FFlag::LuauExportValueSyntax)
                 blockDepth--;
-            closeLocals(oldLocals);
+            // the statement that left the block has closed them already
+            if (!terminatesEarly)
+                closeLocals(oldLocals);
 
             popLocals(oldLocals);
         }
