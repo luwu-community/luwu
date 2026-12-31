@@ -6458,6 +6458,11 @@ TypeId TypeChecker::resolveTypeWorker(const ScopePtr& scope, const AstType& anno
 
         return addType(IntersectionType{std::move(types)});
     }
+    else if (annotation.is<AstTypeNegation>())
+    {
+        reportError(annotation.location, GenericError{"Negation types need the new type solver"});
+        return errorRecoveryType(scope);
+    }
     else if (const auto& g = annotation.as<AstTypeGroup>())
     {
         return resolveType(scope, *g->type);
