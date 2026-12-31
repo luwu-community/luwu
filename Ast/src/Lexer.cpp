@@ -5,6 +5,9 @@
 #include "Luau/Common.h"
 #include "Luau/Confusables.h"
 #include "Luau/StringUtils.h"
+#include "Luau/Utf8.h"
+
+#include <algorithm>
 
 #include <limits.h>
 
@@ -449,6 +452,32 @@ LUAU_FORCEINLINE
 Position Lexer::position() const
 {
     return Position(line, offset - lineOffset);
+}
+
+std::size_t Lexer::offsetOf(Position position) const
+{
+    // in the first line of a fragment that starts partway through one, lineOffset has wrapped around below 0
+    unsigned int start = lineOffset;
+    for (unsigned int at = line; at > position.line; --at)
+    {
+        start--;
+        while (start > 0 && buffer[start - 1] != '\n')
+            start--;
+    }
+    for (unsigned int at = line; at < position.line; ++at)
+    {
+        while (start < bufferSize && buffer[start] != '\n')
+            start++;
+        start++;
+    }
+
+    return std::min(std::size_t(start + position.column), bufferSize);
+}
+
+std::string_view Lexer::source(std::size_t begin, std::size_t end) const
+{
+    end = std::min(end, bufferSize);
+    return begin < end ? std::string_view(buffer + begin, end - begin) : std::string_view();
 }
 
 LUAU_FORCEINLINE
@@ -1094,44 +1123,6 @@ LUAU_NOINLINE Lexeme Lexer::readUtf8Error()
     return result;
 }
 
-static size_t toUtf8(char* data, unsigned int code)
-{
-    // U+0000..U+007F
-    if (code < 0x80)
-    {
-        data[0] = char(code);
-        return 1;
-    }
-    // U+0080..U+07FF
-    else if (code < 0x800)
-    {
-        data[0] = char(0xC0 | (code >> 6));
-        data[1] = char(0x80 | (code & 0x3F));
-        return 2;
-    }
-    // U+0800..U+FFFF
-    else if (code < 0x10000)
-    {
-        data[0] = char(0xE0 | (code >> 12));
-        data[1] = char(0x80 | ((code >> 6) & 0x3F));
-        data[2] = char(0x80 | (code & 0x3F));
-        return 3;
-    }
-    // U+10000..U+10FFFF
-    else if (code < 0x110000)
-    {
-        data[0] = char(0xF0 | (code >> 18));
-        data[1] = char(0x80 | ((code >> 12) & 0x3F));
-        data[2] = char(0x80 | ((code >> 6) & 0x3F));
-        data[3] = char(0x80 | (code & 0x3F));
-        return 4;
-    }
-    else
-    {
-        return 0;
-    }
-}
-
 bool Lexer::fixupQuotedString(std::string& data)
 {
     if (data.empty() || data.find('\\') == std::string::npos)
@@ -1237,7 +1228,7 @@ bool Lexer::fixupQuotedString(std::string& data)
                 return false;
             i++;
 
-            size_t utf8 = toUtf8(&data[write], code);
+            size_t utf8 = encodeUtf8(&data[write], code);
             if (utf8 == 0)
                 return false;
 

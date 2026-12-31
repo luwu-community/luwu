@@ -1476,8 +1476,8 @@ TEST_CASE_FIXTURE(ClassesFixture, "field_that_can_never_be_initialized")
     REQUIRE(err);
     CHECK_EQ("top", err->key);
     CHECK_EQ(
-        "Field 'top' will always be initialized to `nil` but is not marked as optional; consider providing a default field value, adding a "
-        "class parameter of the same name, or marking the field as optional with `?`",
+        "Field 'top' will always be initialized to `nil` but its type doesn't allow `nil`. Give it a default value, add a class "
+        "parameter of the same name, or add `?` to its type",
         toString(result.errors[0])
     );
 }
@@ -2126,9 +2126,11 @@ local c: typeof(Cat) = Cat
 )");
 
     LUAU_REQUIRE_ERROR_COUNT(1, result);
-    auto err = get<GenericError>(result.errors[0]);
+    auto err = get<ClassTypeofSpelling>(result.errors[0]);
     REQUIRE(err);
-    CHECK_EQ("Use 'class<Cat>' instead of 'typeof(Cat)' to get the class of 'Cat'", err->message);
+    CHECK_EQ("Cat", err->className);
+    CHECK_EQ("typeof(Cat)", err->written);
+    CHECK(err->nameable);
 }
 
 TEST_CASE_FIXTURE(ClassesFixture, "typeof_of_an_object_is_still_allowed")
