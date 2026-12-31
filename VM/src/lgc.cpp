@@ -422,6 +422,12 @@ static void traverseproto(global_State* g, Proto* f)
     // uses it as the class (its error path reads the class name).
     if (f->ownerclass)
         markobject(g, f->ownerclass);
+
+    if (f->traitorigin)
+        markobject(g, f->traitorigin);
+
+    if (f->trait)
+        markobject(g, f->trait);
 }
 
 static void traverseclosure(global_State* g, Closure* cl)
@@ -458,28 +464,56 @@ static void traversestack(global_State* g, lua_State* l)
     }
 }
 
-static void traverseclass(global_State* g, LuauClass* classdef)
+static void traverseclass(global_State* g, Class* classdef)
 {
     markobject(g, classdef->name);
-    markobject(g, classdef->memberstooffset);
-    for (uint32_t i = 0; i < classdef->numberofallmembers; i++)
-        if (classdef->offsettomember[i])
-            markobject(g, classdef->offsettomember[i]);
-    for (uint32_t i = 0; i < classdef->numberofallmembers - classdef->numberofinstancemembers; i++)
-        markvalue(g, &classdef->staticmembers[i]);
-    if (classdef->memberdefaults)
-        for (uint32_t i = 0; i < classdef->numberofinstancemembers; i++)
-            markvalue(g, &classdef->memberdefaults[i]);
-    markobject(g, classdef->metatable);
-    if (classdef->instancemetatable)
-        markobject(g, classdef->instancemetatable);
+    markobject(g, classdef->offsetsbyname);
+    for (uint32_t i = 0; i < classdef->membercount; i++)
+        if (classdef->members[i].name)
+            markobject(g, classdef->members[i].name);
+    for (uint32_t i = 0; i < classdef->membercount - classdef->fieldcount; i++)
+        markvalue(g, &classdef->slots[i]);
+    if (classdef->fielddefaults)
+        for (uint32_t i = 0; i < classdef->fieldcount; i++)
+            markvalue(g, &classdef->fielddefaults[i]);
+    markobject(g, classdef->classmetatable);
+    for (uint32_t i = 0; i < classdef->valuemetamethods.count; i++)
+        markobject(g, classdef->valuemetamethods.records[i].name);
+    if (classdef->objectmetatable)
+        markobject(g, classdef->objectmetatable);
+    if (classdef->constructor)
+        markobject(g, classdef->constructor);
+    for (uint32_t i = 0; i < classdef->traitcount; i++)
+    {
+        markobject(g, classdef->traits[i].trait);
+        markvalue(g, &classdef->traits[i].initializer);
+    }
+    if (classdef->overriddendefaults)
+        markobject(g, classdef->overriddendefaults);
+    if (classdef->compiledcopies)
+        markobject(g, classdef->compiledcopies);
+    if (classdef->versionsbytrait)
+        markobject(g, classdef->versionsbytrait);
+
+    if (!classdef->istrait)
+        return;
+
+    Trait* trait = luaR_astrait(classdef);
+    if (trait->scopedoffsetsbyname)
+        markobject(g, trait->scopedoffsetsbyname);
+    if (trait->neededtraits)
+        markobject(g, trait->neededtraits);
+    if (trait->copiesfromneeded)
+        markobject(g, trait->copiesfromneeded);
+    if (trait->copyowners)
+        markobject(g, trait->copyowners);
 }
 
-static void traverseobject(global_State* g, LuauObject* object)
+static void traverseobject(global_State* g, Object* object)
 {
     markobject(g, object->lclass);
     for (uint32_t i = 0; i < object->numberofmembers; i++)
-        markvalue(g, &object->members[i]);
+        markvalue(g, &luaR_members(object)[i]);
 }
 
 static void clearstack(lua_State* l)
@@ -597,14 +631,14 @@ static size_t propagatemark(global_State* g)
     }
     case LUA_TCLASS:
     {
-        LuauClass* classdef = gco2class(o);
+        Class* classdef = gco2class(o);
         g->gray = classdef->gclist;
         traverseclass(g, classdef);
         return luaR_classsize(classdef);
     }
     case LUA_TOBJECT:
     {
-        LuauObject* object = gco2object(o);
+        Object* object = gco2object(o);
         g->gray = object->gclist;
         traverseobject(g, object);
         // We've traversed the instance, header plus its inline fields (one allocation, see

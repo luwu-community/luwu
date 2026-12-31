@@ -80,11 +80,31 @@ struct Typewriter
 
         // Like luwu-lsp's autocompleteEnd: Enter after a block opener leaves the cursor on the new line and puts `end` on
         // the line after it, indented like the opener
-        if (autocompleteEnd && c == '\n' && hasUnclosedBlock(fixture.tryParse(buffer)))
+        if (autocompleteEnd && c == '\n' && !insideParameterList() && hasUnclosedBlock(fixture.tryParse(buffer)))
             insertCloser("\n" + indentationOfLineBefore(cursor - 1) + "end");
     }
 
 private:
+    // Whether the cursor is in the parentheses of a header like `class Dog(`, where luwu-lsp adds no `end`. A function's
+    // body inside a call's parentheses still gets one.
+    bool insideParameterList() const
+    {
+        if (pendingClosers.empty() || pendingClosers.back().text != ")")
+            return false;
+
+        size_t open = cursor;
+        int depth = 1;
+        while (open > 0 && depth > 0)
+        {
+            open--;
+            if (buffer[open] == ')')
+                depth++;
+            else if (buffer[open] == '(')
+                depth--;
+        }
+        return buffer.substr(open, cursor - open).find("function") == std::string::npos;
+    }
+
     // The leading whitespace of the line that ends at `newline`
     std::string indentationOfLineBefore(size_t newline) const
     {
