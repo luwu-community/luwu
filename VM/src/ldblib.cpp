@@ -2,11 +2,19 @@
 // This code is based on Lua 5.x implementation licensed under MIT License; see lua_LICENSE.txt for details
 #include "lualib.h"
 
+#include "ldebug.h"
+#include "lstate.h"
+#include "lclass.h"
+#include "lgc.h"
 #include "lvm.h"
 
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+
+LUAU_FASTFLAG(DebugLuwuTryExpressions)
+LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(LuwuNonePrimitive)
 
 static lua_State* getthread(lua_State* L, int* arg)
 {
@@ -141,6 +149,49 @@ static int db_traceback(lua_State* L)
     return 1;
 }
 
+// Luwu try expressions: `debug.rescue(f, ...)` calls `f` and returns an `Ok` with its first result, or an `Err` with any
+// error it raised. A runtime error is an `Error` object there, not the string `pcall` gives.
+static int db_rescue(lua_State* L)
+{
+    luaL_checkany(L, 1);
+    if (!L->global->builtinclasses[LUWU_BUILTIN_ERR])
+    {
+        // without the library the error is this message as a string
+        luaG_raiseabout(
+            L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_INVALIDSTATE, NULL,
+            luaG_errortext(L, "open the result library (luaopen_result) before calling debug.rescue")
+        );
+    }
+
+    luaE_setcatcher(L->ci, LUWU_CATCHER_RESCUE);
+    return luaL_pcallyieldable(L, lua_gettop(L) - 1, LUA_MULTRET, 0);
+}
+
+static int db_rescuecont(lua_State* L, int status)
+{
+    // the protected call made the `Err` already, unless there was no room for one
+    if (status == LUA_ERRRUN)
+        return 1;
+
+    if (status != LUA_OK)
+    {
+        Object* err = luaR_newpayload(L, LUWU_BUILTIN_ERR, L->top - 1);
+        setobjectvalue(L, L->top - 1, err);
+        return 1;
+    }
+
+    if (lua_gettop(L) == 0)
+    {
+        lua_rawcheckstack(L, 1);
+        lua_pushnil(L);
+    }
+
+    Object* ok = luaR_newpayload(L, LUWU_BUILTIN_OK, L->base);
+    setobjectvalue(L, L->base, ok);
+    L->top = L->base + 1;
+    return 1;
+}
+
 static const luaL_Reg dblib[] = {
     {"info", db_info},
     {"traceback", db_traceback},
@@ -150,5 +201,11 @@ static const luaL_Reg dblib[] = {
 int luaopen_debug(lua_State* L)
 {
     luaL_register(L, LUA_DBLIBNAME, dblib);
+
+    if (FFlag::LuwuClasses && FFlag::LuwuNonePrimitive && FFlag::DebugLuwuTryExpressions)
+    {
+        lua_pushcclosurek(L, db_rescue, "rescue", 0, db_rescuecont);
+        lua_setfield(L, -2, "rescue");
+    }
     return 1;
 }

@@ -1,6 +1,7 @@
 #include "lapi.h"
 #include "lbytecode.h"
 #include "lclass.h"
+#include "ldebug.h"
 #include "lobject.h"
 #include "lstring.h"
 #include "lua.h"
@@ -36,7 +37,10 @@ static int class_implements(lua_State* L)
     Class* trait = classvalue(luaA_toobject(L, 2));
 
     if (!trait->istrait)
-        luaL_error(L, "class.implements expects a trait, but '%s' is a class; use class.isinstance", getstr(trait->name));
+        luaG_raiseexpected(
+            L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_INVALIDTYPE, "trait", "trait", L->base + 1,
+            luaG_errortext(L, "class.implements expects a trait, but '%s' is a class; use class.isinstance", getstr(trait->name))
+        );
 
     lua_pushboolean(L, luaR_anyimplements(L, value, trait));
     return 1;
@@ -61,7 +65,7 @@ static int class_fields(lua_State* L)
     luaL_checkany(L, 1);
 
     const Class* lclass;
-    const Object* object = NULL;
+    Object* object = NULL;
     if (lua_isclass(L, 1))
     {
         lclass = classvalue(luaA_toobject(L, 1));
@@ -78,9 +82,15 @@ static int class_fields(lua_State* L)
 
     // Luwu opaque values: an opaque class doesn't list its members
     if (lclass->isopaque)
-        luaL_error(L, "can't list the fields of class '%s': it's opaque", getstr(lclass->name));
+        luaG_raiseabout(
+            L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_PERMISSIONDENIED, NULL,
+            luaG_errortext(L, "can't list the fields of class '%s': it's opaque", getstr(lclass->name))
+        );
 
     lua_createtable(L, 0, lclass->fieldcount);
+
+    if (object)
+        luaR_writeerrorigin(L, object);
 
     bool complete = true;
     for (uint32_t offset = 0; offset < lclass->fieldcount; offset++)
@@ -120,9 +130,17 @@ static int class_name(lua_State* L)
     return 1;
 }
 
-// Luwu Nested Declarations (rfcs/nested-declarations.md): class.parent(C) -> the class or trait C is declared in, or nil
+// Luwu Nested Declarations (rfcs/nested-declarations.md): class.parent(C) -> the class or trait C is declared in, or nil.
+// Luwu try expressions: class.parent(None) -> Option, although `None` is a primitive.
 static int class_parent(lua_State* L)
 {
+    Class* option = L->global->builtinclasses[LUWU_BUILTIN_OPTION];
+    if (option && lua_issymnone(L, 1))
+    {
+        luaA_pushclass(L, option);
+        return 1;
+    }
+
     luaL_checktype(L, 1, LUA_TCLASS);
     const Class* lclass = classvalue(luaA_toobject(L, 1));
 
@@ -147,7 +165,10 @@ static int class_children(lua_State* L)
         const Closure* caller = luaR_callinglua(L);
         bool readsprivate = !caller || luaR_closureownsprivateaccess(lclass, caller);
         if (!readsprivate)
-            luaL_error(L, "only code inside '%s' can list its private classes and traits", getstr(lclass->name));
+            luaG_raiseabout(
+                L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_PERMISSIONDENIED, L->base,
+                luaG_errortext(L, "only code inside '%s' can list its private classes and traits", getstr(lclass->name))
+            );
     }
 
     lua_createtable(L, 0, 0);
