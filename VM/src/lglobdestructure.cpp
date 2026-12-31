@@ -37,6 +37,10 @@ struct GlobValueReader
     // Why the names of a value are unknown, when they can't all be read
     const char* hidden = nullptr;
 
+    // Luwu opaque values: whether the value is an opaque class or belongs to one. No name of it is listed, even for the
+    // class's own code, because whoever catches the error can read it.
+    bool opaque = false;
+
     LuaTable* visited[kMaxIndexChain];
     int visitedCount = 0;
 
@@ -103,6 +107,12 @@ struct GlobValueReader
     {
         while (visitedCount < kMaxIndexChain)
         {
+            if (luaR_isopaque(L, value))
+            {
+                hidden = visitedCount == 0 ? "it's opaque" : "its '__index' is opaque";
+                return;
+            }
+
             LuaTable* metatable = nullptr;
             if (ttistable(value))
             {
@@ -149,49 +159,87 @@ struct GlobValueReader
         }
     }
 
-    // The members code in `accessor` may read. A class itself has only its static ones.
-    void readClass(const LuauClass* cls, uint32_t firstOffset)
+    // Luwu Traits (rfcs/classes/traits.md): whether an object, or else the class value, reads the member at `offset`. Objects
+    // don't have a `static` member, and a class value doesn't have an `inherit(objects)` one.
+    static bool isReadThrough(const Class* cls, uint32_t offset, bool throughObject)
     {
-        bool ownsPrivateAccess = luaR_closureownsprivateaccess(cls, accessor);
-        for (uint32_t offset = firstOffset; offset < cls->numberofallmembers; ++offset)
+        if (offset < cls->fieldcount)
+            return throughObject;
+
+        uint32_t flags = cls->members[offset].flags;
+        if (flags & (LBC_CLASSMEMBER_EXPECTED | LBC_CLASSMEMBER_UNREADABLE))
+            return false;
+        return (flags & (throughObject ? LBC_CLASSMEMBER_OBJECTS : LBC_CLASSMEMBER_ONVALUE)) != 0;
+    }
+
+    // Whether code in `accessor` may read the member at `offset`: a public one, one of the accessor's class, or one that the
+    // accessor's trait declares private
+    bool isAccessible(const Class* cls, uint32_t offset) const
+    {
+        bool isPrivate = (cls->members[offset].flags & LBC_CLASSMEMBER_PRIVATE) != 0;
+        return !isPrivate || luaR_closureownsprivateaccess(cls, accessor) || luaR_traitownsprivateaccess(cls, accessor, offset);
+    }
+
+    // The members code in `accessor` may read. A class itself has only its static ones.
+    void readClass(const Class* cls, uint32_t firstOffset, bool throughObject)
+    {
+        if (cls->isopaque)
         {
-            const TString* name = cls->offsettomember[offset];
+            opaque = true;
+            return;
+        }
+
+        for (uint32_t offset = firstOffset; offset < cls->membercount; ++offset)
+        {
+            const TString* name = cls->members[offset].name;
             if (!name || strncmp(getstr(name), "__", 2) == 0)
                 continue;
+            if (!isReadThrough(cls, offset, throughObject))
+                continue;
 
-            bool isPrivate = (cls->memberflags[offset] & LBC_CLASSMEMBER_PRIVATE) != 0;
-            if (isPrivate && !ownsPrivateAccess)
+            if (!isAccessible(cls, offset))
                 continue;
             keys.add(getstr(name), name->len);
         }
     }
 
     // The positions code in `accessor` may read. A pattern can't skip one, so they end at the first private one.
-    void readPositions(const LuauClass* cls)
+    void readPositions(const Class* cls)
     {
-        bool ownsPrivateAccess = luaR_closureownsprivateaccess(cls, accessor);
-        for (int i = 0; i < cls->numberofpositional; ++i)
+        for (int i = 0; i < cls->objectpositioncount; ++i)
         {
-            uint32_t offset = cls->positionalmembers[i];
-            bool isPrivate = (cls->memberflags[offset] & LBC_CLASSMEMBER_PRIVATE) != 0;
-            if (isPrivate && !ownsPrivateAccess)
+            uint32_t offset = cls->objectpositions[i];
+            if (!isAccessible(cls, offset))
                 break;
-            const TString* name = cls->offsettomember[offset];
+            const TString* name = cls->members[offset].name;
             keys.addPosition(std::string(getstr(name), name->len));
         }
+    }
+
+    void readObject(const Object* object)
+    {
+        // Luwu bundles: the values are what a bundle is for, so its methods aren't listed
+        if (luaR_isbundle(object))
+        {
+            for (uint32_t i = 0; i < uint32_t(object->numberofmembers); ++i)
+                keys.addPosition("");
+            return;
+        }
+
+        readClass(object->lclass, 0, /* throughObject= */ true);
+        if (form != Luau::GlobForm::Fields && !opaque)
+            readPositions(object->lclass);
     }
 
     void read(const TValue* value)
     {
         if (ttisobject(value))
         {
-            readClass(objectvalue(value)->lclass, 0);
-            if (form != Luau::GlobForm::Fields)
-                readPositions(objectvalue(value)->lclass);
+            readObject(objectvalue(value));
         }
         else if (ttisclass(value))
         {
-            readClass(classvalue(value), classvalue(value)->numberofinstancemembers);
+            readClass(classvalue(value), classvalue(value)->fieldcount, /* throughObject= */ false);
         }
         else if (ttisvector(value))
         {
@@ -247,6 +295,8 @@ static std::string describeValue(lua_State* L, const TValue* value)
         return "nil";
     if (ttistable(value))
         return "an empty table";
+    if (ttisobject(value) && luaR_isbundle(objectvalue(value)))
+        return "an empty bundle";
     if (ttisobject(value))
         return std::string("a '") + getstr(objectvalue(value)->lclass->name) + "' with no members this code can read";
     if (ttisclass(value))
@@ -263,6 +313,9 @@ static std::string globMessage(lua_State* L, const TValue* value, const TString*
     LUAU_ASSERT(isLua(L->ci));
     GlobValueReader reader(L, clvalue(L->ci->func), source);
     reader.read(value);
+
+    if (reader.opaque)
+        return Luau::globUnlistableMessage(source, "it's opaque", Luau::GlobReader::Runtime);
 
     if (!reader.keys.empty())
     {
