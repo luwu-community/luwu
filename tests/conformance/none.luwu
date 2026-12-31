@@ -24,7 +24,12 @@ assert(none ~= 0)
 
 -- type and tostring
 assert(type(none) == "symbol")
-assert(tostring(none) == "none")
+assert(tostring(none) == "None")
+
+-- `None` is how code spells the value. `none` is the name of its primitive type.
+assert(None == none and rawequal(None, none))
+assert(tostring(None) == "None" and `{None}` == "None")
+assert(not None)
 
 -- tables: values should not leave holes like nil does
 local t = {1, none, 3}

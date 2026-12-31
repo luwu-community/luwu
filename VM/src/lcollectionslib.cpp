@@ -137,18 +137,6 @@ static void runningfunction(lua_State* L, char* out, size_t size)
         snprintf(out, size, "%s", name);
 }
 
-// Adds "fs.size: expected 'count' to be " for `functionname` and `argument`. Only a name is quoted: "argument 1" isn't.
-static void addexpectedprefix(luaL_Strbuf* b, const char* functionname, const char* argument)
-{
-    const char* quote = strchr(argument, ' ') ? "" : "'";
-    luaL_addstring(b, functionname);
-    luaL_addstring(b, ": expected ");
-    luaL_addstring(b, quote);
-    luaL_addstring(b, argument);
-    luaL_addstring(b, quote);
-    luaL_addstring(b, " to be ");
-}
-
 void luaR_addarticle(luaL_Strbuf* b, const char* name)
 {
     const char* word = name[0] == '\'' ? name + 1 : name;
@@ -157,11 +145,62 @@ void luaR_addarticle(luaL_Strbuf* b, const char* name)
     luaL_addstring(b, name);
 }
 
-// Adds `value` as a constructor call shows it
-static void addshownvalue(luaL_Strbuf* b, const TValue* value)
+// Luwu try expressions: raises the error variant `kind` with a context naming the function `functionname` and the argument
+// `argument` (either may be NULL) and holding `value` and `label`. The `count` values at `own` are the ones the variant
+// holds besides them. Its message is the one the string above describes.
+static l_noret raisevariant(
+    lua_State* L,
+    LuwuBuiltinClass kind,
+    const char* functionname,
+    const char* argument,
+    const TValue* value,
+    const char* label,
+    const TValue* own,
+    int count
+)
 {
-    luaA_pushvalue(b->L, value);
-    luaR_addshowntop(b);
+    TValue fields[LUWU_CONTEXT__COUNT];
+    setsvalue(L, &fields[LUWU_CONTEXT_OPERATION], luaS_new(L, functionname));
+    if (argument)
+    {
+        setsvalue(L, &fields[LUWU_CONTEXT_SUBJECT], luaS_new(L, argument));
+    }
+    else
+    {
+        setnilvalue(&fields[LUWU_CONTEXT_SUBJECT]);
+    }
+    setnilvalue(&fields[LUWU_CONTEXT_KIND]);
+    if (value)
+    {
+        setobj(L, &fields[LUWU_CONTEXT_VALUE], value);
+    }
+    else
+    {
+        luaR_setnovalue(&fields[LUWU_CONTEXT_VALUE]);
+    }
+    if (label)
+    {
+        setsvalue(L, &fields[LUWU_CONTEXT_LABEL], luaS_new(L, label));
+    }
+    else
+    {
+        setnilvalue(&fields[LUWU_CONTEXT_LABEL]);
+    }
+    luaG_raiseerror(L, kind, 0, LUWU_ERRORAT_CALLER, fields, own, count);
+}
+
+l_noret luaR_raisewithtext(
+    lua_State* L,
+    LuwuBuiltinClass kind,
+    const char* functionname,
+    const char* argument,
+    const TValue* value,
+    const char* text
+)
+{
+    TValue own[1];
+    setsvalue(L, &own[0], luaS_new(L, text));
+    raisevariant(L, kind, functionname, argument, value, NULL, own, 1);
 }
 
 // Raises `Error.OutOfRange`: `argument`'s `value` isn't from `low` to `high`, either of which may be absent (NaN).
@@ -176,56 +215,37 @@ static l_noret raiseoutofrange(
     const char* label = NULL
 )
 {
-    luaL_Strbuf b;
-    luaL_buffinit(L, &b);
-    addexpectedprefix(&b, functionname, argument);
-    TValue bound;
-    bool haslow = low == low;
-    bool hashigh = high == high;
-    if (haslow && hashigh)
-        luaL_addstring(&b, "between ");
+    TValue own[2];
+    if (low == low)
+    {
+        setnvalue(&own[0], low);
+    }
     else
-        luaL_addstring(&b, haslow ? "at least " : "at most ");
-    if (haslow)
     {
-        setnvalue(&bound, low);
-        addshownvalue(&b, &bound);
+        setnilvalue(&own[0]);
     }
-    if (haslow && hashigh)
-        luaL_addstring(&b, " and ");
-    if (hashigh)
+    if (high == high)
     {
-        setnvalue(&bound, high);
-        addshownvalue(&b, &bound);
+        setnvalue(&own[1], high);
     }
-    luaL_addstring(&b, ", but got ");
-    setnvalue(&bound, value);
-    addshownvalue(&b, &bound);
-    if (label)
+    else
     {
-        luaL_addchar(&b, ' ');
-        luaL_addstring(&b, label);
+        setnilvalue(&own[1]);
     }
-    luaL_pushresult(&b);
-    luaL_error(L, "%s", lua_tostring(L, -1));
+    TValue given;
+    setnvalue(&given, value);
+    raisevariant(L, LUWU_BUILTIN_ERR_OUTOFRANGE, functionname, argument, &given, label, own, 2);
 }
 
-// Raises `Error.InvalidType`: `argument` is `value`, which isn't `expected`, a type's name ("string", "'Point'
-// object"). A container is named with what it holds.
+// Raises `Error.InvalidType` for passing `value` as `argument` instead of a value of the type `expected` ("string",
+// "'Point' object"). The message names a container together with the type of its elements.
 static l_noret raiseinvalidtype(lua_State* L, const char* functionname, const char* argument, const TValue* value, const char* expected)
 {
-    luaL_Strbuf b;
-    luaL_buffinit(L, &b);
-    addexpectedprefix(&b, functionname, argument);
-    luaR_addarticle(&b, expected);
-    luaL_addstring(&b, ", but got ");
-    luaR_addvaluetype(&b, value);
-    luaL_pushresult(&b);
-    luaL_error(L, "%s", lua_tostring(L, -1));
+    luaR_raisewithtext(L, LUWU_BUILTIN_ERR_INVALIDTYPE, functionname, argument, value, expected);
 }
 
-// Raises `Error.InvalidValue`: `argument` is `value`, which isn't `expected` ("valid UTF-8"), for `reason` when there's
-// one ("a nil key"). The message leaves a NULL `value` out.
+// Raises `Error.InvalidValue` for passing `value` as `argument` when the function needs `expected` ("valid UTF-8"). The
+// message ends with `reason` ("a nil key") unless it's NULL, and leaves out a NULL `value`.
 static l_noret raiseinvalidvalue(
     lua_State* L,
     const char* functionname,
@@ -235,47 +255,38 @@ static l_noret raiseinvalidvalue(
     const char* reason
 )
 {
-    luaL_Strbuf b;
-    luaL_buffinit(L, &b);
-    addexpectedprefix(&b, functionname, argument);
-    luaL_addstring(&b, expected);
-    if (value)
-    {
-        luaL_addstring(&b, ", but got ");
-        addshownvalue(&b, value);
-    }
+    TValue own[2];
+    setsvalue(L, &own[0], luaS_new(L, expected));
     if (reason)
     {
-        luaL_addstring(&b, " (");
-        luaL_addstring(&b, reason);
-        luaL_addchar(&b, ')');
+        setsvalue(L, &own[1], luaS_new(L, reason));
     }
-    luaL_pushresult(&b);
-    luaL_error(L, "%s", lua_tostring(L, -1));
+    else
+    {
+        setnilvalue(&own[1]);
+    }
+    raisevariant(L, LUWU_BUILTIN_ERR_INVALIDVALUE, functionname, argument, value, NULL, own, 2);
 }
 
 // Raises `Error.InvalidState` with `detail` saying what's wrong
 static l_noret raiseinvalidstate(lua_State* L, const char* functionname, const char* detail)
 {
-    luaL_error(L, "%s: invalid state: %s", functionname, detail);
+    luaR_raisewithtext(L, LUWU_BUILTIN_ERR_INVALIDSTATE, functionname, NULL, NULL, detail);
 }
 
 // Raises `Error.NotFound` for `value`, a key that isn't there, with `detail` after it when there's one
 static l_noret raisenotfound(lua_State* L, const char* functionname, const TValue* value, const char* detail = NULL)
 {
-    luaL_Strbuf b;
-    luaL_buffinit(L, &b);
-    luaL_addstring(&b, functionname);
-    luaL_addstring(&b, ": ");
-    addshownvalue(&b, value);
-    luaL_addstring(&b, " was not found");
+    TValue own[1];
     if (detail)
     {
-        luaL_addstring(&b, ": ");
-        luaL_addstring(&b, detail);
+        setsvalue(L, &own[0], luaS_new(L, detail));
     }
-    luaL_pushresult(&b);
-    luaL_error(L, "%s", lua_tostring(L, -1));
+    else
+    {
+        setnilvalue(&own[0]);
+    }
+    raisevariant(L, LUWU_BUILTIN_ERR_NOTFOUND, functionname, NULL, value, NULL, own, 1);
 }
 
 // Raises that `position` isn't one of the `last` positions of a container or bundle: `Error.OutOfRange`, or
@@ -299,7 +310,36 @@ static uint32_t checkposition(lua_State* L, int idx, uint32_t last)
 }
 
 // Vec and VecDeque hold one type of value: the first value one gets fixes it, and a value of any other type raises.
-// nil never goes in. A type is a primitive type or an object's class.
+// nil never goes in. A type is a primitive type, an object's class, or a builtin enum.
+//
+// Luwu try expressions: builtin enums are types whose values come from several variants, classes or primitives: an
+// option is a `Some` object or `none`, a result an `Ok` or an `Err` object. A container of an enum takes all of its
+// variants, and its type is the enum itself.
+
+enum BuiltinEnum
+{
+    NOT_AN_ENUM,
+    ENUM_OPTION,
+    ENUM_RESULT,
+};
+
+// How an error names a value of each enum, by BuiltinEnum
+static const char* const kEnumNames[] = {NULL, "option", "result"};
+
+static BuiltinEnum enumof(lua_State* L, const TValue* value)
+{
+    if (ttissymnone(value))
+        return ENUM_OPTION;
+    if (!ttisobject(value))
+        return NOT_AN_ENUM;
+
+    const Class* classdef = objectvalue(value)->lclass;
+    if (classdef == builtinclass(L, LUWU_BUILTIN_SOME))
+        return ENUM_OPTION;
+    if (classdef == builtinclass(L, LUWU_BUILTIN_OK) || classdef == builtinclass(L, LUWU_BUILTIN_ERR))
+        return ENUM_RESULT;
+    return NOT_AN_ENUM;
+}
 
 // Whether `object` has the element class `elementclass`: it's an object of the class, or of a class implementing the
 // trait. A container's element type is a trait only when `Vec.of` or `presized` gave it one.
@@ -308,11 +348,13 @@ static bool isofclass(const Object* object, const Class* elementclass)
     return object->lclass == elementclass || (elementclass->istrait && luaR_implements(object->lclass, elementclass));
 }
 
-// Fixes the element type of `storage` to the type of `value`: its class, or its type tag
+// Fixes the element type of `storage` to the type of `value`: its builtin enum, its class, or its type tag
 static void setelementtype(lua_State* L, LuauStorage* storage, const TValue* value)
 {
-    storage->elementtag = uint8_t(ttype(value));
-    storage->elementclass = ttisobject(value) ? objectvalue(value)->lclass : NULL;
+    BuiltinEnum builtinenum = enumof(L, value);
+    storage->elementtag = builtinenum != NOT_AN_ENUM ? LUAR_STORAGE_ENUM : uint8_t(ttype(value));
+    storage->elementenum = uint8_t(builtinenum);
+    storage->elementclass = builtinenum == NOT_AN_ENUM && ttisobject(value) ? objectvalue(value)->lclass : NULL;
 }
 
 // The values the `types` library gives each primitive type, as light userdata pointing at the type's entry. `v.type`
@@ -344,13 +386,32 @@ static void setprimitivetype(TValue* out, lua_Type tag)
     setpvalue(out, const_cast<char*>(&kPrimitiveTypes[tag]), 0);
 }
 
-// The element type of `storage` as `v.type` gives it: the class of its objects, or the primitive type's value in `types`
+// The enum `Option` or `Result`, or NULL when the result library (luaopen_result) isn't open
+static Class* enumclass(lua_State* L, BuiltinEnum builtinenum)
+{
+    LUAU_ASSERT(builtinenum != NOT_AN_ENUM);
+    return builtinclass(L, builtinenum == ENUM_OPTION ? LUWU_BUILTIN_OPTION : LUWU_BUILTIN_RESULT);
+}
+
+// The element type of `storage` as `v.type` gives it: the class of its objects, its builtin enum, or the value in
+// `types` of its primitive type
 static void elementtypeof(lua_State* L, const LuauStorage* storage, TValue* out)
 {
     switch (storage->elementtag)
     {
     case LUA_TOBJECT:
         setclassvalue(L, out, storage->elementclass);
+        break;
+    case LUAR_STORAGE_ENUM:
+        // without the result library, the type of an enum that holds only `None` has no class
+        if (Class* enumdef = enumclass(L, BuiltinEnum(storage->elementenum)))
+        {
+            setclassvalue(L, out, enumdef);
+        }
+        else
+        {
+            setprimitivetype(out, LUA_TSYMNONE);
+        }
         break;
     default:
         LUAU_ASSERT(storage->elementtag < LUA_T_COUNT);
@@ -359,9 +420,13 @@ static void elementtypeof(lua_State* L, const LuauStorage* storage, TValue* out)
     }
 }
 
-// Whether `value` is of the element type of `storage`. It takes one compare unless the type is an object's class.
+// Whether `value` is of the element type of `storage`. It takes one compare unless the type is an object's class or a
+// builtin enum. An enum's variants never match a class or a primitive element type, since setelementtype gives their
+// values the enum and `none` is an option.
 static bool hastype(lua_State* L, const LuauStorage* storage, const TValue* value)
 {
+    if (storage->elementtag == LUAR_STORAGE_ENUM)
+        return enumof(L, value) == BuiltinEnum(storage->elementenum);
     return ttype(value) == storage->elementtag && (storage->elementtag != LUA_TOBJECT || isofclass(objectvalue(value), storage->elementclass));
 }
 
@@ -392,9 +457,9 @@ static void addvaluecount(luaL_Strbuf* b, int count)
     luaL_addstring(b, text);
 }
 
-// Writes how an error names the element type of `storage`: "strings", "'Player' objects", "bundles of 3 values", or
-// with `plural` false "string", "'Player' object", "bundle of 3 values". Bundles are named by size: their classes are an
-// implementation detail.
+// Writes how an error names the element type of `storage`: "strings", "'Player' objects", "options", "bundles of 3
+// values", or with `plural` false "string", "'Player' object", "option", "bundle of 3 values". Bundles are named by
+// size: their classes are an implementation detail.
 static void addelementtype(luaL_Strbuf* b, const LuauStorage* storage, bool plural)
 {
     const char* s = plural ? "s" : "";
@@ -417,6 +482,13 @@ static void addelementtype(luaL_Strbuf* b, const LuauStorage* storage, bool plur
         luaL_addstring(b, getstr(storage->elementclass->name));
         luaL_addstring(b, trait ? "'" : "' object");
         luaL_addstring(b, trait ? "" : s);
+        return;
+    }
+
+    if (storage->elementtag == LUAR_STORAGE_ENUM)
+    {
+        luaL_addstring(b, kEnumNames[storage->elementenum]);
+        luaL_addstring(b, s);
         return;
     }
 
@@ -657,11 +729,25 @@ static Object* checkbundle(lua_State* L, const char* method)
     return luaR_checknativeself(L, builtinclass(L, LuwuBuiltinClass(LUWU_BUILTIN_BUNDLE0 + ClassId)), method);
 }
 
+// `__init` is only ever called by construction, with a new object of the class: it can't be read as a member. `Err`
+// uses it for its error and position fields.
+int luaR_fieldsinit(lua_State* L)
+{
+    Object* object = objectvalue(L->base);
+    int nargs = lua_gettop(L) - 1;
+    for (uint32_t i = 0; i < object->numberofmembers && int(i) < nargs; i++)
+        setfield(L, object, i, L->base + 1 + i);
+    return 0;
+}
+
 // `__init` runs when code calls a bundle class it got from `class.of`. Bundles are only built by the library, which
 // gives them room for their key.
 static int bundleinit(lua_State* L)
 {
-    luaL_error(L, "a bundle's class can't be called; build a bundle with .(...) or bundle.pack");
+    luaG_raiseabout(
+        L, LUWU_ERRORAT_NEARESTLUA, LUWU_BUILTIN_ERR_UNSUPPORTED, NULL,
+        luaG_errortext(L, "a bundle's class can't be called; build a bundle with .(...) or bundle.pack")
+    );
 }
 
 template<int ClassId>
@@ -2158,7 +2244,8 @@ static const int kGroupsContainer = 0;
 static const int kGroupsSize = 1;
 static const int kGroupsFill = 2;
 
-// The member of a `Vec` or `VecDeque` that `v.type` reads: nil until the first value fixes the element type
+// The member of a `Vec` or `VecDeque` that `v.type` reads: nil until the first value fixes the element type. Luwu try
+// expressions: with the result library open, it's an option instead, `none` and then `Some(type)`.
 static const int kTypeMember = LUAR_STORAGE_MEMBER + 1;
 
 static void setstorage(Object* container, LuauStorage* storage)
@@ -2167,9 +2254,11 @@ static void setstorage(Object* container, LuauStorage* storage)
 }
 
 // `__init`'s first step: a container of `kind` without a block
-static void initstorage(Object* container, LuwuStorageKind kind)
+static void initstorage(lua_State* L, Object* container, LuwuStorageKind kind)
 {
     setnilvalue(&luaR_members(container)[LUAR_STORAGE_MEMBER]);
+    if (builtinclass(L, LUWU_BUILTIN_SOME))
+        setsymnonevalue(&luaR_members(container)[kTypeMember]);
     container->storagekind = uint8_t(kind);
 }
 
@@ -2216,6 +2305,11 @@ static LuauStorage* setstoragetyped(lua_State* L, Object* container, LuauStorage
 
     TValue type;
     elementtypeof(L, storage, &type);
+    if (builtinclass(L, LUWU_BUILTIN_SOME))
+    {
+        Object* some = luaR_newpayload(L, LUWU_BUILTIN_SOME, &type);
+        setobjectvalue(L, &type, some);
+    }
     setfield(L, container, kTypeMember, &type);
     return storage;
 }
@@ -2892,11 +2986,13 @@ static int containerbuffer(lua_State* L, Object* container)
     return 1;
 }
 
-// An element type given as a value (`Vec.of(types.string)`): a primitive's tag, or LUA_TOBJECT and a class or trait
+// An element type given as a value (`Vec.of(types.string)`): a primitive's tag, or LUA_TOBJECT and a class or trait.
+// Luwu try expressions: or LUAR_STORAGE_ENUM and a builtin enum (`Vec.of(Option)`).
 struct GivenType
 {
     uint8_t tag;
     Class* elementclass;
+    uint8_t elementenum;
 };
 
 // The element type the value at stack `idx` names: a value of `types`, a class or a trait. `method` names the function
@@ -2905,13 +3001,20 @@ static GivenType checkgiventype(lua_State* L, int idx, Class* containerclass, co
 {
     const TValue* value = L->base + idx - 1;
     if (ttisclass(value))
-        return {LUA_TOBJECT, classvalue(value)};
+    {
+        for (int builtinenum = ENUM_OPTION; builtinenum <= ENUM_RESULT; builtinenum++)
+        {
+            if (classvalue(value) == enumclass(L, BuiltinEnum(builtinenum)))
+                return {LUAR_STORAGE_ENUM, NULL, uint8_t(builtinenum)};
+        }
+        return {LUA_TOBJECT, classvalue(value), 0};
+    }
 
     for (const auto& type : kPrimitiveTypeNames)
     {
         bool named = ttislightuserdata(value) && pvalue(value) == &kPrimitiveTypes[type.tag];
         if (named)
-            return {uint8_t(type.tag), NULL};
+            return {uint8_t(type.tag), NULL, 0};
     }
 
     char functionname[96];
@@ -2925,6 +3028,7 @@ static LuauStorage* newtypedstorage(lua_State* L, Object* container, GivenType t
     LuauStorage* storage = allocstorage(L, container, luaR_slotshiftfortag(type.tag), size);
     storage->elementtag = type.tag;
     storage->elementclass = type.elementclass;
+    storage->elementenum = type.elementenum;
     return setstoragetyped(L, container, storage);
 }
 
@@ -4144,7 +4248,7 @@ static int containerunpack(lua_State* L, Object* container)
     if (n <= 0)
         return 0;
     if (!lua_checkstack(L, n))
-        luaL_error(L, "too many results to unpack");
+        luaG_raisetoolarge(L, LUWU_ERRORAT_CALLER, n, luaG_errortext(L, "too many results to unpack"));
 
     LuauStorage* storage = luaR_storage(container);
     for (int position = first; position <= last; position++)
@@ -4268,7 +4372,10 @@ static Object* checkgroups(lua_State* L, const char* method)
 // Calling the class (which `class.of(v:groups(2))` gives) raises: only `groups()` makes a Groups
 static int groupsinit(lua_State* L)
 {
-    luaL_error(L, "Use 'v:groups(n)' to loop over a Vec or VecDeque n entries at a time; this class can't be constructed");
+    luaG_raiseabout(
+        L, LUWU_ERRORAT_NEARESTLUA, LUWU_BUILTIN_ERR_UNSUPPORTED, NULL,
+        luaG_errortext(L, "Use 'v:groups(n)' to loop over a Vec or VecDeque n entries at a time; this class can't be constructed")
+    );
 }
 
 // `v:groups(n, fill)`: `n` is a whole number from 1 on. With `fill`, a last group the container can't fill gets nil for
@@ -4458,7 +4565,7 @@ static int vecdequeiter(lua_State* L)
 static int vecdequeinit(lua_State* L)
 {
     Object* dq = objectvalue(L->base);
-    initstorage(dq, LUAR_STORAGE_RING);
+    initstorage(L, dq, LUAR_STORAGE_RING);
     addback(L, dq, argumententries(L, 2));
     return 0;
 }
@@ -4749,7 +4856,7 @@ static int veciter(lua_State* L)
 static int vecinit(lua_State* L)
 {
     Object* vec = objectvalue(L->base);
-    initstorage(vec, LUAR_STORAGE_VEC);
+    initstorage(L, vec, LUAR_STORAGE_VEC);
     addback(L, vec, argumententries(L, 2));
     return 0;
 }

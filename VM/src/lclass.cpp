@@ -200,7 +200,7 @@ static void luaR_noteaccessflags(Class* classdef, uint32_t off)
     uint32_t flags = classdef->members[off].flags;
     bool notonvalue = off >= classdef->fieldcount && luaR_placement(flags).isObjectsOnly();
 
-    classdef->hasprivatemembers |= (flags & LBC_CLASSMEMBER_PRIVATE) != 0 || notonvalue;
+    classdef->hasprivatemembers |= (flags & (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_UNREADABLE)) != 0 || notonvalue;
     classdef->hasconstmembers |= (flags & LBC_CLASSMEMBER_CONST) != 0;
 }
 
@@ -446,11 +446,30 @@ const Closure* luaR_callinglua(lua_State* L)
     return luaR_callingluafrom(L, L->ci);
 }
 
+// The name that `key` reads or writes, or NULL when it isn't a string
+static TString* membername(const TValue* key)
+{
+    return ttisstring(key) ? tsvalue(key) : NULL;
+}
+
+// Luwu Traits (rfcs/classes/traits.md): code other than its trait's initializer sets the final field `name` of `object`
+static l_noret luaR_finalfieldwriteerror(lua_State* L, const Object* object, TString* name)
+{
+    TValue target;
+    setobjectvalue(L, &target, const_cast<Object*>(object));
+    luaG_raisemember(
+        L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_READONLY, &target, name,
+        luaG_errortext(L, "'%s' is a final field of '%s' and can't be assigned", name ? getstr(name) : "?", getstr(object->lclass->name))
+    );
+}
+
 void luaR_checkprivateaccess(lua_State* L, const TValue* key, const Class* classdef, const Closure* cl, uint32_t offset)
 {
     // deviaze: unlike upstream, we reject all user code calls to __init. We may relax this if a usecase appears later.
     // (.__init reinits open huge cans of soundness holes around const and private ownership laundering)
-    if (LUAU_UNLIKELY((classdef->members[offset].flags & LBC_CLASSMEMBER_UNREADABLE) != 0))
+    // The fields of an `Err` have the bit too, and anything may read them (luaR_checkobjectread).
+    bool unreadable = (classdef->members[offset].flags & LBC_CLASSMEMBER_UNREADABLE) != 0;
+    if (LUAU_UNLIKELY(unreadable))
     {
         // Luwu Traits (rfcs/classes/traits.md): the members of a trait that can't be read through it (see luaR_sealclassshape)
         if (classdef->istrait)
@@ -465,40 +484,55 @@ void luaR_checkprivateaccess(lua_State* L, const TValue* key, const Class* class
             }
 
             if (classdef->members[offset].flags & LBC_CLASSMEMBER_EXPECTED)
-                luaG_runerror(
-                    L, "cannot read '%s' of trait '%s': it is expected, not defined", name, getstr(classdef->name)
+                luaG_raiseclassmember(
+                    L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_MISSINGMEMBER, classdef, membername(key),
+                    luaG_errortext(L, "cannot read '%s' of trait '%s': it is expected, not defined", name, getstr(classdef->name))
                 );
 
             // a static slot without a name is the one reserved for `__init`
             if (!classdef->members[offset].name)
-                luaG_runerror(L, "trait '%s' has no '__init'", getstr(classdef->name));
+                luaG_raiseclassmember(
+                    L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_MISSINGMEMBER, classdef, membername(key),
+                    luaG_errortext(L, "trait '%s' has no '__init'", getstr(classdef->name))
+                );
 
             // a member without `own` is only on the classes implementing the trait, or their objects
             uint32_t flags = classdef->members[offset].flags;
             Placement placement = luaR_placement(flags);
             bool notown = !placement.isPlacedOn(PlacementWord::Own) && !(flags & LBC_CLASSMEMBER_SCOPED);
             if (notown && !placement.isTraitAlone() && ttisstring(key) && !luaR_istraitinternal(tsvalue(key)))
-                luaG_runerror(
-                    L,
-                    "'%s' is a member of %s implementing trait '%s', not of '%s' itself",
-                    name,
-                    placement.isPlacedOn(PlacementWord::Classes) ? "classes" : "objects of classes",
-                    getstr(classdef->name),
-                    getstr(classdef->name)
+                luaG_raiseclassmember(
+                    L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_MISSINGMEMBER, classdef, membername(key),
+                    luaG_errortext(L, "'%s' is a member of %s implementing trait '%s', not of '%s' itself", name, placement.isPlacedOn(PlacementWord::Classes) ? "classes" : "objects of classes", getstr(classdef->name), getstr(classdef->name))
                 );
 
             // `inherit(traits)`: only the traits that need this one have it
             if (notown && placement.isPlacedOn(PlacementWord::Traits) && ttisstring(key))
-                luaG_runerror(L, "'%s' is a member of traits that need trait '%s', not of '%s' itself", name, getstr(classdef->name), getstr(classdef->name));
+                luaG_raiseclassmember(
+                    L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_MISSINGMEMBER, classdef, membername(key),
+                    luaG_errortext(L, "'%s' is a member of traits that need trait '%s', not of '%s' itself", name, getstr(classdef->name), getstr(classdef->name))
+                );
 
             // the functions only the VM calls (see luaR_sealclassshape)
-            luaG_runerror(L, "cannot read '%s' of trait '%s'", name, getstr(classdef->name));
+            luaG_raiseaboutclass(
+                L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_PERMISSIONDENIED, classdef,
+                luaG_errortext(L, "cannot read '%s' of trait '%s'", name, getstr(classdef->name))
+            );
         }
 
-        luaG_blockedinitaccesserror(L, classdef->name);
+        // Only the slot of `__init` is static and has no name. A class without an `__init` has the slot too.
+        bool isinit = offset >= classdef->fieldcount && !classdef->members[offset].name;
+        if (isinit)
+            luaG_blockedinitaccesserror(L, classdef);
     }
 
     luaR_checkprivatemember(L, key, classdef, cl, offset);
+}
+
+void luaR_checkobjectread(lua_State* L, const TValue* key, Object* object, const Closure* cl, uint32_t offset)
+{
+    luaR_checkprivateaccess(L, key, object->lclass, cl, offset);
+    luaR_writeerrorigin(L, object);
 }
 
 static bool luaR_isdeclaredin(const Class* classdef, const Class* outer);
@@ -525,7 +559,7 @@ void luaR_checkprivatemember(lua_State* L, const TValue* key, const Class* class
     {
         if (classdef->isopaque && ttisstring(key))
             luaG_classmembererror(L, classdef, /* isobject= */ true, tsvalue(key));
-        luaG_privateaccesserror(L, key, classdef->name);
+        luaG_privateaccesserror(L, key, classdef);
     }
 
     if (!cl || cl->isC)
@@ -544,7 +578,7 @@ void luaR_checkprivatemember(lua_State* L, const TValue* key, const Class* class
     if (classdef->isopaque && ttisstring(key))
         luaG_classmembererror(L, classdef, offset < classdef->fieldcount, tsvalue(key));
 
-    luaG_privateaccesserror(L, key, classdef->name);
+    luaG_privateaccesserror(L, key, classdef);
 }
 
 bool luaR_isopaque(lua_State* L, const TValue* value)
@@ -591,13 +625,9 @@ void luaR_checkclassvalueaccess(lua_State* L, const TValue* key, const Class* cl
     bool objectsonly = !classdef->istrait && luaR_placement(flags).isObjectsOnly();
 
     if (LUAU_UNLIKELY(objectsonly))
-        luaG_runerror(
-            L,
-            "%s '%s' is a member of objects of '%s' but not the '%s' class itself",
-            (flags & LBC_CLASSMEMBER_FIELD) ? "Field" : "Function",
-            ttisstring(key) ? svalue(key) : "?",
-            getstr(classdef->name),
-            getstr(classdef->name)
+        luaG_raiseclassmember(
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_MISSINGMEMBER, classdef, membername(key),
+            luaG_errortext(L, "%s '%s' is a member of objects of '%s' but not the '%s' class itself", (flags & LBC_CLASSMEMBER_FIELD) ? "Field" : "Function", ttisstring(key) ? svalue(key) : "?", getstr(classdef->name), getstr(classdef->name))
         );
 
     luaR_checkprivateaccess(L, key, classdef, cl, offset);
@@ -665,7 +695,7 @@ void luaR_checkprivateconstructor(lua_State* L, const Class* classdef, const Clo
     if (trait && luaR_implements(classdef, trait))
         return;
 
-    luaG_privateconstructorerror(L, classdef->name);
+    luaG_privateconstructorerror(L, classdef);
 }
 
 void luaR_checkconstassign(lua_State* L, const TValue* key, const Object* object, const Closure* cl, uint32_t offset)
@@ -679,15 +709,15 @@ void luaR_checkconstassign(lua_State* L, const TValue* key, const Object* object
     // not the class's `__init`
     bool isfinal = (classdef->members[offset].flags & LBC_CLASSMEMBER_FINAL) != 0;
     if (isfinal && (!cl || !luaR_closureistraitinit(classdef, cl)))
-        luaG_runerror(
-            L, "'%s' is a final field of '%s' and can't be assigned", ttisstring(key) ? svalue(key) : "?", getstr(classdef->name)
-        );
+        luaR_finalfieldwriteerror(L, object, membername(key));
 
     // deviaze: embedder code isn't allowed to bypass `const` access (unlike private access) because
     // allowing such could lead to UB in future const optimizations.
     // also if you're using `const` just to have embedder-only-assignable fields please just use userdata
+    TValue target;
+    setobjectvalue(L, &target, const_cast<Object*>(object));
     if (!cl || (!isfinal && !luaR_closureisinit(classdef, cl)))
-        luaG_constassignerror(L, key, classdef->name);
+        luaG_constassignerror(L, &target, key);
 
     // `__init` constructs the object in its `self` parameter, which is register 0 of its frame. This
     // holds for a vararg `__init` too: its fixed parameters are moved up, and its frame base moves with
@@ -697,7 +727,7 @@ void luaR_checkconstassign(lua_State* L, const TValue* key, const Object* object
     bool writesownself = ttisobject(self) && objectvalue(self) == object;
 
     if (!writesownself)
-        luaG_constassignnotselferror(L, key, classdef->name);
+        luaG_constassignnotselferror(L, &target, key);
 }
 
 // Stamps `ownerclass` recursively on function proto `p` and every function proto lexically nested
@@ -724,7 +754,7 @@ static void luaR_stampownerclass(lua_State* L, Proto* p, Class* classdef)
     }
 }
 
-static l_noret luaR_podargumentcounterror(lua_State* L, const Class* classdef);
+static l_noret luaR_podargumentcounterror(lua_State* L, const Class* classdef, int nargs);
 
 void luaR_setconstructor(lua_State* L, Class* classdef, const TValue* fn)
 {
@@ -754,7 +784,7 @@ bool luaR_prepareclasscall(lua_State* L, StkId func, StkId argtop)
 
     bool podconstructor = !luaR_hasinit(classdef);
     if (podconstructor && argtop - func > 2)
-        luaR_podargumentcounterror(L, classdef);
+        luaR_podargumentcounterror(L, classdef, int(argtop - func) - 1);
 
     setclvalue(L, func, classdef->constructor);
     return true;
@@ -806,7 +836,10 @@ static void luaR_checkscopedaccess(lua_State* L, const Class* trait, const Class
     const Closure* caller = luaR_callinglua(L);
     bool owner = caller && !caller->isC && (luaR_iswrittenin(caller, trait) || luaR_closureownsprivateaccess(cls, caller));
     if (!owner)
-        luaG_runerror(L, "'%s.%s' is private to '%s' and the classes implementing it", getstr(trait->name), getstr(name), getstr(trait->name));
+        luaG_raiseaboutclass(
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_PERMISSIONDENIED, trait,
+            luaG_errortext(L, "'%s.%s' is private to '%s' and the classes implementing it", getstr(trait->name), getstr(name), getstr(trait->name))
+        );
 }
 
 // Calls `fn` with the dispatcher's arguments, for luaR_traitmethod
@@ -863,13 +896,9 @@ static int luaR_traitmethod(lua_State* L)
     {
         bool istrait = receiver && ttisclass(receiver) && classvalue(receiver) == trait;
         if (!istrait)
-            luaL_error(
-                L,
-                "'%s.%s' expects trait '%s', got %s",
-                getstr(trait->name),
-                getstr(name),
-                getstr(trait->name),
-                luaR_receivername(L, receiver, receivername, sizeof(receivername))
+            luaG_raiseexpected(
+                L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_INVALIDTYPE, getstr(name), getstr(trait->name), receiver,
+                luaG_errortext(L, "'%s.%s' expects trait '%s', got %s", getstr(trait->name), getstr(name), getstr(trait->name), luaR_receivername(L, receiver, receivername, sizeof(receivername)))
             );
         return luaR_calltraitmethod(L, &dispatcher->c.upvals[2], nargs);
     }
@@ -880,14 +909,9 @@ static int luaR_traitmethod(lua_State* L)
         cls = objectvalue(receiver)->lclass;
 
     if (!cls || !luaR_implements(cls, trait))
-        luaL_error(
-            L,
-            "'%s.%s' expects %s implementing '%s', got %s",
-            getstr(trait->name),
-            getstr(name),
-            classmethod ? "a class" : "an object",
-            getstr(trait->name),
-            luaR_receivername(L, receiver, receivername, sizeof(receivername))
+        luaG_raiseexpected(
+            L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_INVALIDTYPE, getstr(name), getstr(trait->name), receiver,
+            luaG_errortext(L, "'%s.%s' expects %s implementing '%s', got %s", getstr(trait->name), getstr(name), classmethod ? "a class" : "an object", getstr(trait->name), luaR_receivername(L, receiver, receivername, sizeof(receivername)))
         );
 
     // a `own` method isn't the class's: it runs as the trait wrote it
@@ -1106,8 +1130,9 @@ void luaR_addclassfield(lua_State* L, Class* classdef, TString* name, const TVal
     setobj(L, slot, value);
     luaC_barrier(L, classdef, value);
 
-    // Luwu Nested Declarations (rfcs/nested-declarations.md): the member holds a class or trait declared in this one's body
-    if (classdef->members[offsetint].flags & LBC_CLASSMEMBER_NESTED)
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the member holds a class or trait declared in this one's body.
+    // `Option.None` is nested too, but it's a primitive and has no outer class to set.
+    if ((classdef->members[offsetint].flags & LBC_CLASSMEMBER_NESTED) && !ttissymnone(value))
     {
         LUAU_ASSERT(ttisclass(value));
         Class* nested = classvalue(value);
@@ -1197,32 +1222,34 @@ void luaR_setclassfield(lua_State* L, Class* classdef, const TValue* key, const 
     luaR_checkprivateaccessfast(L, key, classdef, cl, offset);
 
     if (flags & LBC_CLASSMEMBER_CONST)
-        luaG_runerror(L, "'%s' is a const field of class '%s' and can't be assigned", getstr(tsvalue(key)), getstr(classdef->name));
+        luaG_raiseclassmember(
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_READONLY, classdef, membername(key),
+            luaG_errortext(L, "'%s' is a const field of class '%s' and can't be assigned", getstr(tsvalue(key)), getstr(classdef->name))
+        );
 
     TValue* slot = &classdef->slots[offset - classdef->fieldcount];
     setobj(L, slot, value);
     luaC_barrier(L, classdef, value);
 }
 
+// allow(similar-code): Analysis reports the write as a type error and has no lua_State to raise with
 l_noret luaR_sharedfieldwriteerror(lua_State* L, const Object* object, const TValue* key)
 {
     const char* classname = getstr(object->lclass->name);
-    luaG_runerror(
-        L,
-        "%s.%s is shared between all objects of its class and cannot be mutated through this object; mutate it through class '%s' instead",
-        classname,
-        getstr(tsvalue(key)),
-        classname
+    TValue target;
+    setobjectvalue(L, &target, const_cast<Object*>(object));
+    luaG_raisemember(
+        L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_READONLY, &target, tsvalue(key),
+        luaG_errortext(L, "%s.%s is shared between all objects of its class and cannot be mutated through this object; mutate it through class '%s' instead", classname, getstr(tsvalue(key)), classname)
     );
 }
 
 // Luwu Traits (rfcs/classes/traits.md): a constructor's table can't set a final field, which only its trait sets
-static void luaR_checknotfinal(lua_State* L, const Class* classdef, uint32_t idx)
+static void luaR_checknotfinal(lua_State* L, const Object* object, uint32_t idx)
 {
+    const Class* classdef = object->lclass;
     if (classdef->members[idx].flags & LBC_CLASSMEMBER_FINAL)
-        luaG_runerror(
-            L, "'%s' is a final field of '%s' and can't be assigned", getstr(classdef->members[idx].name), getstr(classdef->name)
-        );
+        luaR_finalfieldwriteerror(L, object, classdef->members[idx].name);
 }
 
 void luaR_applyobjectfields(lua_State* L, Class* classdef, Object* object, LuaTable* arg)
@@ -1241,7 +1268,7 @@ void luaR_applyobjectfields(lua_State* L, Class* classdef, Object* object, LuaTa
         // luaR_members(object)[idx] -- nil, or that field's default.
         if (!ttisnil(value))
         {
-            luaR_checknotfinal(L, classdef, idx);
+            luaR_checknotfinal(L, object, idx);
             setobj(L, &luaR_members(object)[idx], value);
         }
     }
@@ -1278,7 +1305,7 @@ static void luaR_applyobjectfieldsas(lua_State* L, Class* classdef, Object* obje
         // A field absent from the argument (or nil) keeps its default.
         if (!ttisnil(value))
         {
-            luaR_checknotfinal(L, classdef, idx);
+            luaR_checknotfinal(L, object, idx);
             setobj(L, &luaR_members(object)[idx], value);
             // An __index call can run the collector, so `object` may already be black. Once the next
             // field's lookup overwrites the stack slot, this member is the value's only reference, so
@@ -1303,13 +1330,11 @@ void luaR_applyobjectfieldsslow(lua_State* L, Class* classdef, Object* object, c
 // and copied by luaR_newobject, while a class with any non-constant default (`= {}`, a call, ...)
 // calls its synthesized `__defaults` closure here, since those have to be re-evaluated on every
 // construction. Only the latter pays for a `lua_call` here.
-static l_noret luaR_podargumentcounterror(lua_State* L, const Class* classdef)
+static l_noret luaR_podargumentcounterror(lua_State* L, const Class* classdef, int nargs)
 {
-    luaL_error(
-        L,
-        "the default constructor for constructing a '%s' expected zero or one arguments "
-        "(table mapping field names to values or nothing if class has 0 fields), got an incorrect number of arguments",
-        getstr(classdef->name)
+    luaG_wrongargumentcounterror(
+        L, LUWU_ERRORAT_NEARESTLUA, nargs, "zero or one",
+        luaG_errortext(L, "the default constructor for constructing a '%s' expected zero or one arguments (table mapping field names to values or nothing if class has 0 fields), got an incorrect number of arguments", getstr(classdef->name))
     );
 }
 
@@ -1344,7 +1369,7 @@ static void luaR_applypodargument(lua_State* L, Class* classdef, Object* object,
 static void luaR_initpodobjectny(lua_State* L, Class* classdef, Object* object, StkId args, int nargs, const Closure* accessor)
 {
     if (nargs > 1)
-        luaR_podargumentcounterror(L, classdef);
+        luaR_podargumentcounterror(L, classdef, nargs);
 
     // `__implements`, `__defaults` and `__index` can reallocate the stack
     ptrdiff_t argsslot = savestack(L, args);
@@ -1621,19 +1646,34 @@ void luaR_freeobject(lua_State* L, Object* object, lua_Page* page)
 void luaR_checktraitsimplemented(lua_State* L, const Class* classdef)
 {
     if (classdef->stage == ClassStage::AwaitingTraits)
-        luaG_runerror(L, "class '%s' can't be constructed until its traits are implemented", getstr(classdef->name));
+        luaG_raiseaboutclass(
+            L, LUWU_ERRORAT_NEARESTLUA, LUWU_BUILTIN_ERR_INVALIDSTATE, classdef,
+            luaG_errortext(L, "class '%s' can't be constructed until its traits are implemented", getstr(classdef->name))
+        );
 }
 
 l_noret luaR_traitconstructionerror(lua_State* L, const Class* trait)
 {
-    luaG_runerror(L, "%s '%s' can't be called: it has no '__create'", luaR_kindname(trait), getstr(trait->name));
+    // a NotCallable has the name of what was called, the kind of name, and the value
+    TValue fields[3];
+    setnilvalue(&fields[0]);
+    setnilvalue(&fields[1]);
+    setclassvalue(L, &fields[2], const_cast<Class*>(trait));
+    luaG_raisewithvalues(
+        L, LUWU_ERRORAT_NEARESTLUA, LUWU_BUILTIN_ERR_NOTCALLABLE, LUWU_NAME_NONE, fields, 3,
+        luaG_errortext(L, "%s '%s' can't be called: it has no '__create'", luaR_kindname(trait), getstr(trait->name))
+    );
 }
 
-// Luwu Traits (rfcs/classes/traits.md): a class or trait overrides `name`, a final member of `trait`
-static l_noret luaR_finalmembererror(lua_State* L, const TString* name, const Class* trait)
+// Luwu Traits (rfcs/classes/traits.md): `classdef`, a class or trait, overrides `name`, a final member of `trait`
+static l_noret luaR_finalmembererror(
+    lua_State* L,
+    const Class* classdef,
+    const TString* name,
+    const Class* trait
+)
 {
-    // TODO: replace with Error.ContractBroken in try-expressions
-    luaG_runerror(L, Luau::kFinalMemberErrorFormat, getstr(name), getstr(trait->name));
+    luaG_contracterror(L, classdef, luaG_errortext(L, Luau::kFinalMemberErrorFormat, getstr(name), getstr(trait->name)));
 }
 
 // The static member of `classdef` named `name`, or NULL when it has none.
@@ -1660,7 +1700,8 @@ const TValue* luaR_traitcreate(lua_State* L, const Class* trait)
 static bool luaR_traithasparameters(lua_State* L, const Class* trait)
 {
     const TValue* init = luaR_findstaticmember(L, trait, "__traitinit");
-    return init && ttisfunction(init) && !clvalue(init)->isC && clvalue(init)->l.p->numparams > 1;
+    // a builtin trait has a C `__traitinit` only to take its parameters
+    return init && ttisfunction(init) && (clvalue(init)->isC || clvalue(init)->l.p->numparams > 1);
 }
 
 // A deep copy of `p` and every proto nested in it. The copy owns its instructions, so the member slot caches in them
@@ -1876,11 +1917,9 @@ static l_noret luaR_codependenterror(lua_State* L, Class* const* cycle, int coun
         snprintf(names + used, sizeof(names) - used, "%s'%s'", separator, getstr(cycle[i]->name));
     }
 
-    luaG_runerror(
-        L,
-        "traits %s are codependent. This is an unhealthy relationship; consider merging these traits or factoring out common "
-        "members into a new trait",
-        names
+    luaG_contracterror(
+        L, cycle[0],
+        luaG_errortext(L, "traits %s are codependent. This is an unhealthy relationship; consider merging these traits or factoring out common members into a new trait", names)
     );
 }
 
@@ -1891,7 +1930,10 @@ static l_noret luaR_codependenterror(lua_State* L, Class* const* cycle, int coun
 static void luaR_checkneedscycles(lua_State* L, LuaTable* edges, LuaTable* state, Class* trait, Class** path, int depth)
 {
     if (depth >= LUAR_MAX_NEEDS_DEPTH)
-        luaG_runerror(L, "trait '%s' needs traits nested more than %d deep", getstr(trait->name), LUAR_MAX_NEEDS_DEPTH);
+        luaG_raiseaboutclass(
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_OVERFLOW, trait,
+            luaG_errortext(L, "trait '%s' needs traits nested more than %d deep", getstr(trait->name), LUAR_MAX_NEEDS_DEPTH)
+        );
 
     TValue key;
     setclassvalue(L, &key, trait);
@@ -1917,7 +1959,7 @@ static void luaR_checkneedscycles(lua_State* L, LuaTable* edges, LuaTable* state
         if (ttisnumber(neededstate))
         {
             if (needed == trait)
-                luaG_runerror(L, "trait '%s' needs itself", getstr(trait->name));
+                luaG_contracterror(L, trait, luaG_errortext(L, "trait '%s' needs itself", getstr(trait->name)));
 
             // `needed` is on the path, since the search is inside of it: the cycle runs from there to here
             int start = depth;
@@ -1933,14 +1975,14 @@ static void luaR_checkneedscycles(lua_State* L, LuaTable* edges, LuaTable* state
     setnvalue(luaH_set(L, state, &key), LUAR_NEEDS_DONE);
 }
 
-// What a value that should be a trait is instead, for an error: "nil", "none", "true", "class 'Foo'", "a table",
+// What a value that should be a trait is instead, for an error: "nil", "None", "true", "class 'Foo'", "a table",
 // "an object". The single-valued types are named by their value, with no article.
 static void luaR_describenontrait(lua_State* L, const TValue* t, char* buf, size_t size)
 {
     if (ttisnil(t))
         snprintf(buf, size, "nil");
     else if (ttissymnone(t))
-        snprintf(buf, size, "none");
+        snprintf(buf, size, "None");
     else if (ttisboolean(t))
         snprintf(buf, size, "%s", bvalue(t) ? "true" : "false");
     else if (ttisclass(t))
@@ -2047,14 +2089,9 @@ static void luaR_checkenumentry(lua_State* L, const Class* user, const Trait* en
     if (allowed)
         return;
 
-    luaG_runerror(
-        L,
-        "%s '%s' can't %s %s '%s': only the variants declared in its body can",
-        luaR_kindname(user),
-        getstr(user->name),
-        user->istrait ? "need" : "implement",
-        luaR_kindname(entry),
-        getstr(entry->name)
+    luaG_contracterror(
+        L, user,
+        luaG_errortext(L, "%s '%s' can't %s %s '%s': only the variants declared in its body can", luaR_kindname(user), getstr(user->name), user->istrait ? "need" : "implement", luaR_kindname(entry), getstr(entry->name))
     );
 }
 
@@ -2086,15 +2123,22 @@ static int luaR_collecttraits(lua_State* L, Class* classdef, ptrdiff_t listedslo
 
             char entry[320];
             if (luaR_implementsentryname(L, i, entry, sizeof(entry)))
-                luaG_runerror(L, "class '%s' implements %s, which is %s, not a trait", getstr(classdef->name), entry, what);
+                luaG_contracterror(
+                    L, classdef,
+                    luaG_errortext(L, "class '%s' implements %s, which is %s, not a trait", getstr(classdef->name), entry, what)
+                );
 
-            luaG_runerror(
-                L, "class '%s' can only implement traits, but entry %d of its 'implements' list is %s", getstr(classdef->name), int(i + 1), what
+            luaG_contracterror(
+                L, classdef,
+                luaG_errortext(L, "class '%s' can only implement traits, but entry %d of its 'implements' list is %s", getstr(classdef->name), int(i + 1), what)
             );
         }
 
         if (!ttisnil(luaH_get(seen, t)))
-            luaG_runerror(L, "class '%s' lists trait '%s' more than once", getstr(classdef->name), getstr(classvalue(t)->name));
+            luaG_contracterror(
+                L, classdef,
+                luaG_errortext(L, "class '%s' lists trait '%s' more than once", getstr(classdef->name), getstr(classvalue(t)->name))
+            );
 
         // collecting from a trait itself lists the trait (luaR_resolvetraitcopies)
         if (classvalue(t) != classdef)
@@ -2150,18 +2194,19 @@ static int luaR_collecttraits(lua_State* L, Class* classdef, ptrdiff_t listedslo
             seen = hvalue(L->base + first - 1);
 
             if (ttisclass(needed) && !classvalue(needed)->istrait)
-                luaG_runerror(
-                    L,
-                    "trait '%s' can't need class '%s': traits can only need other traits",
-                    getstr(classvalue(L->base + cur)->name),
-                    getstr(classvalue(needed)->name)
+                luaG_contracterror(
+                    L, classvalue(L->base + cur),
+                    luaG_errortext(L, "trait '%s' can't need class '%s': traits can only need other traits", getstr(classvalue(L->base + cur)->name), getstr(classvalue(needed)->name))
                 );
 
             if (!ttisclass(needed))
             {
                 char what[160];
                 luaR_describenontrait(L, needed, what, sizeof(what));
-                luaG_runerror(L, "trait '%s' needs %s, which is not a trait", getstr(classvalue(L->base + cur)->name), what);
+                luaG_contracterror(
+                    L, classvalue(L->base + cur),
+                    luaG_errortext(L, "trait '%s' needs %s, which is not a trait", getstr(classvalue(L->base + cur)->name), what)
+                );
             }
 
             luaR_checkenumentry(L, classvalue(L->base + cur), luaR_astrait(classvalue(needed)), r - resultsbase);
@@ -2178,13 +2223,9 @@ static int luaR_collecttraits(lua_State* L, Class* classdef, ptrdiff_t listedslo
                 if (classdef->istrait)
                     continue;
 
-                // TODO: replace with Error.InvalidState in try-expressions
-                luaG_runerror(
-                    L,
-                    "class '%s' has to write '%s(...)' after 'implements' to pass the arguments of a trait that '%s' needs",
-                    getstr(classdef->name),
-                    getstr(classvalue(needed)->name),
-                    getstr(classvalue(L->base + cur)->name)
+                luaG_contracterror(
+                    L, classdef,
+                    luaG_errortext(L, "class '%s' has to write '%s(...)' after 'implements' to pass the arguments of a trait that '%s' needs", getstr(classdef->name), getstr(classvalue(needed)->name), getstr(classvalue(L->base + cur)->name))
                 );
             }
 
@@ -2317,14 +2358,9 @@ void luaR_resolvetraitcopies(lua_State* L, Trait* trait)
 
             const TValue* by = luaH_getstr(trait->copyowners, name);
             if (ttisclass(by))
-                luaG_runerror(
-                    L,
-                    "trait '%s' gets '%s' from both '%s' and '%s'; define it in '%s' to choose",
-                    getstr(trait->name),
-                    getstr(name),
-                    getstr(classvalue(by)->name),
-                    getstr(needed->name),
-                    getstr(trait->name)
+                luaG_contracterror(
+                    L, trait,
+                    luaG_errortext(L, "trait '%s' gets '%s' from both '%s' and '%s'; define it in '%s' to choose", getstr(trait->name), getstr(name), getstr(classvalue(by)->name), getstr(needed->name), getstr(trait->name))
                 );
 
             const TValue* value = isfield ? &needed->fielddefaults[off] : &needed->slots[off - needed->fieldcount];
@@ -2388,7 +2424,7 @@ const TValue* luaR_traitcopy(lua_State* L, Trait* trait, const TValue* key, cons
     bool isprivate = (provider->members[offset].flags & LBC_CLASSMEMBER_PRIVATE) != 0;
     bool owns = cl && (cl->isC || luaR_closureownsprivateaccess(trait, cl) || luaR_iswrittenin(cl, provider));
     if (isprivate && !owns)
-        luaG_privateaccesserror(L, &keycopy, trait->name);
+        luaG_privateaccesserror(L, &keycopy, trait);
 
     return copy;
 }
@@ -2586,14 +2622,9 @@ static Class* luaR_overridingtrait(
                 const Class* a = providerat(i);
                 const Class* b = providerat(j);
 
-                luaG_runerror(
-                    L,
-                    "traits '%s' and '%s' both provide '%s' and neither needs the other; define '%s' in class '%s' to choose",
-                    getstr(a->name),
-                    getstr(b->name),
-                    getstr(name),
-                    getstr(name),
-                    getstr(classdef->name)
+                luaG_contracterror(
+                    L, classdef,
+                    luaG_errortext(L, "traits '%s' and '%s' both provide '%s' and neither needs the other; define '%s' in class '%s' to choose", getstr(a->name), getstr(b->name), getstr(name), getstr(name), getstr(classdef->name))
                 );
             }
         }
@@ -2615,47 +2646,30 @@ static Class* luaR_overridingtrait(
         bool winnerisfield = luaR_isfieldat(winner, winneroff);
 
         if (isfield != winnerisfield)
-            luaG_runerror(
-                L,
-                "trait '%s' can't redefine '%s' as a %s: it is a %s in trait '%s'",
-                getstr(winner->name),
-                getstr(name),
-                luaR_memberkind(winnerisfield),
-                luaR_memberkind(isfield),
-                getstr(overridden->name)
+            luaG_contracterror(
+                L, winner,
+                luaG_errortext(L, "trait '%s' can't redefine '%s' as a %s: it is a %s in trait '%s'", getstr(winner->name), getstr(name), luaR_memberkind(winnerisfield), luaR_memberkind(isfield), getstr(overridden->name))
             );
 
         if (flags & LBC_CLASSMEMBER_FINAL)
-            luaR_finalmembererror(L, name, overridden);
+            luaR_finalmembererror(L, winner, name, overridden);
 
         if (!luaR_sameplacement(overridden, off, winner, winneroff))
-            luaG_runerror(
-                L,
-                "'%s' must be %s in trait '%s' to override it from trait '%s'",
-                getstr(name),
-                luaR_placementname(overridden, off),
-                getstr(winner->name),
-                getstr(overridden->name)
+            luaG_contracterror(
+                L, winner,
+                luaG_errortext(L, "'%s' must be %s in trait '%s' to override it from trait '%s'", getstr(name), luaR_placementname(overridden, off), getstr(winner->name), getstr(overridden->name))
             );
 
         if ((flags ^ winnerflags) & LBC_CLASSMEMBER_PRIVATE)
-            luaG_runerror(
-                L,
-                "'%s' must be %s in trait '%s' to override it from trait '%s'",
-                getstr(name),
-                luaR_visibilityname(flags),
-                getstr(winner->name),
-                getstr(overridden->name)
+            luaG_contracterror(
+                L, winner,
+                luaG_errortext(L, "'%s' must be %s in trait '%s' to override it from trait '%s'", getstr(name), luaR_visibilityname(flags), getstr(winner->name), getstr(overridden->name))
             );
 
         if (isfield && ((flags ^ winnerflags) & LBC_CLASSMEMBER_CONST))
-            luaG_runerror(
-                L,
-                "'%s' must be %s in trait '%s' to override it from trait '%s'",
-                getstr(name),
-                (flags & LBC_CLASSMEMBER_CONST) ? "const" : "non-const",
-                getstr(winner->name),
-                getstr(overridden->name)
+            luaG_contracterror(
+                L, winner,
+                luaG_errortext(L, "'%s' must be %s in trait '%s' to override it from trait '%s'", getstr(name), (flags & LBC_CLASSMEMBER_CONST) ? "const" : "non-const", getstr(winner->name), getstr(overridden->name))
             );
 
         // the parser refuses a trait field without a value, so an overriding one always has one (see the class's own
@@ -2677,9 +2691,15 @@ static l_noret luaR_traitmissingerror(
 )
 {
     if (!name)
-        luaG_runerror(L, "missing %s required for '%s' to implement '%s'", kind, getstr(classdef->name), getstr(trait->name));
+        luaG_contracterror(
+            L, classdef,
+            luaG_errortext(L, "missing %s required for '%s' to implement '%s'", kind, getstr(classdef->name), getstr(trait->name))
+        );
 
-    luaG_runerror(L, "missing %s '%s' required for '%s' to implement '%s'", kind, getstr(name), getstr(classdef->name), getstr(trait->name));
+    luaG_contracterror(
+        L, classdef,
+        luaG_errortext(L, "missing %s '%s' required for '%s' to implement '%s'", kind, getstr(name), getstr(classdef->name), getstr(trait->name))
+    );
 }
 
 // "'x' must be public for 'C' to implement 'T'"
@@ -2691,7 +2711,10 @@ static l_noret luaR_traitrequirementerror(
     const Class* trait
 )
 {
-    luaG_runerror(L, "'%s' must be %s for '%s' to implement '%s'", getstr(name), requirement, getstr(classdef->name), getstr(trait->name));
+    luaG_contracterror(
+        L, classdef,
+        luaG_errortext(L, "'%s' must be %s for '%s' to implement '%s'", getstr(name), requirement, getstr(classdef->name), getstr(trait->name))
+    );
 }
 
 // Luwu Traits (rfcs/classes/traits.md): whether `c` defines `name` as a member its value reads, which meets an `expect own`
@@ -2739,12 +2762,9 @@ static void luaR_checkownexpectations(lua_State* L, LuaTable* edges, Class* trai
                            luaR_placement(trait->members[own].flags).isPlacedOn(PlacementWord::Own) && !(trait->members[own].flags & LBC_CLASSMEMBER_EXPECTED);
             bool defined = hasslot || luaR_findvaluemetamethod(trait, name);
             if (!defined)
-                luaG_runerror(
-                    L,
-                    "Define 'own %s' in trait '%s': every trait that needs '%s' has to",
-                    getstr(name),
-                    getstr(trait->name),
-                    getstr(needed->name)
+                luaG_contracterror(
+                    L, trait,
+                    luaG_errortext(L, "Define 'own %s' in trait '%s': every trait that needs '%s' has to", getstr(name), getstr(trait->name), getstr(needed->name))
                 );
         }
     }
@@ -2790,13 +2810,9 @@ static void luaR_checkforwardedexpectations(
 
             bool copied = luaR_astrait(listed)->copiesfromneeded && !ttisnil(luaH_getstr(luaR_astrait(listed)->copiesfromneeded, name));
             if (!copied && !luaR_definesown(listed, name))
-                luaG_runerror(
-                    L,
-                    "Define 'own %s' in trait '%s' for class '%s': every trait that needs '%s' has to",
-                    getstr(name),
-                    getstr(listed->name),
-                    getstr(classdef->name),
-                    getstr(needed->name)
+                luaG_contracterror(
+                    L, listed,
+                    luaG_errortext(L, "Define 'own %s' in trait '%s' for class '%s': every trait that needs '%s' has to", getstr(name), getstr(listed->name), getstr(classdef->name), getstr(needed->name))
                 );
         }
 
@@ -2897,21 +2913,15 @@ static void luaR_checktraitexpectations(lua_State* L, Class* classdef, StkId tra
             // `expect class to implement` and `expect trait to implement` say who may provide the member
             bool classprovides = ownmetamethod || own != LUAR_NOMEMBER;
             if (luaR_expecttarget(trait, off) == LBC_EXPECTTARGET_TRAIT && classprovides)
-                luaG_runerror(
-                    L,
-                    "class '%s' can't provide '%s': only traits that need '%s' can",
-                    getstr(classdef->name),
-                    getstr(name),
-                    getstr(trait->name)
+                luaG_contracterror(
+                    L, classdef,
+                    luaG_errortext(L, "class '%s' can't provide '%s': only traits that need '%s' can", getstr(classdef->name), getstr(name), getstr(trait->name))
                 );
 
             if (luaR_expecttarget(trait, off) == LBC_EXPECTTARGET_CLASS && !classprovides && ttisclass(provider))
-                luaG_runerror(
-                    L,
-                    "trait '%s' can't provide '%s': only classes implementing '%s' can",
-                    getstr(classvalue(provider)->name),
-                    getstr(name),
-                    getstr(trait->name)
+                luaG_contracterror(
+                    L, classvalue(provider),
+                    luaG_errortext(L, "trait '%s' can't provide '%s': only classes implementing '%s' can", getstr(classvalue(provider)->name), getstr(name), getstr(trait->name))
                 );
 
             if (foundisfield != isfield)
@@ -2988,17 +2998,9 @@ static l_noret luaR_scopedplacementerror(lua_State* L, const Class* classdef, co
     }
 
     const char* traitname = getstr(trait->name);
-    luaG_runerror(
-        L,
-        "'%s.%s' must be %s for '%s' to implement '%s': write '%s%s.%s = value'",
-        traitname,
-        getstr(name),
-        requirement,
-        getstr(classdef->name),
-        traitname,
-        modifier,
-        traitname,
-        getstr(name)
+    luaG_contracterror(
+        L, classdef,
+        luaG_errortext(L, "'%s.%s' must be %s for '%s' to implement '%s': write '%s%s.%s = value'", traitname, getstr(name), requirement, getstr(classdef->name), traitname, modifier, traitname, getstr(name))
     );
 }
 
@@ -3032,17 +3034,24 @@ void luaR_addqualified(lua_State* L, Class* classdef, const TValue* trait, TStri
 
     const char* kind = classdef->istrait ? "trait" : "class";
     if (!ttisclass(trait) || !classvalue(trait)->istrait)
-        luaG_runerror(L, "'%s' in %s '%s' is qualified with a %s instead of a trait", getstr(name), kind, getstr(classdef->name), luaT_objtypename(L, trait));
+        luaG_contracterror(
+            L, classdef,
+            luaG_errortext(L, "'%s' in %s '%s' is qualified with a %s instead of a trait", getstr(name), kind, getstr(classdef->name), luaT_objtypename(L, trait))
+        );
 
     // A scoped field gets a value, and a function an implementation
     const Class* traitdef = classvalue(trait);
     uint32_t offset = luaR_qualifiedoffset(traitdef, name);
     bool scopedfield = offset != LUAR_NOMEMBER && luaR_isscopedfield(traitdef, offset);
     if (isfield && !scopedfield)
-        luaG_runerror(L, "trait '%s' has no scoped field '%s' for %s '%s' to set", getstr(traitdef->name), getstr(name), kind, getstr(classdef->name));
+        luaG_contracterror(
+            L, classdef,
+            luaG_errortext(L, "trait '%s' has no scoped field '%s' for %s '%s' to set", getstr(traitdef->name), getstr(name), kind, getstr(classdef->name))
+        );
     if (!isfield && scopedfield)
-        luaG_runerror(
-            L, "'%s' is a scoped field of trait '%s': write '%s.%s = value'", getstr(name), getstr(traitdef->name), getstr(traitdef->name), getstr(name)
+        luaG_contracterror(
+            L, classdef,
+            luaG_errortext(L, "'%s' is a scoped field of trait '%s': write '%s.%s = value'", getstr(name), getstr(traitdef->name), getstr(traitdef->name), getstr(name))
         );
 
     if (isfield)
@@ -3059,7 +3068,7 @@ void luaR_addqualified(lua_State* L, Class* classdef, const TValue* trait, TStri
 
     // A trait's version is checked here, since nothing checks it later against the trait's own declaration
     if (classdef->istrait && (traitdef->members[offset].flags & LBC_CLASSMEMBER_FINAL))
-        luaR_finalmembererror(L, name, traitdef);
+        luaR_finalmembererror(L, classdef, name, traitdef);
 
     // the compiler gives each per-object value an unnamed slot of the class's own fields
     LUAU_ASSERT(form != LBC_NEWCLASSMEMBER_QUALIFIEDFIELD || (uint32_t(nvalue(value)) < classdef->fieldcount &&
@@ -3230,14 +3239,9 @@ static void luaR_implementqualified(lua_State* L, Class* classdef, int first, in
                 continue;
 
             if (found)
-                luaG_runerror(
-                    L,
-                    "class '%s' gets '%s.%s' from both '%s' and '%s'; implement it in the class to choose",
-                    getstr(classdef->name),
-                    getstr(trait->name),
-                    getstr(name),
-                    getstr(provider->name),
-                    getstr(other->name)
+                luaG_contracterror(
+                    L, classdef,
+                    luaG_errortext(L, "class '%s' gets '%s.%s' from both '%s' and '%s'; implement it in the class to choose", getstr(classdef->name), getstr(trait->name), getstr(name), getstr(provider->name), getstr(other->name))
                 );
 
             found = value;
@@ -3260,7 +3264,10 @@ static void luaR_implementqualified(lua_State* L, Class* classdef, int first, in
         LuaTable* names = hvalue(gval(node));
 
         if (!implemented(trait))
-            luaG_runerror(L, "class '%s' implements functions of '%s', so it has to implement '%s'", getstr(classdef->name), getstr(trait->name), getstr(trait->name));
+            luaG_contracterror(
+                L, classdef,
+                luaG_errortext(L, "class '%s' implements functions of '%s', so it has to implement '%s'", getstr(classdef->name), getstr(trait->name), getstr(trait->name))
+            );
 
         for (int j = 0; j < sizenode(names); j++)
         {
@@ -3275,10 +3282,13 @@ static void luaR_implementqualified(lua_State* L, Class* classdef, int first, in
             // luaR_addqualified checked that a function implements a function and a scoped field gets a value
             uint32_t offset = luaR_qualifiedoffset(trait, name);
             if (!luaR_isqualifiable(L, trait, offset, name))
-                luaG_runerror(L, "trait '%s' has no function '%s' for class '%s' to implement", getstr(trait->name), getstr(name), getstr(classdef->name));
+                luaG_contracterror(
+                    L, classdef,
+                    luaG_errortext(L, "trait '%s' has no function '%s' for class '%s' to implement", getstr(trait->name), getstr(name), getstr(classdef->name))
+                );
 
             if (trait->members[offset].flags & LBC_CLASSMEMBER_FINAL)
-                luaR_finalmembererror(L, name, trait);
+                luaR_finalmembererror(L, classdef, name, trait);
         }
     }
 
@@ -3300,13 +3310,9 @@ static void luaR_implementqualified(lua_State* L, Class* classdef, int first, in
             const TValue* provided = implementedhere ? NULL : providedbytrait(trait, name);
 
             if (implementedhere && luaR_expecttarget(trait, off) == LBC_EXPECTTARGET_TRAIT)
-                luaG_runerror(
-                    L,
-                    "class '%s' can't provide '%s.%s': only traits that need '%s' can",
-                    getstr(classdef->name),
-                    getstr(trait->name),
-                    getstr(name),
-                    getstr(trait->name)
+                luaG_contracterror(
+                    L, classdef,
+                    luaG_errortext(L, "class '%s' can't provide '%s.%s': only traits that need '%s' can", getstr(classdef->name), getstr(trait->name), getstr(name), getstr(trait->name))
                 );
 
             bool isfield = luaR_isscopedfield(trait, off);
@@ -3322,30 +3328,14 @@ static void luaR_implementqualified(lua_State* L, Class* classdef, int first, in
                 snprintf(written, sizeof(written), spelling, getstr(trait->name), getstr(name));
 
                 if (!ttisnil(luaH_getstr(classdef->offsetsbyname, name)))
-                    luaG_runerror(
-                        L,
-                        "missing %s '%s.%s' required for '%s' to implement '%s'. The '%s' in '%s' is a separate %s: write %s instead",
-                        luaR_memberkind(isfield),
-                        getstr(trait->name),
-                        getstr(name),
-                        getstr(classdef->name),
-                        getstr(trait->name),
-                        getstr(name),
-                        getstr(classdef->name),
-                        luaR_memberkind(isfield),
-                        written
+                    luaG_contracterror(
+                        L, classdef,
+                        luaG_errortext(L, "missing %s '%s.%s' required for '%s' to implement '%s'. The '%s' in '%s' is a separate %s: write %s instead", luaR_memberkind(isfield), getstr(trait->name), getstr(name), getstr(classdef->name), getstr(trait->name), getstr(name), getstr(classdef->name), luaR_memberkind(isfield), written)
                     );
 
-                luaG_runerror(
-                    L,
-                    "missing %s '%s.%s' required for '%s' to implement '%s'. %s with %s in the class body",
-                    luaR_memberkind(isfield),
-                    getstr(trait->name),
-                    getstr(name),
-                    getstr(classdef->name),
-                    getstr(trait->name),
-                    isfield ? "Give it a value" : "Implement it",
-                    written
+                luaG_contracterror(
+                    L, classdef,
+                    luaG_errortext(L, "missing %s '%s.%s' required for '%s' to implement '%s'. %s with %s in the class body", luaR_memberkind(isfield), getstr(trait->name), getstr(name), getstr(classdef->name), getstr(trait->name), isfield ? "Give it a value" : "Implement it", written)
                 );
             }
 
@@ -3557,7 +3547,7 @@ void luaR_implementtraits(lua_State* L, Class* classdef, StkId listed, uint32_t 
             if (ownvaluemetamethod)
             {
                 if (flags & LBC_CLASSMEMBER_FINAL)
-                    luaR_finalmembererror(L, name, trait);
+                    luaR_finalmembererror(L, classdef, name, trait);
                 continue;
             }
 
@@ -3569,12 +3559,13 @@ void luaR_implementtraits(lua_State* L, Class* classdef, StkId listed, uint32_t 
                 uint32_t ownflags = classdef->members[own].flags;
 
                 if (luaR_isfieldat(trait, off) != luaR_isfieldat(classdef, own))
-                    luaG_runerror(
-                        L, "class '%s' can't declare '%s': trait '%s' already provides it", getstr(classdef->name), getstr(name), getstr(trait->name)
+                    luaG_contracterror(
+                        L, classdef,
+                        luaG_errortext(L, "class '%s' can't declare '%s': trait '%s' already provides it", getstr(classdef->name), getstr(name), getstr(trait->name))
                     );
 
                 if (flags & LBC_CLASSMEMBER_FINAL)
-                    luaR_finalmembererror(L, name, trait);
+                    luaR_finalmembererror(L, classdef, name, trait);
 
                 // a member is redeclared where the trait put it: on each object, shared or static
                 if (!luaR_sameplacement(trait, off, classdef, own))
@@ -3591,13 +3582,9 @@ void luaR_implementtraits(lua_State* L, Class* classdef, StkId listed, uint32_t 
                 // An overriding field has to give itself a value. Without one it would keep the trait's value when the
                 // trait computes it, but lose it when it's a constant, which depends on how the trait happens to be written.
                 if ((isfield || isclassfield) && !(ownflags & LBC_CLASSMEMBER_HASDEFAULT))
-                    luaG_runerror(
-                        L,
-                        "class '%s' overrides '%s' of trait '%s', so it has to give '%s' a value",
-                        getstr(classdef->name),
-                        getstr(name),
-                        getstr(trait->name),
-                        getstr(name)
+                    luaG_contracterror(
+                        L, classdef,
+                        luaG_errortext(L, "class '%s' overrides '%s' of trait '%s', so it has to give '%s' a value", getstr(classdef->name), getstr(name), getstr(trait->name), getstr(name))
                     );
 
                 if (isfield)
@@ -3737,10 +3724,10 @@ void luaR_implementtraits(lua_State* L, Class* classdef, StkId listed, uint32_t 
     uint32_t newnstatic = ownnstatic + newstatics;
     uint32_t newall = newninst + newnstatic;
     if (newall > LBC_CLASS_MEMBER_LIMIT)
-    {
-        // TODO: replace with Error.Overflow in try-expressions
-        luaG_runerror(L, "class '%s' and the implemented traits have more than %d members", getstr(classdef->name), LBC_CLASS_MEMBER_LIMIT);
-    }
+        luaG_raisetoolarge(
+            L, LUWU_ERRORAT_NEARESTLUA, newall,
+            luaG_errortext(L, "class '%s' and the implemented traits have more than %d members", getstr(classdef->name), LBC_CLASS_MEMBER_LIMIT)
+        );
 
     luaD_checkstack(L, 1);
     LuaTable* newmap = luaH_new(L, 0, int(newall));
@@ -4126,11 +4113,12 @@ void luaR_implementtraits(lua_State* L, Class* classdef, StkId listed, uint32_t 
         if (!init)
             continue;
 
-        LUAU_ASSERT(ttisfunction(init) && !clvalue(init)->isC);
+        LUAU_ASSERT(ttisfunction(init));
         Closure* copy = luaR_classtraitfunction(L, classdef, init);
         setclvalue(L, &entry->initializer, copy);
         luaC_barrier(L, classdef, &entry->initializer);
-        luaR_stampownerclass(L, copy->l.p, classdef);
+        if (!copy->isC)
+            luaR_stampownerclass(L, copy->l.p, classdef);
     }
 
     for (uint32_t off = 0; off < classdef->membercount; off++)
@@ -4270,7 +4258,9 @@ bool luaR_anyimplements(lua_State* L, const TValue* value, Class* trait)
 {
     if (ttisclass(value))
         return luaR_valueimplements(L, classvalue(value), trait);
-    return ttisobject(value) && luaR_implements(objectvalue(value)->lclass, trait);
+    if (!ttisobject(value))
+        return luaR_isnoneof(L, value, trait);
+    return luaR_implements(objectvalue(value)->lclass, trait);
 }
 
 bool luaR_implements(const Class* classdef, const Class* trait)
@@ -4282,6 +4272,11 @@ bool luaR_implements(const Class* classdef, const Class* trait)
     // Luwu opaque values: `class.Opaque` is the only opaque trait (luaopen_class), and a class marked through
     // lua_setclassopaque implements it too
     return trait->istrait && trait->isopaque && classdef->isopaque;
+}
+
+bool luaR_isnoneof(lua_State* L, const TValue* value, const Class* trait)
+{
+    return ttissymnone(value) && trait == L->global->builtinclasses[LUWU_BUILTIN_OPTION];
 }
 
 // Luwu bundles: how deep bundles nest inside a key before an inner one counts by identity. It bounds the C stack a table
@@ -4444,11 +4439,17 @@ Object* luaR_newbundleuninit(lua_State* L, int size, const char* what)
 {
     LUAU_ASSERT(size >= 0);
     if (size > LUWU_BUNDLE_LIMIT)
-        luaG_runerror(L, "%s: a bundle holds at most %d values, but got %d", what, LUWU_BUNDLE_LIMIT, size);
+        luaG_raisetoolarge(
+            L, LUWU_ERRORAT_RUNNING, size,
+            luaG_errortext(L, "%s: a bundle holds at most %d values, but got %d", what, LUWU_BUNDLE_LIMIT, size)
+        );
 
     Class* classdef = bundleclass(L, size);
     if (!classdef)
-        luaG_runerror(L, "%s: open the bundle library (luaopen_bundle) before building a bundle", what);
+        luaG_raiseabout(
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDSTATE, NULL,
+            luaG_errortext(L, "%s: open the bundle library (luaopen_bundle) before building a bundle", what)
+        );
 
     Object* bundle = luaM_newgco(L, Object, luaR_bundleallocsize(uint32_t(size)), L->activememcat);
     luaC_init(L, bundle, LUA_TOBJECT);
@@ -4468,22 +4469,33 @@ int luaR_bundlesize(const TValue* value)
 void luaR_getbundleposition(lua_State* L, const Object* bundle, const TValue* key, StkId val)
 {
     if (!ttisnumber(key))
-        luaG_runerror(L, "a bundle is indexed by position, but got %s", luaT_objtypename(L, key));
+        luaG_raiseexpected(
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDTYPE, "the position", "number", key,
+            luaG_errortext(L, "a bundle is indexed by position, but got %s", luaT_objtypename(L, key))
+        );
 
     // checked before converting, which is undefined for a number out of an int's range
     double position = nvalue(key);
     bool inrange = position >= 1 && position <= double(bundle->numberofmembers) && position == floor(position);
     if (!inrange)
-        luaG_runerror(L, "position %.14g is out of range 1 to %d", position, int(bundle->numberofmembers));
+        luaG_raiseoutofrange(
+            L, LUWU_ERRORAT_RUNNING, position, 1, bundle->numberofmembers,
+            luaG_errortext(L, "position %.14g is out of range 1 to %d", position, int(bundle->numberofmembers))
+        );
 
     setobj2s(L, val, &luaR_members(bundle)[int(position) - 1]);
 }
 
-l_noret luaR_bundleassignerror(lua_State* L, const TValue* key)
+l_noret luaR_bundleassignerror(lua_State* L, const Object* bundle, const TValue* key)
 {
+    TValue target;
+    setobjectvalue(L, &target, const_cast<Object*>(bundle));
     if (ttisnumber(key))
-        luaG_runerror(L, "a bundle can't be changed; b:with(%.14g, value) makes a copy with that position replaced", nvalue(key));
-    luaG_runerror(L, "a bundle can't be changed");
+        luaG_raisemember(
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_READONLY, &target, NULL,
+            luaG_errortext(L, "a bundle can't be changed; b:with(%.14g, value) makes a copy with that position replaced", nvalue(key))
+        );
+    luaG_raisemember(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_READONLY, &target, NULL, luaG_errortext(L, "a bundle can't be changed"));
 }
 
 // Whether a builtin class's member is the class value's own metamethod: a name the registry allows on values, written
@@ -4524,11 +4536,12 @@ static bool luaR_isvalidnativemember(const luaR_NativeMember& member, bool istra
         return special->kind == Luau::ClassMemberNameKind::Field || special->kind == Luau::ClassMemberNameKind::BuiltinTraitField;
 
     // Luwu Traits (rfcs/classes/traits.md): a trait's `__implemented` and `__create` are its own, on the trait value, and so
-    // is the `__needs` a native trait gives
+    // are the `__needs` and `__traitinit` a native trait gives
     if (special->kind == Luau::ClassMemberNameKind::TraitHook)
         return istrait && (member.flags & LBC_CLASSMEMBER_PLACEMENT) == LBC_CLASSMEMBER_OWN;
     if (special->kind == Luau::ClassMemberNameKind::Internal)
-        return istrait && strcmp(member.name, "__needs") == 0 && (member.flags & LBC_CLASSMEMBER_PLACEMENT) == LBC_CLASSMEMBER_OWN;
+        return istrait && (strcmp(member.name, "__needs") == 0 || strcmp(member.name, "__traitinit") == 0) &&
+               (member.flags & LBC_CLASSMEMBER_PLACEMENT) == LBC_CLASSMEMBER_OWN;
 
     bool placed = luaR_placement(member.flags).isValueOnly();
     return special->kind == Luau::ClassMemberNameKind::Metamethod && (!placed || special->onValues);
@@ -4541,11 +4554,13 @@ static bool luaR_isnativefieldmember(const luaR_NativeMember& member)
     return !member.method && !member.isfunction;
 }
 
-// Whether a native member is a field each object holds: objects read it, and the class value doesn't (Placement::isValueOnly)
+// Whether a native member is a field that each object holds and that can't be read on the class value (Placement::isValueOnly).
+// False for a trait's scoped field: the trait holds the first value and implementing classes add the slots for objects.
 static bool luaR_isnativefield(const luaR_NativeMember& member)
 {
     uint32_t flags = luaR_nativememberflags(member);
-    return luaR_isnativefieldmember(member) && (flags & LBC_CLASSMEMBER_OBJECTS) && !(flags & LBC_CLASSMEMBER_ONVALUE);
+    bool onObjects = (flags & LBC_CLASSMEMBER_OBJECTS) && !(flags & (LBC_CLASSMEMBER_ONVALUE | LBC_CLASSMEMBER_SCOPED));
+    return onObjects && luaR_isnativefieldmember(member);
 }
 
 // Whether a native member's slot stays empty: an expected function, which implementing classes define
@@ -4569,12 +4584,34 @@ static void luaR_addnativemethod(lua_State* L, Class* classdef, const char* name
     luaR_addclassmember(L, classdef, luaS_new(L, name), &value, LUAR_NEWMEMBER_CLASSVALUE);
 }
 
+// Adds how code reaches `classdef` to `b`: its outer classes' names, then its member name (`Error.NotFound`)
+static void luaR_addclasspath(luaL_Strbuf* b, const Class* classdef)
+{
+    if (!classdef->outerclass)
+    {
+        luaL_addstring(b, getstr(classdef->name));
+        return;
+    }
+
+    // a class's outer class is set once, by the class it's declared in, so the chain has no cycles
+    luaR_addclasspath(b, classdef->outerclass);
+    luaL_addchar(b, '.');
+    luaL_addstring(b, getstr(classdef->nameinouter));
+}
+
 int luaR_builtinclasstostring(lua_State* L)
 {
     // the class value's metatable only calls it with that class
     LUAU_ASSERT(L->top > L->base && ttisclass(L->base));
     const Class* classdef = classvalue(L->base);
-    lua_pushfstring(L, "builtin %s %s", luaR_kindname(classdef), getstr(classdef->name));
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): a builtin class nested in another prints with its path
+    luaL_Strbuf b;
+    luaL_buffinit(L, &b);
+    luaL_addstring(&b, "builtin ");
+    luaL_addstring(&b, luaR_kindname(classdef));
+    luaL_addchar(&b, ' ');
+    luaR_addclasspath(&b, classdef);
+    luaL_pushresult(&b);
     return 1;
 }
 
@@ -4709,9 +4746,9 @@ Class* luaR_newbuiltinclass(lua_State* L, const char* name, const luaR_NativeMem
     return classdef;
 }
 
-Class* luaR_newbuiltintrait(lua_State* L, const char* name, const luaR_NativeMember* members, int count)
+Trait* luaR_newbuiltintrait(lua_State* L, const char* name, const luaR_NativeMember* members, int count)
 {
-    Class* trait = luaR_newnative(L, name, members, count, /* init= */ NULL, /* istrait= */ true, /* functions= */ NULL);
+    Trait* trait = luaR_astrait(luaR_newnative(L, name, members, count, /* init= */ NULL, /* istrait= */ true, /* functions= */ NULL));
     trait->madeby = MadeBy::Builtin;
 
     TValue print;
@@ -4758,12 +4795,13 @@ void luaR_setclassnativedata(Class* classdef, uint32_t size, lua_Destructor dtor
 
 bool luaR_methodchecksself(const TValue* fn)
 {
-    if (!ttisfunction(fn) || clvalue(fn)->isC)
-        return false;
+    return ttisfunction(fn) && !clvalue(fn)->isC && luaR_protochecksself(clvalue(fn)->l.p);
+}
 
+bool luaR_protochecksself(const Proto* p)
+{
     // The compiler puts the check first, after PREPVARARGS in a vararg method. A breakpoint replaces an opcode with
     // LOP_BREAK and keeps the original in `debuginsn`.
-    const Proto* p = clvalue(fn)->l.p;
     for (int pc = 0; pc < p->sizecode && pc < 2; ++pc)
     {
         uint8_t op = p->debuginsn ? p->debuginsn[pc] : uint8_t(LUAU_INSN_OP(p->code[pc]));
@@ -4786,14 +4824,28 @@ Object* luaR_checknativeself(lua_State* L, const Class* classdef, const char* me
     luaG_selfclasserror(L, L->top > L->base ? L->base : &none, classdef, luaS_new(L, method), false);
 }
 
+// Luwu Traits (rfcs/classes/traits.md): the trait in `obj:Trait.name`. Raises when the name before `name` holds something else.
+// `verb` is "read" or "write".
+static Class* checkqualifier(
+    lua_State* L,
+    const TValue* traitvalue,
+    TString* name,
+    const char* verb
+)
+{
+    if (!ttisclass(traitvalue) || !classvalue(traitvalue)->istrait)
+        luaG_raiseexpected(
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDTYPE, "the name before the member", "trait", traitvalue,
+            luaG_errortext(L, "attempt to %s '%s' through a %s; the name before it must be a trait", verb, getstr(name), luaT_objtypename(L, traitvalue))
+        );
+    return classvalue(traitvalue);
+}
+
 // Luwu Traits (rfcs/classes/traits.md): the trait and the receiver's class of a qualified read or write (`verb`) of `name`.
 // Raises unless `traitvalue` is a trait that the receiver, an object or a class, implements.
 static Class* luaR_qualifiedclass(lua_State* L, const TValue* receiver, const TValue* traitvalue, TString* name, const char* verb, Class** trait)
 {
-    if (!ttisclass(traitvalue) || !classvalue(traitvalue)->istrait)
-        luaG_runerror(L, "attempt to %s '%s' through a %s; the name before it must be a trait", verb, getstr(name), luaT_objtypename(L, traitvalue));
-
-    *trait = classvalue(traitvalue);
+    *trait = checkqualifier(L, traitvalue, name, verb);
 
     Class* cls = NULL;
     if (ttisobject(receiver))
@@ -4801,12 +4853,16 @@ static Class* luaR_qualifiedclass(lua_State* L, const TValue* receiver, const TV
     else if (ttisclass(receiver) && !classvalue(receiver)->istrait)
         cls = classvalue(receiver);
     else
-        luaG_runerror(
-            L, "attempt to %s '%s.%s' of a %s; it needs an object or a class", verb, getstr((*trait)->name), getstr(name), luaT_objtypename(L, receiver)
+        luaG_raiseexpected(
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDTYPE, getstr(name), "an object or a class", receiver,
+            luaG_errortext(L, "attempt to %s '%s.%s' of a %s; it needs an object or a class", verb, getstr((*trait)->name), getstr(name), luaT_objtypename(L, receiver))
         );
 
     if (!luaR_implements(cls, *trait))
-        luaG_runerror(L, "'%s' doesn't implement '%s'", getstr(cls->name), getstr((*trait)->name));
+        luaG_raiseexpected(
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDTYPE, getstr(name), getstr((*trait)->name), receiver,
+            luaG_errortext(L, "'%s' doesn't implement '%s'", getstr(cls->name), getstr((*trait)->name))
+        );
 
     return cls;
 }
@@ -4827,42 +4883,50 @@ static void luaR_checkscopedreceiver(
     const char* classname = getstr(cls->name);
 
     if (luaR_isscopedobjectfield(trait, off) && !ttisobject(receiver))
-        luaG_runerror(L, "%s:%s.%s is a field of each object; %s it through an object of class '%s'", classname, traitname, name, verb, classname);
+        luaG_raisemember(
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_MISSINGMEMBER, receiver, trait->members[off].name,
+            luaG_errortext(L, "%s:%s.%s is a field of each object; %s it through an object of class '%s'", classname, traitname, name, verb, classname)
+        );
 
     if (luaR_placement(trait->members[off].flags).isValueOnly() && ttisobject(receiver))
-        luaG_runerror(L, "%s:%s.%s is static; %s it through class '%s'", classname, traitname, name, verb, classname);
+        luaG_raisemember(
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_MISSINGMEMBER, receiver, trait->members[off].name,
+            luaG_errortext(L, "%s:%s.%s is static; %s it through class '%s'", classname, traitname, name, verb, classname)
+        );
 }
 
 // Luwu Traits (rfcs/classes/traits.md): `Trait:Trait.name` and `Trait:Self.name`, the trait's own version of its scoped
 // function or class-level scoped field `name`. A class's version reaches the default it replaces this way.
 static void luaR_gettraitversion(lua_State* L, StkId ra, const Class* receiver, const TValue* traitvalue, TString* name)
 {
-    if (!ttisclass(traitvalue) || !classvalue(traitvalue)->istrait)
-        luaG_runerror(L, "attempt to read '%s' through a %s; the name before it must be a trait", getstr(name), luaT_objtypename(L, traitvalue));
-
-    const char* qualifier = getstr(classvalue(traitvalue)->name);
-    if (classvalue(traitvalue) != receiver)
-        luaG_runerror(
-            L, "read '%s.%s' as '%s:Self.%s': a trait only has versions of the scoped members it declares", qualifier, getstr(name), qualifier, getstr(name)
+    const Class* trait = checkqualifier(L, traitvalue, name, "read");
+    const char* qualifier = getstr(trait->name);
+    if (trait != receiver)
+        luaG_raiseclassmember(
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_MISSINGMEMBER, receiver, name,
+            luaG_errortext(L, "read '%s.%s' as '%s:Self.%s': a trait only has versions of the scoped members it declares", qualifier, getstr(name), qualifier, getstr(name))
         );
 
     uint32_t off = luaR_qualifiedoffset(receiver, name);
     if (off == LUAR_NOMEMBER || !luaR_isscoped(receiver, off))
-        luaG_runerror(L, "trait '%s' has no scoped function or field '%s'", getstr(receiver->name), getstr(name));
+        luaG_raiseclassmember(
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_MISSINGMEMBER, receiver, name,
+            luaG_errortext(L, "trait '%s' has no scoped function or field '%s'", getstr(receiver->name), getstr(name))
+        );
 
     luaR_checkscopedaccess(L, receiver, receiver, off, name);
 
     if (luaR_isscopedobjectfield(receiver, off))
-        luaG_runerror(
-            L,
-            "%s:Self.%s is a field of each object; read it through an object of a class implementing '%s'",
-            getstr(receiver->name),
-            getstr(name),
-            getstr(receiver->name)
+        luaG_raiseclassmember(
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_MISSINGMEMBER, receiver, name,
+            luaG_errortext(L, "%s:Self.%s is a field of each object; read it through an object of a class implementing '%s'", getstr(receiver->name), getstr(name), getstr(receiver->name))
         );
 
     if (receiver->members[off].flags & LBC_CLASSMEMBER_EXPECTED)
-        luaG_runerror(L, "trait '%s' has no '%s' to read: it only expects one from its classes", getstr(receiver->name), getstr(name));
+        luaG_raiseclassmember(
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_MISSINGMEMBER, receiver, name,
+            luaG_errortext(L, "trait '%s' has no '%s' to read: it only expects one from its classes", getstr(receiver->name), getstr(name))
+        );
 
     setobj2s(L, ra, &receiver->slots[off - receiver->fieldcount]);
 }
@@ -4880,7 +4944,10 @@ void luaR_getqualified(lua_State* L, StkId ra, const TValue* receiver, const TVa
 
     uint32_t off = luaR_qualifiedoffset(trait, name);
     if (!luaR_isqualifiable(L, trait, off, name))
-        luaG_runerror(L, "trait '%s' has no function or scoped field '%s'", getstr(trait->name), getstr(name));
+        luaG_raiseclassmember(
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_MISSINGMEMBER, trait, name,
+            luaG_errortext(L, "trait '%s' has no function or scoped field '%s'", getstr(trait->name), getstr(name))
+        );
 
     if (luaR_isscoped(trait, off))
         luaR_checkscopedreceiver(L, receiver, cls, trait, off, "read");
@@ -4911,7 +4978,10 @@ void luaR_getqualified(lua_State* L, StkId ra, const TValue* receiver, const TVa
     if (luaR_isscoped(trait, off))
     {
         if (!(trait->members[off].flags & LBC_CLASSMEMBER_OPTIONAL) && !luaR_isscopedfield(trait, off))
-            luaG_runerror(L, "'%s' doesn't implement '%s.%s'", getstr(cls->name), getstr(trait->name), getstr(name));
+            luaG_raiseclassmember(
+                L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_MISSINGMEMBER, cls, name,
+                luaG_errortext(L, "'%s' doesn't implement '%s.%s'", getstr(cls->name), getstr(trait->name), getstr(name))
+            );
 
         setnilvalue(ra);
         return;
@@ -4927,6 +4997,18 @@ void luaR_getqualified(lua_State* L, StkId ra, const TValue* receiver, const TVa
     setobj2s(L, ra, &cls->slots[memberoffset - cls->fieldcount]);
 }
 
+TValue* luaR_scopedobjectfield(lua_State* L, Object* object, const Class* trait, TString* name)
+{
+    LuaTable* names = luaR_qualifiedtable(L, object->lclass, trait, false);
+    if (!names)
+        return NULL;
+
+    LUAU_ASSERT(luaR_isscopedobjectfield(trait, luaR_qualifiedoffset(trait, name)));
+    const TValue* slot = luaH_getstr(names, name);
+    LUAU_ASSERT(ttisnumber(slot));
+    return &luaR_members(object)[uint32_t(nvalue(slot))];
+}
+
 void luaR_setqualified(lua_State* L, const TValue* receiver, const TValue* traitvalue, TString* name, const TValue* value)
 {
     Class* trait = NULL;
@@ -4935,7 +5017,10 @@ void luaR_setqualified(lua_State* L, const TValue* receiver, const TValue* trait
     uint32_t off = luaR_qualifiedoffset(trait, name);
     bool scopedfield = off != LUAR_NOMEMBER && luaR_isscopedfield(trait, off);
     if (!scopedfield)
-        luaG_runerror(L, "trait '%s' has no scoped field '%s' to write", getstr(trait->name), getstr(name));
+        luaG_raiseclassmember(
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_MISSINGMEMBER, trait, name,
+            luaG_errortext(L, "trait '%s' has no scoped field '%s' to write", getstr(trait->name), getstr(name))
+        );
 
     luaR_checkscopedreceiver(L, receiver, cls, trait, off, "write");
     luaR_checkscopedaccess(L, trait, cls, off, name);
@@ -4943,14 +5028,9 @@ void luaR_setqualified(lua_State* L, const TValue* receiver, const TValue* trait
     // A class value on each object is written through the class
     bool objectfield = luaR_isscopedobjectfield(trait, off);
     if (!objectfield && ttisobject(receiver))
-        luaG_runerror(
-            L,
-            "%s:%s.%s is shared between all objects of its class and cannot be mutated through this object; mutate it through class '%s' "
-            "instead",
-            getstr(cls->name),
-            getstr(trait->name),
-            getstr(name),
-            getstr(cls->name)
+        luaG_raisemember(
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_READONLY, receiver, name,
+            luaG_errortext(L, "%s:%s.%s is shared between all objects of its class and cannot be mutated through this object; mutate it through class '%s' instead", getstr(cls->name), getstr(trait->name), getstr(name), getstr(cls->name))
         );
 
     // A class that reaches the trait only through `needs` may have no value for an expected `scoped shared` or `scoped
@@ -4983,7 +5063,10 @@ void luaR_setqualified(lua_State* L, const TValue* receiver, const TValue* trait
     }
 
     if (trait->members[off].flags & LBC_CLASSMEMBER_CONST)
-        luaG_runerror(L, "'%s.%s' is a const field of class '%s' and can't be assigned", getstr(trait->name), getstr(name), getstr(cls->name));
+        luaG_raisemember(
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_READONLY, receiver, name,
+            luaG_errortext(L, "'%s.%s' is a const field of class '%s' and can't be assigned", getstr(trait->name), getstr(name), getstr(cls->name))
+        );
 
     setobj2t(L, entry, value);
     luaC_barriert(L, names, value);
