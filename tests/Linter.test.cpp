@@ -2124,7 +2124,7 @@ return module
 local sounds = require(game.sounds)
 print(sounds.dog, sounds.bark, sounds.pitch)
 )";
-    // the type belongs to every value annotated with it, so assigning to one value doesn't deprecate the property
+    // assigning to a property of one value doesn't deprecate the property for other values of the same declared type
     fileResolver.source["game/declared"] = R"(
 type Sounds = { dog: string }
 local first: Sounds = { dog = "woof" }
