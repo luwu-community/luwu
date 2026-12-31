@@ -9515,7 +9515,7 @@ TEST_CASE("parse_error_fixes_allow_attributes")
         luau
     );
 
-    // A comment ends with its line, so it can't hold arguments written on several lines.
+    // No fix is offered for arguments on several lines, because `--` only comments out the first one.
     const std::string severalLines = "type T = {\n@[deprecated {\nuse = \"y\",\n}]\nx: number }";
     Allocator allocator;
     AstNameTable names(allocator);
