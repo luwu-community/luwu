@@ -24,6 +24,7 @@
  */
 
 #include "ltable.h"
+#include "linteger.h"
 
 #include "lstate.h"
 #include "ldebug.h"
@@ -84,31 +85,6 @@ static unsigned int numhash(double n)
     // mask out sign bit to make sure -0 and 0 hash to the same value
     uint32_t h1 = i[0];
     uint32_t h2 = i[1] & 0x7fffffff;
-
-    // finalizer from MurmurHash64B
-    const uint32_t m = 0x5bd1e995;
-
-    h1 ^= h2 >> 18;
-    h1 *= m;
-    h2 ^= h1 >> 22;
-    h2 *= m;
-    h1 ^= h2 >> 17;
-    h1 *= m;
-    h2 ^= h1 >> 19;
-    h2 *= m;
-
-    // ... truncated to 32-bit output (normally hash is equal to (uint64_t(h1) << 32) | h2, but we only really need the lower 32-bit half)
-    return h2;
-}
-
-static unsigned int inthash(int64_t n)
-{
-    static_assert(sizeof(n) == sizeof(unsigned int) * 2, "expected a 8-byte integer");
-    unsigned int i[2];
-    memcpy(i, &n, sizeof(i));
-
-    uint32_t h1 = i[0];
-    uint32_t h2 = i[1];
 
     // finalizer from MurmurHash64B
     const uint32_t m = 0x5bd1e995;
@@ -188,14 +164,16 @@ LUAU_FORCEINLINE static unsigned int keyhash(const TValue* key)
 {
     // The default case hashes a pointer to a GC object. A new type needs a case here and in keyvaluehash
     // (lclass.cpp) when the TValue holds the whole value or when two GC objects can be the same key.
-    static_assert(LUA_T_COUNT == 15, "add the new type to keyhash and keyvaluehash");
+    static_assert(LUA_T_COUNT == 16, "add the new type to keyhash and keyvaluehash");
 
     switch (ttype(key))
     {
     case LUA_TNUMBER:
         return numhash(nvalue(key));
     case LUA_TINTEGER:
-        return inthash(lvalue(key));
+    case LUA_THEAPINTEGER:
+        // equal bigints are separate objects, so the hash comes from the value
+        return luaZ_hash(key);
     case LUA_TVECTOR:
         return vechash(vvalue(key));
     case LUA_TSTRING:

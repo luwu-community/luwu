@@ -225,6 +225,8 @@ lua_State* lua_newstate(lua_Alloc f, void* ud)
     g->mainthread = L;
     for (int i = 0; i < LUWU_BUILTIN__COUNT; i++)
         g->builtinclasses[i] = NULL;
+    for (int i = 0; i <= IntegerMode_U64; i++)
+        g->integermodes[i] = NULL;
     g->errortrait = NULL;
     g->uncatchabletrait = NULL;
     for (int i = 0; i < LUWU_BLAME__COUNT; i++)

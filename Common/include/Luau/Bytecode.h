@@ -80,6 +80,7 @@
 //   register, and a byte of LuauTryRangeFlags.
 //   Luwu bundles: LBF_BUNDLE_PACK and LBF_BUNDLE_UNPACK.
 //   Luwu collections: LBF_VEC_PUSH to LBF_COLLECTION_BACK are the method builtins of `Vec` and `VecDeque`.
+//   Luwu Integers (rfcs/integers.md): LBF_INTEGER_MODE, LBF_INTEGER_CAST, and LBF_INTEGER_BAND to LBF_INTEGER_BSWAP.
 //   Luwu Nested Declarations (rfcs/nested-declarations.md): the NESTED member flag.
 //   Luwu Enums (rfcs/nested-declarations.md): the ENUM and VARIANT shape flags.
 //   Inlined calls: code compiled at -O2 lists the calls the compiler inlined and the instructions that came from each call.
@@ -860,6 +861,7 @@ enum LuauBytecodeTag
     LBC_CONSTANT_INTEGER,
     LBC_CONSTANT_CLASS_SHAPE,
     LBC_CONSTANT_VECTORD,
+    LBC_CONSTANT_INTEGER_HEAP,
 
     /** WARNING: This must always be last. */
     LBC_CONSTANT__COUNT
@@ -1110,6 +1112,7 @@ enum LuauBytecodeType
     // (instance). Kept in the 12..14 gap below LBC_TYPE_ANY so existing values don't shift.
     LBC_TYPE_CLASS = 12,
     LBC_TYPE_OBJECT = 13,
+    LBC_TYPE_BIGINT = 14,
 
     LBC_TYPE_ANY = 15,
 
@@ -1265,50 +1268,10 @@ enum LuauBuiltinFunction
     LBF_MATH_ISINF,
     LBF_MATH_ISFINITE,
 
-    // integer
-    LBF_INTEGER_CREATE,
-    LBF_INTEGER_TONUMBER,
-    LBF_INTEGER_NEG,
-    LBF_INTEGER_ADD,
-    LBF_INTEGER_SUB,
-    LBF_INTEGER_MUL,
-    LBF_INTEGER_DIV,
-    LBF_INTEGER_MIN,
-    LBF_INTEGER_MAX,
-    LBF_INTEGER_REM,
-    LBF_INTEGER_IDIV,
-    LBF_INTEGER_UDIV,
-    LBF_INTEGER_UREM,
-    LBF_INTEGER_MOD,
-    LBF_INTEGER_CLAMP,
-    LBF_INTEGER_BAND,
-    LBF_INTEGER_BOR,
-    LBF_INTEGER_BNOT,
-    LBF_INTEGER_BXOR,
-    LBF_INTEGER_LT,
-    LBF_INTEGER_LE,
-    LBF_INTEGER_ULT,
-    LBF_INTEGER_ULE,
-    LBF_INTEGER_GT,
-    LBF_INTEGER_GE,
-    LBF_INTEGER_UGT,
-    LBF_INTEGER_UGE,
-    LBF_INTEGER_LSHIFT,
-    LBF_INTEGER_RSHIFT,
-    LBF_INTEGER_ARSHIFT,
-    LBF_INTEGER_LROTATE,
-    LBF_INTEGER_RROTATE,
-    LBF_INTEGER_EXTRACT,
-    LBF_INTEGER_BTEST,
-    LBF_INTEGER_COUNTRZ,
-    LBF_INTEGER_COUNTLZ,
-    LBF_INTEGER_BSWAP,
-
-    // buffer.readinteger / buffer.writeinteger (int64_t)
-    LBF_BUFFER_READINTEGER,
-    LBF_BUFFER_WRITEINTEGER,
-
-    LBF_BUFFER_ISFROZEN,
+    // Luwu Integers (rfcs/integers.md): the 39 ids after LBF_MATH_ISFINITE were upstream Luau's `integer` library and
+    // `buffer.readinteger`/`writeinteger`. Luwu's integers are a different design, so the ids stay unused (legacy
+    // bytecode that names one calls the function instead), and the ids after them keep their numbers.
+    LBF_BUFFER_ISFROZEN = LBF_MATH_ISFINITE + 40,
 
     // Luwu Classes (rfcs/classes): class.isinstance(value, class) -> boolean
     LBF_CLASS_ISINSTANCE,
@@ -1347,6 +1310,28 @@ enum LuauBuiltinFunction
     LBF_VECDEQUE_POPFRONT,
     LBF_COLLECTION_FRONT,
     LBF_COLLECTION_BACK,
+
+    // Luwu Integers (rfcs/integers.md): `integer.mode(i)` and `integer.cast(from, mode)` without a call frame
+    LBF_INTEGER_MODE,
+    LBF_INTEGER_CAST,
+
+    // Luwu Integers (rfcs/integers.md): the bit functions of the `integer` library and the same methods of integers
+    // (`integer.bxor(a, b)` and `a:bxor(b)`). A method call names the receiver's register, and anything but an integer
+    // falls back to the method call.
+    LBF_INTEGER_BAND,
+    LBF_INTEGER_BOR,
+    LBF_INTEGER_BXOR,
+    LBF_INTEGER_BNOT,
+    LBF_INTEGER_LSHIFT,
+    LBF_INTEGER_RSHIFT,
+    LBF_INTEGER_LROTATE,
+    LBF_INTEGER_RROTATE,
+    LBF_INTEGER_BTEST,
+    LBF_INTEGER_EXTRACT,
+    LBF_INTEGER_COUNTLZ,
+    LBF_INTEGER_COUNTRZ,
+    LBF_INTEGER_POPCOUNT,
+    LBF_INTEGER_BSWAP,
 };
 
 // Capture type, used in LOP_CAPTURE
