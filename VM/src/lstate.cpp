@@ -11,6 +11,8 @@
 #include "ldebug.h"
 #include "ludata.h"
 
+#include "Luau/RuntimeInliner.h"
+
 #include <string.h>
 
 LUAU_FASTFLAG(LuauDirectFieldGet)
@@ -43,6 +45,9 @@ static void stack_init(lua_State* L1, lua_State* L)
     // initialize first ci
     L1->ci->func = L1->top;
     L1->ci->p = nullptr;
+    L1->ci->tailp = nullptr;
+    L1->ci->tailsavedpc = nullptr;
+    L1->ci->flags = 0;
     setnilvalue(L1->top++); // `function' entry for this `ci'
     L1->base = L1->ci->base = L1->top;
     L1->ci->top = L1->top + LUA_MINSTACK;
@@ -165,6 +170,9 @@ void lua_resetthread(lua_State* L)
     // clear call frames
     CallInfo* ci = L->base_ci;
     ci->p = nullptr;
+    ci->tailp = nullptr;
+    ci->tailsavedpc = nullptr;
+    ci->flags = 0;
     ci->func = L->stack;
     ci->base = ci->func + 1;
     ci->top = ci->base + LUA_MINSTACK;
@@ -295,11 +303,13 @@ lua_State* lua_newstate(lua_Alloc f, void* ud)
     g->cb = lua_Callbacks();
 
     g->ecb = lua_ExecutionCallbacks();
+    Luau::RuntimeInliner::setup(L);
 
     memset(g->ecbdata, 0, LUA_EXECUTION_CALLBACK_STORAGE * sizeof(g->ecbdata[0]));
 
     g->gcstats = GCStats();
     g->lastprotoid = 1;
+    g->hasinlinedcode = false;
 
 #ifdef LUAI_GCMETRICS
     g->gcmetrics = GCMetrics();

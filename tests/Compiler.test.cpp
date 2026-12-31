@@ -643,7 +643,7 @@ RETURN R0 0
     CHECK_EQ("\n" + compileFunction0("local ip = ipairs function foo() for k,v in ip({}) do end end"), R"(
 GETUPVAL R0 0
 NEWTABLE R1 0 0
-CALLFB R0 1 3 [0]
+CALL R0 1 3
 FORGPREP_INEXT R0 L0
 L0: FORGLOOP R0 L0 2 [inext]
 RETURN R0 0
@@ -1168,7 +1168,7 @@ return MaterialsListClass
 NEWCLOSURE R3 P0
 CAPTURE VAL R0
 MOVE R4 R3
-CALLFB R4 0 0 [0]
+CALL R4 0 0
 RETURN R0 0
 )");
 
@@ -2451,7 +2451,7 @@ until (function() return rr end)() < 0.5
                ),
         R"(
 L0: GETIMPORT R0 2 [math.random]
-CALLFB R0 0 1 [0]
+CALL R0 0 1
 LOADK R1 K3 [0.5]
 JUMPIFLT R1 R0 L1
 ADDK R0 R0 K4 [0.29999999999999999]
@@ -2473,14 +2473,14 @@ L2: RETURN R0 0
                ),
         R"(
 L0: GETIMPORT R0 2 [math.random]
-CALLFB R0 0 1 [0]
+CALL R0 0 1
 LOADK R1 K3 [0.5]
 JUMPIFLT R1 R0 L1
 ADDK R0 R0 K4 [0.29999999999999999]
 L1: NEWCLOSURE R1 P0
 CAPTURE UPVAL U0
 CAPTURE REF R0
-CALLFB R1 0 1 [1]
+CALL R1 0 1
 JUMPIF R1 L2
 CLOSEUPVALS R0
 JUMPBACK L0
@@ -2944,7 +2944,7 @@ SUB R12 R13 R14
 DIV R14 R2 R7
 MUL R15 R6 R6
 SUB R13 R14 R15
-CALLFB R10 3 1 [0]
+CALL R10 3 1
 MULK R9 R10 K2 [0.5]
 ADDK R8 R9 K2 [0.5]
 RETURN R8 1
@@ -3163,7 +3163,7 @@ L0: MOVE R3 R2
 GETIMPORT R4 1 [foo]
 NEWCLOSURE R5 P0
 CAPTURE REF R3
-CALLFB R4 1 0 [0]
+CALL R4 1 0
 GETIMPORT R4 3 [bar]
 JUMPIFNOT R4 L1
 CLOSEUPVALS R3
@@ -3194,12 +3194,12 @@ end
         R"(
 GETIMPORT R0 1 [ipairs]
 GETIMPORT R1 3 [data]
-CALLFB R0 1 3 [0]
+CALL R0 1 3
 FORGPREP_INEXT R0 L2
 L0: GETIMPORT R5 5 [foo]
 NEWCLOSURE R6 P0
 CAPTURE REF R3
-CALLFB R5 1 0 [1]
+CALL R5 1 0
 GETIMPORT R5 7 [bar]
 JUMPIFNOT R5 L1
 CLOSEUPVALS R3
@@ -3239,7 +3239,7 @@ MOVE R1 R0
 GETIMPORT R2 1 [foo]
 NEWCLOSURE R3 P0
 CAPTURE REF R1
-CALLFB R2 1 0 [0]
+CALL R2 1 0
 ADDK R0 R0 K2 [1]
 GETIMPORT R2 4 [bar]
 JUMPIFNOT R2 L1
@@ -3278,7 +3278,7 @@ MOVE R1 R0
 GETIMPORT R2 1 [foo]
 NEWCLOSURE R3 P0
 CAPTURE REF R1
-CALLFB R2 1 0 [0]
+CALL R2 1 0
 ADDK R0 R0 K2 [1]
 GETIMPORT R2 4 [bar]
 JUMPIFNOT R2 L1
@@ -3617,6 +3617,42 @@ a
 )");
 }
 
+// Luwu: the instructions after an inlined call get the same debug line as they do after a CALL
+TEST_CASE("DebugLineInfoAfterInlinedCall")
+{
+    Luau::BytecodeBuilder bcb;
+    bcb.setDumpFlags(Luau::BytecodeBuilder::Dump_Code | Luau::BytecodeBuilder::Dump_Lines);
+
+    Luau::CompileOptions options;
+    options.optimizationLevel = 2;
+    Luau::compileOrThrow(bcb, R"(
+local function g(x)
+    if x == nil then
+        return 1
+    end
+    return x
+end
+
+local function f(a, b)
+    return g(a)
+        + g(b)
+end
+)", options);
+
+    CHECK_EQ("\n" + bcb.dumpFunction(1), R"(
+3: JUMPXEQKNIL R0 L0 NOT
+4: LOADN R3 1
+4: JUMP L1
+6: L0: MOVE R3 R0
+3: L1: JUMPXEQKNIL R1 L2 NOT
+4: LOADN R4 1
+4: JUMP L3
+6: L2: MOVE R4 R1
+11: L3: ADD R2 R3 R4
+11: RETURN R2 1
+)");
+}
+
 TEST_CASE("DebugSource")
 {
     const char* source = R"(
@@ -3729,15 +3765,15 @@ end
     Luau::compileOrThrow(bcb, source, options);
 
     CHECK_EQ("\n" + bcb.dumpFunction(1), R"(
-local 0: reg 5, start pc 5 line 5, end pc 9 line 5
-local 1: reg 6, start pc 16 line 8, end pc 21 line 8
-local 2: reg 7, start pc 16 line 8, end pc 21 line 8
-local 3: reg 3, start pc 25 line 12, end pc 29 line 12
-local 4: reg 3, start pc 31 line 16, end pc 36 line 16
-local 5: reg 0, start pc 0 line 3, end pc 40 line 21
-local 6: reg 1, start pc 0 line 3, end pc 40 line 21
-local 7: reg 2, start pc 1 line 4, end pc 40 line 21
-local 8: reg 3, start pc 40 line 21, end pc 40 line 21
+local 0: reg 5, start pc 5 line 5, end pc 8 line 5
+local 1: reg 6, start pc 14 line 8, end pc 18 line 8
+local 2: reg 7, start pc 14 line 8, end pc 18 line 8
+local 3: reg 3, start pc 22 line 12, end pc 25 line 12
+local 4: reg 3, start pc 27 line 16, end pc 31 line 16
+local 5: reg 0, start pc 0 line 3, end pc 35 line 21
+local 6: reg 1, start pc 0 line 3, end pc 35 line 21
+local 7: reg 2, start pc 1 line 4, end pc 35 line 21
+local 8: reg 3, start pc 35 line 21, end pc 35 line 21
 3: LOADN R2 1
 4: LOADN R5 1
 4: LOADN R3 3
@@ -3745,24 +3781,24 @@ local 8: reg 3, start pc 40 line 21, end pc 40 line 21
 4: FORNPREP R3 L1
 5: L0: GETIMPORT R6 1 [print]
 5: MOVE R7 R5
-5: CALLFB R6 1 0 [0]
+5: CALL R6 1 0
 4: FORNLOOP R3 L0
 7: L1: GETIMPORT R3 3 [pairs]
-7: CALLFB R3 0 3 [1]
+7: CALL R3 0 3
 7: FORGPREP_NEXT R3 L3
 8: L2: GETIMPORT R8 1 [print]
 8: MOVE R9 R6
 8: MOVE R10 R7
-8: CALLFB R8 2 0 [2]
+8: CALL R8 2 0
 7: L3: FORGLOOP R3 L2 2
 11: LOADN R3 2
 12: GETIMPORT R4 1 [print]
 12: LOADN R5 2
-12: CALLFB R4 1 0 [3]
+12: CALL R4 1 0
 15: LOADN R3 2
 16: GETIMPORT R4 1 [print]
 16: GETIMPORT R5 5 [b]
-16: CALLFB R4 1 0 [4]
+16: CALL R4 1 0
 18: NEWCLOSURE R3 P0
 18: CAPTURE VAL R3
 18: CAPTURE VAL R2
@@ -3832,6 +3868,42 @@ local 4: reg 0, start pc 0 line 4, end pc 5 line 8
 6: LOADN R3 2
 6: LOADNIL R4
 8: RETURN R0 0
+)");
+}
+
+TEST_CASE("DebugLocalsDefaultArguments")
+{
+    ScopedFastFlag sff{FFlag::LuwuDefaultArguments, true};
+
+    // an error in a default has to name the value that was read, and the parameter therefore counts as a local
+    // only after its default is computed
+    const char* source = R"(
+function f(a, b = missing.n, c = b.n)
+    return a, b, c
+end
+)";
+
+    Luau::BytecodeBuilder bcb;
+    bcb.setDumpFlags(Luau::BytecodeBuilder::Dump_Code | Luau::BytecodeBuilder::Dump_Locals);
+    bcb.setDumpSource(source);
+
+    Luau::CompileOptions options;
+    options.optimizationLevel = 0;
+    options.debugLevel = 2;
+
+    Luau::compileOrThrow(bcb, source, options);
+
+    CHECK_EQ("\n" + bcb.dumpFunction(0), R"(
+local 0: reg 0, start pc 0 line 2, end pc 12 line 3
+local 1: reg 1, start pc 6 line 2, end pc 12 line 3
+local 2: reg 2, start pc 12 line 3, end pc 12 line 3
+JUMPXEQKNIL R1 L0 NOT
+GETGLOBAL R1 K0 ['missing']
+GETTABLEKS R1 R1 K1 ['n']
+L0: JUMPXEQKNIL R2 L1 NOT
+GETGLOBAL R2 K2 ['b']
+GETTABLEKS R2 R2 K1 ['n']
+L1: RETURN R0 3
 )");
 }
 
@@ -3958,8 +4030,8 @@ R0: vector [argument]
 R1: mat3 [argument]
 R2: userdata [argument]
 U0: number
-R6: number from 1 to 10
-R3: vector from 0 to 34
+R6: number from 1 to 9
+R3: vector from 0 to 30
 MUL R3 R0 R0
 LOADN R6 1
 LOADN R4 3
@@ -3967,17 +4039,17 @@ LOADN R5 1
 FORNPREP R4 L1
 L0: GETIMPORT R7 1 [print]
 MOVE R8 R6
-CALLFB R7 1 0 [0]
+CALL R7 1 0
 FORNLOOP R4 L0
 L1: GETIMPORT R4 1 [print]
 MUL R5 R0 R1
-CALLFB R4 1 0 [1]
+CALL R4 1 0
 GETIMPORT R4 1 [print]
 MOVE R5 R2
-CALLFB R4 1 0 [2]
+CALL R4 1 0
 GETIMPORT R4 1 [print]
 MOVE R5 R3
-CALLFB R4 1 0 [3]
+CALL R4 1 0
 GETUPVAL R4 0
 GETIMPORT R5 3 [a]
 ADD R4 R4 R5
@@ -10490,6 +10562,21 @@ end
     );
 }
 
+// The table of function types names a userdata type the way the dump of a function does
+TEST_CASE("TypeTableNamesUserdataTypes")
+{
+    static const char* kUserdataCompileTypes[] = {"vec2", nullptr};
+
+    Luau::BytecodeBuilder bcb;
+    bcb.setDumpFlags(Luau::BytecodeBuilder::Dump_Code);
+    Luau::CompileOptions options;
+    options.typeInfoLevel = 1;
+    options.userdataTypes = kUserdataCompileTypes;
+    Luau::compileOrThrow(bcb, "function f(a: vec2, b: vec2?, c: number) end", options);
+
+    CHECK_EQ(bcb.dumpTypeInfo(), "0: function(vec2, vec2?, number)\n");
+}
+
 TEST_CASE("BuiltinFoldMathK")
 {
     // Each value is doubled since the test source code multiplies by 2.
@@ -11268,10 +11355,10 @@ end
 
     CHECK_EQ("\n" + bcb.dumpFunction(1), R"(
 U0: class
-R0: object from 5 to 6
+R0: object from 4 to 5
 GETUPVAL R0 0
 GETTABLEKS R0 R0 K0 ['make']
-CALLFB R0 0 1 [0]
+CALL R0 0 1
 RETURN R0 1
 )");
 }
@@ -12986,7 +13073,7 @@ GETOBJECTMEMBER R4 R0 0
 GETOBJECTMEMBER R5 R0 1
 NAMECALL R2 R2 K4 ['format']
 CALL R2 3 1
-CALLFB R1 1 0 [0]
+CALL R1 1 0
 RETURN R0 0
 )" == res0);
     auto res1 = "\n" + compileFunction(source.c_str(), 1, 0, 0);
@@ -13701,7 +13788,7 @@ GETIMPORT R1 6 [print]
 GETTABLEKS R3 R0 K0 ['a']
 GETTABLEKS R4 R0 K2 ['b']
 ADD R2 R3 R4
-CALLFB R1 1 0 [0]
+CALL R1 1 0
 RETURN R0 1
 )"
     );
@@ -13882,6 +13969,32 @@ TEST_CASE("LBCConstantRegressionTest")
     CHECK_EQ(LBC_CONSTANT_VECTORD, 11);
 
     CHECK_EQ(LBC_CONSTANT__COUNT, 12);
+}
+
+TEST_CASE("ExportedClassesKeepDeclarationOrder")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuExportedClassIsNilWorkaround, false},
+    };
+
+    const std::vector<std::string> names = {"Ant", "Bee", "Cat", "Dog", "Eel", "Fox", "Gnu", "Hen"};
+
+    std::string source;
+    for (const std::string& name : names)
+        source += "export class " + name + "\nend\n";
+
+    const std::string bytecode = compileFunction0(source.c_str());
+
+    size_t previous = 0;
+    for (const std::string& name : names)
+    {
+        const size_t position = bytecode.find("['" + name + "']");
+        REQUIRE(position != std::string::npos);
+        CHECK_MESSAGE(position > previous, bytecode);
+        previous = position;
+    }
 }
 
 TEST_CASE("ExportClass")

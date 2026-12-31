@@ -1,6 +1,7 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/BytecodeAnalysis.h"
 
+#include "Luau/BytecodeWire.h"
 #include "Luau/CodeGenOptions.h"
 #include "Luau/IrData.h"
 #include "Luau/IrUtils.h"
@@ -17,33 +18,6 @@ namespace Luau
 {
 namespace CodeGen
 {
-
-template<typename T>
-static T read(uint8_t* data, size_t& offset)
-{
-    T result;
-    memcpy(&result, data + offset, sizeof(T));
-    offset += sizeof(T);
-
-    return result;
-}
-
-static uint32_t readVarInt(uint8_t* data, size_t& offset)
-{
-    uint32_t result = 0;
-    uint32_t shift = 0;
-
-    uint8_t byte;
-
-    do
-    {
-        byte = read<uint8_t>(data, offset);
-        result |= (byte & 127) << shift;
-        shift += 7;
-    } while (byte & 128);
-
-    return result;
-}
 
 void loadBytecodeTypeInfo(IrFunction& function)
 {
@@ -62,7 +36,7 @@ void loadBytecodeTypeInfo(IrFunction& function)
         return;
     }
 
-    uint8_t* data = proto->typeinfo;
+    const char* data = reinterpret_cast<const char*>(proto->typeinfo);
     size_t offset = 0;
 
     uint32_t typeSize = readVarInt(data, offset);
@@ -1602,6 +1576,19 @@ static void analyzeBytecodeTypesPass(
             case LOP_JUMPXISA:
             case LOP_SETOBJECTMEMBER:
                 break;
+            case LOP_CMPPROTO:
+                // The next call can belong to the body inlined after this guard instead of the NAMECALL
+                knownNextCallResult = LBC_TYPE_ANY;
+                break;
+            case LOP_GETCLOSUREUPVAL:
+            {
+                int ra = LUAU_INSN_A(*pc);
+
+                bcType.a = LBC_TYPE_FUNCTION;
+                regTags[ra] = LBC_TYPE_ANY;
+                bcType.result = regTags[ra];
+                break;
+            }
             case LOP_GETOBJECTMEMBER:
             {
                 // Luwu Classes (rfcs/classes): the member's type is unknown here, like GETTABLEKS's result
@@ -1694,6 +1681,7 @@ static void visitBytecodeRegWrites(const IrFunction& function, const std::vector
     case LOP_MINUS:
     case LOP_LENGTH:
     case LOP_GETOBJECTMEMBER:
+    case LOP_GETCLOSUREUPVAL:
         visit(ra, function.bcTypes[pc].result);
         break;
     case LOP_NEWOBJECT:

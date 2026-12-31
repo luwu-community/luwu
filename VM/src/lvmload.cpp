@@ -15,6 +15,8 @@
 #include "lbytecode.h"
 #include "lapi.h"
 
+#include "Luau/BytecodeWire.h"
+
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -122,47 +124,25 @@ void luaV_getimport(lua_State* L, LuaTable* env, TValue* k, StkId res, uint32_t 
         luaV_gettable(L, res, &k[id2], res);
 }
 
+// Luau::read, readVarInt, and readVarInt64 with an assert that valid bytecode never reads past the end of the data
 template<typename T>
 static T read(const char* data, size_t size, size_t& offset)
 {
-    T result;
-    memcpy(&result, data + offset, sizeof(T));
-    offset += sizeof(T);
-
-    return result;
+    LUAU_ASSERT(sizeof(T) <= size - offset);
+    return Luau::read<T>(data, offset);
 }
 
 static unsigned int readVarInt(const char* data, size_t size, size_t& offset)
 {
-    unsigned int result = 0;
-    unsigned int shift = 0;
-
-    uint8_t byte;
-
-    do
-    {
-        byte = read<uint8_t>(data, size, offset);
-        result |= (byte & 127) << shift;
-        shift += 7;
-    } while (byte & 128);
-
+    unsigned int result = Luau::readVarInt(data, offset);
+    LUAU_ASSERT(offset <= size);
     return result;
 }
 
 static uint64_t readVarInt64(const char* data, size_t size, size_t& offset)
 {
-    uint64_t result = 0;
-    unsigned int shift = 0;
-
-    uint8_t byte;
-
-    do
-    {
-        byte = read<uint8_t>(data, size, offset);
-        result |= ((uint64_t)(byte & 127)) << shift;
-        shift += 7;
-    } while (byte & 128);
-
+    uint64_t result = Luau::readVarInt64(data, offset);
+    LUAU_ASSERT(offset <= size);
     return result;
 }
 
@@ -290,6 +270,8 @@ struct BytecodeFeatures
     bool feedbackVector = false;
     bool protoSizePrefix = false;
     bool inlineCost = false;
+    // The calls the compiler inlined
+    bool inlineSites = false;
 };
 
 static BytecodeFeatures getLegacyFeatures(uint8_t version)
@@ -303,13 +285,14 @@ static BytecodeFeatures getLegacyFeatures(uint8_t version)
     return features;
 }
 
-static BytecodeFeatures getLuwuFeatures()
+static BytecodeFeatures getLuwuFeatures(uint8_t version)
 {
     BytecodeFeatures features;
     features.typeInfo = true;
     features.feedbackVector = true;
     features.protoSizePrefix = true;
     features.inlineCost = true;
+    features.inlineSites = version == LWBC_VERSION_WIP;
     return features;
 }
 
@@ -439,7 +422,7 @@ static int loadsafe(
                 LWBC_VERSION_WIP
             );
 
-        features = getLuwuFeatures();
+        features = getLuwuFeatures(luwuVersion);
     }
     else if (version >= LBC_VERSION_MIN && version <= LBC_VERSION_MAX)
     {
@@ -1005,6 +988,48 @@ static int loadsafe(
         {
             if ((p->flags & LPF_INLINABLE) != 0)
                 p->cost = readVarInt64(data, size, offset);
+        }
+
+        if (features.inlineSites)
+        {
+            const uint32_t sitecount = readVarInt(data, size, offset);
+
+            if (sitecount > 0)
+            {
+                p->inlinesites = luaM_newarray(L, sitecount, InlineSite, p->memcat);
+                p->sizeinlinesites = sitecount;
+
+                for (uint32_t j = 0; j < sitecount; ++j)
+                {
+                    const uint32_t fid = readVarInt(data, size, offset);
+                    // the compiler numbers a function before the ones it's inlined into
+                    LUAU_ASSERT(fid < i);
+
+                    InlineSite& site = p->inlinesites[j];
+                    site.p = protos[fid];
+                    site.callline = readVarInt(data, size, offset);
+                    site.parent = int(readVarInt(data, size, offset)) - 1;
+                    LUAU_ASSERT(site.parent < int(j));
+                }
+
+                const uint32_t rangecount = readVarInt(data, size, offset);
+
+                if (rangecount > 0)
+                {
+                    p->inlineranges = luaM_newarray(L, rangecount, InlineRange, p->memcat);
+                    p->sizeinlineranges = rangecount;
+
+                    for (uint32_t j = 0; j < rangecount; ++j)
+                    {
+                        InlineRange& range = p->inlineranges[j];
+                        range.startpc = readVarInt(data, size, offset);
+                        range.site = int(readVarInt(data, size, offset)) - 1;
+                        LUAU_ASSERT(range.site < int(sitecount));
+                    }
+                }
+
+                L->global->hasinlinedcode = true;
+            }
         }
 
         if (features.protoSizePrefix)

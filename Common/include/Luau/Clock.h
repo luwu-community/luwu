@@ -1,17 +1,11 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #pragma once
 
-#include "Luau/Common.h"
-
-struct lua_State;
-
 namespace Luau
 {
-namespace JitInliner
-{
 
-void setup(lua_State* L);
-void disable(lua_State* L);
+// The time on the system's most precise steady clock. It counts ticks of `getClockPeriod()` seconds.
+double getClockTimestamp();
+double getClockPeriod();
 
-} // namespace JitInliner
 } // namespace Luau

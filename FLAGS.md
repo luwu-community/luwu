@@ -150,7 +150,8 @@ upstream hasn't taken.
 | `FixMathNoisePrecision` | FFlag | VM | Fix | 0.716 | Recommended | master | Wraps `math.noise` inputs modulo 256 before converting them to `float`, so large coordinates no longer collapse to almost always 0. |
 | `LuauAddRecursionCounterToNonStrictTypeChecker` | FFlag | Analysis | Fix | 0.710 | Recommended | master | Adds a recursion counter to the nonstrict type checker, so deeply nested code stops before overflowing the stack. |
 | `LuauAllowGlobalDeclarationToBeCalledClass` | FFlag | Parser | Fix | 0.722 | Recommended | master | Parses `declare class: T` as a global named `class` rather than as an extern class declaration, so a `class` library can be declared. |
-| `LuauBytecodeFold` | FFlag | VM | Perf | 0.731 |  | master | Makes the JIT inliner constant-fold the combined caller graph before emitting the inlined proto. |
+| `LuauBytecodeFold` | FFlag | VM | Perf | 0.731 |  | master | Makes runtime inlining constant-fold the combined caller graph before emitting the inlined proto. |
+| `LuauBytecodeSlotAlloc` | FFlag | VM | Perf | 0.743 |  | master | Makes runtime inlining reuse registers in the function it builds, which removes copies of arguments and results. |
 | `LuauCheckFunctionStatementTypes` | FFlag | Analysis | Fix | 0.710 | Recommended | master | Checks that a function defined with `function t.x()` matches the declared type of the field it is assigned to. |
 | `LuauCheckRecursionLimit` | FInt = 300 | Analysis | Limit | 0.501 |  | master | Maximum nesting depth of statements and expressions the old solver checks before it reports "code too complex" (default 300). |
 | `LuauCodeGenBlockSize` | FInt = 4 * 1024 * 1024 | CodeGen | Limit | 0.602 |  | master | Size of each executable memory block the native code allocator reserves (default 4 MiB). |
@@ -174,12 +175,12 @@ upstream hasn't taken.
 | `LuauGcTraceUdata` | FFlag | VM | Feature | 0.731 | Recommended | master | Adds per-tag userdata mark callbacks and a weak registry, so userdata can tell the GC which Lua values they reference. |
 | `LuauImproveUniqueTableWidthSubtyping` | FFlag | Analysis | Fix | 0.728 | Recommended | master | Checks properties missing from a fresh table literal against the expected type as `nil` with the right variance, improving width subtyping for literals. |
 | `LuauIndentTypeMismatchMaxTypeLength` | FInt = 10 | Analysis | Limit | 0.602 |  | master | Type mismatch errors put the given and wanted types on separate indented lines when either is longer than this (default 10). |
-| `LuauInlineHitsThreshold` | FInt = 32 | VM | Limit | 0.721 |  | master | Number of hits a call-feedback slot needs before the VM asks the JIT inliner to inline that call target (default 32). |
+| `LuauInlineHitsThreshold` | FInt = 32 | VM | Limit | 0.721 |  | master | Number of hits a call-feedback slot needs before runtime inlining inlines that call target (default 32). |
 | `LuauInstantiateInSubtyping` | FFlag | Analysis | Analysis | 0.602 |  | master | Makes the old solver's unifier instantiate generic function subtypes before unifying them. |
-| `LuauJitInlineSmallFunSize` | FInt = 128 | VM | Limit | 0.729 |  | master | Call targets with at most this many instructions skip the JIT inliner's cost model and are inlined directly (default 128). |
-| `LuauJitInlineThreshold` | FInt = 25 | VM | Limit | 0.729 |  | master | Base cost threshold the JIT inliner allows for an inlined call target before scaling it by the expected profit (default 25). |
-| `LuauJitInlineThresholdMaxBoost` | FInt = 300 | VM | Limit | 0.729 |  | master | Maximum percentage by which the JIT inliner may scale its inline threshold when inlining saves cost (default 300). |
-| `LuauJitInlineTooLongFunSize` | FInt = 0xFFFF | VM | Limit | 0.729 |  | master | The JIT inliner refuses callers or targets with more instructions than this (default `0xFFFF`). |
+| `LuauJitInlineSmallFunSize` | FInt = 128 | VM | Limit | 0.729 |  | master | Call targets with at most this many instructions skip runtime inlining's cost model and are inlined directly (default 128). |
+| `LuauJitInlineThreshold` | FInt = 25 | VM | Limit | 0.729 |  | master | Base cost threshold runtime inlining allows for an inlined call target before scaling it by the expected profit (default 25). |
+| `LuauJitInlineThresholdMaxBoost` | FInt = 300 | VM | Limit | 0.729 |  | master | Maximum percentage by which runtime inlining may scale its inline threshold when inlining saves cost (default 300). |
+| `LuauJitInlineTooLongFunSize` | FInt = 0xFFFF | VM | Limit | 0.729 |  | master | Runtime inlining refuses callers or targets with more instructions than this (default `0xFFFF`). |
 | `LuauMaxCFGDataflowIterations` | FInt = 2 | Analysis | Limit | 0.728 |  | master | Number of passes the experimental CFG type state dataflow makes over a function (default 2). |
 | `LuauNonStrictTypeCheckerRecursionLimit` | FInt = 300 | Analysis | Limit | 0.710 |  | master | Recursion limit for the nonstrict-mode type checker, with 0 meaning unlimited (default 300). |
 | `LuauNormalizeCacheLimit` | FInt = 100000 | Analysis | Limit | 0.602 |  | master | Maximum entries in the normalizer's caches before they are cleared, with 0 meaning unlimited (default 100000). |

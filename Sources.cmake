@@ -4,20 +4,25 @@ target_sources(Luwu.Common PRIVATE
     Common/include/Luau/Bytecode.h
     Common/include/Luau/BytecodeUtils.h
     Common/include/Luau/BytecodeWire.h
+    Common/include/Luau/Clock.h
     Common/include/Luau/DenseHash.h
     Common/include/Luau/ExperimentalFlags.h
     Common/include/Luau/FlagPresets.h
     Common/include/Luau/HashUtil.h
     Common/include/Luau/InsertionOrderedMap.h
+    Common/include/Luau/PageSize.h
+    Common/include/Luau/Pcg32.h
     Common/include/Luau/SmallVector.h
     Common/include/Luau/StringUtils.h
     Common/include/Luau/TimeTrace.h
+    Common/include/Luau/Utf8.h
     Common/include/Luau/Variant.h
     Common/include/Luau/VecDeque.h
 
-    Common/src/BytecodeWire.cpp
+    Common/src/Clock.cpp
     Common/src/FlagPresets.cpp
     Common/src/LuwuFlags.cpp
+    Common/src/PageSize.cpp
     Common/src/StringUtils.cpp
     Common/src/TimeTrace.cpp
 )
@@ -51,27 +56,30 @@ target_sources(Luwu.Ast PRIVATE
 target_sources(Luwu.Bytecode PRIVATE
     Bytecode/include/Luau/BytecodeBuilder.h
     Bytecode/include/Luau/BytecodeCallInliner.h
+    Bytecode/include/Luau/BytecodeDump.h
     Bytecode/include/Luau/BytecodeGraph.h
     Bytecode/include/Luau/BytecodeOps.h
     Bytecode/include/Luau/BytecodeValidation.h
+    Bytecode/include/Luau/BytecodeSlotAllocation.h
     Bytecode/include/Luau/Sccp.h
 
     Bytecode/src/BytecodeBuilder.cpp
+    Bytecode/src/BytecodeDump.cpp
     Bytecode/src/BytecodeGraph.cpp
     Bytecode/src/BytecodeGraphParser.h
     Bytecode/src/BytecodeGraphSerializer.h
     Bytecode/src/Sccp.cpp
 )
 
-# Luwu.Inliner Sources
-target_sources(Luwu.Inliner PRIVATE
-    Inliner/include/Luau/JitInliner.h
-    Inliner/include/luajitinliner.h
+# Runtime inliner sources, part of the VM library
+target_sources(Luwu.VM PRIVATE
+    Inliner/include/Luau/RuntimeInliner.h
+    Inliner/include/luaruntimeinliner.h
 
-    Inliner/src/JitInliner.cpp
+    Inliner/src/RuntimeInliner.cpp
     Inliner/src/TValueVmConstImpl.cpp
     Inliner/src/TValueVmConstImpl.h
-    Inliner/src/luajitinliner.cpp
+    Inliner/src/luaruntimeinliner.cpp
     Inliner/src/RuntimeBytecodeBuilder.h
 )
 
@@ -550,6 +558,7 @@ if(TARGET Luwu.UnitTest)
         tests/Generalization.test.cpp
         tests/InsertionOrderedMap.test.cpp
         tests/IostreamOptional.h
+        tests/ParseFix.h
         tests/IrAssembly.test.cpp
         tests/IrBuilder.test.cpp
         tests/IrCallWrapperX64.test.cpp

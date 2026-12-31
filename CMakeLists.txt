@@ -41,7 +41,6 @@ if (LUAU_BUILD_SHARED)
     add_library(Luwu.CLI.lib SHARED)
     add_library(Luwu.Ast SHARED)
     add_library(Luwu.Bytecode SHARED)
-    add_library(Luwu.Inliner SHARED)
     add_library(Luwu.Compiler SHARED)
     add_library(Luwu.Config SHARED)
     add_library(Luwu.Analysis SHARED)
@@ -54,7 +53,6 @@ else()
     add_library(Luwu.CLI.lib STATIC)
     add_library(Luwu.Ast STATIC)
     add_library(Luwu.Bytecode STATIC)
-    add_library(Luwu.Inliner STATIC)
     add_library(Luwu.Compiler STATIC)
     add_library(Luwu.Config STATIC)
     add_library(Luwu.Analysis STATIC)
@@ -99,6 +97,24 @@ include(Sources.cmake)
 target_compile_features(Luwu.Common PUBLIC cxx_std_17)
 target_include_directories(Luwu.Common PUBLIC Common/include)
 
+# checks that the public C headers match tools/c_api/c_api.luwon. A copy of the sources without tools/ skips it.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/c_api/check.cmake")
+    file(GLOB LUWU_PUBLIC_HEADERS CONFIGURE_DEPENDS */include/*.h */include/*/*.h)
+    add_custom_command(
+        OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/c_api.stamp"
+        COMMAND ${CMAKE_COMMAND} -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/c_api/check.cmake"
+        COMMAND ${CMAKE_COMMAND} -E touch "${CMAKE_CURRENT_BINARY_DIR}/c_api.stamp"
+        DEPENDS
+            ${LUWU_PUBLIC_HEADERS}
+            tools/c_api/c_api.luwon
+            tools/c_api/generated.txt
+            tools/c_api/check.cmake
+        VERBATIM
+    )
+    add_custom_target(Luwu.CApiCheck DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/c_api.stamp")
+    add_dependencies(Luwu.Common Luwu.CApiCheck)
+endif()
+
 target_compile_features(Luwu.CLI.lib PUBLIC cxx_std_17)
 target_include_directories(Luwu.CLI.lib PUBLIC CLI/include)
 target_link_libraries(Luwu.CLI.lib PRIVATE Luwu.Common Luwu.Config)
@@ -110,12 +126,6 @@ target_link_libraries(Luwu.Ast PUBLIC Luwu.Common)
 target_compile_features(Luwu.Bytecode PUBLIC cxx_std_17)
 target_include_directories(Luwu.Bytecode PUBLIC Bytecode/include)
 target_link_libraries(Luwu.Bytecode PUBLIC Luwu.Common)
-
-target_compile_features(Luwu.Inliner PUBLIC cxx_std_17)
-target_include_directories(Luwu.Inliner PUBLIC Inliner/include)
-target_include_directories(Luwu.Inliner PRIVATE Bytecode/src)
-target_link_libraries(Luwu.Inliner PRIVATE Luwu.VM Luwu.VM.Internals)
-target_link_libraries(Luwu.Inliner PUBLIC Luwu.Bytecode)
 
 target_compile_features(Luwu.Compiler PUBLIC cxx_std_17)
 target_include_directories(Luwu.Compiler PUBLIC Compiler/include)
@@ -136,9 +146,12 @@ target_include_directories(Luwu.CodeGen PUBLIC CodeGen/include)
 target_link_libraries(Luwu.CodeGen PRIVATE Luwu.VM Luwu.VM.Internals) # Code generation needs VM internals
 target_link_libraries(Luwu.CodeGen PUBLIC Luwu.Common)
 
-target_compile_features(Luwu.VM PRIVATE cxx_std_11)
-target_include_directories(Luwu.VM PUBLIC VM/include)
+# The runtime inliner is part of the VM and needs C++17. VM/src itself only needs C++11.
+target_compile_features(Luwu.VM PRIVATE cxx_std_17)
+target_include_directories(Luwu.VM PUBLIC VM/include Inliner/include)
+target_include_directories(Luwu.VM PRIVATE VM/src Bytecode/src)
 target_link_libraries(Luwu.VM PUBLIC Luwu.Common)
+target_link_libraries(Luwu.VM PRIVATE Luwu.Bytecode)
 
 target_compile_features(Luwu.Require PUBLIC cxx_std_17)
 target_include_directories(Luwu.Require PUBLIC Require/include)
@@ -279,7 +292,7 @@ if(LUAU_BUILD_CLI)
 
     target_include_directories(Luwu.Repl.CLI PRIVATE extern extern/isocline/include)
 
-    target_link_libraries(Luwu.Repl.CLI PRIVATE Luwu.Compiler Luwu.Inliner Luwu.Config Luwu.CodeGen Luwu.VM Luwu.Require Luwu.CLI.lib isocline)
+    target_link_libraries(Luwu.Repl.CLI PRIVATE Luwu.Compiler Luwu.Config Luwu.CodeGen Luwu.VM Luwu.Require Luwu.CLI.lib isocline)
 
     target_link_libraries(Luwu.Repl.CLI PRIVATE osthreads)
     target_link_libraries(Luwu.Reduce.CLI PRIVATE osthreads)
@@ -310,7 +323,7 @@ if(LUAU_BUILD_TESTS)
     target_compile_options(Luwu.Conformance PRIVATE ${LUAU_OPTIONS})
     target_compile_definitions(Luwu.Conformance PRIVATE DOCTEST_CONFIG_DOUBLE_STRINGIFY DOCTEST_CONFIG_USE_STD_HEADERS)
     target_include_directories(Luwu.Conformance PRIVATE extern VM/src)
-    target_link_libraries(Luwu.Conformance PRIVATE Luwu.Analysis Luwu.Bytecode Luwu.Inliner Luwu.Compiler Luwu.CodeGen Luwu.VM)
+    target_link_libraries(Luwu.Conformance PRIVATE Luwu.Analysis Luwu.Bytecode Luwu.Compiler Luwu.CodeGen Luwu.VM)
     if(CMAKE_SYSTEM_NAME MATCHES "Android|iOS")
         set(LUAU_CONFORMANCE_SOURCE_DIR "Client/Luau/tests/conformance")
     else ()
@@ -328,7 +341,7 @@ if(LUAU_BUILD_TESTS)
     target_compile_options(Luwu.CLI.Test PRIVATE ${LUAU_OPTIONS})
     target_compile_definitions(Luwu.CLI.Test PRIVATE DOCTEST_CONFIG_USE_STD_HEADERS)
     target_include_directories(Luwu.CLI.Test PRIVATE extern CLI)
-    target_link_libraries(Luwu.CLI.Test PRIVATE Luwu.Compiler Luwu.Inliner Luwu.Config Luwu.CodeGen Luwu.VM Luwu.Require Luwu.CLI.lib isocline)
+    target_link_libraries(Luwu.CLI.Test PRIVATE Luwu.Compiler Luwu.Config Luwu.CodeGen Luwu.VM Luwu.Require Luwu.CLI.lib isocline)
     target_link_libraries(Luwu.CLI.Test PRIVATE osthreads)
 
     if(LUAU_BUILD_FUZZ)

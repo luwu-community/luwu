@@ -205,6 +205,11 @@ bool startsWith(std::string_view haystack, std::string_view needle)
     return haystack.size() >= needle.size() && haystack.substr(0, needle.size()) == needle;
 }
 
+bool endsWith(std::string_view haystack, std::string_view needle)
+{
+    return haystack.size() >= needle.size() && haystack.substr(haystack.size() - needle.size()) == needle;
+}
+
 bool equalsLower(std::string_view lhs, std::string_view rhs)
 {
     if (lhs.size() != rhs.size())
@@ -234,6 +239,17 @@ size_t hashRange(const char* data, size_t size)
 bool isIdentifier(std::string_view s)
 {
     return (s.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ01234567890_") == std::string::npos);
+}
+
+bool isPrintable(std::string_view s)
+{
+    for (char c : s)
+    {
+        if (unsigned(c) < ' ')
+            return false;
+    }
+
+    return true;
 }
 
 std::string escape(std::string_view s, bool escapeForInterpString)
@@ -299,6 +315,14 @@ std::string escape(std::string_view s, bool escapeForInterpString)
 static bool isWhitespace(char c)
 {
     return c == ' ' || c == '\n' || c == '\r' || c == '\t';
+}
+
+void padToColumn(std::string& text, size_t lineStart, int column)
+{
+    int pad = column - int(text.size() - lineStart);
+
+    if (pad > 0)
+        text.append(pad, ' ');
 }
 
 std::string_view strip(std::string_view s)

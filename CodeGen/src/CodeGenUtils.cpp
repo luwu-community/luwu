@@ -59,10 +59,9 @@ static void patchCachedMemberSlot(const Instruction* pc, uint32_t offset)
 
 #define VM_INTERRUPT() \
     { \
-        void (*interrupt)(lua_State*, int) = L->global->cb.interrupt; \
-        if (LUAU_UNLIKELY(!!interrupt)) \
+        if (LUAU_UNLIKELY(!!L->global->cb.interrupt)) \
         { /* the interrupt hook is called right before we advance pc */ \
-            VM_PROTECT(L->ci->savedpc++; interrupt(L, -1)); \
+            VM_PROTECT(L->ci->savedpc++; luaD_callinterrupt(L)); \
             if (L->status != 0) \
             { \
                 L->ci->savedpc--; \
@@ -248,26 +247,8 @@ Closure* callProlog(lua_State* L, TValue* ra, StkId argtop, int nresults)
 
 void callEpilogC(lua_State* L, int nresults, int n)
 {
-    // ci is our callinfo, cip is our parent
-    CallInfo* ci = L->ci;
-    CallInfo* cip = ci - 1;
-
-    // copy return values into parent stack (but only up to nresults!), fill the rest with nil
-    // note: in MULTRET context nresults starts as -1 so i != 0 condition never activates intentionally
-    StkId res = ci->func;
-    StkId vali = L->top - n;
-    StkId valend = L->top;
-
-    int i;
-    for (i = nresults; i != 0 && vali < valend; i--)
-        setobj2s(L, res++, vali++);
-    while (i-- > 0)
-        setnilvalue(res++);
-
-    // pop the stack frame
-    L->ci = cip;
-    L->base = cip->base;
-    L->top = (nresults == LUA_MULTRET) ? res : cip->top;
+    LUAU_ASSERT(L->ci->nresults == nresults); // callProlog stored it
+    luau_poscall(L, L->top - n);
 }
 
 Udata* newUserdata(lua_State* L, size_t s, int tag)
@@ -391,6 +372,33 @@ Closure* callFallback(lua_State* L, StkId ra, StkId argtop, int nresults)
         // keep executing current function
         return NULL;
     }
+}
+
+// Counts a native call towards runtime inlining, like LOP_CALLFB does in the interpreter. Native code has already moved savedpc past
+// the call. The word before savedpc is the call's feedback slot.
+static void recordCallHit(lua_State* L, const TValue* callee)
+{
+    Instruction* slot = const_cast<Instruction*>(L->ci->savedpc) - 1;
+    LUAU_ASSERT(LUAU_INSN_OP(slot[-1]) == LOP_CALLFB);
+
+    if (LUAU_LIKELY(*slot == LUAU_INSN_FBSLOT_SEALED))
+        return;
+
+    bool countsMore = ttisfunction(callee) && luaF_recordhit(L, clvalue(L->ci->func), clvalue(callee), *slot);
+    if (!countsMore)
+        *slot = LUAU_INSN_FBSLOT_SEALED;
+}
+
+Closure* callPrologRecordHit(lua_State* L, TValue* ra, StkId argtop, int nresults)
+{
+    recordCallHit(L, ra);
+    return callProlog(L, ra, argtop, nresults);
+}
+
+Closure* callFallbackRecordHit(lua_State* L, StkId ra, StkId argtop, int nresults)
+{
+    recordCallHit(L, ra);
+    return callFallback(L, ra, argtop, nresults);
 }
 
 const Instruction* executeGETGLOBAL(lua_State* L, const Instruction* pc, StkId base, TValue* k)
@@ -862,8 +870,8 @@ const Instruction* executeNAMECALL(lua_State* L, const Instruction* pc, StkId ba
         }
     }
 
-    // intentional fallthrough to CALL
-    LUAU_ASSERT(LUAU_INSN_OP(*pc) == LOP_CALL || LUAU_INSN_OP(*pc) == LOP_CALLFB);
+    // intentional fallthrough to CALL, or to the guard that runtime inlining puts before it
+    LUAU_ASSERT(LUAU_INSN_OP(*pc) == LOP_CALL || LUAU_INSN_OP(*pc) == LOP_CALLFB || LUAU_INSN_OP(*pc) == LOP_CMPPROTO);
     return pc;
 }
 

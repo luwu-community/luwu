@@ -68,6 +68,18 @@ static void validatetable(global_State* g, LuaTable* h)
     }
 }
 
+// Luwu: a black closure may point at a white inlined copy, because luaF_promoteproto switches the closure over without a
+// write barrier. The copy is still collected correctly while one of the functions it was made from is gray: propagating that
+// gray function marks the copy.
+static bool isawaitedcopy(Proto* p)
+{
+    for (Proto* original = p->deoptimized; original; original = original->deoptimized)
+        if (isgray(obj2gco(original)))
+            return true;
+
+    return false;
+}
+
 static void validateclosure(global_State* g, Closure* cl)
 {
     validateobjref(g, obj2gco(cl), obj2gco(cl->env));
@@ -81,7 +93,10 @@ static void validateclosure(global_State* g, Closure* cl)
     {
         LUAU_ASSERT(cl->nupvalues == cl->l.p->nups);
 
-        validateobjref(g, obj2gco(cl), obj2gco(cl->l.p));
+        if (isawaitedcopy(cl->l.p))
+            LUAU_ASSERT(!isdead(g, obj2gco(cl->l.p)));
+        else
+            validateobjref(g, obj2gco(cl), obj2gco(cl->l.p));
 
         for (int i = 0; i < cl->nupvalues; ++i)
             validateref(g, obj2gco(cl), &cl->l.uprefs[i]);
@@ -97,6 +112,8 @@ static void validatestack(global_State* g, lua_State* l)
         LUAU_ASSERT(l->stack <= ci->base);
         LUAU_ASSERT(ci->func <= ci->base && ci->base <= ci->top);
         LUAU_ASSERT(ci->top <= l->stack_last);
+        if (ci > l->base_ci && (ci->flags & LUA_CALLINFO_TAIL) && ci->tailp)
+            LUAU_ASSERT(!isdead(g, obj2gco(ci->tailp)));
     }
 
     // note: stack refs can violate gc invariant so we only check for liveness
@@ -140,6 +157,9 @@ static void validateproto(global_State* g, Proto* f)
 
     if (f->ownerclass)
         validateobjref(g, obj2gco(f), obj2gco(f->ownerclass));
+
+    if (f->optimized)
+        validateobjref(g, obj2gco(f), obj2gco(f->optimized));
 }
 
 // Luwu Classes (rfcs/classes): a class whose construction failed with LUA_ERRMEM (luaR_newclass) stays
@@ -567,7 +587,8 @@ static void dumpbuffer(FILE* f, Buffer* b)
 static void dumpproto(FILE* f, Proto* p)
 {
     size_t size = sizeof(Proto) + sizeof(Instruction) * p->sizecode + sizeof(Proto*) * p->sizep + sizeof(TValue) * p->sizek + p->sizelineinfo +
-                  sizeof(LocVar) * p->sizelocvars + sizeof(TString*) * p->sizeupvalues;
+                  sizeof(LocVar) * p->sizelocvars + sizeof(TString*) * p->sizeupvalues + sizeof(InlineSite) * p->sizeinlinesites +
+                  sizeof(InlineRange) * p->sizeinlineranges;
 
     fprintf(f, "{\"type\":\"proto\",\"cat\":%d,\"size\":%d", p->memcat, int(size));
 
@@ -993,7 +1014,8 @@ static void enumbuffer(EnumContext* ctx, Buffer* b)
 static void enumproto(EnumContext* ctx, Proto* p)
 {
     size_t size = sizeof(Proto) + sizeof(Instruction) * p->sizecode + sizeof(Proto*) * p->sizep + sizeof(TValue) * p->sizek + p->sizelineinfo +
-                  sizeof(LocVar) * p->sizelocvars + sizeof(TString*) * p->sizeupvalues;
+                  sizeof(LocVar) * p->sizelocvars + sizeof(TString*) * p->sizeupvalues + sizeof(InlineSite) * p->sizeinlinesites +
+                  sizeof(InlineRange) * p->sizeinlineranges;
 
     if (p->execdata && ctx->L->global->ecb.getmemorysize)
     {
@@ -1017,6 +1039,9 @@ static void enumproto(EnumContext* ctx, Proto* p)
 
     for (int i = 0; i < p->sizep; ++i)
         enumedge(ctx, obj2gco(p), obj2gco(p->p[i]), "protos");
+
+    for (int i = 0; i < p->sizeinlinesites; ++i)
+        enumedge(ctx, obj2gco(p), obj2gco(p->inlinesites[i].p), "inlined");
 
     if (p->ownerclass)
         enumedge(ctx, obj2gco(p), obj2gco(p->ownerclass), "ownerclass");

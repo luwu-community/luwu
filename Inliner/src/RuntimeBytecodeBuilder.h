@@ -5,35 +5,43 @@
 #include "Luau/BytecodeGraph.h"
 
 #include "lgc.h"
-#include "lmem.h"
 #include "lobject.h"
 
 #include <cmath>
 
 namespace Luau
 {
-namespace JitInliner
+namespace RuntimeInliner
 {
+
+// Where an instruction came from. In the inliner's graphs, BcInst::line is an index into a list of these.
+struct CodeLocation
+{
+    int line = 0;
+    int site = -1; // index in Proto::inlinesites
+};
+
+// BcInst::line of an instruction that inlining adds. Such an instruction gets the location of the previous instruction.
+constexpr uint32_t kNoLocation = 0;
 
 struct CodeData
 {
     std::vector<Instruction> code;
     int linegaplog2 = 0;
-    uint8_t* lineinfo = nullptr;
-    int* abslineinfo = nullptr;
-    uint32_t sizelineinfo = 0;
+    // the contents of Proto::lineinfo and Proto::abslineinfo
+    std::vector<uint8_t> lineOffsets;
+    std::vector<int> baselines;
+    std::vector<InlineRange> inlineRanges;
     std::vector<uint32_t> fbSlotPCs;
 };
 
 struct RuntimeBytecodeBuilder : public BytecodeBuilder
 {
-    lua_State* L;
     std::vector<TValue*>& runtimeConstants;
     std::vector<Proto*>& protos;
 
-    explicit RuntimeBytecodeBuilder(lua_State* L, std::vector<TValue*>& constants, std::vector<Proto*>& protos, BytecodeEncoder* encoder = nullptr)
+    explicit RuntimeBytecodeBuilder(std::vector<TValue*>& constants, std::vector<Proto*>& protos, BytecodeEncoder* encoder = nullptr)
         : BytecodeBuilder(encoder)
-        , L(L)
         , runtimeConstants(constants)
         , protos(protos)
     {
@@ -90,17 +98,6 @@ struct RuntimeBytecodeBuilder : public BytecodeBuilder
         return ccl->nupvalues;
     }
 
-    bool printableStringConstant(const char* str, size_t len) const
-    {
-        for (size_t i = 0; i < len; ++i)
-        {
-            if (unsigned(str[i]) < ' ')
-                return false;
-        }
-
-        return true;
-    }
-
     void dumpConstant(std::string& result, int k, bool detailed) const override
     {
         LUAU_ASSERT(unsigned(k) < runtimeConstants.size());
@@ -130,7 +127,7 @@ struct RuntimeBytecodeBuilder : public BytecodeBuilder
         {
             TString* str = tsvalue(c);
 
-            if (printableStringConstant(str->data, str->len))
+            if (isPrintable({str->data, str->len}))
             {
                 if (str->len < 32)
                     formatAppend(result, "'%.*s'", str->len, str->data);
@@ -185,7 +182,27 @@ struct RuntimeBytecodeBuilder : public BytecodeBuilder
         }
     }
 
-    CodeData finishAndDumpCode(uint8_t maxstacksize, uint8_t numupvalues)
+    // Replaces the location index of every instruction with its line, and returns the ranges that came from inlined functions.
+    std::vector<InlineRange> resolveLocations(const std::vector<CodeLocation>& locations)
+    {
+        std::vector<InlineRange> ranges;
+        CodeLocation current;
+
+        for (size_t i = 0; i < lines.size(); ++i)
+        {
+            if (lines[i] != int(kNoLocation))
+                current = locations[lines[i]];
+
+            lines[i] = current.line;
+
+            if (current.site != (ranges.empty() ? -1 : ranges.back().site))
+                ranges.push_back({int(i), current.site});
+        }
+
+        return ranges;
+    }
+
+    CodeData finishAndDumpCode(uint8_t maxstacksize, uint8_t numupvalues, const std::vector<CodeLocation>& locations)
     {
         LUAU_ASSERT(currentFunction != ~0u);
 
@@ -204,6 +221,7 @@ struct RuntimeBytecodeBuilder : public BytecodeBuilder
 
         CodeData result;
         result.code = insns;
+        result.inlineRanges = resolveLocations(locations);
 
         if (encoder)
             encoder->encode(result.code.data(), result.code.size());
@@ -212,17 +230,12 @@ struct RuntimeBytecodeBuilder : public BytecodeBuilder
         int span = calcLinesSpan();
         result.linegaplog2 = int(std::log2(span));
         int intervals = ((int(insns.size()) - 1) >> result.linegaplog2) + 1;
-        int absoffset = (insns.size() + 3) & ~3;
+        result.baselines.resize(intervals);
+        fillBaselineInfo(span, result.baselines.data(), result.baselines.size());
 
-        const int sizelineinfo = absoffset + intervals * sizeof(int);
-        result.lineinfo = luaM_newarray(L, sizelineinfo, uint8_t, L->activememcat);
-        result.sizelineinfo = sizelineinfo;
-        result.abslineinfo = (int*)(result.lineinfo + absoffset);
-
-        fillBaselineInfo(span, result.abslineinfo, intervals);
-
+        result.lineOffsets.resize(lines.size());
         for (size_t i = 0; i < lines.size(); ++i)
-            result.lineinfo[i] = lines[i] - result.abslineinfo[i >> result.linegaplog2];
+            result.lineOffsets[i] = uint8_t(lines[i] - result.baselines[i >> result.linegaplog2]);
 
         clearState();
 
@@ -230,5 +243,5 @@ struct RuntimeBytecodeBuilder : public BytecodeBuilder
     }
 };
 
-} // namespace JitInliner
+} // namespace RuntimeInliner
 } // namespace Luau

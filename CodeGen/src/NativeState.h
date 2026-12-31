@@ -58,6 +58,9 @@ struct NativeContext
     void (*luaC_barrierback)(lua_State* L, GCObject* o, GCObject** gclist) = nullptr;
     size_t (*luaC_step)(lua_State* L, bool assist) = nullptr;
 
+    // Luwu: see luaD_callinterrupt
+    void (*luaD_callinterrupt)(lua_State* L) = nullptr;
+
     void (*luaF_close)(lua_State* L, StkId level) = nullptr;
     UpVal* (*luaF_findupval)(lua_State* L, StkId level) = nullptr;
     Closure* (*luaF_newLclosure)(lua_State* L, int nelems, LuaTable* e, Proto* p) = nullptr;
@@ -114,6 +117,10 @@ struct NativeContext
     void (*executeGETVARARGSConst)(lua_State* L, StkId base, int rai, int b) = nullptr;
     const Instruction* (*executeDUPCLOSURE)(lua_State* L, const Instruction* pc, StkId base, TValue* k) = nullptr;
     const Instruction* (*executePREPVARARGS)(lua_State* L, const Instruction* pc, StkId base, TValue* k) = nullptr;
+
+    // Versions of callProlog and callFallback for calls that count towards runtime inlining
+    Closure* (*callPrologRecordHit)(lua_State* L, TValue* ra, StkId argtop, int nresults) = nullptr;
+    Closure* (*callFallbackRecordHit)(lua_State* L, StkId ra, StkId argtop, int nresults) = nullptr;
 
     // Fast call methods, implemented in C
     luau_FastFunction luauF_table[256] = {};

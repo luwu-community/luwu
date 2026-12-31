@@ -46,6 +46,7 @@ static bool isUnsafeToSink(IrInst& inst)
 
     // Upvalue read: SET_UPVALUE to the same upvalue slot
     case IrCmd::GET_UPVALUE:
+    case IrCmd::GET_CLOSURE_UPVALUE:
 
     // Reads table array metadata: TABLE_SETNUM can grow the array and change the length
     // Table can also get collected by a GC assist
