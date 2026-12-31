@@ -10,6 +10,13 @@ namespace Luau
 static_assert((0 LUWU_PLACEMENT_WORDS(X)) == LBC_CLASSMEMBER_PLACEMENT, "LBC_CLASSMEMBER_PLACEMENT has the bit of every placement word");
 #undef X
 
+Placement Placement::copiedToClass(PlacementWord instances) const
+{
+    const Placement everyReader = Placement(PlacementWord::Classes) | instances;
+    const Placement readers = among(everyReader);
+    return readers == everyReader ? kSharedPlacement : readers.in(/* inTrait= */ false);
+}
+
 Placement Placement::ofScopedField() const
 {
     if (!isOnValue())

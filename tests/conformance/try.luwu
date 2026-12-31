@@ -294,7 +294,7 @@ do
     assert(tostring(wrongvalue.error) == "objects of class 'Err' do not have a field or function named 'value'")
     const wronglines = try good.line
     assert(class.isinstance(wronglines.error, Error.MissingMember) and wronglines.error.name == "line")
-    assert(tostring(wronglines.error) == "objects of class 'Ok' do not have a field or function named 'line'")
+    assert(tostring(wronglines.error) == if type(good) == "tag" then "Tag 'Ok' has no field 'line'" else "objects of class 'Ok' do not have a field or function named 'line'")
 
     -- `ok`, `err` and `expect` answer like the object's methods
     const okvalue = good:ok()
@@ -319,7 +319,8 @@ do
     const holder = Ok(1)
     tostring("an unrelated call, which leaves an older position saved")
     const missing = try holder.error
-    assert(missing.line == debug.info(1, "l") - 1 and string.find(tostring(missing.error), "objects of class 'Ok'", 1, true))
+    assert(missing.line == debug.info(1, "l") - 1 and string.find(tostring(missing.error), "'Ok'", 1, true))
+    assert(class.isinstance(missing.error, Error.MissingMember) and missing.error.name == "error")
 end
 
 -- a Luau-style `try` function is still a function

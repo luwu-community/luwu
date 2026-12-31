@@ -3,6 +3,8 @@
 
 #include "Luau/Label.h"
 
+#include "lua.h"
+
 namespace Luau
 {
 namespace CodeGen
@@ -17,6 +19,31 @@ constexpr unsigned kTKeyTagBits = 5;
 constexpr unsigned kTKeyTagMask = (1 << kTKeyTagBits) - 1;
 
 constexpr unsigned kOffsetOfInstructionC = 3;
+
+// Luwu Tags (rfcs/tags.md): the payloads MAKE_TAG_EXTRA leaves to the fallback because luaY_settag boxes each one
+constexpr uint8_t kTagPayloadsRefused[] = {
+#if LUA_VECTOR_DOUBLE == 0
+    LUA_TVECTOR,
+#endif
+    LUA_TLIGHTUSERDATA,
+    LUA_TTAG,
+    LUA_TGCTAG,
+};
+
+inline bool tagPayloadRefused(uint8_t tag)
+{
+    for (uint8_t refused : kTagPayloadsRefused)
+        if (tag == refused)
+            return true;
+
+    return false;
+}
+
+// Luwu Tags (rfcs/tags.md): a payload whose `extra` is its integer mode, which the tag keeps
+inline bool tagPayloadHasMode(uint8_t tag)
+{
+    return tag == LUA_TINTEGER || tag == LUA_THEAPINTEGER;
+}
 
 constexpr unsigned kLimitedGprRegCount = 7;
 constexpr unsigned kLimitedSimdRegCount = 6;
