@@ -351,58 +351,48 @@ static std::string quotedTypes(const std::vector<TypeId>& members)
     return list;
 }
 
-// Luwu: what `type()` gives for a union member, for telling members apart; nullopt when the type alone can't say
-static std::optional<std::string> typeNameOf(TypeId member)
+// Luwu: a check on `type(value)` that the union's members in `having` pass and those in `lacking` fail, or nullopt when there
+// is none. `type(value) == "table"` isn't one: a vector or an object can fit a table type and fails it. The check for tables
+// rules out the other members: `type(value) ~= "string"`.
+static std::optional<std::string> typeNameCheck(const std::string& value, const std::vector<TypeId>& having, const std::vector<TypeId>& lacking)
 {
-    member = follow(member);
-    if (const PrimitiveType* pt = get<PrimitiveType>(member))
+    auto isTable = [](TypeId member)
     {
-        switch (pt->type)
-        {
-        case PrimitiveType::NilType:
-            return "nil";
-        case PrimitiveType::Boolean:
-            return "boolean";
-        case PrimitiveType::Number:
-            return "number";
-        case PrimitiveType::String:
-            return "string";
-        case PrimitiveType::Thread:
-            return "thread";
-        case PrimitiveType::Buffer:
-            return "buffer";
-        default:
-            return std::nullopt;
-        }
-    }
-    if (const SingletonType* st = get<SingletonType>(member))
-        return get<BooleanSingleton>(st) ? "boolean" : "string";
-    if (get<FunctionType>(member))
-        return "function";
-    if (get<TableType>(member))
-        return "table";
-    return std::nullopt;
-}
+        return get<TableType>(follow(member)) != nullptr;
+    };
 
-// Luwu: the `type()` name every member in `having` shares and no member in `lacking` has; nullopt when there is none
-static std::optional<std::string> separatingTypeName(const std::vector<TypeId>& having, const std::vector<TypeId>& lacking)
-{
-    std::optional<std::string> shared = typeNameOf(having.front());
+    if (std::all_of(having.begin(), having.end(), isTable))
+    {
+        std::set<std::string_view> ruledOut;
+        std::string check;
+        for (TypeId member : lacking)
+        {
+            std::optional<std::string_view> name = runtimeTypeName(member);
+            if (!name)
+                return std::nullopt;
+            if (ruledOut.insert(*name).second)
+                check += (check.empty() ? "" : " and ") + ("type(" + value + ") ~= \"") + std::string(*name) + "\"";
+        }
+        return check;
+    }
+
+    std::optional<std::string_view> shared = runtimeTypeName(having.front());
     if (!shared)
         return std::nullopt;
 
     for (TypeId member : having)
     {
-        if (typeNameOf(member) != shared)
+        if (runtimeTypeName(member) != shared)
             return std::nullopt;
     }
     for (TypeId member : lacking)
     {
-        std::optional<std::string> name = typeNameOf(member);
-        if (!name || name == shared)
+        std::optional<std::string_view> name = runtimeTypeName(member);
+        bool passes = name ? name == shared : !isTable(member);
+        if (passes)
             return std::nullopt;
     }
-    return shared;
+    return "type(" + value + ") == \"" + std::string(*shared) + "\"";
 }
 
 // Luwu: the class whose objects `member` is; nullopt when it isn't a class object
@@ -449,8 +439,8 @@ static std::optional<std::string> narrowingCheck(const MissingUnionProperty& e, 
     if (std::optional<std::string> field = allTables ? discriminantField(ut, e.missing) : std::nullopt)
         return discriminantCheck(e.receiver.empty() ? *field : e.receiver + "." + *field, *field, having);
 
-    if (std::optional<std::string> name = separatingTypeName(having, e.missing))
-        return "type(" + value + ") == \"" + *name + "\"";
+    if (std::optional<std::string> check = typeNameCheck(value, having, e.missing))
+        return check;
 
     std::optional<std::string> cls = having.size() == 1 ? classOfObject(having.front()) : std::nullopt;
     if (cls)
@@ -1534,6 +1524,13 @@ struct ErrorConverter
         return message;
     }
 
+    std::string operator()(const ClassTypeofSpelling& e) const
+    {
+        const std::string spelling =
+            e.nameable ? "'class<" + e.className + ">'" : "'class<T>', where T is the type of '" + e.className + "' objects,";
+        return "Use " + spelling + " instead of '" + e.written + "' to get the class of '" + e.className + "'";
+    }
+
     std::string operator()(const LoopVariableMistake& e) const
     {
         return e.message;
@@ -1585,8 +1582,8 @@ struct ErrorConverter
     std::string operator()(const UninitializableClassField& e) const
     {
         return "Field '" + e.key +
-               "' will always be initialized to `nil` but is not marked as optional; consider providing a default field value, adding a class "
-               "parameter of the same name, or marking the field as optional with `?`";
+               "' will always be initialized to `nil` but its type doesn't allow `nil`. Give it a default value, add a class parameter of the "
+               "same name, or add `?` to its type";
     }
 
     std::string operator()(const CheckedFunctionIncorrectArgs& e) const
@@ -1999,9 +1996,9 @@ bool UnreachableCodeUse::operator==(const UnreachableCodeUse& rhs) const
     return use == rhs.use && name == rhs.name && reason == rhs.reason && showHelp == rhs.showHelp;
 }
 
-bool LoopVariableMistake::Fix::operator==(const Fix& rhs) const
+bool ClassTypeofSpelling::operator==(const ClassTypeofSpelling& rhs) const
 {
-    return title == rhs.title && range == rhs.range && replacement == rhs.replacement;
+    return className == rhs.className && written == rhs.written && nameable == rhs.nameable;
 }
 
 bool LoopVariableMistake::operator==(const LoopVariableMistake& rhs) const
@@ -2105,7 +2102,7 @@ bool IncorrectGenericParameterCount::operator==(const IncorrectGenericParameterC
 
 bool SyntaxError::operator==(const SyntaxError& rhs) const
 {
-    return message == rhs.message;
+    return message == rhs.message && fixes == rhs.fixes;
 }
 
 bool CodeTooComplex::operator==(const CodeTooComplex&) const
@@ -2608,7 +2605,7 @@ void copyError(T& e, TypeArena& destArena, CloneState& cloneState)
     else if constexpr (std::is_same_v<T, Typo> || std::is_same_v<T, UnreachableCodeUse> || std::is_same_v<T, NoTypeUse>)
     {
     }
-    else if constexpr (std::is_same_v<T, LoopVariableMistake>)
+    else if constexpr (std::is_same_v<T, LoopVariableMistake> || std::is_same_v<T, ClassTypeofSpelling>)
     {
     }
     else if constexpr (std::is_same_v<T, UninitializableClassField>)
