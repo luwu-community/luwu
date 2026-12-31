@@ -921,9 +921,9 @@ private:
             ClassField,
         };
         Kind kind = Kind::Statement;
-        // where the table property or class field starts, with its attributes and modifiers
+        // where the table property or class field starts. Attributes and modifiers are part of it.
         Position start = Position::missing();
-        // "class", "trait" or "enum", for a parameter or a field
+        // "class", "trait", or "enum", for a parameter or a field
         const char* bodyKind = "";
         // the access specifier written on the parameter or field, or nothing
         const char* specifier = "";
@@ -931,8 +931,8 @@ private:
         std::optional<Location> name = std::nullopt;
     };
 
-    // A type declared at a constructor parameter's type. Its error is reported before the class body starts, and gets its fix
-    // once the parser knows where the body is (addMisplacedParameterTypeFixes).
+    // A type declared at a constructor parameter's type. The error is reported before the class body starts.
+    // addMisplacedParameterTypeFixes adds the quick fix once the parser knows where the body is.
     struct MisplacedParameterType
     {
         size_t errorIndex;

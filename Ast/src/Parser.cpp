@@ -3975,6 +3975,7 @@ void Parser::reportMisplacedTypeDeclaration(const AstStatTypeAlias* alias, const
     {
         report(
             where,
+            // prose: quick fix added
             "Did you mean 'type %s = ..., %s: %s'? A type can't be declared after '%s:'",
             name.c_str(),
             member.c_str(),
@@ -3988,6 +3989,7 @@ void Parser::reportMisplacedTypeDeclaration(const AstStatTypeAlias* alias, const
         std::string suggested = isWholeType ? specifier + member + ": " + name : name;
         report(
             where,
+            // prose: quick fix added
             "Did you mean '%s'? Declare '%stype %s = ...' in the %s body",
             suggested.c_str(),
             specifier.c_str(),
@@ -4002,6 +4004,7 @@ void Parser::reportMisplacedTypeDeclaration(const AstStatTypeAlias* alias, const
     }
     else
     {
+        // prose: quick fix added
         report(where, "Did you mean '%s'? Declare 'type %s = ...' in a separate statement", name.c_str(), name.c_str());
         addFix(statementStart, "", "Declare 'type " + name + "' in a separate statement");
     }
