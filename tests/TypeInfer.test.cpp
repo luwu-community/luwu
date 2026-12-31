@@ -19,6 +19,7 @@
 LUAU_DYNAMIC_FASTINT(LuauConstraintGeneratorRecursionLimit)
 LUAU_DYNAMIC_FASTINT(LuauSubtypingRecursionLimit)
 
+LUAU_FASTFLAG(DebugLuwuFinalBindings)
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(LuwuHelpfulSubtypingErrors)
 LUAU_FASTFLAG(LuauInstantiateInSubtyping)
@@ -3150,6 +3151,8 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "unknown_variable_named_like_a_luwu_keyword_i
 TEST_CASE_FIXTURE(BuiltinsFixture, "unknown_variable_used_before_its_definition")
 {
     DOES_NOT_PASS_OLD_SOLVER_GUARD();
+    // The flag adds help that suggests `final`
+    ScopedFastFlag finalBindings{FFlag::DebugLuwuFinalBindings, false};
 
     CheckResult result = check(R"(
         local function f()

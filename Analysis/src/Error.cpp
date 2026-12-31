@@ -19,6 +19,7 @@
 #include "Luau/TypeFunction.h"
 #include "Luau/TypeUtils.h"
 #include "Luau/UnknownVariable.h"
+#include "Luau/VisitType.h"
 
 #include <optional>
 #include <set>
@@ -315,6 +316,77 @@ static const char* declarationKind(TypeId t)
     const ExternType* rootEtv = etv->root ? get<ExternType>(follow(*etv->root)) : nullptr;
     bool isTrait = etv->traitInfo || !etv->traitIntersection.empty() || (rootEtv && rootEtv->name == "trait");
     return isTrait ? "trait" : "class";
+}
+
+// The classes, traits, and tags in a type
+struct DeclaredTypes : TypeOnceVisitor
+{
+    std::vector<TypeId> found;
+
+    DeclaredTypes()
+        : TypeOnceVisitor("DeclaredTypes", /* skipBoundTypes */ true)
+    {
+    }
+
+    bool visit(TypeId ty, const ExternType& etv) override
+    {
+        if (etv.definitionLocation && !etv.printsAsBundle && luwuNominalKindOf(ty))
+            found.push_back(ty);
+
+        return false;
+    }
+};
+
+// Where the declaration of `etv` is, as seen from the module `from`
+static std::string declaredPlace(const ExternType& etv, const ModuleName& from, FileResolver* fileResolver)
+{
+    std::string line = std::to_string(etv.definitionLocation->begin.line + 1);
+    if (etv.definitionModuleName == from)
+        return "on line " + line;
+
+    const ModuleName& module = etv.definitionModuleName;
+    return "in module " + (fileResolver ? fileResolver->getHumanReadableModuleName(module) : module) + ":" + line;
+}
+
+// Luwu Classes (rfcs/classes): a note for a message that prints `given` and `other` when they have different classes,
+// traits, or tags with the same name in them. `position` is where the message has `given`, like "on the right".
+static std::optional<std::string> sameNameNote(
+    TypeId given,
+    TypeId other,
+    const std::string& position,
+    FileResolver* fileResolver
+)
+{
+    DeclaredTypes givenTypes;
+    DeclaredTypes otherTypes;
+    givenTypes.traverse(given);
+    otherTypes.traverse(other);
+
+    for (TypeId left : givenTypes.found)
+    {
+        for (TypeId right : otherTypes.found)
+        {
+            const ExternType* a = get<ExternType>(left);
+            const ExternType* b = get<ExternType>(right);
+            if (a->name != b->name)
+                continue;
+
+            std::string place = declaredPlace(*a, b->definitionModuleName, fileResolver);
+            std::string otherPlace = declaredPlace(*b, a->definitionModuleName, fileResolver);
+            // a class and its objects are two types of one declaration
+            if (place == otherPlace)
+                continue;
+
+            std::string kind = declarationKind(left);
+            std::string otherKind = declarationKind(right);
+            std::string kinds = kind != otherKind ? "types" : kind == "class" ? "classes" : kind + "s";
+            // prose: user's wording
+            return "The '" + a->name + "' " + position + " is the " + kind + " defined " + place + ", not the " +
+                   (kind == otherKind ? "one" : otherKind) + " defined " + otherPlace + " (different " + kinds + " with the same name)";
+        }
+    }
+
+    return std::nullopt;
 }
 
 // Luwu bundles: whether `t` is a bundle class instance
@@ -1360,9 +1432,11 @@ struct ErrorConverter
             }
         }
 
+        // the messages above already tell the two apart
+        std::optional<std::string> note =
+            result.empty() ? sameNameNote(tm.givenType, tm.wantedType, "given", fileResolver) : std::nullopt;
         if (result.empty())
             result = constructErrorMessage(std::move(givenTypeName), std::move(wantedTypeName), std::nullopt, std::nullopt);
-
 
         if (tm.error)
         {
@@ -1376,6 +1450,9 @@ struct ErrorConverter
         else
             appendNamesAndReason(result, tm.whereDeclarations, tm.reason);
 
+        if (note)
+            result += "\n\n" + *note;
+
         return result;
     }
 
@@ -1384,11 +1461,20 @@ struct ErrorConverter
         switch (e.context)
         {
         case UnknownSymbol::Binding:
+        {
             if (e.traitQualifier && e.unbound == UnknownSymbol::Unbound::NotDefined)
                 return unknownTraitQualifierMessage(e, *e.traitQualifier);
             if (isEnvironmentGlobal(e.name))
                 return describeMissingEnvironmentGlobal(e.name);
-            return unknownVariableMessage(e);
+
+            std::string message = unknownVariableMessage(e);
+            // prose: user's wording
+            if (e.finalHint == UnknownSymbol::FinalHint::Function)
+                Helpifier{e.showHelp}.appendTo(message, "Final bindings", {"Use 'final function " + e.name + "' to call it from functions above"});
+            else if (e.finalHint == UnknownSymbol::FinalHint::Value)
+                Helpifier{e.showHelp}.appendTo(message, "Final bindings", {"Use 'final " + e.name + "' to read it from functions above"});
+            return message;
+        }
         case UnknownSymbol::Type:
             if (!e.disabledFlags.empty())
                 return disabledBuiltinMessage(e.qualifier == UnknownSymbol::Qualifier::NotAModule ? e.module : e.name, e.disabledFlags, e.showHelp);
@@ -1493,6 +1579,8 @@ struct ErrorConverter
 
         if (std::optional<std::string> help = classComparisonHelp(e))
             message += "\n\n" + *help;
+        else if (std::optional<std::string> note = sameNameNote(e.right, e.left, "on the right", fileResolver))
+            message += "\n\n" + *note;
 
         return message;
     }
@@ -1978,6 +2066,8 @@ struct ErrorConverter
         std::string message = "Cannot cast '" + toString(e.left) + "' into '" + toString(e.right) + "' because the types are unrelated";
         if (std::optional<std::string> help = bundleCastHelp(e))
             message += "\n\n" + *help;
+        else if (std::optional<std::string> note = sameNameNote(e.left, e.right, "being cast", fileResolver))
+            message += "\n\n" + *note;
         return message;
     }
 
@@ -2856,7 +2946,7 @@ bool TypeMismatch::Explained::operator==(const Explained& rhs) const
 bool UnknownSymbol::operator==(const UnknownSymbol& rhs) const
 {
     return name == rhs.name && qualifier == rhs.qualifier && unbound == rhs.unbound && meant == rhs.meant && definition == rhs.definition &&
-           traitQualifier == rhs.traitQualifier && disabledFlags == rhs.disabledFlags && showHelp == rhs.showHelp;
+           traitQualifier == rhs.traitQualifier && disabledFlags == rhs.disabledFlags && finalHint == rhs.finalHint && showHelp == rhs.showHelp;
 }
 
 // Luwu (helpful subtyping errors): the type names in scope at `scope`, nearest first.
