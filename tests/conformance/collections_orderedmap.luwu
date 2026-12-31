@@ -124,7 +124,8 @@ do
         run(size)
     end
 
-    -- a map past 128 slots cuts its order into chunks, which each kind of change below fills, splits, empties or joins
+    -- The VM cuts the order of a map with more than 128 slots into chunks. The changes below fill, split, empty, and
+    -- join the chunks.
     local function loopwhilechanging(map, model)
         local previous = nil
         local steps = 0
@@ -151,7 +152,7 @@ do
                 map:insert(at, `during{steps}`, steps)
                 model:insert(at, `during{steps}`, steps)
             elseif action == 4 then
-                -- removing the loop's own key and adding it again goes on from its new position
+                -- the loop continues from the new position of a key that the body removes and adds again
                 map:remove(key)
                 model:remove(key)
                 const position = math.random(count)
@@ -198,7 +199,7 @@ do
             add(1)
         end
         verify()
-        -- whole chunks lose every entry, in the middle and at both ends
+        -- `remove` empties whole chunks in the middle of the map, then at the start and the end
         for i = 1, 500 do
             remove(#model.keys // 2)
         end
