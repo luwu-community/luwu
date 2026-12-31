@@ -730,4 +730,169 @@ do
     end, "'Vec:push': argument 'value' must be a string, got a number")
 end
 
+class Keyed(private value: number)
+    public function get(self, key)
+        return self.value
+    end
+
+    public function at(self, key)
+        return self.value, "box"
+    end
+
+    public function set(self, key, value)
+        self.value = value
+    end
+end
+
+-- an OrderedMap's fast methods give what the C methods give. The maps are small ones and ones with a hash table, and each
+-- call sees receivers of other classes too.
+do
+    local function get(m, key)
+        const value = m:get(key)
+        return value
+    end
+    local function get_two(m, key)
+        const value, extra = m:get(key)
+        return value, extra
+    end
+    local function get_fixed(m)
+        const number, text = (m:get(7)), (m:get("k3"))
+        return number, text
+    end
+    local function get_all(m, key)
+        return m:get(key)
+    end
+    local function set(m, key, value)
+        m:set(key, value)
+    end
+    local function at_one(m, position)
+        const key = m:at(position)
+        const after = "untouched"
+        return key, after
+    end
+    local function at_two(m, position)
+        const key, value = m:at(position)
+        return key, value
+    end
+    local function at_three(m, position)
+        const key, value, extra = m:at(position)
+        return key, value, extra
+    end
+    local function at_all(m, position)
+        return m:at(position)
+    end
+
+    const box = Keyed(5)
+    const plain = {
+        get = function(_, key)
+            return key
+        end,
+    }
+    const list = collections.Vec(10, 20)
+    local function check(size)
+        const map = collections.OrderedMap()
+        for i = 1, size do
+            set(map, `k{i}`, i)
+            set(box, 1, 5)
+            assert(#map == i and get(map, `k{i}`) == i)
+        end
+        for i = 1, size do
+            assert(get(map, `k{i}`) == map.get(map, `k{i}`) and get(box, i) == 5 and get(plain, i) == i and get(list, 2) == 20)
+            const value, extra = get_two(map, `k{i}`)
+            assert(value == i and extra == nil)
+            assert(select("#", get_all(map, `k{i}`)) == 1 and get_all(map, `k{i}`) == i)
+            assert(map:has(`k{i}`) and map:index(`k{i}`) == i)
+
+            const key, after = at_one(map, i)
+            assert(key == `k{i}` and after == "untouched")
+            const key2, value2 = at_two(map, i)
+            assert(key2 == key and value2 == i)
+            const key3, value3, extra3 = at_three(map, i)
+            assert(key3 == key and value3 == i and extra3 == nil)
+            assert(select("#", at_all(map, i)) == 2 and at_two(box, i) == 5 and select(2, at_two(box, i)) == "box")
+        end
+        for _, position in { 0, size + 1, 1.5, -1, 0 / 0, math.huge } do
+            assert(at_one(map, position) == nil and at_two(map, position) == nil)
+        end
+        const number, text = get_fixed(map)
+        assert(number == nil and text == (if size >= 3 then 3 else nil))
+        raises(function()
+            set(map, nil, 1)
+        end, "key can't be nil")
+        raises(function()
+            set(map, 0 / 0, 1)
+        end, "key can't be NaN")
+        raises(function()
+            at_one(map, "x")
+        end, "number")
+        assert(#map == size)
+
+        for i = size, 1, -2 do
+            assert(map:remove(`k{i}`) == i and get(map, `k{i}`) == nil and map:index(`k{i}`) == nil)
+        end
+        assert(#map == size // 2)
+    end
+
+    for _, size in { 0, 1, 2, 3, 8, 9, 33 } do
+        check(size)
+    end
+end
+
+-- the result of a fast method can go in the register its receiver or argument came from, and every other local stays
+do
+    local function chase(m, a, b, c)
+        const before, after = `{a} {b}`, `{c} {#m}`
+        local key, value = a, b
+        key, value = m:at(key)
+        value, key = key, m:get(key)
+        key = m:get(value)
+        value = m:get(m:at(c))
+        const copy = m
+        m = m:get(m)
+        b = copy:get(b)
+        a, b, c = b, copy:at(a)
+        assert(m == copy and before == "2 k3" and after == "1 5")
+        return key, value, a, b, c, before
+    end
+
+    local function sums(m, first, second, third)
+        local total, key, value = 0, nil, nil
+        for i = 1, 40 do
+            key, value = m:at(i % 5 + 1)
+            m:set(`new{i}`, i)
+            if type(value) == "number" then
+                total += value
+            end
+            assert(first == 1 and second == "two" and third == 3 and m:get(`new{i}`) == i)
+        end
+        return total, key
+    end
+
+    -- the calls repeat because native code takes over after the first ones
+    for _ = 1, 20 do
+        const map = collections.OrderedMap()
+        for i = 1, 4 do
+            map:set(`k{i}`, i)
+        end
+        map:set(map, map)
+        const key, value, a, b, c, before = chase(map, 2, "k3", 1)
+        assert(key == 2 and value == 1 and a == 3 and b == "k2" and c == 2 and before == "2 k3")
+        const total, last = sums(map, 1, "two", 3)
+        assert(total == 8 * (1 + 2 + 3 + 4) and last == "k1")
+    end
+end
+
+--- Its constructor reads `storage` from the object it's given
+class Copy
+    storage = 0
+end
+
+-- a private field of a builtin class can't be copied out by a constructor that no Luwu code called
+do
+    for _, container in { collections.OrderedMap(bundle.pack(1, 2)), collections.Vec(1), collections.VecDeque(1) } do
+        const copied, message = coroutine.wrap(pcall)(Copy, container)
+        assert(not copied and string.find(message, "'storage' is a private member", 1, true))
+    end
+end
+
 return "OK"
