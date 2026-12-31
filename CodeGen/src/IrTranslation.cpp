@@ -1235,6 +1235,31 @@ IrOp translateFastCallN(IrBuilder& build, const Instruction* pc, int pcpos, bool
 
     IrOp fallback = build.fallbackBlock(pcpos);
 
+    auto invokeBuiltin = [&]()
+    {
+        IrOp arg3 = customParams ? customArg3 : build.undef();
+
+        // TODO: we can skip saving pc for some well-behaved builtins which we didn't inline
+        build.inst(IrCmd::SET_SAVEDPC, build.constUint(pcpos + getOpLength(opcode)));
+
+        IrOp res = build.inst(
+            IrCmd::INVOKE_FASTCALL,
+            build.constUint(bfid),
+            build.vmReg(ra),
+            build.vmReg(arg),
+            args,
+            arg3,
+            build.constInt(nparams),
+            build.constInt(nresults)
+        );
+        build.inst(IrCmd::CHECK_FASTCALL_RES, res, fallback);
+
+        if (nresults == LUA_MULTRET)
+            build.inst(IrCmd::ADJUST_STACK_TO_REG, build.vmReg(ra), res);
+        else if (nparams == LUA_MULTRET)
+            build.inst(IrCmd::ADJUST_STACK_TO_TOP);
+    };
+
     // In unsafe environment, instead of retrying fastcall at 'pcpos' we side-exit directly to fallback sequence
     build.checkSafeEnv(pcpos + getOpLength(opcode));
 
@@ -1261,27 +1286,22 @@ IrOp translateFastCallN(IrBuilder& build, const Instruction* pc, int pcpos, bool
     }
     else
     {
-        IrOp arg3 = customParams ? customArg3 : build.undef();
+        invokeBuiltin();
+    }
 
-        // TODO: we can skip saving pc for some well-behaved builtins which we didn't inline
-        build.inst(IrCmd::SET_SAVEDPC, build.constUint(pcpos + getOpLength(opcode)));
+    // Luwu collections: an `OrderedMap` receiver of a method translated for `Vec` and `VecDeque`
+    if (br.callBlock.kind != IrOpKind::None)
+    {
+        IrOp done = build.block(IrBlockKind::Internal);
+        build.inst(IrCmd::JUMP, done);
 
-        IrOp res = build.inst(
-            IrCmd::INVOKE_FASTCALL,
-            build.constUint(bfid),
-            build.vmReg(ra),
-            build.vmReg(arg),
-            args,
-            arg3,
-            build.constInt(nparams),
-            build.constInt(nresults)
-        );
-        build.inst(IrCmd::CHECK_FASTCALL_RES, res, fallback);
+        build.beginBlock(br.callBlock);
+        IrOp object = build.inst(IrCmd::LOAD_POINTER, build.vmReg(arg));
+        build.inst(IrCmd::CHECK_STORAGE, object, build.constInt(LUAR_STORAGE_MAP), fallback);
+        invokeBuiltin();
+        build.inst(IrCmd::JUMP, done);
 
-        if (nresults == LUA_MULTRET)
-            build.inst(IrCmd::ADJUST_STACK_TO_REG, build.vmReg(ra), res);
-        else if (nparams == LUA_MULTRET)
-            build.inst(IrCmd::ADJUST_STACK_TO_TOP);
+        build.beginBlock(done);
     }
 
     return fallback;
@@ -2737,12 +2757,15 @@ BuiltinImplResult translateCollectionBuiltin(
 
     build.loadAndCheckTag(build.vmReg(arg), LUA_TOBJECT, fallback);
     IrOp object = build.inst(IrCmd::LOAD_POINTER, build.vmReg(arg));
-    build.inst(IrCmd::CHECK_STORAGE, object, build.constInt(info.kind), fallback);
+    // The builtin's C function runs these methods for an `OrderedMap`
+    bool mapMethod = info.method == StorageMethod::Entry || info.method == StorageMethod::Set;
+    IrOp callBlock = mapMethod ? build.fallbackBlock(pcpos) : IrOp{};
+    build.inst(IrCmd::CHECK_STORAGE, object, build.constInt(info.kind), mapMethod ? callBlock : fallback);
 
     StorageOperands operands = {args, args, arg3, arg3};
     int stored = nresults == LUA_MULTRET ? results : nresults;
     translateStorageMethod(build, info.method, arg, operands, pcpos, ra, stored, fallback);
-    return {BuiltinImplType::UsesFallback, stored};
+    return {BuiltinImplType::UsesFallback, stored, callBlock};
 }
 
 bool translateInstNamecall(IrBuilder& build, const Instruction* pc, int pcpos)

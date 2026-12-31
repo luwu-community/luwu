@@ -572,11 +572,11 @@ end
 do
     const map = collections.OrderedMap()
     raises(function()
-        print(map.order)
-    end, "'order' is a private member of 'OrderedMap'")
+        print(map.storage)
+    end, "'storage' is a private member of 'OrderedMap'")
     raises(function()
-        map.count = 5
-    end, "'count' is a private member of 'OrderedMap'")
+        map.storage = 5
+    end, "'storage' is a private member of 'OrderedMap'")
 end
 
 -- a method called on the wrong receiver names the method and what it got
@@ -2117,6 +2117,114 @@ do
         collections.OrderedMap(5)
     end)
     assert(name == "__init" and init == nil)
+end
+
+-- an empty map has nothing to find, and every method works on it before and after it had entries
+do
+    local function checkempty(map)
+        assert(#map == 0 and map:get("a") == nil and map:get(nil) == nil and not map:has("a"))
+        assert(map:index("a") == nil and map:at(1) == nil and map:at(0) == nil and map:remove("a") == nil)
+        for key in map do
+            error("an empty map has no entries")
+        end
+        map:sort(function()
+            error("an empty map has nothing to compare")
+        end)
+        raises(function()
+            map:move("a", 1)
+        end, `OrderedMap:move: "a" was not found`)
+        raises(function()
+            map:insert(2, "a", 1)
+        end, "OrderedMap:insert: expected 'position' to be between 1 and 1, but got 2")
+
+        map:insert(1, "a", 1)
+        assert(map:get(nil) == nil and not map:has(nil) and map:index(nil) == nil and map:remove(nil) == nil)
+        assert(map:remove("a") == 1)
+    end
+
+    const map = collections.OrderedMap()
+    checkempty(map)
+    checkempty(map)
+end
+
+-- a freed slot isn't an entry with a nil key, and `nil` never names one
+do
+    const map = collections.OrderedMap(bundle.pack("a", 1), bundle.pack("b", 2))
+    map:remove("a")
+    assert(map:get(nil) == nil and not map:has(nil) and map:index(nil) == nil and map:remove(nil) == nil)
+    raises(function()
+        map:set(nil, 1)
+    end, "key can't be nil")
+    assert(#map == 1 and entries(map) == "b=2 ")
+end
+
+-- small maps compare keys like a table does
+do
+    const map = collections.OrderedMap()
+    map:set(bundle.pack(1, "x"), "bundle")
+    map:set(vector.create(1, 2, 3), "vector")
+    map:set(0, "zero")
+    map:set("1", "text")
+    map:set(1, "number")
+    map:set(false, "no")
+    assert(map:get(bundle.pack(1, "x")) == "bundle" and map:get(bundle.pack(1, "y")) == nil)
+    assert(map:get(vector.create(1, 2, 3)) == "vector" and map:get(-0) == "zero")
+    assert(map:get("1") == "text" and map:get(1) == "number" and map:get(false) == "no" and map:get(true) == nil)
+    assert(map:get(0 / 0) == nil)
+    map:set(bundle.pack(1, "x"), "again")
+    assert(#map == 6 and map:at(1) == bundle.pack(1, "x") and map:get(bundle.pack(1, "x")) == "again")
+end
+
+-- the collector frees a key and its value only after the map loses that entry
+do
+    const weak = setmetatable({}, { __mode = "k" })
+    local function counted()
+        collectgarbage("collect")
+        local count = 0
+        for _ in weak do
+            count += 1
+        end
+        return count
+    end
+
+    for _, size in { 1, 8, 20 } do
+        local map = collections.OrderedMap()
+        for i = 1, size do
+            const key, value = {}, {}
+            weak[key], weak[value] = true, true
+            map:set(key, value)
+        end
+        assert(counted() == size * 2)
+        map:remove((map:at(1)))
+        assert(counted() == size * 2 - 2)
+        map:set("in its slot", 1)
+        assert(#map == size and counted() == size * 2 - 2)
+        map = nil
+        assert(counted() == 0)
+    end
+end
+
+-- entries added while the collector is partway through stay alive
+do
+    const maps = {}
+    for i = 1, 300 do
+        const map = maps[i % 20 + 1] or collections.OrderedMap()
+        maps[i % 20 + 1] = map
+        map:set(`k{i}`, { i })
+        map:set({ i }, `v{i}`)
+        if i % 3 == 0 then
+            map:remove((map:at(1)))
+        end
+        collectgarbage("step", 1)
+    end
+    collectgarbage("collect")
+    for _, map in maps do
+        for key, value in map do
+            const name = if type(key) == "table" then string.sub(value, 2) else string.sub(key, 2)
+            const held = if type(key) == "table" then key[1] else value[1]
+            assert(tostring(held) == name)
+        end
+    end
 end
 
 return "OK"
