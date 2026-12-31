@@ -360,4 +360,28 @@ reports("trait Animal own 1 = 'Cat' 2 = 'Walrus' own 3 = 'Dog' end", "This trait
 reports("trait T(position(1) a) end", "Remove 'position(n)': a trait's parameters have no positions")
 reports("const 1 = 2", "Expected identifier")
 
+-- each run of a class statement in a function makes a class with the same positions
+local function cat_class(sound: string)
+    class LoudCat(name: string, age: number)
+        static 1 = sound
+    end
+    class QuietCat
+        position(2) name: string
+        position(1) lives: number
+    end
+    return LoudCat, QuietCat
+end
+
+for _, sound in { "meow", "mrrp" } do
+    const LoudCat, QuietCat = cat_class(sound)
+
+    const loud = LoudCat("Taz", 14)
+    const .(name, age) = loud
+    assert(name == "Taz" and age == 14 and loud.2 == 14 and LoudCat.1 == sound)
+
+    const quiet = QuietCat { name = "Nanuk", lives = 9 }
+    const .(lives, quiet_name) = quiet
+    assert(lives == 9 and quiet_name == "Nanuk" and quiet.1 == 9)
+end
+
 return "OK"

@@ -1,0 +1,30 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+-- Classes declared inside `do` expressions and `match` arms
+print("testing classes in do expressions and match arms")
+
+const function label(level: number): string
+    return do
+        class Badge(public level: number)
+            public function text(self): string return `level {self.level}` end
+        end
+        give Badge(level):text()
+end
+assert(label(1) == "level 1" and label(2) == "level 2")
+
+const function maker(kind: string)
+    match kind
+    case is "outer" then
+        class Outer
+            class Inner(public name: string) end
+        end
+        return Outer
+    else
+        class Other(public name: string) end
+        return Other
+    end
+end
+assert(maker("outer").Inner("a").name == "a")
+assert(maker("other")("b").name == "b")
+assert(maker("outer") ~= maker("outer"))
+
+return "OK"

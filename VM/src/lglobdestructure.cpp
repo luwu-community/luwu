@@ -12,6 +12,7 @@
 #include "lstate.h"
 #include "lstring.h"
 #include "ltable.h"
+#include "ltag.h"
 #include "ltm.h"
 
 #include "Luau/Bytecode.h"
@@ -231,6 +232,45 @@ struct GlobValueReader
             readPositions(object->lclass);
     }
 
+    // Luwu Tags (rfcs/tags.md): the field that a tag holds and the members that its traits and `with` body give it
+    void readTag(const TValue* tag)
+    {
+        if (luaY_isplain(tagid(tag)))
+            return;
+
+        const LuwuTagInfo* info = luaY_info(L->global, tagid(tag));
+        TValue payload;
+        bool readsField = luaY_getpayload(tag, &payload) && (!info->privatefield || luaR_ownstag(info->traits, accessor));
+        if (readsField)
+            keys.add(getstr(info->field), info->field->len);
+
+        const Class* trait;
+        for (int i = 1; info->traits && (trait = luaR_tagtraitat(info->traits, i)) != nullptr; ++i)
+            readTagTrait(tag, info->traits, trait);
+
+        // The field is the tag's one position too
+        if (readsField && form != Luau::GlobForm::Fields)
+            keys.addPosition(std::string(getstr(info->field), info->field->len));
+    }
+
+    // The members of `trait` that code in `accessor` may read on `tag`. Two traits of a tag can have members with the same
+    // name, and the tag reads only one of them.
+    void readTagTrait(const TValue* tag, const LuaTable* traits, const Class* trait)
+    {
+        for (uint32_t offset = trait->fieldcount; offset < trait->membercount; ++offset)
+        {
+            TString* name = trait->members[offset].name;
+            if (!name || strncmp(getstr(name), "__", 2) == 0)
+                continue;
+
+            Class* provider = nullptr;
+            bool isRead = luaR_tagmember(tag, traits, name, &provider) == offset && provider == trait;
+            bool isPrivate = (trait->members[offset].flags & LBC_CLASSMEMBER_PRIVATE) != 0;
+            if (isRead && (!isPrivate || luaR_ownstagtraits(traits, accessor)))
+                keys.add(getstr(name), name->len);
+        }
+    }
+
     void read(const TValue* value)
     {
         if (ttisobject(value))
@@ -240,6 +280,10 @@ struct GlobValueReader
         else if (ttisclass(value))
         {
             readClass(classvalue(value), classvalue(value)->fieldcount, /* throughObject= */ false);
+        }
+        else if (ttistag(value))
+        {
+            readTag(value);
         }
         else if (ttisvector(value))
         {
