@@ -58,10 +58,8 @@ const LuaNode luaH_dummynode = {
 #define hashpow2(t, n) (gnode(t, lmod((n), sizenode(t))))
 
 #define hashstr(t, str) hashpow2(t, (str)->hash)
-#define hashboolean(t, p) hashpow2(t, p)
-#define hashnone(t) hashpow2(t, 2)
 
-static LuaNode* hashpointer(const LuaTable* t, const void* p)
+static unsigned int pointerhash(const void* p)
 {
     // we discard the high 32-bit portion of the pointer on 64-bit platforms as it doesn't carry much entropy anyway
     unsigned int h = unsigned(uintptr_t(p));
@@ -73,10 +71,10 @@ static LuaNode* hashpointer(const LuaTable* t, const void* p)
     h *= 0xc2b2ae35u;
     h ^= h >> 16;
 
-    return hashpow2(t, h);
+    return h;
 }
 
-static LuaNode* hashnum(const LuaTable* t, double n)
+static unsigned int numhash(double n)
 {
     static_assert(sizeof(double) == sizeof(unsigned int) * 2, "expected a 8-byte double");
     unsigned int i[2];
@@ -99,10 +97,10 @@ static LuaNode* hashnum(const LuaTable* t, double n)
     h2 *= m;
 
     // ... truncated to 32-bit output (normally hash is equal to (uint64_t(h1) << 32) | h2, but we only really need the lower 32-bit half)
-    return hashpow2(t, h2);
+    return h2;
 }
 
-LUAU_MAYBE_UNUSED static LuaNode* hashvec(const LuaTable* t, const float* v)
+LUAU_MAYBE_UNUSED static unsigned int vechash(const float* v)
 {
     unsigned int i[LUA_VECTOR_SIZE];
     memcpy(i, v, sizeof(i));
@@ -126,10 +124,10 @@ LUAU_MAYBE_UNUSED static LuaNode* hashvec(const LuaTable* t, const float* v)
     h ^= i[3] * 39916801;
 #endif
 
-    return hashpow2(t, h);
+    return h;
 }
 
-static LUAU_MAYBE_UNUSED LuaNode* hashvec(const LuaTable* t, const double* v)
+static LUAU_MAYBE_UNUSED unsigned int vechash(const double* v)
 {
     uint64_t i[LUA_VECTOR_SIZE];
     memcpy(i, v, sizeof(i));
@@ -153,7 +151,51 @@ static LUAU_MAYBE_UNUSED LuaNode* hashvec(const LuaTable* t, const double* v)
     h ^= uint32_t(i[3] * 39916801);
 #endif
 
-    return hashpow2(t, h);
+    return h;
+}
+
+#define hashpointer(t, p) hashpow2(t, pointerhash(p))
+#define hashnum(t, n) hashpow2(t, numhash(n))
+
+// allow(similar-code): luaO_rawequalObj and the others compare two keys, and this hashes one
+LUAU_FORCEINLINE static unsigned int keyhash(const TValue* key)
+{
+    // The default case hashes a pointer to a GC object. A new type needs a case here and in keyvaluehash
+    // (lclass.cpp) when the TValue holds the whole value or when two GC objects can be the same key.
+    static_assert(LUA_T_COUNT == 16, "add the new type to keyhash and keyvaluehash");
+
+    switch (ttype(key))
+    {
+    case LUA_TNUMBER:
+        return numhash(nvalue(key));
+    case LUA_TINTEGER:
+    case LUA_THEAPINTEGER:
+        // equal bigints are separate objects, so the hash comes from the value
+        return luaZ_hash(key);
+    case LUA_TVECTOR:
+        return vechash(vvalue(key));
+    case LUA_TSTRING:
+        return tsvalue(key)->hash;
+    case LUA_TBOOLEAN:
+        return bvalue(key);
+    case LUA_TSYMNONE:
+        return 2;
+    case LUA_TLIGHTUSERDATA:
+        return pointerhash(pvalue(key));
+    case LUA_TOBJECT:
+        // Luwu bundles: a bundle hashes by its values, so an equal bundle finds its entry
+        if (luaR_isbundle(objectvalue(key)))
+            return luaR_keyhash(objectvalue(key));
+        return pointerhash(gcvalue(key));
+    default:
+        LUAU_ASSERT(iscollectable(key));
+        return pointerhash(gcvalue(key));
+    }
+}
+
+unsigned int luaH_hashkey(const TValue* key)
+{
+    return keyhash(key);
 }
 
 /*
@@ -162,31 +204,7 @@ static LUAU_MAYBE_UNUSED LuaNode* hashvec(const LuaTable* t, const double* v)
 */
 static LuaNode* mainposition(const LuaTable* t, const TValue* key)
 {
-    switch (ttype(key))
-    {
-    case LUA_TNUMBER:
-        return hashnum(t, nvalue(key));
-    case LUA_TINTEGER:
-    case LUA_THEAPINTEGER:
-        return hashpow2(t, luaZ_hash(key));
-    case LUA_TVECTOR:
-        return hashvec(t, vvalue(key));
-    case LUA_TSTRING:
-        return hashstr(t, tsvalue(key));
-    case LUA_TBOOLEAN:
-        return hashboolean(t, bvalue(key));
-    case LUA_TSYMNONE:
-        return hashnone(t);
-    case LUA_TLIGHTUSERDATA:
-        return hashpointer(t, pvalue(key));
-    case LUA_TOBJECT:
-        // Luwu bundles: a bundle hashes by its values, so an equal bundle finds its entry
-        if (luaR_isbundle(objectvalue(key)))
-            return hashpow2(t, luaR_keyhash(objectvalue(key)));
-        return hashpointer(t, gcvalue(key));
-    default:
-        return hashpointer(t, gcvalue(key));
-    }
+    return hashpow2(t, keyhash(key));
 }
 
 /*

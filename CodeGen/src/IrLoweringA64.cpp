@@ -3177,9 +3177,12 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
             build.cmp(temp, uint16_t(kind));
             build.b(ConditionA64::NotEqual, fail);
         }
-        build.ldr(temp, mem(object, kStorageMemberOffset + offsetof(TValue, tt)));
-        build.cmp(temp, uint16_t(LUA_TLIGHTUSERDATA));
-        build.b(ConditionA64::NotEqual, fail);
+        if (kind != LUAR_STORAGE_MAP)
+        {
+            build.ldr(temp, mem(object, kStorageMemberOffset + offsetof(TValue, tt)));
+            build.cmp(temp, uint16_t(LUA_TLIGHTUSERDATA));
+            build.b(ConditionA64::NotEqual, fail);
+        }
         finalizeTargetLabel(OP_C(inst), index, fresh);
         break;
     }
