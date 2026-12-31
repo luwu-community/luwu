@@ -21,6 +21,7 @@ LUAU_DYNAMIC_FASTINT(LuauSubtypingRecursionLimit)
 LUAU_FASTINT(LuauTypeInferRecursionLimit)
 LUAU_FASTFLAG(DebugLuwuMatchExpressions)
 LUAU_FASTFLAG(LuwuGenericNominals)
+LUAU_FASTFLAG(DebugLuwuNegationTypes)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuDestructuring)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
@@ -7389,6 +7390,26 @@ print(f(1))
                 autocomplete(line, column);
             }
         }
+    }
+}
+
+TEST_CASE_FIXTURE(ACFixture, "types_are_suggested_after_a_negation")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuNegationTypes, true};
+
+    check(R"(
+        type Pet = "cat" | "dog"
+        local a: ~@1
+        local b: ~P@2 = 1
+        local c: string & ~P@3 = "fish"
+    )");
+
+    for (char marker : {'1', '2', '3'})
+    {
+        auto ac = autocomplete(marker);
+        CHECK(ac.entryMap.count("Pet"));
+        CHECK(ac.entryMap.count("string"));
+        CHECK_EQ(ac.context, AutocompleteContext::Type);
     }
 }
 
