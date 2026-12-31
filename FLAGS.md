@@ -22,7 +22,10 @@ The columns:
 
 An embedder can turn on a whole preset with `luau_setfflagpreset("<name>")` (in `lapix.h`) before it creates a state,
 instead of naming each flag. It returns how many flags it turned on, or -1 for a name that isn't a preset. Each preset
-holds every flag of the presets above it:
+holds every flag of the presets above it. The command line tools and the test runner take a preset's name in `--fflags`:
+`--fflags=workinprogress` adds the `DebugLuwu` flags to the ones the tools turn on by default, and `--fflags=false,fixes`
+leaves only the fixes on.
+
 
 | Preset | Name | What it turns on |
 | --- | --- | --- |
@@ -95,7 +98,7 @@ upstream hasn't taken.
 | `LuwuNonePrimitive` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-09-13 | Recommended | master | Adds the `none` primitive value (a symbol distinct from `nil`) and the APIs and library code that produce it, such as class reflection and Luwon. |
 | `LuwuOctalLiterals` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-11-23 | New | `octal-literals` | Enables `0o755` octal number literals in Luwu modules instead of a "Malformed number" error. |
 | `LuwuPcallMulti` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-09-13 | Recommended | master | Enables `lua_pcallmulti`, whose error handler may return several values that are all passed back to the caller. |
-| `LuwuStringExtensions` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-10-22 | New | `string-extensions` | Adds `string.trim`, `trimstart`, `trimend`, `startswith`, `endswith`, `contains`, `replace` and `split`'s `maxpieces`, plus their fastcalls and fast string method calls. |
+| `LuwuStringExtensions` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-10-22 | New | `string-extensions` | Adds `string.trim`, `trimstart`, `trimend`, `cutstart`, `cutend`, `startswith`, `endswith`, `contains`, `replace` and `split`'s `maxpieces`, plus their fastcalls and fast string method calls. |
 | `LuwuStringFormatFastcall` | FFlag | Compiler | Perf | Dev Chrysalis Dalal | 2026-11-23 | New | `fast-string-format` | Compiles `string.format` and interpolated strings to the `LBF_STRING_FORMAT` fastcall and emits WIP bytecode version 200. |
 | `LuwuTableComprehensions` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-10-07 | New | `expressive-control-flow` | Enables table comprehensions (`{ for ... when ... give item }`) and emits WIP bytecode with `PRESIZETABLE` and `APPENDTABLE`. |
 | `LuwuTableDiscard` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-11-18 | Recommended | master | Adds `table.discard(t, value, count?)` to the table library and its type definition (Luwu's rename of `table.drop`). |

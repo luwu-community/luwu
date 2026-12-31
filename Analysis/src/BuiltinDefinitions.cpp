@@ -31,6 +31,7 @@
  */
 
 LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(LuwuStringExtensions)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 
 namespace Luau
@@ -135,6 +136,26 @@ struct MagicGmatch final : MagicFunction
         WithPredicate<TypePackId>
     ) override;
     bool infer(const MagicFunctionCallContext& context) override;
+};
+
+// Luwu: `table.sort` reads the element type of its table and never decides it. Upstream solves `<V>({V}, ...)` like any
+// generic. A comparator's unannotated parameters are then `unknown`. A `table.sort(t)` solved before the writes to
+// `local t = {}` also leaves `t` with an unknown element type. Later uses of the elements decide that type instead.
+struct MagicSort final : MagicFunction
+{
+    std::optional<WithPredicate<TypePackId>>
+    handleOldSolver(struct TypeChecker&, const std::shared_ptr<struct Scope>&, const class AstExprCall&, WithPredicate<TypePackId>) override
+    {
+        return std::nullopt;
+    }
+
+    bool infer(const MagicFunctionCallContext&) override
+    {
+        return false;
+    }
+
+    std::optional<TypeId> unfilledArgument(TypePackId arguments) const override;
+    std::optional<TypeId> signatureFor(NotNull<ConstraintSolver> solver, TypePackId arguments) const override;
 };
 
 struct MagicFind final : MagicFunction
@@ -538,6 +559,7 @@ void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeC
         attachMagicFunction(*ttv->props["pack"].readTy, std::make_shared<MagicPack>());
         attachMagicFunction(*ttv->props["clone"].readTy, std::make_shared<MagicClone>());
         attachMagicFunction(*ttv->props["freeze"].readTy, std::make_shared<MagicFreeze>());
+        attachMagicFunction(*ttv->props["sort"].readTy, std::make_shared<MagicSort>());
     }
 
     if (FFlag::LuwuClasses && FFlag::LuauAllowGlobalDeclarationToBeCalledClass)
@@ -1035,6 +1057,94 @@ bool MagicMatch::infer(const MagicFunctionCallContext& context)
     return true;
 }
 
+std::optional<TypeId> MagicSort::unfilledArgument(TypePackId arguments) const
+{
+    std::optional<TypeId> first = Luau::first(arguments);
+    if (!first)
+        return std::nullopt;
+
+    TypeId table = follow(*first);
+    const TableType* ttv = get<TableType>(table);
+    if (!ttv || ttv->state != TableState::Unsealed)
+        return std::nullopt;
+
+    if (!ttv->indexer)
+        return table;
+
+    const FreeType* element = get<FreeType>(follow(ttv->indexer->indexResultType));
+    const bool nothing_written = element && get<NeverType>(follow(element->lowerBound));
+    if (!nothing_written)
+        return std::nullopt;
+
+    return table;
+}
+
+// The type written to a table that's still being inferred. Passing the free element type itself to a comparator would let
+// the comparator's body add to what the table holds.
+static TypeId writtenElementType(TypeArena& arena, TypeId element)
+{
+    const FreeType* free_element = get<FreeType>(element);
+    if (!free_element)
+        return element;
+
+    TypeId lower = follow(free_element->lowerBound);
+    if (get<NeverType>(lower))
+        return element;
+
+    // A literal such as `{ "a" }` holds `"a"` or more, up to `string`
+    TypeId upper = follow(free_element->upperBound);
+    if (get<SingletonType>(lower) && get<PrimitiveType>(upper))
+        return upper;
+
+    const UnionType* options = get<UnionType>(lower);
+    if (!options)
+        return lower;
+
+    // A free member is `element` itself or a type bounded by `element`
+    std::vector<TypeId> written;
+    for (TypeId option : options)
+    {
+        if (!get<FreeType>(follow(option)))
+            written.push_back(follow(option));
+    }
+
+    if (written.empty())
+        return element;
+
+    if (written.size() == 1)
+        return written.front();
+
+    return arena.addType(UnionType{std::move(written)});
+}
+
+std::optional<TypeId> MagicSort::signatureFor(NotNull<ConstraintSolver> solver, TypePackId arguments) const
+{
+    std::optional<TypeId> first = Luau::first(arguments);
+    if (!first)
+        return std::nullopt;
+
+    // The generic signature reports an argument that isn't an array
+    const TableType* table = get<TableType>(follow(*first));
+    if (!table || !table->indexer)
+        return std::nullopt;
+
+    TypeArena& arena = *solver->arena;
+    const TypeId element = writtenElementType(arena, follow(table->indexer->indexResultType));
+
+    // With nothing known about the elements, a comparator is checked against the generic signature
+    const TypeId known = follow(element);
+    const FreeType* free_element = get<FreeType>(known);
+    const bool nothing_known = get<UnknownType>(known) || (free_element && get<NeverType>(follow(free_element->lowerBound)));
+    if (nothing_known)
+        return std::nullopt;
+
+    // The first parameter is the argument's type. This call then adds nothing to what the table holds.
+    const TypeId comparator = makeFunction(arena, std::nullopt, {element, element}, {solver->builtinTypes->booleanType});
+    const TypeId optional_comparator = makeOption(solver->builtinTypes, arena, comparator);
+
+    return makeFunction(arena, std::nullopt, {*first, optional_comparator}, {});
+}
+
 std::optional<WithPredicate<TypePackId>> MagicFind::handleOldSolver(
     TypeChecker& typechecker,
     const ScopePtr& scope,
@@ -1256,6 +1366,20 @@ TypeId makeStringMetatable(NotNull<BuiltinTypes> builtinTypes, SolverMode mode)
     };
     stringDotUnpack.isCheckedFunction = true;
 
+    const TypeId splitResult = arena->addType(TableType{{}, TableIndexer{numberType, stringType}, TypeLevel{}, TableState::Sealed});
+    TypeId splitFunc;
+    // Luwu String Extensions (rfcs/string-extensions.md): split takes an optional maximum number of pieces.
+    if (FFlag::LuwuStringExtensions)
+    {
+        splitFunc = makeFunction(
+            *arena, stringType, {}, {}, {optionalString, optionalNumber}, {"sep", "maxpieces"}, {splitResult}, /* checked */ true
+        );
+    }
+    else
+    {
+        splitFunc = makeFunction(*arena, stringType, {}, {}, {optionalString}, {}, {splitResult}, /* checked */ true);
+    }
+
     TableType::Props stringLib = {
         {"byte", {arena->addType(std::move(stringDotByte))}},
         {"char", {arena->addType(std::move(stringDotChar))}},
@@ -1270,17 +1394,7 @@ TypeId makeStringMetatable(NotNull<BuiltinTypes> builtinTypes, SolverMode mode)
         {"reverse", {stringToStringType}},
         {"sub", {makeFunction(*arena, stringType, {}, {}, {numberType, optionalNumber}, {}, {stringType}, /* checked */ true)}},
         {"upper", {stringToStringType}},
-        {"split",
-         {makeFunction(
-             *arena,
-             stringType,
-             {},
-             {},
-             {optionalString},
-             {},
-             {arena->addType(TableType{{}, TableIndexer{numberType, stringType}, TypeLevel{}, TableState::Sealed})},
-             /* checked */ true
-         )}},
+        {"split", {splitFunc}},
         {"pack",
          {arena->addType(
              FunctionType{
@@ -1291,6 +1405,47 @@ TypeId makeStringMetatable(NotNull<BuiltinTypes> builtinTypes, SolverMode mode)
         {"packsize", {makeFunction(*arena, stringType, {}, {}, {}, {}, {numberType}, /* checked */ true)}},
         {"unpack", {arena->addType(std::move(stringDotUnpack))}},
     };
+
+    if (FFlag::LuwuStringExtensions)
+    {
+        // Luwu String Extensions (rfcs/string-extensions.md): you can pass the trims any number of strings to remove. You
+        // have to pass at least one needle to cutstart, cutend, startswith, endswith, and contains: `s:startswith()` is an
+        // error.
+        FunctionType trimFtv{{}, {}, arena->addTypePack(TypePack{{stringType}, stringVariadicList}), oneStringPack, {}, /* hasSelf */ true};
+        trimFtv.argNames = {FunctionArgument{"self", {}}};
+        trimFtv.isCheckedFunction = true;
+        const TypeId trimFunc = arena->addType(std::move(trimFtv));
+
+        const TypePackId needleTestParams = arena->addTypePack(TypePack{{stringType, stringType}, stringVariadicList});
+        FunctionType needleTestFtv{{}, {}, needleTestParams, arena->addTypePack({booleanType}), {}, /* hasSelf */ true};
+        needleTestFtv.argNames = {FunctionArgument{"self", {}}};
+        needleTestFtv.isCheckedFunction = true;
+        const TypeId needleTestFunc = arena->addType(std::move(needleTestFtv));
+
+        stringLib["trim"] = {trimFunc};
+        stringLib["trimstart"] = {trimFunc};
+        stringLib["trimend"] = {trimFunc};
+        FunctionType cutFtv{{}, {}, needleTestParams, oneStringPack, {}, /* hasSelf */ true};
+        cutFtv.argNames = {FunctionArgument{"self", {}}};
+        cutFtv.isCheckedFunction = true;
+        const TypeId cutFunc = arena->addType(std::move(cutFtv));
+
+        stringLib["cutstart"] = {cutFunc};
+        stringLib["cutend"] = {cutFunc};
+        stringLib["startswith"] = {needleTestFunc};
+        stringLib["endswith"] = {needleTestFunc};
+        stringLib["contains"] = {needleTestFunc};
+        stringLib["replace"] = {makeFunction(
+            *arena,
+            stringType,
+            {},
+            {},
+            {stringType, stringType, optionalNumber},
+            {"old", "new", "max"},
+            {stringType},
+            /* checked */ true
+        )};
+    }
 
     assignPropDocumentationSymbols(stringLib, "@luau/global/string");
 

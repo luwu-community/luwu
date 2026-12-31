@@ -38,6 +38,7 @@ LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(DebugLuwuCompilerTrustsTypeAnnotations)
+LUAU_FASTFLAG(LuwuStringExtensions)
 
 using namespace Luau;
 
@@ -3617,6 +3618,42 @@ a
 )");
 }
 
+// Luwu: the instructions after an inlined call get the same debug line as they do after a CALL
+TEST_CASE("DebugLineInfoAfterInlinedCall")
+{
+    Luau::BytecodeBuilder bcb;
+    bcb.setDumpFlags(Luau::BytecodeBuilder::Dump_Code | Luau::BytecodeBuilder::Dump_Lines);
+
+    Luau::CompileOptions options;
+    options.optimizationLevel = 2;
+    Luau::compileOrThrow(bcb, R"(
+local function g(x)
+    if x == nil then
+        return 1
+    end
+    return x
+end
+
+local function f(a, b)
+    return g(a)
+        + g(b)
+end
+)", options);
+
+    CHECK_EQ("\n" + bcb.dumpFunction(1), R"(
+3: JUMPXEQKNIL R0 L0 NOT
+4: LOADN R3 1
+4: JUMP L1
+6: L0: MOVE R3 R0
+3: L1: JUMPXEQKNIL R1 L2 NOT
+4: LOADN R4 1
+4: JUMP L3
+6: L2: MOVE R4 R1
+11: L3: ADD R2 R3 R4
+11: RETURN R2 1
+)");
+}
+
 TEST_CASE("DebugSource")
 {
     const char* source = R"(
@@ -3832,6 +3869,42 @@ local 4: reg 0, start pc 0 line 4, end pc 5 line 8
 6: LOADN R3 2
 6: LOADNIL R4
 8: RETURN R0 0
+)");
+}
+
+TEST_CASE("DebugLocalsDefaultArguments")
+{
+    ScopedFastFlag sff{FFlag::LuwuDefaultArguments, true};
+
+    // an error in a default has to name the value that was read, and the parameter therefore counts as a local
+    // only after its default is computed
+    const char* source = R"(
+function f(a, b = missing.n, c = b.n)
+    return a, b, c
+end
+)";
+
+    Luau::BytecodeBuilder bcb;
+    bcb.setDumpFlags(Luau::BytecodeBuilder::Dump_Code | Luau::BytecodeBuilder::Dump_Locals);
+    bcb.setDumpSource(source);
+
+    Luau::CompileOptions options;
+    options.optimizationLevel = 0;
+    options.debugLevel = 2;
+
+    Luau::compileOrThrow(bcb, source, options);
+
+    CHECK_EQ("\n" + bcb.dumpFunction(0), R"(
+local 0: reg 0, start pc 0 line 2, end pc 12 line 3
+local 1: reg 1, start pc 6 line 2, end pc 12 line 3
+local 2: reg 2, start pc 12 line 3, end pc 12 line 3
+JUMPXEQKNIL R1 L0 NOT
+GETGLOBAL R1 K0 ['missing']
+GETTABLEKS R1 R1 K1 ['n']
+L0: JUMPXEQKNIL R2 L1 NOT
+GETGLOBAL R2 K2 ['b']
+GETTABLEKS R2 R2 K1 ['n']
+L1: RETURN R0 3
 )");
 }
 
@@ -10104,6 +10177,144 @@ L3: RETURN R0 0
     );
 }
 
+TEST_CASE("StringExtensionFastcalls")
+{
+    ScopedFastFlag stringExtensions{FFlag::LuwuStringExtensions, true};
+
+    CHECK_EQ(
+        "\n" + compileFunction0(R"(
+local s = ...
+return string.startswith(s, "a"), string.endswith(s, "a", "b"), string.contains(s, "a")
+)"),
+        R"(
+GETVARARGS R0 1
+FASTCALL2K 135 R0 K0 L0 ['a']
+MOVE R2 R0
+LOADK R3 K0 ['a']
+GETIMPORT R1 3 [string.startswith]
+CALL R1 2 1
+L0: LOADK R4 K0 ['a']
+LOADK R5 K4 ['b']
+FASTCALL3 136 R0 R4 R5 L1
+MOVE R3 R0
+GETIMPORT R2 6 [string.endswith]
+CALL R2 3 1
+L1: FASTCALL2K 137 R0 K0 L2 ['a']
+MOVE R4 R0
+LOADK R5 K0 ['a']
+GETIMPORT R3 8 [string.contains]
+CALL R3 2 -1
+L2: RETURN R1 -1
+)"
+    );
+}
+
+TEST_CASE("StringMethodsOnProvenStringsCompileAsFunctions")
+{
+    ScopedFastFlag stringExtensions{FFlag::LuwuStringExtensions, true};
+
+    // each pair compiles to exactly the same bytecode: an import and a fastcall (or a call), no NAMECALL
+    const std::pair<const char*, const char*> kSameAsFunctionForm[] = {
+        // a literal
+        {R"(return ("abc"):startswith("a"))", R"(return string.startswith("abc", "a"))"},
+        // an unwritten local initialized with one
+        {R"(local s = "abc" return s:upper())", R"(local s = "abc" return string.upper(s))"},
+        // the result of a string function, and a chain of them, where a call receiver passes only its first value
+        {R"(local s = string.rep("a", 3) return s:sub(1, 2))", R"(local s = string.rep("a", 3) return string.sub(s, 1, 2))"},
+        {R"(local s = tostring(...) return s:lower():upper())", R"(local s = tostring(...) return string.upper((string.lower(s))))"},
+        // a concatenation of proven strings and numbers
+        {R"(local s = "a" .. 1 return s:len())", R"(local s = "a" .. 1 return string.len(s))"},
+        // a `type(x) == "string"` branch and assert
+        {R"(local s = ... if type(s) == "string" then return s:len() end return 0)",
+         R"(local s = ... if type(s) == "string" then return string.len(s) end return 0)"},
+        {R"(local s = ... assert(type(s) == "string") return s:find("x"))", R"(local s = ... assert(type(s) == "string") return string.find(s, "x"))"},
+        // a function that isn't a builtin is still called directly
+        {R"(local s = "a" return s:format())", R"(local s = "a" return string.format(s))"},
+    };
+
+    for (const std::pair<const char*, const char*>& pair : kSameAsFunctionForm)
+        CHECK_MESSAGE(compileFunction0(pair.first) == compileFunction0(pair.second), pair.first);
+
+    // these stay method calls: an unproven receiver, a written local, a branch that writes the local, a name the string
+    // library doesn't have, and a `string` global the module assigns
+    const char* const kStillMethodCalls[] = {
+        R"(local s = ... return s:upper())",
+        R"(local s = "a" s = ... return s:upper())",
+        R"(local s = ... if type(s) == "string" then s = {} return s:upper() end return 0)",
+        R"(return ("abc"):fo())",
+        R"(string = nil return ("abc"):upper())",
+    };
+
+    for (const char* source : kStillMethodCalls)
+        CHECK_MESSAGE(compileFunction0(source).find("NAMECALL") != std::string::npos, source);
+}
+
+TEST_CASE("StringMethodsOnTrustedStringAnnotations")
+{
+    ScopedFastFlag stringExtensions{FFlag::LuwuStringExtensions, true};
+
+    const char* source = R"(
+local function f(s: string)
+    return s:startswith("a")
+end
+return f
+)";
+
+    // without trust, a `string` annotation proves nothing
+    CHECK(compileFunction(source, 0).find("NAMECALL") != std::string::npos);
+
+    ScopedFastFlag trustAnnotations{FFlag::DebugLuwuCompilerTrustsTypeAnnotations, true};
+    CHECK(compileFunction(source, 0).find("NAMECALL") != std::string::npos);
+    CHECK(compileFunction(("--!trust" + std::string(source)).c_str(), 0).find("NAMECALL") == std::string::npos);
+}
+
+TEST_CASE("StringMethodsOnUnprovenReceiversTryTheBuiltin")
+{
+    ScopedFastFlag stringExtensions{FFlag::LuwuStringExtensions, true};
+
+    // each builtin is tried with the receiver's register, and falls back to the method call for anything that isn't a
+    // string; `upper` isn't a builtin, so it stays a plain method call
+    CHECK_EQ(
+        "\n" + compileFunction(
+                   R"(
+local function f(s, p)
+    return s:startswith("a"), s:sub(1, 2), s:endswith(p), s:len(), s:upper()
+end
+return f
+)",
+                   0
+               ),
+        R"(
+FASTCALL2K 135 R0 K0 L0 ['a']
+LOADK R4 K0 ['a']
+NAMECALL R2 R0 K1 ['startswith']
+CALL R2 2 1
+L0: LOADN R5 1
+LOADN R6 2
+FASTCALL3 45 R0 R5 R6 L1
+NAMECALL R3 R0 K2 ['sub']
+CALL R3 3 1
+L1: FASTCALL2 136 R0 R1 L2
+MOVE R6 R1
+NAMECALL R4 R0 K3 ['endswith']
+CALL R4 2 1
+L2: FASTCALL1 43 R0 L3
+NAMECALL R5 R0 K4 ['len']
+CALL R5 1 1
+L3: NAMECALL R6 R0 K5 ['upper']
+CALL R6 1 -1
+RETURN R2 -1
+)"
+    );
+}
+
+TEST_CASE("StringMethodsStayMethodCallsWithTheFlagOff")
+{
+    ScopedFastFlag stringExtensions{FFlag::LuwuStringExtensions, false};
+
+    CHECK(compileFunction0(R"(return ("abc"):upper())").find("NAMECALL") != std::string::npos);
+}
+
 TEST_CASE("BuiltinArity")
 {
     // by default we can't assume that we know parameter/result count for builtins as they can be overridden at runtime
@@ -10488,6 +10699,21 @@ end
 1: function(string?, nil)
 )"
     );
+}
+
+// The table of function types names a userdata type the way the dump of a function does
+TEST_CASE("TypeTableNamesUserdataTypes")
+{
+    static const char* kUserdataCompileTypes[] = {"vec2", nullptr};
+
+    Luau::BytecodeBuilder bcb;
+    bcb.setDumpFlags(Luau::BytecodeBuilder::Dump_Code);
+    Luau::CompileOptions options;
+    options.typeInfoLevel = 1;
+    options.userdataTypes = kUserdataCompileTypes;
+    Luau::compileOrThrow(bcb, "function f(a: vec2, b: vec2?, c: number) end", options);
+
+    CHECK_EQ(bcb.dumpTypeInfo(), "0: function(vec2, vec2?, number)\n");
 }
 
 TEST_CASE("BuiltinFoldMathK")
@@ -13882,6 +14108,32 @@ TEST_CASE("LBCConstantRegressionTest")
     CHECK_EQ(LBC_CONSTANT_VECTORD, 11);
 
     CHECK_EQ(LBC_CONSTANT__COUNT, 12);
+}
+
+TEST_CASE("ExportedClassesKeepDeclarationOrder")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuExportedClassIsNilWorkaround, false},
+    };
+
+    const std::vector<std::string> names = {"Ant", "Bee", "Cat", "Dog", "Eel", "Fox", "Gnu", "Hen"};
+
+    std::string source;
+    for (const std::string& name : names)
+        source += "export class " + name + "\nend\n";
+
+    const std::string bytecode = compileFunction0(source.c_str());
+
+    size_t previous = 0;
+    for (const std::string& name : names)
+    {
+        const size_t position = bytecode.find("['" + name + "']");
+        REQUIRE(position != std::string::npos);
+        CHECK_MESSAGE(position > previous, bytecode);
+        previous = position;
+    }
 }
 
 TEST_CASE("ExportClass")

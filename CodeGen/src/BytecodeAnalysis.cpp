@@ -1,6 +1,7 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/BytecodeAnalysis.h"
 
+#include "Luau/BytecodeWire.h"
 #include "Luau/CodeGenOptions.h"
 #include "Luau/IrData.h"
 #include "Luau/IrUtils.h"
@@ -17,33 +18,6 @@ namespace Luau
 {
 namespace CodeGen
 {
-
-template<typename T>
-static T read(uint8_t* data, size_t& offset)
-{
-    T result;
-    memcpy(&result, data + offset, sizeof(T));
-    offset += sizeof(T);
-
-    return result;
-}
-
-static uint32_t readVarInt(uint8_t* data, size_t& offset)
-{
-    uint32_t result = 0;
-    uint32_t shift = 0;
-
-    uint8_t byte;
-
-    do
-    {
-        byte = read<uint8_t>(data, offset);
-        result |= (byte & 127) << shift;
-        shift += 7;
-    } while (byte & 128);
-
-    return result;
-}
 
 void loadBytecodeTypeInfo(IrFunction& function)
 {
@@ -62,7 +36,7 @@ void loadBytecodeTypeInfo(IrFunction& function)
         return;
     }
 
-    uint8_t* data = proto->typeinfo;
+    const char* data = reinterpret_cast<const char*>(proto->typeinfo);
     size_t offset = 0;
 
     uint32_t typeSize = readVarInt(data, offset);
@@ -653,6 +627,13 @@ static void applyBuiltinCall(LuauBuiltinFunction bfid, BytecodeTypes& types)
     case LBF_INTEGER_CREATE:
         types.a = LBC_TYPE_NUMBER;
         types.result = LBC_TYPE_INTEGER;
+        break;
+    case LBF_STRING_STARTSWITH:
+    case LBF_STRING_ENDSWITH:
+    case LBF_STRING_CONTAINS:
+        types.result = LBC_TYPE_BOOLEAN;
+        types.a = LBC_TYPE_STRING;
+        types.b = LBC_TYPE_STRING;
         break;
     }
 }

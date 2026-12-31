@@ -23,6 +23,7 @@
 #include <cstring>
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include <math.h>
 #include <stdlib.h>
@@ -59,6 +60,7 @@ LUAU_FASTFLAG(DebugLuauNoInline)
 LUAU_FASTFLAG(DebugLuwuEncourageInline)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAGVARIABLE(LuwuExportedClassIsNilWorkaround)
+LUAU_FASTFLAG(LuwuStringExtensions)
 
 // May a file use the `--!trust` directive, which lets the compiler act on type annotations it cannot
 // verify (Compiler::trustsTypeAnnotations)? The flag only permits the directive; it never enables trust
@@ -172,8 +174,7 @@ static BytecodeBuilder::StringRef sref(AstArray<const char> data)
 // needs to be a subset of what folding will later recognize (see getConstantIndex).
 static bool isConstantClassDefault(AstExpr* expr)
 {
-    while (AstExprGroup* group = expr->as<AstExprGroup>())
-        expr = group->expr;
+    expr = unwrapGroup(expr);
 
     if (expr->is<AstExprConstantNil>() || expr->is<AstExprConstantBool>() || expr->is<AstExprConstantNumber>() ||
         expr->is<AstExprConstantInteger>() || expr->is<AstExprConstantString>())
@@ -185,8 +186,7 @@ static bool isConstantClassDefault(AstExpr* expr)
     {
         AstExpr* operand = unary->expr;
 
-        while (AstExprGroup* group = operand->as<AstExprGroup>())
-            operand = group->expr;
+        operand = unwrapGroup(operand);
 
         return operand->is<AstExprConstantNumber>() || operand->is<AstExprConstantInteger>();
     }
@@ -434,6 +434,18 @@ struct Compiler
             return node->as<AstExprFunction>();
     }
 
+    bool isExportedClass(const AstLocal* local) const
+    {
+        return std::any_of(
+            exportedClasses.begin(),
+            exportedClasses.end(),
+            [local](const auto& entry)
+            {
+                return entry.first == local;
+            }
+        );
+    }
+
     void compileExportTable()
     {
         LUAU_ASSERT(!exportedLocals.empty() || !exportedClasses.empty());
@@ -507,21 +519,30 @@ struct Compiler
                 continue;
 
             // Guaranteed to have been allocated by the caller.
-            Local* l = locals.find(func->args.data[i]);
+            AstLocal* param = func->args.data[i];
+            const Local* l = locals.find(param);
             LUAU_ASSERT(l && l->allocated);
+
+            // compiling the default can add locals, which moves every record in `locals` and leaves `l` dangling
+            const uint8_t reg = l->reg;
 
             size_t jumpLabel = bytecode.emitLabel();
             // Compare our register to nil.
-            bytecode.emitAD(LOP_JUMPXEQKNIL, l->reg, 0);
+            bytecode.emitAD(LOP_JUMPXEQKNIL, reg, 0);
             // Invert condition.
             bytecode.emitAux(0 | 0x80000000);
 
             { // Make a new scope to save on registers.
                 RegScope rs_expr(this);
-                compileExpr(defaultValue, l->reg, true);
+                compileExpr(defaultValue, reg, true);
             }
 
             patchJump(defaultValue, jumpLabel, bytecode.emitLabel());
+
+            // Luwu Function Default Arguments (rfcs/function-default-arguments.md): the default is computed in the
+            // parameter's register, and the parameter's debug range starts after that code. Error messages and
+            // debuggers then never show a half-computed value under the parameter's name.
+            locals[param].debugpc = bytecode.getDebugPC();
         }
     }
 
@@ -970,6 +991,46 @@ struct Compiler
         }
     }
 
+    // The FASTCALL form for a call with `argCount` arguments (1 to 3). `secondIsConstant` picks FASTCALL2K, whose aux is a
+    // constant: the second argument, or a builtin's own constant (bit32.extract's packed field and width).
+    static LuauOpcode fastcallOpcode(size_t argCount, bool secondIsConstant)
+    {
+        if (argCount == 1)
+            return LOP_FASTCALL1;
+        if (secondIsConstant)
+            return LOP_FASTCALL2K;
+        if (argCount == 2)
+            return LOP_FASTCALL2;
+        return LOP_FASTCALL3;
+    }
+
+    // Emits `opc` for `bfid` with operands `args`: registers, or for FASTCALL2K a register and a constant index. `aux2K`,
+    // when set, replaces FASTCALL2K's constant.
+    void emitFastcallN(LuauOpcode opc, int bfid, const uint32_t args[3], int aux2K = -1)
+    {
+        bytecode.emitABC(opc, uint8_t(bfid), uint8_t(args[0]), 0);
+
+        if (opc == LOP_FASTCALL3)
+            bytecode.emitAux(args[1] | (args[2] << 8));
+        else if (opc != LOP_FASTCALL1)
+            bytecode.emitAux(aux2K >= 0 ? uint32_t(aux2K) : args[1]);
+    }
+
+    // Emits the NAMECALL that looks up `method` on the receiver in `selfreg`, leaving the function in `regs` and the
+    // receiver after it
+    void emitNamecall(AstExprIndexName* method, uint8_t regs, uint8_t selfreg)
+    {
+        setDebugLine(method->indexLocation);
+
+        BytecodeBuilder::StringRef iname = sref(method->index);
+        int32_t cid = bytecode.addConstantString(iname);
+        if (cid < 0)
+            CompileError::raise(method->location, "Exceeded constant limit; simplify the code to compile");
+
+        bytecode.emitABC(LOP_NAMECALL, regs, selfreg, uint8_t(BytecodeBuilder::getStringHash(iname)));
+        bytecode.emitAux(cid);
+    }
+
     void compileExprFastcallN(
         AstExprCall* expr,
         uint8_t target,
@@ -987,16 +1048,8 @@ struct Compiler
         LUAU_ASSERT(bfid == LBF_BIT32_EXTRACTK ? bfK >= 0 : bfK < 0);
         LUAU_ASSERT(targetCount < 255);
 
-        LuauOpcode opc = LOP_NOP;
-
-        if (expr->args.size == 1)
-            opc = LOP_FASTCALL1;
-        else if (bfK >= 0 || (expr->args.size == 2 && isConstant(expr->args.data[1])))
-            opc = LOP_FASTCALL2K;
-        else if (expr->args.size == 2)
-            opc = LOP_FASTCALL2;
-        else
-            opc = LOP_FASTCALL3;
+        bool secondIsConstant = bfK >= 0 || (expr->args.size == 2 && isConstant(expr->args.data[1]));
+        LuauOpcode opc = fastcallOpcode(expr->args.size, secondIsConstant);
 
         uint32_t args[3] = {};
 
@@ -1026,17 +1079,8 @@ struct Compiler
 
         size_t fastcallLabel = bytecode.emitLabel();
 
-        bytecode.emitABC(opc, uint8_t(bfid), uint8_t(args[0]), 0);
-
-        if (opc == LOP_FASTCALL3)
-        {
-            LUAU_ASSERT(bfK < 0);
-            bytecode.emitAux(args[1] | (args[2] << 8));
-        }
-        else if (opc != LOP_FASTCALL1)
-        {
-            bytecode.emitAux(bfK >= 0 ? bfK : args[1]);
-        }
+        LUAU_ASSERT(opc != LOP_FASTCALL3 || bfK < 0);
+        emitFastcallN(opc, bfid, args, bfK);
 
         // Set up a traditional Lua stack for the subsequent LOP_CALL.
         // Note, as with other instructions that immediately follow FASTCALL, these are normally not executed and are used as a fallback for
@@ -2091,12 +2135,6 @@ struct Compiler
             var->visit(this);
         }
 
-        static bool isComparison(AstExprBinary::Op op)
-        {
-            return op == AstExprBinary::CompareEq || op == AstExprBinary::CompareNe || op == AstExprBinary::CompareLt ||
-                   op == AstExprBinary::CompareLe || op == AstExprBinary::CompareGt || op == AstExprBinary::CompareGe;
-        }
-
         bool isKnownNonObject(AstExpr* expr, int depth = 0)
         {
             for (;;)
@@ -2242,8 +2280,7 @@ struct Compiler
 
         bool isProvenSelf(AstExpr* expr)
         {
-            while (AstExprGroup* g = expr->as<AstExprGroup>())
-                expr = g->expr;
+            expr = unwrapGroup(expr);
 
             AstExprLocal* le = expr->as<AstExprLocal>();
             return selfLocal && le && !le->upvalue && le->local == selfLocal;
@@ -2292,12 +2329,13 @@ struct Compiler
             return idx && isProvenSelf(idx->expr) && self->findInstanceMethod(cls, idx->index);
         }
 
+        // May `call` construct accessClass through its private constructor? A callee the compiler can't identify may be the class
         bool isPrivatelyConstructed(AstExprCall* call)
         {
-            AstExpr* callee = call->func;
+            if (!self->classConstructorIsPrivate(accessClass))
+                return false;
 
-            while (AstExprGroup* g = callee->as<AstExprGroup>())
-                callee = g->expr;
+            AstExpr* callee = unwrapGroup(call->func);
 
             AstName name;
 
@@ -2305,10 +2343,13 @@ struct Compiler
                 name = global->name;
             else if (AstExprLocal* local = callee->as<AstExprLocal>())
                 name = local->local->name;
-            else
-                return false;
 
-            return name == accessClass->name->name && self->classConstructorIsPrivate(accessClass);
+            if (name == accessClass->name->name)
+                return true;
+
+            const int* bfid = self->builtins.find(call);
+            bool callsBuiltin = bfid && *bfid != LBF_NONE;
+            return !callsBuiltin && !self->classBindingOf(callee) && !self->getFunctionExpr(callee);
         }
 
         void assign(AstExpr* var) override
@@ -2825,6 +2866,13 @@ struct Compiler
 
         inlineFrames.pop_back();
 
+        // Luwu: set the debug line that compileExprCall leaves behind after a CALL. Upstream keeps the last line of the inlined body.
+        // The ADD in `g(a) + g(b)` sets no line before it is written, and an error there would name a line in `g`.
+        if (AstExprIndexName* index = expr->self ? expr->func->as<AstExprIndexName>() : nullptr)
+            setDebugLine(index->indexLocation);
+        else
+            setDebugLineEnd(expr->func);
+
         for (size_t i = 0; target != originalTarget && i < targetCount; ++i)
             bytecode.emitABC(LOP_MOVE, uint8_t(originalTarget + i), uint8_t(target + i), 0);
 
@@ -2904,8 +2952,7 @@ struct Compiler
 
         AstExpr* callee = call->func;
 
-        while (AstExprGroup* group = callee->as<AstExprGroup>())
-            callee = group->expr;
+        callee = unwrapGroup(callee);
 
         AstExprGlobal* global = callee->as<AstExprGlobal>();
 
@@ -3268,8 +3315,7 @@ struct Compiler
 
         AstExpr* callee = expr->func;
 
-        while (AstExprGroup* group = callee->as<AstExprGroup>())
-            callee = group->expr;
+        callee = unwrapGroup(callee);
 
         uint8_t classReg = compileClassOperand(callee, rs);
 
@@ -3522,8 +3568,7 @@ struct Compiler
 
         AstExpr* callee = expr->func;
 
-        while (AstExprGroup* group = callee->as<AstExprGroup>())
-            callee = group->expr;
+        callee = unwrapGroup(callee);
 
         // Which parameters are read by an initializer other than their own field's?
         // A parameter that isn't used in evaluating a different field can be
@@ -3776,8 +3821,7 @@ struct Compiler
 
         AstExpr* callee = expr->func;
 
-        while (AstExprGroup* group = callee->as<AstExprGroup>())
-            callee = group->expr;
+        callee = unwrapGroup(callee);
 
         AstExprGlobal* global = callee->as<AstExprGlobal>();
         if (!global)
@@ -3873,6 +3917,258 @@ struct Compiler
         return true;
     }
 
+    // Luwu String Extensions (rfcs/string-extensions.md): how far isProvenString follows locals to the values that
+    // initialized them
+    static constexpr int kMaxStringProofDepth = 16;
+
+    template<size_t N>
+    static bool isOneOf(AstName name, const char* const (&names)[N])
+    {
+        for (const char* candidate : names)
+        {
+            if (name == candidate)
+                return true;
+        }
+
+        return false;
+    }
+
+    // Luwu String Extensions: the functions of the `string` library, which a method call on a string reaches
+    static bool isStringLibraryFunction(AstName name)
+    {
+        static const char* const kFunctions[] = {
+            "byte", "char", "find", "format", "gmatch", "gsub", "len", "lower", "match", "rep", "reverse", "sub", "upper", "split", "pack",
+            "packsize", "unpack", "trim", "trimstart", "trimend", "cutstart", "cutend", "startswith", "endswith", "contains",
+            "replace",
+        };
+
+        return isOneOf(name, kFunctions);
+    }
+
+    // Luwu String Extensions: the `string` functions whose first result is always a string
+    static bool returnsString(AstName name)
+    {
+        static const char* const kFunctions[] = {
+            "char", "format", "gsub", "lower", "rep", "reverse", "sub", "upper", "trim", "trimstart", "trimend", "cutstart", "cutend",
+            "replace",
+        };
+
+        return isOneOf(name, kFunctions);
+    }
+
+    static bool isStringAnnotation(AstType* annotation)
+    {
+        AstTypeReference* ref = annotation ? annotation->as<AstTypeReference>() : nullptr;
+        return ref && !ref->prefix && !ref->hasParameterList && ref->name == "string";
+    }
+
+    bool isNumberConstant(AstExpr* expr)
+    {
+        return isConstant(expr) && getConstant(expr).type == Constant::Type_Number;
+    }
+
+    bool isStringProvenLocal(AstLocal* local)
+    {
+        const bool* proven = stringProvenLocals.find(local);
+        return proven && *proven;
+    }
+
+    // Luwu String Extensions (rfcs/string-extensions.md): does `expr` always evaluate to a string? Literals, the results of
+    // `string` functions that return one (as functions or methods), `tostring`, `type`, `typeof` and `table.concat`, a
+    // concatenation of proven strings and number constants, and a local holding one of those: initialized with one and never
+    // written, or checked by `type(x) == "string"` around the code being compiled. Under `--!trust`, a `string` annotation
+    // counts too.
+    bool isProvenString(AstExpr* expr, int depth = 0, bool viaInit = false)
+    {
+        if (depth > kMaxStringProofDepth)
+            return false;
+
+        while (AstExprGroup* group = expr->as<AstExprGroup>())
+            expr = group->expr;
+
+        if (expr->is<AstExprConstantString>() || expr->is<AstExprInterpString>())
+            return true;
+
+        if (AstExprTypeAssertion* assertion = expr->as<AstExprTypeAssertion>())
+            return (trustsTypeAnnotations() && isStringAnnotation(assertion->annotation)) || isProvenString(assertion->expr, depth + 1, viaInit);
+
+        if (AstExprBinary* binary = expr->as<AstExprBinary>(); binary && binary->op == AstExprBinary::Concat)
+        {
+            bool leftIsString = isProvenString(binary->left, depth + 1, viaInit) || isNumberConstant(binary->left);
+            bool rightIsString = isProvenString(binary->right, depth + 1, viaInit) || isNumberConstant(binary->right);
+            return leftIsString && rightIsString;
+        }
+
+        if (AstExprCall* call = expr->as<AstExprCall>())
+        {
+            if (call->self)
+            {
+                AstExprIndexName* method = call->func->as<AstExprIndexName>();
+                return method && returnsString(method->index) && isProvenString(method->expr, depth + 1, viaInit);
+            }
+
+            Builtin builtin = getBuiltin(call->func, globals, variables);
+            bool stringFunction = builtin.object == "string" && returnsString(builtin.method);
+            return stringFunction || builtin.isGlobal("tostring") || builtin.isGlobal("type") || builtin.isGlobal("typeof") ||
+                   builtin.isMethod("table", "concat");
+        }
+
+        if (AstExprLocal* le = expr->as<AstExprLocal>())
+        {
+            // a region proof holds where the use is, not where an initializer that mentions the local ran
+            if (!viaInit && isFrameLocal(le) && isStringProvenLocal(le->local))
+                return true;
+
+            if (trustsTypeAnnotations() && isStringAnnotation(le->local->annotation))
+                return true;
+
+            const Variable* v = variables.find(le->local);
+            return v && !v->written && v->init && isProvenString(v->init, depth + 1, true);
+        }
+
+        return false;
+    }
+
+    // Luwu String Extensions (rfcs/string-extensions.md): `s:name(...)` as the call `string.name(s, ...)`, built once per
+    // method call, with its builtin recorded in `builtins`. Null when `name` isn't a `string` function (so a typo still
+    // raises "missing method") or `string` can't be imported.
+    AstExprCall* stringFunctionForm(AstExprCall* expr)
+    {
+        AstExprIndexName* method = expr->func->as<AstExprIndexName>();
+        AstName stringName = names.getOrAdd("string");
+
+        bool importable = stringName.value && getGlobalState(globals, stringName) == Global::Default;
+        if (!method || !importable || !isStringLibraryFunction(method->index))
+            return nullptr;
+
+        if (AstExprCall** cached = stringMethodCalls.find(expr))
+            return *cached;
+
+        AstExpr** args = static_cast<AstExpr**>(synthesizedNodes.allocate(sizeof(AstExpr*) * (expr->args.size + 1)));
+
+        // A receiver is one value, but a call as the last argument passes all of its values: `f():trimend()` must not
+        // become `string.trimend(f())`
+        args[0] = method->expr;
+        if (method->expr->is<AstExprCall>())
+            args[0] = synthesizedNodes.alloc<AstExprGroup>(method->expr->location, method->expr);
+
+        for (size_t i = 0; i < expr->args.size; ++i)
+            args[i + 1] = expr->args.data[i];
+
+        AstExprGlobal* library = synthesizedNodes.alloc<AstExprGlobal>(method->location, stringName);
+        AstExprIndexName* function =
+            synthesizedNodes.alloc<AstExprIndexName>(method->location, library, method->index, method->indexLocation, method->opPosition, '.');
+        AstArray<AstExpr*> callArgs{args, expr->args.size + 1};
+        AstArray<AstTypeOrPack> noTypeArguments{};
+        AstExprCall* call =
+            synthesizedNodes.alloc<AstExprCall>(expr->location, function, callArgs, /* self= */ false, noTypeArguments, expr->argLocation);
+
+        analyzeBuiltins(builtins, globals, variables, options, call, names);
+        stringMethodCalls[expr] = call;
+        return call;
+    }
+
+    // `s:name(...)` on a proven string as its function form, which compiles to an import and, where `name` is a builtin, a
+    // fastcall, with no NAMECALL lookup. Null when it has to stay a method call.
+    AstExprCall* stringMethodAsFunctionCall(AstExprCall* expr)
+    {
+        AstExprIndexName* method = expr->func->as<AstExprIndexName>();
+        if (!method || !isProvenString(method->expr))
+            return nullptr;
+
+        return stringFunctionForm(expr);
+    }
+
+    // Luwu String Extensions: the builtin to try first for a method call on a receiver that may not be a string, or -1.
+    // Only builtins whose fast path takes nothing but a string as its first argument qualify, so any other receiver falls
+    // back to the method call.
+    int stringMethodBuiltin(AstExprCall* expr)
+    {
+        static const char* const kStringOnlyBuiltins[] = {"byte", "len", "sub", "startswith", "endswith", "contains"};
+
+        AstExprIndexName* method = expr->func->as<AstExprIndexName>();
+        if (!method || !isOneOf(method->index, kStringOnlyBuiltins))
+            return -1;
+
+        AstExprCall* functionForm = stringFunctionForm(expr);
+        const int* bfid = functionForm ? builtins.find(functionForm) : nullptr;
+        return bfid ? *bfid : -1;
+    }
+
+    // Luwu String Extensions (rfcs/string-extensions.md): `s:name(...)` where `name` is a string builtin, as that builtin's
+    // fastcall with the method call as its fallback. The builtin takes only a string receiver, so a table or userdata with
+    // its own `name` reaches the NAMECALL and runs that. The fastcall reads its operands from the registers it names, since
+    // the receiver isn't in the call's first argument register until NAMECALL has run.
+    void compileStringMethodFastcall(AstExprCall* expr, uint8_t target, uint8_t targetCount, bool targetTop, bool multRet, uint8_t regs, int bfid)
+    {
+        AstExprIndexName* method = expr->func->as<AstExprIndexName>();
+        LUAU_ASSERT(method && expr->args.size <= 2);
+
+        size_t operandCount = expr->args.size + 1;
+        bool secondIsConstant = operandCount == 2 && isConstant(expr->args.data[0]);
+        LuauOpcode opc = fastcallOpcode(operandCount, secondIsConstant);
+
+        uint8_t selfreg = regs;
+        if (int reg = getExprLocalReg(method->expr); reg >= 0)
+            selfreg = uint8_t(reg);
+        else
+            compileExprTempTop(method->expr, regs);
+
+        uint32_t operands[3] = {selfreg, 0, 0};
+        for (size_t i = 0; i < expr->args.size; ++i)
+        {
+            AstExpr* arg = expr->args.data[i];
+
+            if (opc == LOP_FASTCALL2K)
+            {
+                int32_t cid = getConstantIndex(arg);
+                if (cid < 0)
+                    CompileError::raise(expr->location, "Exceeded constant limit; simplify the code to compile");
+                operands[i + 1] = cid;
+            }
+            else if (int reg = getExprLocalReg(arg); reg >= 0)
+            {
+                operands[i + 1] = uint8_t(reg);
+            }
+            else
+            {
+                operands[i + 1] = uint8_t(regs + 2 + i);
+                compileExprTempTop(arg, uint8_t(operands[i + 1]));
+            }
+        }
+
+        if (bytecode.needsDebugRemarks())
+            bytecode.addDebugRemark("builtin string.%s/%d", method->index.value, int(operandCount));
+
+        size_t fastcallLabel = bytecode.emitLabel();
+        emitFastcallN(opc, bfid, operands);
+
+        // the fallback: the arguments where CALL expects them after the receiver, then the method lookup
+        for (size_t i = 0; i < expr->args.size; ++i)
+        {
+            uint8_t argReg = uint8_t(regs + 2 + i);
+
+            if (opc == LOP_FASTCALL2K)
+                emitLoadK(argReg, operands[i + 1]);
+            else if (operands[i + 1] != argReg)
+                bytecode.emitABC(LOP_MOVE, argReg, uint8_t(operands[i + 1]), 0);
+        }
+
+        emitNamecall(method, regs, selfreg);
+
+        size_t callLabel = bytecode.emitLabel();
+        if (!bytecode.patchSkipC(fastcallLabel, callLabel))
+            CompileError::raise(expr->func->location, "Exceeded jump distance limit; simplify the code to compile");
+
+        bytecode.emitABC(LOP_CALL, regs, uint8_t(operandCount + 1), multRet ? 0 : uint8_t(targetCount + 1));
+
+        if (!targetTop)
+        {
+            for (size_t i = 0; i < targetCount; ++i)
+                bytecode.emitABC(LOP_MOVE, uint8_t(target + i), uint8_t(regs + i), 0);
+        }
+    }
+
     void compileExprCall(AstExprCall* expr, uint8_t target, uint8_t targetCount, bool targetTop = false, bool multRet = false)
     {
         LUAU_ASSERT(targetCount < 255);
@@ -3888,6 +4184,14 @@ struct Compiler
 
         if (isCallStackRead(expr))
             readsCallStack = true;
+
+        // Luwu String Extensions (rfcs/string-extensions.md): a method call on a proven string compiles exactly as its
+        // function form
+        if (FFlag::LuwuStringExtensions && expr->self && options.optimizationLevel >= 1)
+        {
+            if (AstExprCall* functionForm = stringMethodAsFunctionCall(expr))
+                return compileExprCall(functionForm, target, targetCount, targetTop, multRet);
+        }
 
         // try inlining the function
         if (options.optimizationLevel >= 2 && !expr->self)
@@ -4009,6 +4313,16 @@ struct Compiler
                 bfid = *id;
         }
 
+        // Luwu String Extensions (rfcs/string-extensions.md): a method call that may be on a string tries the string
+        // builtin first (see compileStringMethodFastcall)
+        if (FFlag::LuwuStringExtensions && options.optimizationLevel >= 1 && expr->self)
+        {
+            bool argsFit = expr->args.size <= 2 && (expr->args.size == 0 || !isExprMultRet(expr->args.data[expr->args.size - 1]));
+
+            if (int methodBfid = stringMethodBuiltin(expr); methodBfid >= 0 && argsFit)
+                return compileStringMethodFastcall(expr, target, targetCount, targetTop, multRet, regs, methodBfid);
+        }
+
         if (bfid >= 0 && bytecode.needsDebugRemarks())
         {
             Builtin builtin = getBuiltin(expr->func, globals, variables);
@@ -4125,15 +4439,7 @@ struct Compiler
             AstExprIndexName* fi = expr->func->as<AstExprIndexName>();
             LUAU_ASSERT(fi);
 
-            setDebugLine(fi->indexLocation);
-
-            BytecodeBuilder::StringRef iname = sref(fi->index);
-            int32_t cid = bytecode.addConstantString(iname);
-            if (cid < 0)
-                CompileError::raise(fi->location, "Exceeded constant limit; simplify the code to compile");
-
-            bytecode.emitABC(LOP_NAMECALL, regs, selfreg, uint8_t(BytecodeBuilder::getStringHash(iname)));
-            bytecode.emitAux(cid);
+            emitNamecall(fi, regs, selfreg);
 
             hintTemporaryExprRegType(fi->expr, selfreg, LBC_TYPE_TABLE, /* instLength */ 2);
         }
@@ -4341,7 +4647,7 @@ struct Compiler
         {
             // we want to eagerly insert into the exported classes map, as the class may be referenced by one of its methods
             ensureExportTable(decl);
-            exportedClasses[decl->name] = dest;
+            exportedClasses.emplace_back(decl->name, dest);
         }
 
         RegScope _(this);
@@ -4663,8 +4969,7 @@ struct Compiler
     // The class a known class expression names (see isKnownClassExpr), or null.
     AstStatClass* classBindingOf(AstExpr* node)
     {
-        while (AstExprGroup* group = node->as<AstExprGroup>())
-            node = group->expr;
+        node = unwrapGroup(node);
 
         AstExprGlobal* global = node->as<AstExprGlobal>();
 
@@ -4738,8 +5043,7 @@ struct Compiler
             return nullptr;
 
         AstExpr* condition = call->args.data[0];
-        while (AstExprGroup* group = condition->as<AstExprGroup>())
-            condition = group->expr;
+        condition = unwrapGroup(condition);
 
         AstExprCall* isinstance = condition->as<AstExprCall>();
         if (!isinstance || isinstance->args.size != 2)
@@ -4747,8 +5051,7 @@ struct Compiler
 
         auto isRereadable = [&](AstExpr* arg)
         {
-            while (AstExprGroup* group = arg->as<AstExprGroup>())
-                arg = group->expr;
+            arg = unwrapGroup(arg);
 
             return arg->is<AstExprLocal>() || isConstant(arg) || isKnownClassExpr(arg);
         };
@@ -4857,6 +5160,10 @@ struct Compiler
     {
         AstLocal* local = nullptr;
         AstStatClass* previous = nullptr;
+        // Luwu String Extensions (rfcs/string-extensions.md): an `assert(type(x) == "string")` proof instead of a class
+        // one, and whether the local was proven a string before it
+        bool stringProof = false;
+        bool previousString = false;
     };
 
     void noteAssertProof(AstStat* stat, const AstArray<AstStat*>& body, size_t index, std::vector<AssertProof>& proofs)
@@ -4869,15 +5176,84 @@ struct Compiler
             proofs.push_back({local, existing ? *existing : nullptr});
             isinstanceProvenLocals[local] = decl;
         }
+        else if (AstLocal* stringLocal = matchAssertStringProof(stat, body, index))
+        {
+            proofs.push_back({stringLocal, nullptr, /* stringProof= */ true, isStringProvenLocal(stringLocal)});
+            stringProvenLocals[stringLocal] = true;
+        }
     }
 
     void restoreAssertProofs(std::vector<AssertProof>& proofs)
     {
         // DenseHashMap has no erase; a null entry means "not proven"
         for (size_t i = proofs.size(); i > 0; --i)
-            isinstanceProvenLocals[proofs[i - 1].local] = proofs[i - 1].previous;
+        {
+            const AssertProof& proof = proofs[i - 1];
+
+            if (proof.stringProof)
+                stringProvenLocals[proof.local] = proof.previousString;
+            else
+                isinstanceProvenLocals[proof.local] = proof.previous;
+        }
 
         proofs.clear();
+    }
+
+    // Luwu String Extensions (rfcs/string-extensions.md): the local `expr` checks, when it is `type(x) == "string"` or
+    // `typeof(x) == "string"` (either way round) for a local of this frame that no nested function writes. The caller
+    // must also check that nothing in the proven region writes the local.
+    AstLocal* matchTypeStringCheck(AstExpr* expr)
+    {
+        if (!FFlag::LuwuStringExtensions || !currentFunction)
+            return nullptr;
+
+        while (AstExprGroup* group = expr->as<AstExprGroup>())
+            expr = group->expr;
+
+        AstExprBinary* comparison = expr->as<AstExprBinary>();
+        if (!comparison || comparison->op != AstExprBinary::CompareEq)
+            return nullptr;
+
+        AstExpr* typeCall = comparison->left;
+        AstExpr* typeName = comparison->right;
+        if (typeCall->is<AstExprConstantString>())
+            std::swap(typeCall, typeName);
+
+        AstExprConstantString* name = typeName->as<AstExprConstantString>();
+        AstExprCall* call = typeCall->as<AstExprCall>();
+        const int* bfid = call ? builtins.find(call) : nullptr;
+
+        bool checksType = bfid && (*bfid == LBF_TYPE || *bfid == LBF_TYPEOF) && call->args.size == 1;
+        bool checksString = name && std::string_view(name->value.data, name->value.size) == "string";
+        if (!checksType || !checksString)
+            return nullptr;
+
+        AstExprLocal* le = call->args.data[0]->as<AstExprLocal>();
+        if (!isFrameLocal(le))
+            return nullptr;
+
+        if (const Variable* v = variables.find(le->local); v && v->writtenByNestedFunction)
+            return nullptr;
+
+        return le->local;
+    }
+
+    // `assert(type(x) == "string")` as a statement proves `x` for the rest of the block. Only the builtin `assert`
+    // counts: a module that reassigns the global gets no builtin id for it.
+    AstLocal* matchAssertStringProof(AstStat* stat, const AstArray<AstStat*>& body, size_t index)
+    {
+        AstStatExpr* statExpr = stat->as<AstStatExpr>();
+        AstExprCall* call = statExpr ? statExpr->expr->as<AstExprCall>() : nullptr;
+        const int* bfid = call ? builtins.find(call) : nullptr;
+        if (!bfid || *bfid != LBF_ASSERT || call->args.size == 0)
+            return nullptr;
+
+        // a write in the assert's later arguments ends the proof too
+        AstLocal* local = matchTypeStringCheck(call->args.data[0]);
+        if (!local || bodyWritesLocal(body, index, local))
+            return nullptr;
+
+        return local;
     }
 
     // the same question for the tail of a statement list, which is the region an `assert` proves
@@ -4899,8 +5275,7 @@ struct Compiler
         if (!FFlag::LuwuClasses || !currentFunction)
             return nullptr;
 
-        while (AstExprGroup* group = expr->as<AstExprGroup>())
-            expr = group->expr;
+        expr = unwrapGroup(expr);
 
         AstExprCall* call = expr->as<AstExprCall>();
         if (!call || call->args.size != 2)
@@ -4911,8 +5286,7 @@ struct Compiler
             return nullptr;
 
         AstExpr* value = call->args.data[0];
-        while (AstExprGroup* group = value->as<AstExprGroup>())
-            value = group->expr;
+        value = unwrapGroup(value);
 
         AstExprLocal* le = value->as<AstExprLocal>();
         if (!isFrameLocal(le))
@@ -4931,8 +5305,7 @@ struct Compiler
             return nullptr;
 
         AstExpr* classExpr = call->args.data[1];
-        while (AstExprGroup* group = classExpr->as<AstExprGroup>())
-            classExpr = group->expr;
+        classExpr = unwrapGroup(classExpr);
 
         AstStatClass** decl = classByName.find(classExpr->as<AstExprGlobal>()->name);
         if (!decl)
@@ -5100,8 +5473,7 @@ struct Compiler
     // doesn't run at -O0 -- a class must get the same defaults at every optimization level.
     int32_t addClassDefaultConstant(AstExpr* expr, bool negate = false)
     {
-        while (AstExprGroup* group = expr->as<AstExprGroup>())
-            expr = group->expr;
+        expr = unwrapGroup(expr);
 
         if (AstExprUnary* unary = expr->as<AstExprUnary>(); unary && unary->op == AstExprUnary::Op::Minus)
             return addClassDefaultConstant(unary->expr, !negate);
@@ -6259,7 +6631,7 @@ struct Compiler
         }
         else if (AstExprLocal* expr = node->as<AstExprLocal>())
         {
-            if (FFlag::LuauExportValueSyntax && expr->local->isExported && !exportedClasses.contains(expr->local))
+            if (FFlag::LuauExportValueSyntax && expr->local->isExported && !isExportedClass(expr->local))
             {
                 BytecodeBuilder::StringRef name = sref(expr->local->name);
                 int32_t cid = bytecode.addConstantString(name);
@@ -6822,11 +7194,27 @@ struct Compiler
             isinstanceProvenLocals[provenLocal] = decl;
         }
 
+        // Luwu String Extensions (rfcs/string-extensions.md): the then-branch of `if type(x) == "string"` knows `x` is a
+        // string, so its method calls compile as function calls (see stringMethodAsFunctionCall)
+        AstLocal* stringLocal = matchTypeStringCheck(stat->condition);
+        if (stringLocal && regionWritesLocal(stat->thenbody, stringLocal))
+            stringLocal = nullptr;
+
+        bool previousString = false;
+        if (stringLocal)
+        {
+            previousString = isStringProvenLocal(stringLocal);
+            stringProvenLocals[stringLocal] = true;
+        }
+
         compileStat(stat->thenbody);
 
         // DenseHashMap has no erase; a null entry means "not proven"
         if (provenLocal)
             isinstanceProvenLocals[provenLocal] = previousProvenClass;
+
+        if (stringLocal)
+            stringProvenLocals[stringLocal] = previousString;
 
         if (stat->elsebody && elseJump.size() > 0)
         {
@@ -9179,6 +9567,13 @@ struct Compiler
     // Luwu Classes (rfcs/classes): locals proven to be exact instances of a class by the enclosing
     // `class.isinstance` branch being compiled (see compileStatIf / provenIsinstanceClass)
     DenseHashMap<AstLocal*, AstStatClass*> isinstanceProvenLocals{nullptr};
+    // Luwu String Extensions (rfcs/string-extensions.md): locals proven to hold strings by the enclosing
+    // `type(x) == "string"` branch or a preceding assert of it (see compileStatIf / noteAssertProof)
+    DenseHashMap<AstLocal*, bool> stringProvenLocals{nullptr};
+    // Luwu String Extensions: the function-form call compiled in place of each method call on a proven string
+    // (see stringMethodAsFunctionCall), and the arena those calls are built in
+    DenseHashMap<AstExprCall*, AstExprCall*> stringMethodCalls{nullptr};
+    Allocator synthesizedNodes;
     // Classes that declare at least one private member. Their methods inline into outside code only when
     // classInlinedBodyKeepsPrivateAccess holds (see tryResolveMethodCall).
     DenseHashSet<AstStatClass*> classesWithPrivateMembers{nullptr};
@@ -9275,7 +9670,8 @@ struct Compiler
     std::vector<AstStatClass*> fieldsExpansionStack;
     std::vector<Capture> captures;
     std::vector<AstLocal*> exportedLocals;
-    DenseHashMap<AstLocal*, uint8_t> exportedClasses{nullptr};
+    // Luwu Classes (rfcs/classes): each exported class and its register, kept in declaration order for deterministic bytecode
+    std::vector<std::pair<AstLocal*, uint8_t>> exportedClasses;
 };
 
 static void setCompileOptionsForNativeCompilation(CompileOptions& options)
