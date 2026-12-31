@@ -1622,6 +1622,28 @@ do
     assert(Late.parser_name == "tree")
 end
 
+-- a class gives its value to a scoped field of a trait it has only through `needs`
+do
+    -- in a chunk of its own: this file's top level has no local registers to spare
+    assert(loadstring([[
+        trait Counted
+            scoped count = 0
+            scoped shared label = "none"
+        end
+        trait Tallied needs Counted
+        end
+        trait Audited needs Tallied
+        end
+
+        class Ledger implements Audited
+            Counted.count = 5
+            shared Counted.label: string = "ledger"
+        end
+
+        assert(Ledger():Counted.count == 5 and Ledger():Counted.label == "ledger")
+    ]]))()
+end
+
 -- `expect own`: whoever implements the trait defines the member as its own, a class on its value or a trait that needs it
 trait Setup
     expect own function setup(): string
