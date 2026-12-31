@@ -66,7 +66,7 @@ inline bool alwaysTerminates(const NodeMap<AstExpr, Constant>& constants, AstSta
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): every arm leaves, and some arm always matches
     if (AstStatMatch* stat = node->as<AstStatMatch>())
     {
-        if (!matchesEveryValue(stat->arms))
+        if (!matchesEveryValue(stat->subject, stat->arms))
             return false;
 
         for (const AstMatchArm& arm : stat->arms)

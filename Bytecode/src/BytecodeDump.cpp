@@ -223,6 +223,44 @@ const char* getLuauOpcodeName(LuauOpcode cmd)
         return "GETOBJECTMEMBER";
     case LOP_SETOBJECTMEMBER:
         return "SETOBJECTMEMBER";
+    case LOP_INITTRAITS:
+        return "INITTRAITS";
+    case LOP_PRESIZETABLE:
+        return "PRESIZETABLE";
+    case LOP_APPENDTABLE:
+        return "APPENDTABLE";
+    case LOP_WRAPRESULT:
+        return "WRAPRESULT";
+    case LOP_RESULTGET:
+        return "RESULTGET";
+    case LOP_GETQUALIFIED:
+        return "GETQUALIFIED";
+    case LOP_JUMPXTYPE:
+        return "JUMPXTYPE";
+    case LOP_JUMPXMATCH:
+        return "JUMPXMATCH";
+    case LOP_GETTABLEBUNDLE:
+        return "GETTABLEBUNDLE";
+    case LOP_SETTABLEBUNDLE:
+        return "SETTABLEBUNDLE";
+    case LOP_SETQUALIFIED:
+        return "SETQUALIFIED";
+    case LOP_GETPOSITIONAL:
+        return "GETPOSITIONAL";
+    case LOP_PUSH:
+        return "PUSH";
+    case LOP_POP:
+        return "POP";
+    case LOP_OKTEST:
+        return "OKTEST";
+    case LOP_TAILCALL:
+        return "TAILCALL";
+    case LOP_SETPOSITIONAL:
+        return "SETPOSITIONAL";
+    case LOP_DECLARETAG:
+        return "DECLARETAG";
+    case LOP_MAKETAG:
+        return "MAKETAG";
     case LOP_GETCLOSUREUPVAL:
         return "GETCLOSUREUPVAL";
     default:

@@ -17,6 +17,7 @@
 #include "lbuffer.h"
 #include "lvector.h"
 #include "lclass.h"
+#include "linteger.h"
 #include "ltag.h"
 
 #include "Luau/ClassMemberNames.h"
@@ -753,6 +754,28 @@ void lua_pushinteger64(lua_State* L, int64_t n)
     api_incr_top(L);
 }
 
+int lua_pushintegerliteral(lua_State* L, int idx)
+{
+    const TValue* o = index2addr(L, idx);
+    if (!ttisinteger(o))
+        return 0;
+
+    luaC_threadbarrier(L);
+    ensure_stack(L, 2);
+    luaZ_pushliteral(L, o);
+    return 1;
+}
+
+void lua_pushparsedinteger(lua_State* L, const char* s, size_t len)
+{
+    luaC_threadbarrier(L);
+    // parsing pushes the cleaned digits and the integer above the text
+    ensure_stack(L, LUA_MINSTACK);
+    lua_pushlstring(L, s, len);
+    luaZ_pushparsedliteral(L, -1);
+    lua_remove(L, -2);
+}
+
 void lua_pushunsigned(lua_State* L, unsigned u)
 {
     ensure_stack(L, 1);
@@ -1087,7 +1110,7 @@ int lua_getmetatable(lua_State* L, int objindex)
 void lua_getfenv(lua_State* L, int idx)
 {
     if (FFlag::LuwuNoFenv)
-        luaG_runerror(L, "'getfenv' is disabled");
+        luaG_raiseabout(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_UNSUPPORTED, NULL, luaG_errortext(L, "'getfenv' is disabled"));
 
     luaC_threadbarrier(L);
     ensure_stack(L, 1);
@@ -1228,7 +1251,7 @@ int lua_setmetatable(lua_State* L, int objindex)
 int lua_setfenv(lua_State* L, int idx)
 {
     if (FFlag::LuwuNoFenv)
-        luaG_runerror(L, "'setfenv' is disabled");
+        luaG_raiseabout(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_UNSUPPORTED, NULL, luaG_errortext(L, "'setfenv' is disabled"));
 
     int res = 1;
     api_checknelems(L, 1);
@@ -1424,6 +1447,12 @@ int lua_hasfinalizers(lua_State* L)
     return L->finalizers ? 1 : 0;
 }
 
+// Raises an `Error.InvalidState` with `message`, for a coroutine whose finalizers can't run or that can't get another one
+static l_noret raisefinalizererror(lua_State* L, const char* message)
+{
+    luaG_raiseabout(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDSTATE, NULL, luaG_errortext(L, "%s", message));
+}
+
 static int runfinalizery(lua_State* L)
 {
     lua_State* co = lua_tothread(L, lua_upvalueindex(1));
@@ -1431,20 +1460,17 @@ static int runfinalizery(lua_State* L)
 
     if (!co)
     {
-        // TODO: replace with Error.InvalidOperation in try-expressions
-        luaG_runerror(L, "finalizer function has already been called");
+        raisefinalizererror(L, "finalizer function has already been called");
     }
 
     if (co == L)
     {
-        // TODO: replace with Error.InvalidOperation in try-expressions
-        luaG_runerror(L, "cannot finalize running thread");
+        raisefinalizererror(L, "cannot finalize running thread");
     }
 
     if (!co->finalizers)
     {
-        // TODO: replace with Error.InvalidOperation in try-expressions
-        luaG_runerror(L, "coroutine has no pending finalizers");
+        raisefinalizererror(L, "coroutine has no pending finalizers");
     }
 
     // luaD_runfinalizers expects a thread, followed by the finalizer state
@@ -1505,15 +1531,13 @@ void lua_addfinalizer(lua_State* L, lua_State* co, int idx)
 
     if (co == lua_mainthread(L))
     {
-        // TODO: replace with Error.InvalidOperation in try-expressions
-        luaG_runerror(L, "cannot register a finalizer on the main thread");
+        raisefinalizererror(L, "cannot register a finalizer on the main thread");
     }
 
     int status = lua_costatus(L, co);
     if (status == LUA_COFIN || status == LUA_COERR)
     {
-        // TODO: replace with Error.InvalidOperation in try-expressions
-        luaG_runerror(L, "cannot register a finalizer on dead coroutine");
+        raisefinalizererror(L, "cannot register a finalizer on dead coroutine");
     }
 
     if (LUAU_UNLIKELY(!!L->global->cb.userfinalizer))
@@ -1951,6 +1975,47 @@ void lua_concat(lua_State* L, int n)
     // else n == 1; nothing to do
 }
 
+void lua_arith(lua_State* L, int op)
+{
+    api_check(L, op >= LUA_OPADD && op <= LUA_OPUNM);
+    bool unary = op == LUA_OPUNM;
+    api_checknelems(L, unary ? 1 : 2);
+    luaC_threadbarrier(L);
+
+    // the result replaces the first operand, as the VM writes it over a register
+    StkId a = L->top - (unary ? 1 : 2);
+    StkId b = L->top - 1;
+    switch (op)
+    {
+    case LUA_OPADD:
+        luaV_doarithimpl<TM_ADD>(L, a, a, b);
+        break;
+    case LUA_OPSUB:
+        luaV_doarithimpl<TM_SUB>(L, a, a, b);
+        break;
+    case LUA_OPMUL:
+        luaV_doarithimpl<TM_MUL>(L, a, a, b);
+        break;
+    case LUA_OPDIV:
+        luaV_doarithimpl<TM_DIV>(L, a, a, b);
+        break;
+    case LUA_OPIDIV:
+        luaV_doarithimpl<TM_IDIV>(L, a, a, b);
+        break;
+    case LUA_OPMOD:
+        luaV_doarithimpl<TM_MOD>(L, a, a, b);
+        break;
+    case LUA_OPPOW:
+        luaV_doarithimpl<TM_POW>(L, a, a, b);
+        break;
+    case LUA_OPUNM:
+        luaV_doarithimpl<TM_UNM>(L, a, a, a);
+        break;
+    }
+    if (!unary)
+        L->top--;
+}
+
 void* lua_newuserdatatagged(lua_State* L, size_t sz, int tag)
 {
     api_check(L, unsigned(tag) < LUA_UTAG_LIMIT || tag == UTAG_PROXY);
@@ -2347,9 +2412,34 @@ static uint32_t namedobjectfields(const Class* classdef)
     return count;
 }
 
+// Luwu Tags (rfcs/tags.md): the field that a call on the tag `o`'s constructor fills with its one argument. NULL for any other
+// value, and for a tag whose `__wrap` computes the field.
+static TString* tagconstructorfield(lua_State* L, const TValue* o)
+{
+    TString* field = ttistag(o) ? luaY_field(L->global, tagid(o)) : NULL;
+    const LuaTable* traits = field ? luaY_traitsof(L->global, o) : NULL;
+    return traits && luaR_tagwrap(L, traits) ? NULL : field;
+}
+
 int lua_getclassdatashape(lua_State* L, int idx, int* hasmethods)
 {
-    const Class* classdef = checkclassofvalue(L, index2addr(L, idx));
+    const TValue* o = index2addr(L, idx);
+    if (ttistag(o))
+    {
+        *hasmethods = luaY_traitsof(L->global, o) != NULL;
+        TString* field = tagconstructorfield(L, o);
+        if (!field)
+            return LUA_CLASSDATA_NONE;
+
+        lua_createtable(L, 1, 0);
+        ensure_stack(L, 1);
+        setsvalue(L, L->top, field);
+        api_incr_top(L);
+        lua_rawseti(L, -2, 1);
+        return LUA_CLASSDATA_POSITIONAL;
+    }
+
+    const Class* classdef = checkclassofvalue(L, o);
     *hasmethods = classhasmethods(classdef);
 
     // A data file writes a primary constructor's arguments in parameter order (Class::parameterfields). Luwu
@@ -2483,6 +2573,9 @@ int lua_getposition(lua_State* L, int idx, int position)
 
     const TValue* o = index2addr(L, idx);
     const Class* classdef = list.classdef;
+    if (ttisobject(o))
+        luaR_writeerrorigin(L, objectvalue(o));
+
     const TValue* value = ttisobject(o) ? luaR_lookupmemberatoffset(objectvalue(o), offset)
                                         : &classdef->slots[offset - classdef->fieldcount];
 
@@ -2494,6 +2587,9 @@ int lua_getposition(lua_State* L, int idx, int position)
 
 int lua_getconstructorcount(lua_State* L, int idx)
 {
+    if (tagconstructorfield(L, index2addr(L, idx)))
+        return 1;
+
     const Class* classdef = positionalclass(L, idx);
     return classdef ? classdef->parametercount : -1;
 }
@@ -2501,12 +2597,14 @@ int lua_getconstructorcount(lua_State* L, int idx)
 int lua_getconstructorname(lua_State* L, int idx, int param)
 {
     const Class* classdef = positionalclass(L, idx);
-    bool inrange = classdef && param >= 1 && param <= classdef->parametercount;
-    if (!inrange)
+    TString* name = param == 1 ? tagconstructorfield(L, index2addr(L, idx)) : NULL;
+    if (classdef && param >= 1 && param <= classdef->parametercount)
+        name = classdef->members[classdef->parameterfields[param - 1]].name;
+    if (!name)
         return 0;
 
     luaC_threadbarrier(L);
-    setsvalue(L, L->top, classdef->members[classdef->parameterfields[param - 1]].name);
+    setsvalue(L, L->top, name);
     api_incr_top(L);
     return 1;
 }
