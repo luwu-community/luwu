@@ -6374,6 +6374,28 @@ TEST_CASE_FIXTURE(Fixture, "self_qualified_reads_parse")
     matchParseError("class Self end", "A class can't be named 'Self': 'Self' names the class or trait whose body it's in");
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a class can fill a scoped field of a trait it has through `needs`. The parser can't look
+// that trait up, and an unlisted `Name.field =` is still where a missing `end` is reported.
+TEST_CASE_FIXTURE(Fixture, "a_qualified_field_of_an_unlisted_trait_parses")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    AstStatBlock* block = parse("class C implements Q\nP.c = 1\nP.d: {number} = {}\nmods.P.e = 2\nend");
+    REQUIRE(block);
+    REQUIRE_EQ(block->body.size, 1);
+    AstStatClass* cls = block->body.data[0]->as<AstStatClass>();
+    REQUIRE(cls);
+    CHECK_EQ(cls->members.size, 3);
+
+    const char* missingAtConfig = "Expected 'end' (to close 'class' at line 1), got 'config'";
+    matchParseError("class C implements Q\n    x = 1\nconfig.x = 1\nprint(config)", missingAtConfig);
+    matchParseError("class C implements Q\nconfig.x = 1", missingAtConfig);
+    matchParseError("class C implements Q\nconfig.x:run()", missingAtConfig);
+    matchParseError("class C implements Q\nconfig.x += 1", missingAtConfig);
+    matchParseError("class C\nconfig.x = 1", missingAtConfig);
+    matchParseError("class C implements Q\n    self.x = 1", "Expected 'end' (to close 'class' at line 1), got 'self'");
+}
+
 // Luwu Traits (rfcs/classes/traits.md): `obj:Trait.name` is assignable, and `obj:[expr]` names the trait with any expression
 TEST_CASE_FIXTURE(Fixture, "qualified_writes_and_dynamic_traits_parse")
 {
