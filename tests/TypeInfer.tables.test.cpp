@@ -9,6 +9,7 @@
 #include "Luau/Type.h"
 
 #include "Fixture.h"
+#include "Typewriter.h"
 
 #include "ScopedFlags.h"
 #include "doctest.h"
@@ -19,6 +20,9 @@
 using namespace Luau;
 
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
+LUAU_FASTFLAG(LuwuDestructuring)
+LUAU_FASTFLAG(LuauExportValueSyntax)
+LUAU_FASTFLAG(LuauExportValueTypecheck)
 LUAU_FASTFLAG(LuauTruthyFalsy)
 
 LUAU_FASTFLAG(LuauInstantiateInSubtyping)
@@ -3212,6 +3216,29 @@ x.b = 37
 )");
 
     LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "glob_destructuring_next_to_other_bindings_lists_the_rest")
+{
+    ScopedFastFlag sff{FFlag::LuwuDestructuring, true};
+
+    auto expect = [&](const std::string& pattern, const std::string& type, GlobDestructure::Shape shape, const std::string& replacement, bool inPlaceOfStar)
+    {
+        CAPTURE(pattern);
+        CheckResult result = check("local v: " + type + " = nil :: any\nlocal " + pattern + " = v");
+        const GlobDestructure* error = nullptr;
+        for (const TypeError& reported : result.errors)
+            error = error ? error : get<GlobDestructure>(reported);
+        REQUIRE(error);
+        CHECK_EQ(error->shape, shape);
+        CHECK_EQ(error->replacement(), replacement);
+        CHECK_EQ(error->pattern.inPlaceOfStar, inPlaceOfStar);
+    };
+
+    expect(".{ a, * }", "{ a: number, b: number, c: number }", GlobDestructure::Names, "b, c", true);
+    expect(".(*)", "{ a: number, b: number }", GlobDestructure::Names, ".{ a, b }", false);
+    expect(".[*]", "{ number }", GlobDestructure::Array, ".[a, b, c]", false);
+    expect(".[x, *]", "{ a: number }", GlobDestructure::Names, ".{ a }", false);
 }
 
 TEST_CASE_FIXTURE(Fixture, "setmetatable_cant_be_used_to_mutate_global_types")
@@ -7985,6 +8012,233 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "a_field_some_members_of_an_intersected_union
         toString(result.errors[0])
     );
 }
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "destructuring_binds_the_types_of_the_fields")
+{
+    ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};
+
+    CheckResult result = check(R"(
+        --!strict
+        local point = { x = 1, y = "two" }
+        local .{x, y} = point
+        const p.{y as why} = point
+        local .{missing} = point
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(toString(result.errors[0]), "Key 'missing' not found in table 'point'");
+    CHECK_EQ("number", toString(requireType("x")));
+    CHECK_EQ("string", toString(requireType("y")));
+    CHECK_EQ("string", toString(requireType("why")));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "destructuring_field_annotations_are_checked")
+{
+    ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};
+
+    CheckResult result = check(R"(
+        --!strict
+        local point = { x = 1, y = "two" }
+        local .{x: number, y as label: number} = point
+    )");
+
+    // `y` is a string, annotated number; `x` matches
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 3);
+    CHECK_EQ("number", toString(requireType("x")));
+    CHECK_EQ("number", toString(requireType("label")));
+}
+
+// Luwu Destructuring (rfcs/destructuring.md): typing patterns, and the `.{...}` tables built the same way
+const char* const kDestructuringTypewriterBefore = R"(local point = { x = 1, y = "two", inner = { z = true } }
+local points = { point }
+local function make(t: { x: number }): number
+    return t.x
+end
+)";
+
+// Code after the typed text. It uses nothing the typed text declares, so it stays clean whatever is typed above it.
+const char* const kDestructuringTypewriterAfter = R"(
+local unrelated = 1
+print(unrelated + 1)
+)";
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "typing_destructuring")
+{
+    ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};
+    const char* before = kDestructuringTypewriterBefore;
+    const char* after = kDestructuringTypewriterAfter;
+
+    checkTypewriting(*this, before, "local .{x, y} = point", after);
+    checkTypewriting(*this, before, "const p.{y as why, inner.{z}} = point", after);
+    checkTypewriting(*this, before, "local .{x: number, y as label: string} = point", after);
+    checkTypewriting(*this, before, "for _, .{x, y} in points do\n    print(x, y)\nend", after);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "typing_glob_destructuring")
+{
+    ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};
+    const char* before = kDestructuringTypewriterBefore;
+    const char* after = kDestructuringTypewriterAfter;
+
+    // checkTypewriting doesn't allow an error in the finished code, and a `.{ * }` always has one
+    for (bool autocompleteEnd : {false, true})
+    {
+        CHECK_EQ(typewrite(*this, before, "const .{ * } = point", after, autocompleteEnd), "");
+        CHECK_EQ(typewrite(*this, before, "for _, .{ * } in points do\n    print(1)\nend", after, autocompleteEnd), "");
+    }
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "glob_destructuring_reports_the_names_of_the_type")
+{
+    ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};
+
+    CheckResult result = check(R"(
+        --!strict
+        local chimera = { ["content-type"] = 1, ["end"] = 2, select = 3, plain = 4 }
+        const .{ * } = chimera
+        print(plain, content_type)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    const GlobDestructure* error = get<GlobDestructure>(result.errors[0]);
+    REQUIRE(error);
+    CHECK_EQ(error->shape, GlobDestructure::Names);
+    CHECK_EQ(error->replacement(), R"(.{ ["content-type"] as content_type, ["end"] as end_, plain, select as chimera_select })");
+    // Replacing the reported range with the replacement fixes the declaration
+    CHECK_EQ(result.errors[0].location, Location{{3, 14}, {3, 20}});
+    CHECK(toString(result.errors[0]).find("\nconst .{ [\"content-type\"]") != std::string::npos);
+
+    // An editor can write fewer names with the same pattern
+    GlobPattern used = error->pattern;
+    REQUIRE_EQ(used.bindings.size(), 4);
+    used.bindings.erase(used.bindings.begin() + 2, used.bindings.end());
+    CHECK_EQ(toString(used), R"(.{ ["content-type"] as content_type, ["end"] as end_ })");
+
+    LUAU_REQUIRE_NO_ERRORS(check(R"(
+        --!strict
+        local chimera = { ["content-type"] = 1, ["end"] = 2, select = 3, plain = 4 }
+        const .{ ["content-type"] as content_type, ["end"] as end_, plain, select as chimera_select } = chimera
+        print(plain + content_type + end_ + chimera_select)
+    )"));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "glob_destructuring_reports_each_kind_of_type")
+{
+    ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};
+
+    auto expect = [&](const std::string& type, GlobDestructure::Shape shape, const std::string& replacement)
+    {
+        CAPTURE(type);
+        CheckResult result = check("--!strict\nlocal function f(value: " + type + ")\n    const .{ * } = value\nend\nreturn f");
+        LUAU_REQUIRE_ERROR_COUNT(1, result);
+        const GlobDestructure* error = get<GlobDestructure>(result.errors[0]);
+        REQUIRE(error);
+        CHECK_EQ(error->shape, shape);
+        CHECK_EQ(error->replacement(), replacement);
+    };
+
+    expect("{ b: number, a: string }", GlobDestructure::Names, ".{ a, b }");
+    expect("{ a: number }?", GlobDestructure::Names, ".{ a }");
+    expect("{ a: number, b: number } | { a: number, c: number }", GlobDestructure::Names, ".{ a }");
+    expect("{ a: number } & { b: number }", GlobDestructure::Names, ".{ a, b }");
+    expect("{ number }", GlobDestructure::Array, ".[a, b, c]");
+    expect("{ [string]: number }", GlobDestructure::Unlistable, "");
+    expect("{ a: number } | { b: number }", GlobDestructure::Unlistable, "");
+    expect("any", GlobDestructure::Unlistable, "");
+    expect("unknown", GlobDestructure::Unlistable, "");
+    expect("nil", GlobDestructure::Nothing, "");
+    expect("number", GlobDestructure::Nothing, "");
+    expect("{}", GlobDestructure::Nothing, "");
+    expect("() -> ()", GlobDestructure::Nothing, "");
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "glob_destructuring_reads_types_that_refer_to_each_other_quickly")
+{
+    ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};
+
+    constexpr int kTypes = 40;
+    std::string every = "T1";
+    for (int i = 2; i <= kTypes; i++)
+        every += " | T" + std::to_string(i);
+
+    std::string source = "--!strict\n";
+    for (int i = 1; i <= kTypes; i++)
+    {
+        const std::string n = std::to_string(i);
+        source += "type T" + n + " = setmetatable<{ f" + n + ": number }, { __index: " + every + " }>\n";
+    }
+    source += "local function f(value: T1)\n    const .{ * } = value\nend\nreturn f";
+
+    CheckResult result = check(source);
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    const GlobDestructure* error = get<GlobDestructure>(result.errors[0]);
+    REQUIRE(error);
+    CHECK_EQ(error->replacement(), ".{ f1 }");
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "names_below_a_glob_are_not_unknown_variables")
+{
+    ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};
+
+    for (const char* mode : {"--!strict", "--!nonstrict"})
+    {
+        CAPTURE(mode);
+        CheckResult result = check(std::string(mode) + R"(
+local foo = { a = 1 }
+print(above)
+do
+    const .{ * } = foo
+    print(inside)
+end
+print(outside)
+for _, .{ * } in { foo } do
+    print(inLoop)
+end
+print(afterLoop)
+repeat
+    const .{ * } = foo
+until condition
+print(afterRepeat)
+        )");
+
+        std::vector<std::string> unknown;
+        size_t globs = 0;
+        for (const TypeError& error : result.errors)
+        {
+            if (const UnknownSymbol* symbol = get<UnknownSymbol>(error))
+                unknown.push_back(symbol->name);
+            else if (get<GlobDestructure>(error))
+                globs++;
+        }
+        CHECK_EQ(globs, 3);
+        std::sort(unknown.begin(), unknown.end());
+        CHECK_EQ(unknown, std::vector<std::string>{"above", "afterLoop", "afterRepeat", "outside"});
+    }
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "typing_exported_destructuring")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuDestructuring, true}, {FFlag::LuauExportValueSyntax, true}, {FFlag::LuauExportValueTypecheck, true}
+    };
+    const char* before = kDestructuringTypewriterBefore;
+    const char* after = kDestructuringTypewriterAfter;
+
+    checkTypewriting(*this, before, "export const .{x, y} = point", after);
+    checkTypewriting(*this, before, "export .{x, y} = point", after);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "typing_dot_table_constructors")
+{
+    ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};
+    const char* before = "local x, y = 1, 2\nlocal function make(t: { x: number }): number\n    return t.x\nend\n";
+    const char* after = kDestructuringTypewriterAfter;
+
+    checkTypewriting(*this, before, "local t = .{x, y = y + 1}", after);
+    checkTypewriting(*this, before, "local n = make.{x}", after);
+}
+
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "oss_2597_constraint_forcing_bad_refinement")
 {
