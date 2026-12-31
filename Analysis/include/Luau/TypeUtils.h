@@ -654,5 +654,11 @@ private:
  * objects. Null for any other type, extern types included.
  */
 const ClassFieldUserData* getClassFieldUserData(TypeId ty);
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the class type in `ty`, an
+// object's type that a refinement intersected with a table (`Cat & { read name: "Taz" }`), or `ty` itself
+TypeId positionalObjectType(TypeId ty);
+// Luwu Enums (rfcs/nested-declarations.md): the union of an enum's variants, which each have their own positions. Any other
+// type is returned unchanged.
+TypeId enumAsUnion(NotNull<TypeArena> arena, TypeId ty);
 
 } // namespace Luau
