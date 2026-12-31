@@ -1886,6 +1886,26 @@ const lua_compat = {
         params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("classidx", c.int) },
         returns = c.int,
     },
+    Function {
+        name = "lua_getpositionalcount",
+        docs = [[
+            Luwu Destructuring (rfcs/destructuring.md): the number of positions of the class or object at `idx`, its primary
+            constructor's parameters, which `.(a, b)` destructures; -1 for a class without a primary constructor or any other value
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_getpositionalslot",
+        docs = [[
+            Luwu Destructuring (rfcs/destructuring.md): the member slot, counted from 1, of position `position` (from 1) of the class
+            or object at `idx`; 0 when it has no such position
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("position", c.int) },
+        returns = c.int,
+        contract = { index_in_frame },
+    },
     BlankLine,
     Function {
         name = "lua_getbuffermode",
