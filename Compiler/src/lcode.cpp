@@ -76,6 +76,14 @@ char* luwu_compile(const char* source, size_t size, const luwu_CompileOptions* o
     opts.vectorPrecision = options->vectorPrecision;
     opts.language = options->language;
 
+    Luau::CompileBudget budget;
+    if (options->budget)
+    {
+        budget.callback = options->budget;
+        budget.context = options->budgetContext;
+        opts.budget = &budget;
+    }
+
     return copyBytecode(compile(std::string(source, size), opts), outsize);
 }
 
