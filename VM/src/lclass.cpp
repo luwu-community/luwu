@@ -496,6 +496,17 @@ void luaR_checkprivatemember(lua_State* L, const TValue* key, const Class* class
     
     // A builtin doesn't count as native code here: Luwu code reaching a member through one (pcall, xpcall, coroutine lib fns)
     // is still checked (see luaR_callinglua).
+    //
+    // Luwu builtin classes: no code but the VM's may use a builtin class's private fields. They hold pointers and sizes that
+    // the VM trusts, like the storage block of a container. Luwu code can also get here without a Lua frame: a coroutine
+    // that starts in `pcall` has none.
+    if (classdef->madeby == MadeBy::Builtin && offset < classdef->fieldcount)
+    {
+        if (classdef->isopaque && ttisstring(key))
+            luaG_classmembererror(L, classdef, /* isobject= */ true, tsvalue(key));
+        luaG_privateaccesserror(L, key, classdef->name);
+    }
+
     if (!cl || cl->isC)
         return;
 

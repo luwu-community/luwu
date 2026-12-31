@@ -838,4 +838,17 @@ do
     end
 end
 
+--- Its constructor reads `storage` from the object it's given
+class Copy
+    storage = 0
+end
+
+-- a private field of a builtin class can't be copied out by a constructor that no Luwu code called
+do
+    for _, container in { collections.OrderedMap(bundle.pack(1, 2)), collections.Vec(1), collections.VecDeque(1) } do
+        const copied, message = coroutine.wrap(pcall)(Copy, container)
+        assert(not copied and string.find(message, "'storage' is a private member", 1, true))
+    end
+end
+
 return "OK"
