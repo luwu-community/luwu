@@ -3587,7 +3587,7 @@ TEST_CASE("ApiClassOfTag")
     free(bytecode);
     REQUIRE(lua_pcall(L, 0, 4, 0) == LUA_OK);
 
-    // a tag has no class, with a value or without
+    // a tag has no class, whether it holds a value or not
     CHECK(lua_classof(L, 1) == 0);
     CHECK(lua_classof(L, 2) == 0);
     CHECK(lua_classof(L, 3) == 0);
