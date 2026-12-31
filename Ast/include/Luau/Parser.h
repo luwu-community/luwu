@@ -334,7 +334,7 @@ private:
     // member, which means the class was never closed. See its definition.
     bool classBodyLooksLikeStatement();
 
-    // Luwu Traits (rfcs/classes/traits.md): whether the tokens here are a qualified field, `A.b = v` or `A.b: T = v`
+    // Luwu Traits (rfcs/classes/traits.md): whether a qualified field starts here, as in `A.b = v`
     bool assignsDottedName();
 
     // Luwu Traits (rfcs/classes/traits.md): reports a placement or `scoped`, written as `modifier`, on a constructor parameter or

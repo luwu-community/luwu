@@ -1229,9 +1229,9 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     // reported if the class turns out to have none.
     std::optional<Lexeme> dedentedField;
 
-    // Luwu Traits (rfcs/classes/traits.md): whether the class body continues with `Animal.species = value`, which would otherwise
-    // read as an assignment statement after a missing `end`. The trait may be one reached through a listed trait's `needs`, which
-    // the parser can't look up in another module, so a class or trait that lists any trait takes `Name.field =` as a member.
+    // Luwu Traits (rfcs/classes/traits.md): whether the class body continues with `Animal.species = value`. A class or trait that
+    // lists any trait takes `Name.field =` as a member, because the trait may come through a listed trait's `needs` and the parser
+    // can't look that up in another module. Anywhere else, the line reads as an assignment statement after a missing `end`.
     auto startsQualifiedField = [&]()
     {
         if (lexer.current().type != Lexeme::Name || lexer.lookahead().type != '.')

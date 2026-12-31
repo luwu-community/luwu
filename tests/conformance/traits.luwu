@@ -1622,9 +1622,9 @@ do
     assert(Late.parser_name == "tree")
 end
 
--- a class gives its value to a scoped field of a trait it has only through `needs`
+-- a class can give a value to a scoped field of a trait that reaches it through `needs`
 do
-    -- in a chunk of its own: this file's top level has no local registers to spare
+    -- in a separate chunk, because the top level of this file has no local registers to spare
     assert(loadstring([[
         trait Counted
             scoped count = 0
