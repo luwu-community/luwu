@@ -629,6 +629,8 @@ struct lua_State
     // Luwu Classes (rfcs/classes): the thread whose lua_resume is running this coroutine, or NULL when it isn't running
     // or native code resumed it with no thread. Member access in a coroutine has the rights of its resumer (luaR_accessor).
     struct lua_State* resumer;
+
+    LuaTable* finalizers; // optional table of the callbacks to run when this thread completes (see coroutine.finally)
 };
 // clang-format on
 
