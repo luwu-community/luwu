@@ -2,6 +2,7 @@
 // This code is based on Lua 5.x implementation licensed under MIT License; see lua_LICENSE.txt for details
 #include "lualib.h"
 
+#include "ldebug.h"
 #include "lstate.h"
 
 #include "Luau/Pcg32.h"
@@ -253,7 +254,7 @@ static int math_random(lua_State* L)
         break;
     }
     default:
-        luaL_error(L, "wrong number of arguments");
+        luaG_wrongargumentcounterror(L, LUWU_ERRORAT_CALLER, lua_gettop(L), "zero, one, or two", luaG_errortext(L, "wrong number of arguments"));
     }
     return 1;
 }
