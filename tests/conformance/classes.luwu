@@ -151,7 +151,7 @@ expectfail("classobject invalid key", "cannot index class with a table", functio
     return Point[{}]
 end)
 
-expectfail("classobject set method", "attempt to index class with 'zero'", function ()
+expectfail("classobject set method", "attempt to index class (upvalue 'Point') with 'zero'", function ()
     Point.zero = function () end
 end)
 
@@ -2356,7 +2356,7 @@ end)
 
 expectpass("xpcall cannot launder a private constructor", function()
     local ok, err = xpcall(PrivateBypass, function(e)
-        return e
+        return tostring(e)
     end, "hax")
     assert(not ok, "xpcall constructed a class with a private constructor")
     assert(string.find(err, "the constructor of 'PrivateBypass' is private", 1, true), err)
@@ -2367,7 +2367,7 @@ expectpass("a coroutine cannot launder a private constructor", function()
         return PrivateBypass("hax")
     end))
     assert(not ok, "a coroutine constructed a class with a private constructor")
-    assert(string.find(err, "the constructor of 'PrivateBypass' is private", 1, true), err)
+    assert(string.find(tostring(err), "the constructor of 'PrivateBypass' is private", 1, true), err)
 end)
 
 expectpass("a C function callback cannot launder a private field read", function()
