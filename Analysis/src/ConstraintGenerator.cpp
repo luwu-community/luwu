@@ -1935,7 +1935,7 @@ std::optional<TypeId> ConstraintGenerator::nestedClassValue(const ScopePtr& scop
 {
     if (!declared)
     {
-        auto binding = scope->bindings.find(inner->name->name);
+        auto binding = scope->bindings.find(symbolOf(*inner));
         if (binding == scope->bindings.end())
             return std::nullopt;
         return binding->second.typeId;
@@ -2008,7 +2008,7 @@ void ConstraintGenerator::prototypeNestedClasses(
         }
 
         prototypeClass(scope, inner, typeNameLocations, declared, innerTypeParams, innerTypePackParams);
-        if (ScopePtr* innerScope = astClassDefiningScopes.find(inner); innerScope && defnScope != scope)
+        if (ScopePtr* innerScope = classDeclarations.definingScopes.find(inner); innerScope && defnScope != scope)
             defnScope->children.emplace_back(innerScope->get());
 
         // Luwu Tags (rfcs/tags.md): a tag's `with` body isn't a member of the class
@@ -2076,7 +2076,6 @@ std::vector<AstStatTypeAlias*> ConstraintGenerator::collectTypeEntries(AstType* 
 void ConstraintGenerator::prototypeMemberTypes(const ScopePtr& scope, AstArray<AstStat*> statements)
 {
     MemberTypeParents parents;
-    DenseHashMap<AstName, AstStatClass*> classesByName{AstName()};
     std::vector<AstStatTypeAlias*> dotted;
 
     // Luwu Declare Statements (rfcs/declare-statements.md): a declared class's nested classes are member types too
@@ -2089,23 +2088,23 @@ void ConstraintGenerator::prototypeMemberTypes(const ScopePtr& scope, AstArray<A
     for (AstStat* stat : statements)
     {
         if (AstStatClass* classDecl = stat->as<AstStatClass>())
-            classesByName[classDecl->name->name] = classDecl;
+            classDeclarations.bySymbol[symbolOf(*classDecl)] = classDecl;
         else if (AstStatClass* shape = declaredShape(stat))
-            classesByName[shape->name->name] = shape;
+            classDeclarations.bySymbol[symbolOf(*shape)] = shape;
     }
 
     for (AstStat* stat : statements)
     {
         if (AstStatClass* classDecl = stat->as<AstStatClass>())
         {
-            prototypeClassMemberTypes(scope, classDecl, classDecl->exported, classesByName, parents);
+            prototypeClassMemberTypes(scope, classDecl, classDecl->exported, parents);
             continue;
         }
 
         // a declaration is global, and so are its member types
         if (AstStatClass* shape = declaredShape(stat))
         {
-            prototypeClassMemberTypes(scope, shape, /* exported= */ true, classesByName, parents);
+            prototypeClassMemberTypes(scope, shape, /* exported= */ true, parents);
             continue;
         }
 
@@ -2176,7 +2175,7 @@ void ConstraintGenerator::prototypeMemberTypes(const ScopePtr& scope, AstArray<A
 
 void ConstraintGenerator::bindNestedNames(const ScopePtr& scope, AstStatClass* classDecl, bool declared, const Scope* enclosingBody)
 {
-    ScopePtr* bodyScope = astClassDefiningScopes.find(classDecl);
+    ScopePtr* bodyScope = classDeclarations.definingScopes.find(classDecl);
     if (!bodyScope)
         return;
 
@@ -2208,12 +2207,11 @@ void ConstraintGenerator::prototypeClassMemberTypes(
     const ScopePtr& scope,
     AstStatClass* classDecl,
     bool exported,
-    const DenseHashMap<AstName, AstStatClass*>& classesByName,
     MemberTypeParents& parents
 )
 {
     std::unique_ptr<ClassDeclRecord>* record = classDeclRecords.find(classDecl->name);
-    ScopePtr* defnScope = astClassDefiningScopes.find(classDecl);
+    ScopePtr* defnScope = classDeclarations.definingScopes.find(classDecl);
     if (!record || !defnScope)
         return;
 
@@ -2251,7 +2249,7 @@ void ConstraintGenerator::prototypeClassMemberTypes(
             if (isPrivate)
                 scope->privateMemberTypes.insert(inner->name->name.value);
 
-            prototypeClassMemberTypes(scope, inner, innerExported, classesByName, parents);
+            prototypeClassMemberTypes(scope, inner, innerExported, parents);
             continue;
         }
 
@@ -2287,7 +2285,7 @@ void ConstraintGenerator::prototypeClassMemberTypes(
                     continue;
 
                 outers.push_back(nested.classDecl);
-                if (ScopePtr* nestedScope = astClassDefiningScopes.find(nested.classDecl))
+                if (ScopePtr* nestedScope = classDeclarations.definingScopes.find(nested.classDecl))
                     (*nestedScope)->importedTypeBindings[className] = privateTypes->second;
             }
         }
@@ -2298,8 +2296,8 @@ void ConstraintGenerator::prototypeClassMemberTypes(
     // that has no generics gives them yet.
     for (const AstClassTraitRef& ref : classDecl->implements)
     {
-        AstExprGlobal* traitName = ref.trait->as<AstExprGlobal>();
-        AstStatClass* const* trait = traitName ? classesByName.find(traitName->name) : nullptr;
+        Symbol traitName = symbolRead(ref.trait);
+        AstStatClass* const* trait = traitName ? classDeclarations.bySymbol.find(traitName) : nullptr;
         if (!trait || !(*trait)->isTrait || (*trait)->generics.size > 0 || (*trait)->genericPacks.size > 0)
             continue;
 
@@ -2466,10 +2464,12 @@ void ConstraintGenerator::prototypeClass(
 
     if (Location* loc = typeNameLocations.find(declName))
     {
-        reportError(classDecl->location, DuplicateTypeDefinition{declName, *loc});
+        // Luwu Tags (rfcs/tags.md): the error for a tag covers its `with` body
+        if (!classDecl->tagStatement.isBody)
+            reportError(classDecl->location, DuplicateTypeDefinition{declName, *loc});
         if (!declared)
         {
-            scope->bindings[classDecl->name->name] = Binding{builtinTypes->errorType, classDecl->location};
+            scope->bindings[symbolOf(*classDecl)] = Binding{builtinTypes->errorType, classDecl->location};
             scope->lvalueTypes[dfg->getDef(classDecl->name)] = builtinTypes->errorType;
         }
 
@@ -2485,12 +2485,11 @@ void ConstraintGenerator::prototypeClass(
     TypeId theTy = nullptr;
     if (!declared)
     {
-        // Luwu Tags (rfcs/tags.md): a tag declared in a function or block binds a local, and a class its global name
-        Symbol name = classDecl->tagStatement.isLocal ? Symbol{classDecl->name} : Symbol{classDecl->name->name};
+        Symbol name = symbolOf(*classDecl);
         theTy = arena->addType(BlockedType{});
         scope->bindings[name] = Binding{theTy, classDecl->name->location};
         scope->lvalueTypes[dfg->getDef(classDecl->name)] = theTy;
-        if (!classDecl->tagStatement.isLocal)
+        if (!classDecl->bindsLocal())
             classGlobalNames.insert(classDecl->name->name);
     }
 
@@ -2502,7 +2501,7 @@ void ConstraintGenerator::prototypeClass(
     if (FFlag::LuwuGenericNominals)
     {
         defnScope = childScope(classDecl, scope);
-        astClassDefiningScopes[classDecl] = defnScope;
+        classDeclarations.definingScopes[classDecl] = defnScope;
     }
 
     // Objects are ExternTypes, where the metatable field represents the metamethods associated with the instance, ** not ** the class itself.
@@ -2996,7 +2995,7 @@ void ConstraintGenerator::prototypeClass(
     getMutable<ExternType>(externTy)->path = path;
     getMutable<ExternType>(classInstanceTy)->path = path;
     getMutable<ExternType>(classInstanceTy)->isVariant = classDecl->variantOf && !classDecl->isTrait;
-    getMutable<ExternType>(classInstanceTy)->isNewEachRun = classDecl->tagStatement.isLocal;
+    getMutable<ExternType>(classInstanceTy)->isNewEachRun = classDecl->tagStatement.isLocal || classDecl->isNewEachRun();
 
     // Setup a bidirectional relationship between classes and objects
     getMutable<ExternType>(externTy)->relation.emplace(Obj{classInstanceTy});
@@ -3179,10 +3178,14 @@ std::optional<TraitInstantiation> ConstraintGenerator::instantiateTraitRef(
         return std::nullopt;
 
     // the type reference `ref` spells, as `resolveType` would read it: `Trait` or `mod.Trait`
-    std::optional<AstName> name = traitRefName(ref);
+    AstExprLocal* blockTrait = ref.trait->as<AstExprLocal>();
+    if (blockTrait && !classDeclarations.bySymbol.contains(blockTrait->local))
+        return std::nullopt;
+
+    std::optional<AstName> name = blockTrait ? blockTrait->local->name : traitRefName(ref);
     std::optional<std::string> path = traitRefPrefix(ref);
     std::optional<AstName> prefix = path ? std::make_optional(module->names->getOrAdd(path->c_str())) : std::nullopt;
-    bool spellsType = name && (prefix || ref.trait->is<AstExprGlobal>());
+    bool spellsType = name && (prefix || blockTrait || ref.trait->is<AstExprGlobal>());
     if (!spellsType)
         return std::nullopt;
 
@@ -3324,7 +3327,7 @@ void ConstraintGenerator::recordNeededTypeArguments(
 )
 {
     std::unique_ptr<ClassDeclRecord>* record = classDeclRecords.find(trait->name);
-    ScopePtr* defnScope = astClassDefiningScopes.find(trait);
+    ScopePtr* defnScope = classDeclarations.definingScopes.find(trait);
     if (!record || !defnScope)
         return;
 
@@ -4065,6 +4068,20 @@ ControlFlow ConstraintGenerator::visitBlockWithoutChildScope(const ScopePtr& sco
         return ControlFlow::None;
     }
 
+    // Luwu Final Bindings (rfcs/final-bindings.md): functions above the declaration read the same type as code below it
+    if (!FFlag::DebugLuauCFG)
+    {
+        forEachFinalLocal(
+            block,
+            [&](AstLocal* local)
+            {
+                // prototypeTypeDefinitions binds the name of a class
+                if (!local->classStat)
+                    scope->lvalueTypes[dfg->getDef(local)] = arena->addType(BlockedType{});
+            }
+        );
+    }
+
     prototypeTypeDefinitions(scope, block);
     if (FFlag::DebugLuwuBuiltinClasses)
         findFirstPushes(block);
@@ -4176,6 +4193,18 @@ static Name importPath(const AstLocal* local)
     return format("%s %u:%u", kDestructuredLocalName, begin.line, begin.column);
 }
 
+// The type a declaration gives a value to. A final binding has it from the start of its block.
+TypeId ConstraintGenerator::getDeclaredLocalType(const ScopePtr& scope, AstLocal* local)
+{
+    if (local->isFinal)
+    {
+        if (std::optional<TypeId> hoisted = scope->lookup(dfg->getDef(local)))
+            return *hoisted;
+    }
+
+    return arena->addType(BlockedType{});
+}
+
 ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatLocal* statLocal)
 {
     std::vector<TypeId> annotatedTypes;
@@ -4207,7 +4236,7 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatLocal* stat
         }
         else
         {
-            assignee = arena->addType(BlockedType{});
+            assignee = getDeclaredLocalType(scope, local);
         }
 
         localTypes.insert(assignee, {});
@@ -4878,7 +4907,7 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatLocalFuncti
     auto ty = scope->lookup(function->name);
     LUAU_ASSERT(!ty.has_value()); // The parser ensures that every local function has a distinct Symbol for its name.
 
-    functionType = arena->addType(BlockedType{});
+    functionType = getDeclaredLocalType(scope, function->name);
     scope->bindings[function->name] = Binding{functionType, function->name->location};
 
     FunctionSignature sig = checkFunctionSignature(scope, nullptr, function->func, /* expectedType */ std::nullopt, function->name->location);
@@ -6287,14 +6316,6 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatClass* stat
 {
     LUAU_ASSERT(FFlag::LuwuClasses);
 
-    // Luwu Tags (rfcs/tags.md): a tag declared in a function or block isn't prototyped with the module's classes, so
-    // its type is made where it's declared. Its name only has to be new among the types declared beside it.
-    if (statClass->tagStatement.isLocal)
-    {
-        DenseHashMap<Name, Location> typeNameLocations{Name{}};
-        prototypeClass(scope, statClass, typeNameLocations, /* declared= */ false, {}, {});
-    }
-
     visitClass(scope, statClass, /* declared= */ false);
     return ControlFlow::None;
 }
@@ -6447,7 +6468,7 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
     ScopePtr bodyScope = scope;
     if (FFlag::LuwuGenericNominals)
     {
-        if (ScopePtr* defnScopePtr = astClassDefiningScopes.find(statClass))
+        if (ScopePtr* defnScopePtr = classDeclarations.definingScopes.find(statClass))
             bodyScope = *defnScopePtr;
 
         // This also resolves any defaults the parameter list was written with (`class Box<T = string>`).
@@ -8879,8 +8900,9 @@ void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExprLocal* local
         return;
     }
 
+    // An assignment to a final binding is a syntax error. It can be above the declaration that binds the type
     std::optional<TypeId> annotatedTy = scope->lookup(local->local);
-    LUAU_ASSERT(annotatedTy);
+    LUAU_ASSERT(annotatedTy || local->local->isFinal);
 
     const DefId defId = dfg->getDef(local);
     std::optional<TypeId> ty = scope->lookupUnrefinedType(defId);

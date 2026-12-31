@@ -78,15 +78,19 @@ struct ClassLexicalOwners
     using Ignores = Concat<NodeKinds<AstStatTypeAlias, AstStatTypeFunction>, ClassFactIgnores>;
 
     DenseHashMap<AstExprFunction*, AstStatClass*>& owners;
+    DenseHashMap<AstStatClass*, AstExprFunction*>& enclosing;
     std::vector<AstStatClass*> classes;
+    std::vector<AstExprFunction*> functions;
 
-    explicit ClassLexicalOwners(DenseHashMap<AstExprFunction*, AstStatClass*>& owners)
+    ClassLexicalOwners(DenseHashMap<AstExprFunction*, AstStatClass*>& owners, DenseHashMap<AstStatClass*, AstExprFunction*>& enclosing)
         : owners(owners)
+        , enclosing(enclosing)
     {
     }
 
     void enter(AstStatClass* node, WalkContext& context)
     {
+        enclosing[node] = functions.empty() ? nullptr : functions.back();
         classes.push_back(node);
     }
 
@@ -100,6 +104,13 @@ struct ClassLexicalOwners
     {
         if (!classes.empty())
             owners[node] = classes.back();
+        functions.push_back(node);
+    }
+
+    void exit(AstExprFunction* node, WalkContext& context)
+    {
+        LUAU_ASSERT(!functions.empty() && functions.back() == node);
+        functions.pop_back();
     }
 
     // Functions in an unknown node still belong to the class around it
@@ -197,7 +208,7 @@ void ValueTags::resolve()
         bool reachedElsewhere = decl->exported || decl->outerClass || decl->implements.size > 0;
         bool read = false;
 
-        if (decl->tagStatement.isLocal)
+        if (decl->bindsLocal())
         {
             byLocal[decl->name] = decl;
             read = localsRead.contains(decl->name);
@@ -218,10 +229,10 @@ void ValueTags::resolve()
         if (!found)
             continue;
 
-        // Code above a top-level declaration can run before it, when the tag is still nil. A default compiled into itself
+        // Code above a declaration can run before it, when the tag is still nil. A default compiled into itself
         // wouldn't end, and tags whose defaults use each other would grow with every level.
         AstStatClass* decl = *found;
-        bool above = !decl->tagStatement.isLocal && call.call->location.begin < decl->location.begin;
+        bool above = call.call->location.begin < decl->location.begin;
         bool expands = call.inDefault && defaultOf(decl);
 
         // the constructor checks who may call it
@@ -428,9 +439,12 @@ std::unique_ptr<ErasedFact> makePrivateNestedReadsFact(
     return std::make_unique<ErasedFactOf<PrivateNestedReads>>(privateClasses, reads);
 }
 
-std::unique_ptr<ErasedFact> makeClassLexicalOwnersFact(DenseHashMap<AstExprFunction*, AstStatClass*>& owners)
+std::unique_ptr<ErasedFact> makeClassLexicalOwnersFact(
+    DenseHashMap<AstExprFunction*, AstStatClass*>& owners,
+    DenseHashMap<AstStatClass*, AstExprFunction*>& enclosing
+)
 {
-    return std::make_unique<ErasedFactOf<ClassLexicalOwners>>(owners);
+    return std::make_unique<ErasedFactOf<ClassLexicalOwners>>(owners, enclosing);
 }
 
 std::unique_ptr<ErasedFact> makeShadowingTypeNamesFact(DenseHashSet<AstName>& typeNames)
