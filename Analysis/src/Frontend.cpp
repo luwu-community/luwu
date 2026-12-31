@@ -23,6 +23,7 @@
 #include "Luau/TimeTrace.h"
 #include "Luau/TypeArena.h"
 #include "Luau/TypeCheckLimits.h"
+#include "Luau/TagIdentity.h"
 #include "Luau/RecursionCounter.h"
 #include "Luau/TypeChecker2.h"
 #include "Luau/TypeInfer.h"
@@ -56,6 +57,7 @@ LUAU_FASTFLAG(LuwuInLuwuDocs)
 LUAU_FASTFLAG(DebugLuauLogCFG)
 LUAU_FASTFLAG(DebugLuauDumpCFGJson)
 LUAU_FASTFLAG(DebugLuwuMatchExpressions)
+LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAGVARIABLE(DebugLuauCyclicRequireTypeInference)
 
 namespace Luau
@@ -1978,6 +1980,14 @@ ModulePtr check(
         // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the UnreachableArm lint reports these arms
         if (FFlag::DebugLuwuMatchExpressions && mode != Mode::NoCheck)
             dropErrorsInUnreachableArms(sourceModule.root, *module);
+
+        // Luwu Tags (rfcs/tags.md): the compiler refuses these comparisons in every mode because they can't match
+        if (FFlag::DebugLuwuTags && mode != Mode::NoCheck)
+        {
+            for (const TagIdentityProblem& problem : findTagIdentityProblems(sourceModule.root))
+                if (problem.isCertain())
+                    module->errors.emplace_back(problem.location, module->name, UnsharedTagComparison{problem});
+        }
 
         if (FFlag::LuauExportValueSyntax && FFlag::LuauExportValueTypecheck && !module->timeout && !module->cancelled)
             synthesizeExportReturn(builtinTypes, NotNull{module.get()});

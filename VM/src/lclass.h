@@ -351,10 +351,50 @@ LUAU_FORCEINLINE void luaR_checkobjectreadfast(
 LUAI_FUNC void luaR_resolvetraitcopies(lua_State* L, Trait* trait);
 
 /*
- * Luwu Traits (rfcs/classes/traits.md): runs the `__implemented` hooks luaR_implementtraits left pending, given the
- * finished class (LBC_NEWCLASSMEMBER_IMPLEMENTED). May run any code.
+ * Luwu Traits (rfcs/classes/traits.md): runs the `__implemented` hooks that implementing the traits left pending for the
+ * class or tag `target` (LBC_NEWCLASSMEMBER_IMPLEMENTED), which they're given. May run any code.
  */
-LUAI_FUNC void luaR_runimplementedhooks(lua_State* L, Class* classdef);
+LUAI_FUNC void luaR_runimplementedhooks(lua_State* L, const TValue* target);
+
+/**
+ * Luwu Traits (rfcs/classes/traits.md): luaR_implementtraits for the class or tag `target` (LBC_NEWCLASSMEMBER_IMPLEMENTS).
+ * Luwu Tags (rfcs/tags.md): the traits of a tag go in LuwuTagInfo::traits. Nothing is allocated when that table already has
+ * the same traits and field values. `tagflags` holds LBC_IMPLEMENTS_TAGVARIANT and LBC_IMPLEMENTS_TAGBODY.
+ */
+LUAI_FUNC void luaR_implementlisted(
+    lua_State* L,
+    const TValue* target,
+    StkId listed,
+    uint32_t n,
+    uint32_t tagflags
+);
+
+/**
+ * Luwu Tags (rfcs/tags.md): the member `name` that the tag `sym` gets from one of its `traits` (LuwuTagInfo::traits), as an
+ * offset in `*provider`, or LUAR_NOMEMBER. A constructor reads what a class value would first. A tag that holds nothing reads
+ * those members last.
+ * When several traits provide the member, it's the one of the trait that needs the others.
+ */
+LUAI_FUNC uint32_t luaR_tagmember(const TValue* sym, const LuaTable* traits, TString* name, Class** provider);
+
+/**
+ * Luwu Tags (rfcs/tags.md): sets `val` to the member `name` that the tag or constructor `sym` gets from its traits. Returns
+ * false when it has none, and raises for a private one `accessor` can't read.
+ */
+// Luwu Tags (rfcs/tags.md): whether `cl` may use the private field and constructor of the tag that implements `traits`. Only
+// native code and the tag's `with` body may.
+LUAI_FUNC bool luaR_ownstag(const LuaTable* traits, const Closure* cl);
+// Luwu Tags (rfcs/tags.md): the `__wrap` of the `with` body in `traits`, or NULL
+LUAI_FUNC const TValue* luaR_tagwrap(lua_State* L, const LuaTable* traits);
+LUAI_FUNC bool luaR_readtagmember(lua_State* L, const TValue* sym, TString* name, const Closure* accessor, StkId val);
+
+// Luwu Tags (rfcs/tags.md): the metamethod `name` that the tag `sym` gets from its traits, or nil
+LUAI_FUNC const TValue* luaR_tagmetamethod(lua_State* L, const TValue* sym, TString* name);
+
+// Luwu Tags (rfcs/tags.md): the `with` body in a tag's `traits` (LuwuTagInfo::traits), or NULL
+LUAI_FUNC Class* luaR_tagbody(const LuaTable* traits);
+// Luwu Tags (rfcs/tags.md): whether `trait` is one of a tag's `traits` (LuwuTagInfo::traits)
+LUAI_FUNC bool luaR_tagtraitentry(const LuaTable* traits, const Class* trait);
 
 /**
  * Luwu Traits (rfcs/classes/traits.md): a read through the trait value `trait` of a name it has no member of: its copy of a
@@ -426,8 +466,8 @@ inline const TValue* luaR_membermapget(LuaTable* map, TString* key)
 }
 
 /**
- * Luwu Traits (rfcs/classes/traits.md): whether only objects read `classdef`'s member at `offset`: an object field, or a
- * static member without `own` or `classes` (`inherit(objects) function f(self)`). A member only the class value reads
+ * Luwu Traits (rfcs/classes/traits.md): whether the value of `classdef` can't read the member at `offset`: an object field,
+ * or a static member without `own` or `classes` (`inherit(objects) function f(self)`). A member only the class value reads
  * may share its name (Member::nextnamesake).
  */
 inline bool luaR_isobjectsonlyat(const Class* classdef, uint32_t offset)
@@ -491,7 +531,8 @@ LUAU_FORCEINLINE uint32_t luaR_qualifiedoffset(const Class* trait, Key key)
 /**
  * Luwu Traits (rfcs/classes/traits.md): maps the member `name` to `offset` in `map`, a members-to-offset table being
  * filled for `members`. When a member objects read and one they don't share a name, the map has the first and
- * its `nextnamesake` leads to the second. A trait's scoped member goes in `*scopedoffsetsbyname` instead
+ * its `nextnamesake` leads to the second. When objects read another member of its name, nothing leads to a trait's member
+ * for tags alone (luaR_instanceoffset finds it). A trait's scoped member goes in `*scopedoffsetsbyname` instead
  * (Trait::scopedoffsetsbyname). The first scoped member creates that table. A class has
  * no scoped members and passes NULL.
  */
@@ -505,6 +546,11 @@ LUAI_FUNC void luaR_mapmembername(
     uint32_t fieldcount
 );
 
+// Luwu Tags (rfcs/tags.md): the offset of `classdef`'s member `name` that objects read, or with `Tags` as `instances`, the
+// one tags read. It's -1 when no member has the name. A trait can have one of each (luaR_mapmembername). When there's no
+// member for `instances`, the result is another member of that name.
+LUAI_FUNC uint32_t luaR_instanceoffset(const Class* classdef, TString* name, Luau::PlacementWord instances);
+
 // Luwu Traits (rfcs/classes/traits.md): which member of a name LOP_NEWCLASSMEMBER gives a value, when several share it
 enum LuauNewMemberLookup
 {
@@ -512,6 +558,8 @@ enum LuauNewMemberLookup
     LUAR_NEWMEMBER_CLASSVALUE,
     // the one only objects read (LBC_NEWCLASSMEMBER_OBJECTS, LBC_NEWCLASSMEMBER_OBJECTSFIELD)
     LUAR_NEWMEMBER_OBJECTS,
+    // Luwu Tags (rfcs/tags.md): the one tags read (LBC_NEWCLASSMEMBER_TAGS, LBC_NEWCLASSMEMBER_TAGSFIELD)
+    LUAR_NEWMEMBER_TAGS,
     // a trait's scoped one (LBC_NEWCLASSMEMBER_SCOPED, LBC_NEWCLASSMEMBER_SCOPEDFIELD)
     LUAR_NEWMEMBER_SCOPED,
 };
@@ -524,6 +572,8 @@ inline LuauNewMemberLookup luaR_newmemberlookup(int form)
         return LUAR_NEWMEMBER_SCOPED;
     if (form == LBC_NEWCLASSMEMBER_OBJECTS || form == LBC_NEWCLASSMEMBER_OBJECTSTRAITCOPY || form == LBC_NEWCLASSMEMBER_OBJECTSFIELD)
         return LUAR_NEWMEMBER_OBJECTS;
+    if (form == LBC_NEWCLASSMEMBER_TAGS || form == LBC_NEWCLASSMEMBER_TAGSFIELD)
+        return LUAR_NEWMEMBER_TAGS;
     return LUAR_NEWMEMBER_CLASSVALUE;
 }
 
@@ -546,6 +596,8 @@ LUAI_FUNC void luaR_addvaluemetamethod(lua_State* L, Class* classdef, TString* n
 // Luwu Classes (rfcs/classes): whether `tostring` leaves out `value`'s `__tostring` because it's private and the Luwu code
 // asking is outside its class. That code then gets the default text.
 LUAI_FUNC bool luaR_hidesprivatetostring(lua_State* L, const TValue* value);
+// Luwu Tags (rfcs/tags.md): whether `tostring` hides the private field of the tag `sym` from the code asking
+LUAI_FUNC bool luaR_hidestagfield(lua_State* L, const TValue* sym);
 
 /**
  * Luwu Traits (rfcs/classes/traits.md): writes the field at `offset` of the class value `classdef`, `Cat.species = v`.
@@ -637,9 +689,10 @@ LUAI_FUNC TValue* luaR_scopedobjectfield(lua_State* L, Object* object, const Cla
 // argument for it stays nil.
 LUAI_FUNC int luaR_fieldsinit(lua_State* L);
 
-// Luwu try expressions: a new `Some`, `Ok` or `Err` (`kind`) holding `value`, for the C API and `try`. Raises if the
+// Luwu try expressions: writes a new `Some`, `Ok` or `Err` (`kind`) holding `value` to `out`, which may be `value`, for
+// the C API and `try`. Luwu Tags (rfcs/tags.md): a `Some` or `Ok` is a tag when the library made them tags. Raises if the
 // library isn't open.
-LUAI_FUNC Object* luaR_newpayload(lua_State* L, LuwuBuiltinClass kind, const TValue* value);
+LUAI_FUNC void luaR_setpayload(lua_State* L, TValue* out, LuwuBuiltinClass kind, const TValue* value);
 
 // Luwu try expressions: makes the `Err` for `error` while the top `levels` frames are raising it. The `Err` keeps the
 // function and line of each frame until luaR_writeerrorigin turns those into its text fields. An error raised again gets the
@@ -721,8 +774,9 @@ LUAI_FUNC void luaR_writeerrorigin(lua_State* L, Object* object);
 // Luwu try expressions: LOP_WRAPRESULT in the form `form` (LuauWrapResultForm). Doesn't run the collector.
 LUAI_FUNC void luaR_wrapresult(lua_State* L, StkId ra, int form);
 
-// Luwu try expressions: the value a `Some`, `Ok` or `Err` holds, or NULL for any other value
-LUAI_FUNC const TValue* luaR_payload(lua_State* L, const TValue* value);
+// Luwu try expressions: writes the value a `Some`, `Ok` or `Err` holds to `out` and returns true, or returns false for
+// any other value
+LUAI_FUNC bool luaR_getpayload(lua_State* L, const TValue* value, TValue* out);
 
 // Luwu structured runtime errors: writes the `kind` positions of `record`, an `Error.Runtime`'s and an
 // `Error.NotIndexable`'s, from its `subkind` as the strings the variants hold. Call it while the record is a GC root.
@@ -834,7 +888,8 @@ LUAI_FUNC void luaR_addshowntop(struct luaL_Strbuf* b);
 // Luwu collections: adds how an error names the type of `value` to `b`: "number", "nil", "nothing" for `none`, "a
 // bundle of 2 values", "a Vec of strings"
 LUAI_FUNC void luaR_addvaluetype(struct luaL_Strbuf* b, const TValue* value);
-// Adds "a" or "an" and the type name `name`, which may start with a quote: "an 'Account' object", "a u8 integer"
+// Adds "a" or "an" and the type name `name`, which may start with a quote: "an 'Account' object", "a u8 integer", "an 'Ok'
+// tag"
 LUAI_FUNC void luaR_addarticle(struct luaL_Strbuf* b, const char* name);
 
 // Luwu collections: the storage block of a `Vec` or `VecDeque`, or NULL before its first value. Its `__init` sets the
@@ -1154,6 +1209,11 @@ LUAI_FUNC bool luaR_isnoneof(lua_State* L, const TValue* value, const Class* tra
 // traits' `__needs` functions if they haven't run yet (luaR_resolvetraitcopies).
 LUAI_FUNC bool luaR_valueimplements(lua_State* L, Class* classdef, Class* trait);
 
+// Luwu Traits (rfcs/classes/traits.md): `class.implements(value, trait)`: whether `value` is an object, a tag, or `None` whose
+// declaration implements `trait`. For a class value, trait value, or constructor, see luaR_valueimplements.
+// Can move the stack: don't use a stack address passed as `value` after this call.
+LUAI_FUNC bool luaR_anyimplements(lua_State* L, const TValue* value, Class* trait);
+
 // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pops the `n` traits on top of the stack and records them as the
 // traits that the native trait `trait` needs. A native trait has no `__needs` function to run. The caller checks that they're traits.
 LUAI_FUNC void luaR_setneeds(lua_State* L, Trait* trait, int n);
@@ -1161,6 +1221,8 @@ LUAI_FUNC void luaR_setneeds(lua_State* L, Trait* trait, int n);
 // Luwu bundles: a bundle is a table key by its values. luaR_keyhash gives equal bundles equal hashes, and luaR_keyequal
 // compares their values raw (no `__eq`), nested bundles by their values too.
 LUAI_FUNC unsigned int luaR_keyhash(const Object* bundle);
+// A value's hash: raw-equal values hash the same (see the definition for what that drops)
+LUAI_FUNC unsigned int luaR_valuehash(const TValue* value);
 LUAI_FUNC bool luaR_keyequal(const Object* a, const Object* b);
 
 // Luwu bundles: whether comparing `bundle` by value could take too long, past a weight limit. Such a bundle is only equal
@@ -1187,11 +1249,6 @@ LUAI_FUNC int luaR_bundlesize(const TValue* value);
 LUAI_FUNC void luaR_getbundleposition(lua_State* L, const Object* bundle, const TValue* key, StkId val);
 // Luwu bundles: raises for an assignment to a bundle, naming `with` for a position
 LUAI_FUNC l_noret luaR_bundleassignerror(lua_State* L, const Object* bundle, const TValue* key);
-
-// Luwu Traits (rfcs/classes/traits.md): `class.implements(value, trait)`: whether `value` is an object whose class implements
-// `trait`, or `None` for the enum `Option`. For a class or trait value, see luaR_valueimplements. Can move the stack: don't use a stack address passed as
-// `value` after this call.
-LUAI_FUNC bool luaR_anyimplements(lua_State* L, const TValue* value, Class* trait);
 
 // A member's offset is cached in its instruction's 8-bit C operand (the slot the fast paths check). A
 // larger offset doesn't fit: it is never cached, and that member is looked up by name every time.

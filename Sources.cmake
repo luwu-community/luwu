@@ -57,6 +57,7 @@ target_sources(Luwu.Ast PRIVATE
     Ast/include/Luau/LuwonSyntax.h
     Ast/include/Luau/ParseOptions.h
     Ast/include/Luau/Parser.h
+    Ast/include/Luau/TagIdentity.h
     Ast/include/Luau/ParseResult.h
     Ast/include/Luau/PrettyPrinter.h
 
@@ -72,6 +73,7 @@ target_sources(Luwu.Ast PRIVATE
     Ast/src/Parser.cpp
     Ast/src/ParserInternal.h
     Ast/src/PrettyPrinter.cpp
+    Ast/src/TagIdentity.cpp
 )
 
 # Luwu.Bytecode Sources
@@ -495,6 +497,7 @@ target_sources(Luwu.VM PRIVATE
     VM/src/lperf.cpp
     VM/src/lstate.cpp
     VM/src/lstring.cpp
+    VM/src/ltag.cpp
     VM/src/lstrlib.cpp
     VM/src/ltable.cpp
     VM/src/ltablib.cpp
@@ -540,6 +543,7 @@ target_sources(Luwu.VM PRIVATE
     VM/src/lobject.h
     VM/src/lstate.h
     VM/src/lstring.h
+    VM/src/ltag.h
     VM/src/ltable.h
     VM/src/ltm.h
     VM/src/ludata.h
@@ -674,6 +678,7 @@ if(TARGET Luwu.UnitTest)
         tests/Set.test.cpp
         tests/StringUtils.test.cpp
         tests/Subtyping.test.cpp
+        tests/TagIdentity.test.cpp
         tests/Symbol.test.cpp
         tests/ToDot.test.cpp
         tests/TopoSort.test.cpp
