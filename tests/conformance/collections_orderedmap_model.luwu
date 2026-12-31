@@ -1,0 +1,332 @@
+--!nocheck
+-- Luwu collections: long random runs of every OrderedMap method against a list that is searched from the front
+--
+-- Arguments: the first seed, how many seeds to run, the steps of each run, and the most keys in a pool. A failure names
+-- the seed.
+-- allow-file(guard): this branch doesn't have guards
+-- allow-file(loop-when): this branch doesn't have `when`
+-- allow-file(if-const): this branch doesn't have `if const`
+-- allow-file(match-expr): this branch doesn't have `match`
+const first_seed, seeds, steps, most_keys = ...
+const FIRST_SEED = tonumber(first_seed) or 1
+const SEEDS = tonumber(seeds) or 12
+const STEPS = tonumber(steps) or 700
+const MOST_KEYS = tonumber(most_keys) or 420
+
+--- Allocates garbage until the collector has run a few steps
+local function nudge(amount)
+    for i = 1, amount * 20 do
+        const _ = { i, {} }
+    end
+end
+
+--- A key whose `__eq` no lookup may call
+class Thing(id: number)
+    function __eq(self, other)
+        error("a lookup called __eq")
+    end
+end
+
+--- Whether a map should treat `a` and `b` as one key. It compares them without a table lookup.
+local function same(a, b)
+    if typeof(a) == "bundle" and typeof(b) == "bundle" then
+        if rawequal(a, b) then
+            return true
+        end
+        if #a ~= #b then
+            return false
+        end
+        for i = 1, #a do
+            if not same(a[i], b[i]) then
+                return false
+            end
+        end
+        return true
+    end
+    return typeof(a) == typeof(b) and rawequal(a, b)
+end
+
+--- What an OrderedMap should hold
+class Model()
+    keys = {}
+    values = {}
+    count = 0
+
+    function find(self, key)
+        for i = 1, self.count do
+            if same(self.keys[i], key) then
+                return i
+            end
+        end
+        return nil
+    end
+
+    function put(self, at, key, value)
+        for i = self.count, at, -1 do
+            self.keys[i + 1] = self.keys[i]
+            self.values[i + 1] = self.values[i]
+        end
+        self.keys[at] = key
+        self.values[at] = value
+        self.count += 1
+    end
+
+    function take(self, at)
+        const key, value = self.keys[at], self.values[at]
+        for i = at, self.count do
+            self.keys[i] = self.keys[i + 1]
+            self.values[i] = self.values[i + 1]
+        end
+        self.count -= 1
+        return key, value
+    end
+end
+
+-- Key number `i`. Asking twice for a bundle, a vector, a string, or a number builds an equal key again.
+const identities = {}
+local function makekey(i, map)
+    const kind = i % 16
+    const n = i // 16
+    if kind == 0 then
+        return n
+    elseif kind == 1 then
+        return n * 65536
+    elseif kind == 2 then
+        return n / 7
+    elseif kind == 3 then
+        return `key{n}`
+    elseif kind == 4 then
+        return vector.create(n % 5, n // 5, -n)
+    elseif kind == 5 then
+        return bundle.pack(n, n + 1)
+    elseif kind == 6 then
+        return bundle.pack(bundle.pack(n % 9, `s{n // 9}`), -0, vector.create(n, 0, 0))
+    elseif kind == 7 then
+        return bundle.pack(identities[n % 4 + 1], n)
+    elseif kind == 8 and n < 2 then
+        return n == 0
+    elseif kind == 9 and n == 0 then
+        return map
+    elseif kind == 9 and n == 1 then
+        return bundle.pack(map, 1)
+    elseif kind == 10 and n == 0 then
+        return none
+    elseif kind == 10 and n == 1 then
+        return math.huge
+    elseif kind == 10 and n == 2 then
+        return bundle.pack()
+    elseif kind == 11 and n == 0 then
+        return Thing
+    elseif kind == 11 and n < 5 then
+        return bundle.pack(table.unpack(table.create(200, n)))
+    end
+    return identities[i]
+end
+
+local function fillidentities(size)
+    for i = 1, size do
+        const kind = i % 8
+        identities[i] =
+            if kind == 0 then {}
+            elseif kind == 1 then Thing(i)
+            elseif kind == 2 then function() return i end
+            elseif kind == 3 then newproxy(true)
+            elseif kind == 4 then coroutine.create(print)
+            elseif kind == 5 then buffer.create(3)
+            elseif kind == 6 then collections.Vec(i)
+            else collections.OrderedMap()
+    end
+end
+
+local function check(map, model, size)
+    assert(#map == model.count, `#map is {#map}, the model has {model.count}`)
+    const plain = {}
+    for i = 1, model.count do
+        const key, value = map:at(i)
+        assert(same(key, model.keys[i]), `entry {i} has another key`)
+        assert(rawequal(value, model.values[i]), `entry {i} has another value`)
+        assert(map:index(model.keys[i]) == i)
+        plain[key] = i
+    end
+    assert(map:at(0) == nil and map:at(model.count + 1) == nil)
+    local visited = 0
+    for key, value in map do
+        visited += 1
+        assert(same(key, model.keys[visited]) and rawequal(value, model.values[visited]), `the loop's entry {visited}`)
+    end
+    assert(visited == model.count)
+    for i = 0, size - 1 do
+        const key = makekey(i, map)
+        const place = plain[key]
+        if place then
+            assert(map:has(key) and rawequal(map:get(key), model.values[place]) and map:index(key) == place)
+        else
+            assert(not map:has(key) and map:get(key) == nil and map:index(key) == nil, `key {i} isn't in the table`)
+        end
+    end
+end
+
+local function run(seed)
+    math.randomseed(seed)
+    const size = if seed % 4 == 0 then math.random(1, 14) else math.random(1, MOST_KEYS)
+    fillidentities(size + 16)
+    const map = collections.OrderedMap()
+    const model = Model()
+    -- how many of 20 changes set a key. It changes during the run to make the size cross each boundary many times.
+    local growing = 7
+
+    local function value(step)
+        const kind = math.random(6)
+        return if kind == 1 then step
+            elseif kind == 2 then { step }
+            elseif kind == 3 then `value{step}`
+            elseif kind == 4 then map
+            elseif kind == 5 then nil
+            else bundle.pack(map, step)
+    end
+
+    local function change(step)
+        const key = makekey(math.random(0, size - 1), map)
+        const at = model:find(key)
+        const action = math.random(20)
+        if action <= growing then
+            const v = value(step)
+            if action % 3 == 0 then
+                map:set(key, v)
+            elseif action % 3 == 1 then
+                map.set(map, key, v)
+            else
+                assert(pcall(map.set, map, key, v))
+            end
+            if at then
+                model.values[at] = v
+            else
+                model:put(model.count + 1, key, v)
+            end
+        elseif action <= 10 then
+            const removed = map:remove(key)
+            if at then
+                const _, v = model:take(at)
+                assert(rawequal(removed, v))
+            else
+                assert(removed == nil)
+            end
+        elseif action <= 13 then
+            const v = value(step)
+            const to = math.random(if at then model.count else model.count + 1)
+            map:insert(to, key, v)
+            local kept = key
+            if at then
+                kept = model:take(at)
+            end
+            model:put(to, kept, v)
+        elseif model.count == 0 then
+            assert(not pcall(map.move, map, key, 1))
+        elseif action == 14 then
+            const to = math.random(model.count)
+            assert(pcall(map.move, map, key, to) == (at ~= nil))
+            if at then
+                model:put(to, model:take(at))
+            end
+        elseif action <= 17 then
+            const other = model.keys[math.random(model.count)]
+            const method = if action == 15 then map.movebefore elseif action == 16 then map.moveafter else map.swap
+            assert(pcall(method, map, key, other) == (at ~= nil))
+            if at and action == 17 then
+                const to = model:find(other)
+                model.keys[at], model.keys[to] = model.keys[to], model.keys[at]
+                model.values[at], model.values[to] = model.values[to], model.values[at]
+            elseif at and not same(key, other) then
+                const k, v = model:take(at)
+                model:put(model:find(other) + action - 15, k, v)
+            end
+        elseif action == 18 then
+            for _, bad in { nil, 0 / 0, vector.create(0 / 0, 0, 0) } do
+                assert(not pcall(map.set, map, bad, 1) and not pcall(map.insert, map, 1, bad, 1))
+                assert(map:get(bad) == nil and map:remove(bad) == nil)
+            end
+            const fresh = at == nil
+            for _, position in { 0, -1, 1.5, 2 ^ 32 + 1, -2 ^ 40, 1e300, math.huge, -math.huge, 0 / 0, model.count + 2 } do
+                assert(not pcall(map.insert, map, position, key, 1) and not pcall(map.move, map, key, position))
+                assert(map:at(position) == nil)
+            end
+            assert(fresh == not map:has(key))
+        elseif action == 19 and step % 5 == 0 then
+            -- a stable sort by the kind of key, whose comparator collects garbage and reads the map
+            const function rank(k)
+                return #typeof(k)
+            end
+            map:sort(function(a, b)
+                if math.random(40) == 1 then
+                    nudge(1)
+                    assert(map:has(a))
+                end
+                return rank(a) < rank(b)
+            end)
+            for i = 2, model.count do
+                local j = i
+                while j > 1 and rank(model.keys[j]) < rank(model.keys[j - 1]) do
+                    model.keys[j], model.keys[j - 1] = model.keys[j - 1], model.keys[j]
+                    model.values[j], model.values[j - 1] = model.values[j - 1], model.values[j]
+                    j -= 1
+                end
+            end
+        elseif action == 20 then
+            growing = math.random(2, 9)
+        end
+    end
+
+    -- a loop goes on after the key it gave last, wherever the body moved that key, and raises once the key is gone
+    local function loopwhilechanging(step)
+        local visited = 0
+        local last = nil
+        const finished, message = pcall(function()
+            for key, v in map do
+                const at = if visited == 0 then 1 else model:find(last) + 1
+                assert(same(key, model.keys[at]) and rawequal(v, model.values[at]), "the loop gave another entry")
+                last = key
+                visited += 1
+                if visited > 60 then
+                    break
+                end
+                change(step)
+                if math.random(4) == 1 then
+                    nudge(math.random(0, 3))
+                end
+            end
+        end)
+        if not finished then
+            assert(string.find(message, "OrderedMap:next: ", 1, true) and not model:find(last), message)
+        end
+    end
+
+    for step = 1, STEPS do
+        change(step)
+        if step % 3 == 0 then
+            nudge(math.random(0, 2))
+        end
+        if step % 41 == 0 then
+            loopwhilechanging(step)
+        end
+        if step % 53 == 0 then
+            check(map, model, size)
+        end
+        if step % 190 == 0 then
+            collectgarbage("collect")
+        end
+    end
+    check(map, model, size)
+    while model.count > 0 do
+        const at = math.random(model.count)
+        const key, value = model:take(at)
+        assert(rawequal(map:remove(key), value))
+    end
+    check(map, model, size)
+end
+
+for seed = FIRST_SEED, FIRST_SEED + SEEDS - 1 do
+    const passed, message = xpcall(run, debug.traceback and function(err) return `{err}\n{debug.traceback()}` end, seed)
+    assert(passed, `seed {seed}: {message}`)
+end
+
+return "OK"
