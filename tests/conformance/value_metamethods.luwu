@@ -242,7 +242,7 @@ do
     assert(not ok and string.find(tostring(err), "'__len' is final in trait 'Sized' and can't be overridden", 1, true), tostring(err))
 end
 
--- a class's `static` metamethod meets a trait's expected metamethod of class values, however the trait asks for it
+--- a class's `static` metamethod meets a trait's expected metamethod of class values, however the trait asks for it
 trait Negates
     expect inherit(classes) function __unm(Self): string
 end
@@ -261,7 +261,7 @@ class Meeting implements Negates, Measures, Joins
     static function __concat(Self, other) return `joined {other}` end
 end
 
--- a needing trait's `own` metamethod meets the expectations asked of the traits that need one
+--- a needing trait's `own` metamethod meets the expectations asked of the traits that need one
 trait OwnNegation
     expect own function __unm(Self): string
 end
