@@ -1,23 +1,40 @@
-# Destructuring
+# Destructuring and Restructuring
 
 > **WIP: agent-written draft.** While the Luwu community grows, `integration` temporarily accepts agent-written RFCs as specifications for
 > experimental features ([AI policy](https://luwu.org/development/ai-policy.html)). This RFC must be redesigned and rewritten primarily by humans
 > before it's accepted.
 
-Status: "Proposed"
+Status: Implemented (Flagged)
 
-FFlag: LuwuDestructuring
+FFlags:
+
+- LuwuDestructuring
+
+Interactions with other features:
+
+- LuauExportValueSyntax (exporting the bindings of a pattern)
+- DebugLuwuFinalBindings (exported bindings are final)
+- LuwuClasses (destructuring and restructuring objects, and re-exporting classes with their types)
+- DebugLuwuBundles (destructuring and restructuring bundles)
+- DebugLuwuMatchExpressions (destructuring in `is` and `match`)
 
 ## Summary
 
-Adds table, userdata, object, vector etc. destructuring as syntactical sugar.
-
-The chosen syntax is:
+Adds destructuring to take values out of any type that can be indexed by key or by field, such as tables, objects, bundles, vectors, and userdata. It
+works in declarations, exports, loops, and pattern matching:
 
 ```luwu
 const .{x, y, z} = v
 const .{zip, tar as .{gz as targz}} = require("@std/archive")
 const fs.{readfile as rf, writefile as wf, path} = require("@std/fs")
+```
+
+Also adds restructuring. The same syntax on the right of the `=` builds tables, objects, and bundles out of bindings:
+
+```luwu
+const user = .{name, email}
+const orange = Color.{r, g, b}
+const size = .(width, height)
 ```
 
 ## Motivation
@@ -27,9 +44,25 @@ and doing so is not fun. It also crowds up a lot of lines in file headers. Most 
 
 ## Design
 
-You can now take things out of bindings when you declare bindings. If there's an identifier to the left of the
-`.` glyph then that becomes the variable name. This allows you to import smth, and then later on add things you
-want to destructure just by using familar dot syntax but on the LHS of the binding instead of the RHS of the binding.
+Destructuring takes a value apart and gives each part you name a binding, all in one declaration. Restructuring is the reverse, and builds a value out
+of bindings. Both use the same syntax.
+
+### Destructuring
+
+We allow destructuring to take values out of any type that can be indexed by key or by field:
+
+```luwu
+const .{x, y} = v                       -- const x, y = v.x, v.y
+const .(width, height) = size           -- const width, height = size.1, size.2
+const .[first, second] = items          -- const first, second = items[1], items[2]
+
+const .{x: number, y: number} = v       -- const x: number, y: number = v.x, v.y
+```
+
+We chose this syntax because users already know the dot as the way to access things, and destructuring reuses it in a slightly different form. We find
+it more readable than JavaScript's `const { x, y } = v`, which can be very confusing the first time you see it.
+
+The whole value can have a name too. Code that already uses the value stays the same when a declaration starts to destructure it:
 
 ```luwu
 const items = getitems() -- { Item }
@@ -37,47 +70,106 @@ const items = getitems() -- { Item }
 const store_info.{store as store_name, items} = getitems()
 ```
 
-We support destructuring in `local`, `const`, and `type` bindings, as well as `export type`, `export local` and
-`export const`, as well as in loop variables of `for ... in` loops. `export .{x, y} = v` means `export const .{x, y} = v`,
-and exports every name it binds. Note that `type` bindings *should* destructure a runtime binding from a `require`
-call that magically contains types visible to the type system. We report a TypeError if a user incorrectly destructures
-a runtime binding that does not contain types. Supplying a top level variable in the destructure
-(`type Smth.{Ta, Tb} = smth`) is a syntax error, since such a type cannot exist.
-
-A `local` or `const` bound to a class a required module exports also brings in the class's type under the same name,
-so `const geometry.{Point} = require("./geometry")`, `local Point = geometry.Point` and
-`local Point = require("./geometry").Point` all make `Point` usable as a type without a separate
-`type .{Point} = geometry`. A type already declared under that name in the same scope wins. An exported binding
-(`export const .{Point} = require("./geometry")`) exports the type too.
-
-A module exports a class's type whether it writes `export class Point`, `return { Point = Point }` or
-`return .{Point}`: a class in the table a module returns is exported under the table's key.
-
-A required module a module exports as a value (`export t = require("@self/t")`, or in the table it returns) still has its
-types: `const .{Cat} = hub.t`, `hub.t.Cat(4)`, `const m = hub.t` then `m.Age`, and `type .{Age} = hub.t` all see
-`t`'s types.
-
-<!-- WIP: agent-written draft of `.{...}` construction. Audit the wording before it leaves WIP. -->
-
-### Building tables with `.{...}`
-
-`.{...}` also works on the right-hand side, where it builds a table instead of taking one apart. A bare name becomes a
-field of the same name holding that name's value, and `key = value` works like in any table:
+Loops can destructure each item:
 
 ```luwu
-local name, email = "ann", "ann@example.com"
-local user = .{name, email, created = os.time()}
--- local user = { name = name, email = email, created = os.time() }
-
-return .{new, parse, from_string} -- module exports without writing every name twice
+for _, .{name, price} in items do
+    print(`{name} costs {price}`)
+end
 ```
 
-There are no list items in `.{...}`: a bare name is always a field, so `.{x}` can never quietly become an array the way
-`{x}` would. Use `{...}` for list items and `[key]` fields. `as` only renames when destructuring; to build a field
-under another name, write `key = value`.
+- A missing key or array element binds `nil`, like indexing the table does. It is a type error when the type checker knows that the key is missing.
+- `.(a, b)` works on bundles and on objects of classes with a primary constructor. A position past the last one raises an error.
+- A declaration with a pattern has one pattern and one value.
+- Function parameters can't be patterns.
 
-Like `{...}` and strings, `.{...}` can be a function's only argument without parentheses, so a POD class constructs
-straight from locals named after its fields:
+#### Renaming with `as`
+
+`as` replaces the name on its left with what is on its right. The right side can be a new name, or a pattern that takes the value apart:
+
+```luwu
+const .{readfile as rf} = fs              -- binds rf
+const .{["max hp"] as hp} = stats         -- binds hp
+
+const .{position.{x, y}} = player         -- binds position, x, and y
+const .{position as .{x, y}} = player     -- binds x and y
+const .{position as pos.{x, y}} = player  -- binds pos, x, and y
+```
+
+- The left side is a key and never a binding. `readfile` and `position` aren't bound after an `as`.
+- A key in brackets needs an `as`, because it has no name to bind.
+
+`position as .{x, y}` can look like it's missing a name. The name is left out on purpose, because nothing is bound to the whole `position`:
+
+- A name in front of a pattern always binds the whole value. `position.{x, y}` binds `position` just like `const fs.{readfile}` binds `fs`. The `as`
+  form is for code that doesn't need the whole value.
+- JavaScript writes `position: {x, y}`. In Luwu, `:` is for type annotations.
+- `position = .{x, y}` would assign to the right side. Everywhere else, `=` assigns to the left side.
+
+### Importing types
+
+Destructuring a required module also imports the types that have the same names as the values:
+
+```luwu
+-- shapes.luwu
+export class Point
+    public x: number = 0
+    public y: number = 0
+end
+
+export type Config = { debug: boolean }
+export Config = { debug = false }
+
+export type Size = number
+```
+
+```luwu
+const shapes.{ Point, Config as Settings } = require("./shapes")
+type .{ Size } = shapes
+
+const origin: Point = Point {}
+const settings: Settings = { debug = true }
+const width: Size = 20
+```
+
+- This works for every exported type, including classes and traits. `as` renames the type together with the value.
+- The value on the right can be a `require` call or a binding that holds the module.
+- A type that the scope already declares with the same name is kept, and the module's type isn't imported.
+- `type .{...}` imports types that have no value with the same name, such as `Size`. The module has to be in a binding or a field first.
+- `type Smth.{ Size } = shapes` is a syntax error, because there is no type for `Smth` to name.
+
+### Exports and re-exports
+
+A module can re-export values straight out of a module that it requires. Chimera's `components` module collects the components from its files this
+way:
+
+```luwu
+export .{
+    Row,
+    Column,
+    Grid,
+} = require("@self/layout")
+
+const code = require("@self/code")
+export .{ CodeBlock, Code } = code
+export type .{ Language } = code
+```
+
+Users of Chimera only need to require one module:
+
+```luwu
+const .{ Row, CodeBlock } = require("@chimera/components")
+```
+
+- Each name in the pattern is exported, and so is the name of the whole value if it has one.
+- Because exported bindings are final, the bindings exported from destructuring are also final. Functions above a re-export can use its names, and no
+  other top-level binding can have the same name.
+- Types with the same names are exported too. `Row` and `CodeBlock` are classes, and other modules can use both as types.
+- `export type .{...}` exports the types that have no value with the same name.
+
+### Restructuring
+
+Restructuring builds a value out of bindings with the syntax that takes it apart:
 
 ```luwu
 class Color
@@ -86,112 +178,60 @@ class Color
     b: number
 end
 
-local r, g, b = 255, 128, 0
-local orange = Color.{r, g, b} -- Color { r = r, g = g, b = b }
+const user = .{name, email, created = os.time()} -- { name = name, email = email, created = os.time() }
+const orange = Color.{r, g, b}                   -- Color { r = r, g = g, b = b }
+const size = .(width, height)                    -- a bundle of two values
 ```
 
-This compiles exactly like `Color { r = r, g = g, b = b }`. It's for classes without a primary constructor, which take
-their fields as a table; a primary constructor takes positional arguments.
-
-The same `.{x, y}` means the same fields on both sides: `local .{x, y} = p` takes them out of `p`, and `Point.{x, y}`
-puts them into a new `Point`. Since `name.{...}` on the right-hand side is a call, `t.{x, y}` can't also mean "a new
-table with `t`'s `x` and `y`".
-
-<!-- /WIP -->
-
-<!-- WIP: agent-written draft of positional patterns. Audit the wording before it leaves WIP. -->
-
-### Positional patterns with `.(...)`
-
-`.(a, b)` destructures by position instead of by name. An object of a class that can be made as `Cat(name, age)` can be
-destructured in the same shape:
-
-```luwu
-class Cat(name: string, age: number) end
-
-const .(taz_name, taz_age) = Cat("Taz", 12)
-```
-
-A positional pattern on an object reads the fields its class's primary constructor takes, in the constructor's order.
-That holds even when the class body restates the parameters in another order. Fewer names than parameters is fine. A
-class without a primary constructor (a POD class, or one with `__init`) can't be destructured positionally, and neither
-can a position past the constructor's last parameter: both raise at runtime, the way reading a field an object doesn't
-have does, and both are type errors. A private field is read with the same rules as reading it by name. A position that
-holds `nil` (a bundle can) binds `nil`: the pattern checks the value's shape, not its values.
-
-Each element reads the value's position the way `cat.1` does, and `cat.1` works outside patterns too:
-
-```luwu
-print(Cat("Nanuk", 2).1) -- Nanuk
-const .{ 2 as age } = Cat("Nanuk", 2)
-```
-
-Tables don't have positions. `t.3` and `const .(a) = t` are type errors and raise at runtime, suggesting `t[3]`.
-
-### Array patterns with `.[...]`
-
-`.[a, b]` reads `value[1]` and `value[2]`. A missing element is `nil`, like any table read:
-
-```luwu
-const .[a, b, c] = { "Hi", "there" } -- a = "Hi", b = "there", c = nil
-```
-
-By-name patterns also take computed keys, which need `as`: `const .{ [1] as head, ["content-type"] as kind } = t`.
-
-The three patterns read the way their access syntax does, and work wherever it works:
-
-| pattern | reads | works on |
-|---|---|---|
-| `.{x, y}` | `v.x`, `v.y` | anything indexable by name |
-| `.(a, b)` | `v.1`, `v.2` | bundles, classes with a primary constructor |
-| `.[a, b]` | `v[1]`, `v[2]` | anything indexable by number |
-
-Positional patterns go anywhere `.{...}` patterns do, nest in each other, and take a name and annotations the same way:
-`local pair.(first: number, .(x, y), entry.{kind}) = t`, `const .{pos as .(x, y)} = u`,
-`for _, .(key, value) in entries do`. An element is a binding already, so there's no `as`.
-
-A type test can destructure the same way, without the dot after the class. The pattern binds the values for the branch
-the test guards:
-
-```luwu
-if fs.read(p) is Ok(content) then
-    print(content)
-end
-
-const data = match fs.read(p)
-    case is Ok(content) then do
-        print(content)
-        give content
-    case is Err(err) then error(err)
-    else error("unreachable")
-```
-
-Every pattern in a type test comes after `is`, where `Ok(content)` can't be a call.
-
-*See [Pattern Matching](control-flow/pattern-matching.md).*
-
-#### Building bundles with `.(...)`
-
-Where a value goes, `.(a, b)` builds a bundle of its values, the way `.{x, y}` builds a table. A bundle has any number
-of values, and `b.1` reads its first.
+A bundle carries several values through a place that takes one value:
 
 ```luwu
 const .(name, age) = do
-    -- ... a bunch of logic
-    give .(got_name, got_age) -- a bundle of two values
+    const parts = string.split("Taz,12", ",")
+    give .(parts[1], tonumber(parts[2]))
 ```
 
-A pair that's destructured right where it's built, like this one, is never created. The compiler keeps each value in a
-register of its own, and it costs nothing at runtime.
+- `.{...}` can't have array elements or `[key]` entries, and `.{x}` always means `{ x = x }`.
+- `as` is a syntax error when restructuring. Write `key = value` instead.
 
-<!-- /WIP -->
+### Pattern matching
 
-<!-- WIP: agent-written draft of glob destructuring. Audit the wording before it leaves WIP. -->
+We also allow destructuring in [pattern matching](./control-flow/pattern-matching.md). The bindings only exist in the branch that the test guards:
 
-### Listing a value's names with `.{ * }`
+```luwu
+const area = match shape
+    case Circle(radius) then math.pi * radius ^ 2
+    case Rectangle {width, height} then width * height
+    case .(width, height) then width * height
+    else 0
+```
 
-You can write `.{ * }` to find out which names a value has. It never binds those names. Running it always raises
-an error with the pattern to paste in its place:
+- `match` doesn't need `is` before a pattern. An `if` does: `if shape is Circle(radius) then`.
+- There is no `.` between a class and its pattern.
+- A field can be destructured further: `case Player {position.{x, y}}`.
+- A test is stricter than a declaration. `case .(a, b)` only matches a bundle of exactly two values, and `case {name}` only matches a table
+  that has a `name`.
+- `.[a, b]` can't be used in a test.
+
+### We do not support glob destructuring
+
+A glob would bind every name that a value has. The main problem is that we don't know those names at compile time. The compiler would have to look
+for names that the file uses but never defines, and guess that they come from the glob:
+
+```luwu
+const .{ * } = require("./shapes") -- not allowed
+
+print(area(square)) -- from the glob, or misspelled?
+print(workspace)    -- from the glob, or a global from the embedder?
+```
+
+This would be pretty cursed. A glob would likely clobber the globals that an embedder provides, because the file doesn't define those either. A
+misspelled name would look like one more name from the glob.
+
+Readability is the second reason. Someone who reads `area(square)` can't tell where either name comes from. Other languages have had
+[these problems with globs](#globs-in-other-languages), and dynamic languages have had the worst of it.
+
+Well actually, `.{ * }` does parse. It always raises an error, and the error writes the pattern for you:
 
 ```luwu
 const chimera = { plain = 1, select = 2, ["content-type"] = 3, ["end"] = 4 }
@@ -203,67 +243,156 @@ glob destructure: paste this to bring all the values in 'chimera' into scope:
 const .{ ["content-type"] as content_type, ["end"] as end_, plain, select as chimera_select } = chimera
 ```
 
-The type checker reports the same error from the value's type, before the code runs. Because `.{ * }` already has an error, names
-used after it in the same scope aren't reported as unknown variables.
+This gives you the convenience of a glob while you write the code, and every name is still visible to the next person who reads it.
 
-`.{ * }` goes anywhere a `.{...}` pattern does, including loops and nested patterns. You can also use it to finish a
-pattern you started. With `.{ plain, * }`, the error keeps `plain` and lists the rest in place of the `*`.
-
-`.(*)` and `.[*]` give the same error for positions and array items. It writes the pattern that fits the value:
-`.(*)` on a table gives a `.{...}` pattern. In these two patterns the `*` goes last, as in `.(name, *)`.
-
-Names are sorted, and a key that can't be used as a variable is renamed with `as`:
-
-| key | renamed to |
-|---|---|
-| not a name, like `content-type` | `content_type`, or `contentType` when most of the file's locals with several words are camelCase |
-| a keyword, like `end` | `end_` |
-| a builtin global, like `select` | `chimera_select`, after the variable, module, or key the value comes from |
-| one whose new name is taken | the same name with a number, like `content_type_2` |
-
-What the error lists depends on the value:
-
-- An array gets an array pattern with up to five items, and the error says how many are left.
-- An object gets the members this code can read. Private members are listed only inside the class. `.(*)` lists its
-  positions up to the first private one, because a pattern can't skip a position.
-- A table also gets the names in the tables behind its `__index`. An empty table whose `__index` is a function, or whose metatable is
-  locked, gets an error saying that the names can't be listed.
-- `nil`, an empty table, or a number has nothing to list, and the error says so.
-- A loop gets the names of the first item, and the error says that later items can have other names. A loop over nothing doesn't raise.
-- A value with more than 64 names gets the first 64, and the error says how many are left.
-
-When the value is written out as a table, like `const .{ * } = { a = 1 }`, the error has the pattern to put in place of `.{ * }` and
-doesn't repeat the statement.
-
-Reading the names never runs a metamethod.
-
-<!-- /WIP -->
+- The type checker reports the same error before the code runs when it knows the value's type.
+- `.{ plain, * }` keeps the names you remembered and writes the rest.
+- `.(*)` lists the positions of a bundle or object. `.[*]` lists the first five elements of an array.
+- A key that isn't a name, such as `content-type` or the keyword `end`, is renamed with `as`. So is a key that would hide a builtin, such as `select`.
+- An object only lists the members that the code can access.
+- In a loop, the error lists the names of the first item.
+- The error lists at most 64 names and says how many are left out.
 
 ## Compatibility
 
-This is not compatible with Luau 0.730, but may be partially compatible with upstream Luau because it's based on VIG's RFC.
-
-One thing we've added that they haven't added yet: you can qualify the top value as the identifier to the left of the `.`
+The patterns were syntax errors before, and no valid program changes meaning. Luau can't run code that uses the patterns.
+[Upstream's destructuring RFC](https://github.com/luau-lang/rfcs/pull/260) is still open and uses a different syntax.
 
 ## Drawbacks
 
 - It's symbol soup
 - May be confusing to read left to right, especially `as` with their own patterns.
+- The names come before the value. While you type them, the editor doesn't know what they come from and can't suggest any. luwu-lsp works around this
+  with a snippet: `const .` completes to `const .{} = `, you type the value first, and Tab goes back into the braces.
+- If upstream accepts a different syntax, code that destructures can't be shared between Luwu and Luau.
 
 ## Alternatives
 
-Use any of the previous syntaxes proposed in Luwu and Luau: `const x, y, z from t` (which is really clean),
-`local { .x, .y } = t` which was accepted and then later reverted by Luau, etc.
+### `const x, y from t`
 
-## Future work (optional)
+The Luwu community discussed this syntax first. MoonScript has a similar `import a, b from t`, and it's really clean:
+
+```luwu
+const x, y, z from v
+const readfile as rf, writefile as wf from fs
+```
+
+- `from` only works in a statement. Loops would need a different syntax.
+- A pattern can't go inside another pattern.
+- The syntax doesn't show whether a name reads `v.x`, `v.1`, or `v[1]`.
+
+### A dot on every key
+
+Luau [accepted `local { .a, .b } = t`](https://github.com/luau-lang/rfcs/pull/24) in 2024, then removed the RFC the next month without
+implementing it:
+
+```luau
+local { .name, .age as cat_age } = cat
+```
+
+A [later RFC](https://github.com/luau-lang/rfcs/pull/130) in 2025 put another dot in front of the braces. A name without a dot was an
+array element:
+
+```luau
+local .{ .name, first, ["@bar"] as bar } = t -- t.name, t[1], t["@bar"]
+```
+
+Taking values out by name is the most common use, and both syntaxes need an extra dot for every name. In the second one, `.{ cats }` and `.{ .cats }`
+are both allowed and mean different things. We write the dot once.
+
+### Braces without a dot
+
+`local { a, b } = t` was proposed for Luau in [2022](https://github.com/luau-lang/luau/pull/629) and
+[2026](https://github.com/luau-lang/rfcs/pull/223). It looks like JavaScript's destructuring, and nothing in it shows that
+values are being accessed.
+
+- `{ a, b }` builds an array everywhere else in the language. A reader can't tell whether the pattern reads `t.a` or `t[1]`.
+- `const { a, b }` is already a call to a function named `const`.
+
+### A name after the pattern
+
+We considered `const .{file, dir} as fs = require("@std/fs")` for naming the whole value. Every other binding starts with its name, and `as` would
+have two jobs: renaming a key and naming the whole value. We put the name in front instead.
+
+### The value before the pattern
+
+Rust's `use std::fs::{read, write as w};` puts the names after the path that they come from. We could do the same:
+
+```luwu
+const require("@std/fs").{readfile, writefile as wf}
+const player.position.{x, y}
+
+use require("@std/fs").{readfile, writefile as wf} -- with a new keyword
+```
+
+Autocomplete would work without a snippet that jumps backwards, because the editor already knows the value when you start typing the names.
+
+We still chose to put the pattern first:
+
+- `const fs.{readfile}` could mean "take `readfile` out of `fs`" or "name the whole value `fs`". Only one of them can have this syntax.
+- A loop has no value to put before the pattern: `for _, .{name, price} in items do`.
+- Every other declaration has its names on the left of the `=` and its value on the right.
+
+### Upstream's open RFC
+
+The current version of [upstream's RFC](https://github.com/luau-lang/rfcs/pull/260) uses table constructors as patterns:
+
+```luau
+const {fieldA = bing, fieldB = bong} = t
+const {buf = buf, cursor = cursor} = state
+const {x, y, z} = array
+```
+
+We chose `.{...}` instead:
+
+- Upstream's pattern writes a name twice to keep it, as in `buf = buf`. Not having to repeat names is the main reason we want destructuring.
+- `const {x = x}` also reads as a call to a function named `const`. The parser has to look ahead to the matching `}` and the `=` after it to tell them
+  apart. Upstream lists this as the main drawback of its RFC. The `.` tells our parser right away.
+- `fieldA = bing` assigns to the name on the right. Everywhere else, `=` assigns to the name on the left.
+- Upstream chose its syntax because tables are taken apart the way they are built. Restructuring gives us the same symmetry with `.{x, y}`.
+- Our patterns look like the syntax that reads the value. `.{x}` reads `v.x`, `.(a)` reads `v.1`, and `.[a]` reads `v[1]`.
+- Upstream's pattern can't name the whole value or take types out of a module.
+
+Upstream's RFC lists `.{...}` as its alternative.
+
+## Future work
 
 Probably don't want to support in parameters because default values will be very wonky.
 Also it would be very confusing.
 
-## Prior art (required only for syntax and semantics changing RFCs)
+## Prior art
 
-JS, Zig, Rust, everyone except Lua.
+Our syntax was inspired by [the original version of upstream's RFC](https://github.com/luau-lang/rfcs/blob/0de1bca1bc/docs/destructuring.md) by
+Vighnesh Vijay. That version already had `.{...}`, `as`, and nested patterns.
 
-## Implementation details (optional)
+The `.` in front of the braces goes back to [a 2025 RFC](https://github.com/luau-lang/rfcs/pull/130) by cameronpcampbell. It had a second dot on each
+name, and deviaze [suggested](https://github.com/luau-lang/rfcs/pull/130#issuecomment-3114472419) writing `.{ name, age }` without the extra dots.
 
-Parser only probably.
+### Globs in other languages
+
+We looked at other languages that can bring all the names of a value or module into scope, and found problems in every one. JavaScript, Python, and
+Zig have since removed or restricted the feature. The manuals and guides of the others warn about it.
+
+Dynamic languages:
+
+- **JavaScript:** `with (obj)` looks up every name in the object first. A new array method, `values`,
+  [broke websites](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Symbol/unscopables) that had a variable named
+  `values`. JavaScript had to add `Symbol.unscopables` to hide such methods from `with`. `with` also
+  [makes optimization impossible](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Statements/with), and strict mode
+  doesn't allow it.
+- **PHP:** `extract($array)` makes a variable for each key, and overwrites existing variables by default. The manual
+  [warns against using it on untrusted data](https://www.php.net/manual/en/function.extract.php), such as user input.
+- **Python:** `from module import *` was allowed in functions until Python 3 [removed that](https://docs.python.org/3/whatsnew/3.0.html).
+  [PEP 8](https://peps.python.org/pep-0008/) says to avoid it at the top of a file too, because it confuses readers and tools.
+- **R:** `attach(data)` copies a value's names into the search path. The manual says that this
+  [can lead to confusion](https://stat.ethz.ch/R-manual/R-devel/library/base/html/attach.html) and that people often forget to detach.
+- **Nix:** `with value;` at the top of a file is [advised against](https://nix.dev/guides/best-practices), because tools can't tell which names are in
+  scope. With more than one `with`, readers can't either.
+
+Static languages know the names at compile time and still have problems:
+
+- **C++:** `using namespace` causes name clashes. The C++ Core Guidelines
+  [don't allow it at global scope in a header](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#Rs-using-directive), because every file
+  that includes the header gets the names.
+- **Zig:** `usingnamespace` was [removed](https://ziglang.org/download/0.15.1/release-notes.html). People and tools can now trace every name to its
+  import.
