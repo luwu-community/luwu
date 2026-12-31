@@ -12022,7 +12022,7 @@ TEST_CASE("misplaced_type_declaration_fixes")
         comments
     );
     checkParseFix(
-        "Declare 'type Gold' in the trait body", "trait P\n    gold: type Gold = number\nend", "trait P\n    type Gold = number\n    gold: Gold\nend"
+        "Declare 'type Gold' in the trait body", "trait P\n    expect gold: type Gold = number\nend", "trait P\n    type Gold = number\n    expect gold: Gold\nend"
     );
 
     const std::string statement = "Declare 'type X' in a separate statement";
