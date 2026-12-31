@@ -2135,7 +2135,7 @@ do
         end, `OrderedMap:move: "a" was not found`)
         raises(function()
             map:insert(2, "a", 1)
-        end, "OrderedMap:insert: expected 'position' to be between 1 and 1, but got 2")
+        end, "'OrderedMap:insert' expected 'position' to be between 1 and 1 but it's unexpectedly 2")
 
         map:insert(1, "a", 1)
         assert(map:get(nil) == nil and not map:has(nil) and map:index(nil) == nil and map:remove(nil) == nil)
