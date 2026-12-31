@@ -68,6 +68,14 @@
 // the frames in between return as they do for a yield. No user code runs while this is the status
 #define SCHEDULED_RAISE 0x7e
 
+// how a coroutine ended, as told to the callbacks that coroutine.finally registered on it
+enum FinallyResult
+{
+    Finished = 0,
+    Error = 1,
+    Cancelled = 2,
+};
+
 // type of protected functions, to be ran by `runprotected'
 typedef void (*Pfunc)(lua_State* L, void* ud);
 
@@ -92,6 +100,13 @@ LUAI_FUNC void luaD_checkCstack(lua_State* L);
 LUAI_FUNC void luaD_callinterrupt(lua_State* L);
 LUAI_FUNC void luaD_seterrorobj(lua_State* L, int errcode, StkId oldtop);
 LUAI_FUNC void luaD_seterrorobj_multi(lua_State* L, int errcode, StkId oldtop, int num_err_results);
+
+LUAI_FUNC int luaD_pcallyieldable(lua_State* L, int nargs, int nresults, int errfunc);
+
+LUAI_FUNC void luaD_preparefinalizestate(lua_State* L, lua_State* co, FinallyResult finresult);
+LUAI_FUNC void luaD_preparefinalize(lua_State* L, lua_State* co, FinallyResult finresult);
+LUAI_FUNC int luaD_runfinalizers(lua_State* L, bool returnstatus);
+LUAI_FUNC int luaD_finalizererror(lua_State* L);
 
 LUAI_FUNC l_noret luaD_throw(lua_State* L, int errcode);
 LUAI_FUNC int luaD_rawrunprotected(lua_State* L, Pfunc f, void* ud);
