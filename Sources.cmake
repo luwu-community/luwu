@@ -4,6 +4,7 @@ target_sources(Luwu.Common PRIVATE
     Common/include/Luau/Bytecode.h
     Common/include/Luau/BytecodeUtils.h
     Common/include/Luau/BytecodeWire.h
+    Common/include/Luau/ClassMemberNames.h
     Common/include/Luau/Clock.h
     Common/include/Luau/DenseHash.h
     Common/include/Luau/ExperimentalFlags.h
@@ -14,16 +15,19 @@ target_sources(Luwu.Common PRIVATE
     Common/include/Luau/Pcg32.h
     Common/include/Luau/SmallVector.h
     Common/include/Luau/NativeNames.h
+    Common/include/Luau/Placement.h
     Common/include/Luau/StringUtils.h
     Common/include/Luau/TimeTrace.h
     Common/include/Luau/Utf8.h
     Common/include/Luau/Variant.h
     Common/include/Luau/VecDeque.h
 
+    Common/src/ClassMemberNames.cpp
     Common/src/Clock.cpp
     Common/src/FlagPresets.cpp
     Common/src/LuwuFlags.cpp
     Common/src/PageSize.cpp
+    Common/src/Placement.cpp
     Common/src/StringUtils.cpp
     Common/src/TimeTrace.cpp
 )
@@ -49,7 +53,9 @@ target_sources(Luwu.Ast PRIVATE
     Ast/src/Helpifier.cpp
     Ast/src/Lexer.cpp
     Ast/src/Location.cpp
+    Ast/src/ParseDeclaration.cpp
     Ast/src/Parser.cpp
+    Ast/src/ParserInternal.h
     Ast/src/PrettyPrinter.cpp
 )
 
@@ -248,6 +254,7 @@ target_sources(Luwu.Analysis PRIVATE
     Analysis/include/Luau/Def.h
     Analysis/include/Luau/Documentation.h
     Analysis/include/Luau/Error.h
+    Analysis/include/Luau/ExpandingTraitRefs.h
     Analysis/include/Luau/ExpectedTypeVisitor.h
     Analysis/include/Luau/FileResolver.h
     Analysis/include/Luau/FragmentAutocomplete.h
@@ -291,6 +298,7 @@ target_sources(Luwu.Analysis PRIVATE
     Analysis/include/Luau/ToDot.h
     Analysis/include/Luau/TopoSortStatements.h
     Analysis/include/Luau/ToString.h
+    Analysis/include/Luau/TraitResolver.h
     Analysis/include/Luau/TxnLog.h
     Analysis/include/Luau/Type.h
     Analysis/include/Luau/TypeArena.h
@@ -347,6 +355,7 @@ target_sources(Luwu.Analysis PRIVATE
     Analysis/src/Def.cpp
     Analysis/src/EmbeddedBuiltinDefinitions.cpp
     Analysis/src/Error.cpp
+    Analysis/src/ExpandingTraitRefs.cpp
     Analysis/src/ExpectedTypeVisitor.cpp
     Analysis/src/FileResolver.cpp
     Analysis/src/FragmentAutocomplete.cpp
@@ -385,6 +394,7 @@ target_sources(Luwu.Analysis PRIVATE
     Analysis/src/ToDot.cpp
     Analysis/src/TopoSortStatements.cpp
     Analysis/src/ToString.cpp
+    Analysis/src/TraitResolver.cpp
     Analysis/src/TxnLog.cpp
     Analysis/src/Type.cpp
     Analysis/src/TypeArena.cpp
@@ -610,6 +620,7 @@ if(TARGET Luwu.UnitTest)
         tests/TypeInfer.anyerror.test.cpp
         tests/TypeInfer.builtins.test.cpp
         tests/TypeInfer.cfa.test.cpp
+        tests/Placement.test.cpp
         tests/TypeInfer.classes.test.cpp
         tests/TypeInfer.const.test.cpp
         tests/TypeInfer.definitions.test.cpp
