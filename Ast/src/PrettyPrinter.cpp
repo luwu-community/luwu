@@ -3661,6 +3661,23 @@ struct Printer
                     writer.symbol(")");
             }
         }
+        else if (const auto& a = typeAnnotation.as<AstTypeNegation>())
+        {
+            writer.symbol("~");
+
+            // In source code, a union or intersection has an AstTypeGroup around it and a function type has a CST node.
+            // A type made by the type checker has neither.
+            bool wrap = !lookupCstNode<CstTypeFunction>(a->inner) &&
+                        (a->inner->is<AstTypeUnion>() || a->inner->is<AstTypeIntersection>() || a->inner->is<AstTypeFunction>());
+
+            if (wrap)
+                writer.symbol("(");
+
+            visualizeTypeAnnotation(*a->inner);
+
+            if (wrap)
+                writer.symbol(")");
+        }
         else if (const auto& a = typeAnnotation.as<AstTypeGroup>())
         {
             writer.symbol("(");

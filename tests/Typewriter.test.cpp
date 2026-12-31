@@ -11,6 +11,8 @@ LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuauExportValueTypecheck)
 LUAU_FASTFLAG(LuwuTableFunctionFields)
 
+LUAU_FASTFLAG(DebugLuwuNegationTypes)
+
 using namespace Luau;
 
 namespace
@@ -257,6 +259,15 @@ local value: unknown = nil
     checkTypewriting(*this, before, "local n = Point { x = 1, y = 2 }:length()", kAfter);
     checkTypewriting(*this, before, "print(Cat(\"Taz\", 3).name)", kAfter);
     checkTypewriting(*this, before, "if class.isinstance(value, Cat) then\n    print(value.name)\nend", kAfter);
+}
+
+TEST_CASE_FIXTURE(Fixture, "typing_negation_types")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuNegationTypes, true};
+
+    checkTypewriting(*this, "", "local x: ~string = 1\nreturn x", "");
+    checkTypewriting(*this, "type Name = ", "~(string | nil) | ~\"a\"", "");
+    checkTypewriting(*this, "local function f(x: ", "~nil & ~boolean", ")\n    return x\nend\n");
 }
 
 TEST_SUITE_END();
