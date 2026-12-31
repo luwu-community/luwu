@@ -1175,7 +1175,8 @@ struct Compiler
     AstExprFunction* knownClassCallee(AstExprCall* expr)
     {
         AstExprIndexName* idx = expr->func->as<AstExprIndexName>();
-        if (!idx)
+        // Luwu Traits (rfcs/classes/traits.md): `Cls:Trait.f` isn't the class's `f`
+        if (!idx || idx->qualifiedTrait)
             return nullptr;
 
         if (!expr->self)
@@ -1943,7 +1944,7 @@ struct Compiler
 
         // a class's static function, `Cls.f(...)`
         AstExprIndexName* member = node->self ? nullptr : node->func->as<AstExprIndexName>();
-        AstStatClass* cls = member && FFlag::LuwuClasses ? classBindingOf(member->expr) : nullptr;
+        AstStatClass* cls = member && !member->qualifiedTrait && FFlag::LuwuClasses ? classBindingOf(member->expr) : nullptr;
         if (!func && cls)
             func = findStaticFunction(cls, member->index);
 
@@ -4099,15 +4100,15 @@ struct Compiler
     }
 
     // Luwu Classes (rfcs/classes): the static function `name` of `cls`: a member function the class doesn't call with
-    // `self` (classMethodOwner holds those). Luwu Traits (rfcs/classes/traits.md): it's one the class value reads, since a
-    // function only objects read may share its name.
+    // `self` (classMethodOwner holds those). Luwu Traits (rfcs/classes/traits.md): it's one the class value reads as
+    // `Cls.name`. A function only objects read may share its name, and so may a `function Trait.name`.
     AstExprFunction* findStaticFunction(AstStatClass* cls, AstName name)
     {
         for (const AstClassMember& member : cls->members)
         {
             const AstClassMethod* m = member.get_if<AstClassMethod>();
-            bool onValue = m && m->placement.isOnValue();
-            if (onValue && m->functionName == name && !m->scopedLocation && !classMethodOwner.contains(m->function))
+            bool onValue = m && m->placement.isOnValue() && !m->scopedLocation && !m->qualifiedTrait;
+            if (onValue && m->functionName == name && !classMethodOwner.contains(m->function))
                 return m->function;
         }
         return nullptr;
@@ -4119,7 +4120,8 @@ struct Compiler
     AstExprFunction* tryResolveStaticCall(AstExprCall* expr)
     {
         AstExprIndexName* idx = expr->self ? nullptr : expr->func->as<AstExprIndexName>();
-        AstStatClass* cls = idx ? classBindingOf(idx->expr) : nullptr;
+        // Luwu Traits (rfcs/classes/traits.md): `Cls:Trait.f` reads the class's version of the trait's `f`, not `Cls.f`
+        AstStatClass* cls = idx && !idx->qualifiedTrait ? classBindingOf(idx->expr) : nullptr;
         if (!cls)
             return nullptr;
 
@@ -8159,7 +8161,23 @@ struct Compiler
 
     bool isClassBoundAt(AstStatClass* decl, const Location& use)
     {
-        return !(use.begin < decl->location.begin);
+        if (use.begin < decl->location.begin)
+            return false;
+
+        if (!decl->outerClass)
+            return true;
+
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): the outer class's functions exist before its nested
+        // classes do, and a value in its body can call those functions. Position isn't enough here. In the function that
+        // creates the nested class, the code creating it must already be emitted. In any other function, only the nested
+        // class's body is sure to run after that.
+        if (getLocalReg(decl->name) >= 0)
+        {
+            const bool* finalized = classLocalFinalized.find(decl->name);
+            return finalized && *finalized;
+        }
+
+        return decl->location.encloses(use);
     }
 
     // Luwu Classes (rfcs/classes): `assert(class.isinstance(x, C))` as a statement says the same thing
