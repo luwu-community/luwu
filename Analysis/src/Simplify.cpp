@@ -1565,6 +1565,16 @@ TypeId TypeSimplifier::union_(TypeId left, TypeId right)
                 continue;
             }
 
+            if (emptyLiteralFits(right, part))
+                return left;
+
+            if (emptyLiteralFits(part, right))
+            {
+                ub.add(right);
+                changed = true;
+                continue;
+            }
+
             Relation r = relate(part, right);
             switch (r)
             {
@@ -1823,6 +1833,9 @@ std::optional<Property> TypeSimplifier::intersectProperty(const Property& target
 
     Property prop;
     prop.deprecated = target.deprecated || discriminant.deprecated;
+    const Property& deprecatedSide = target.deprecated ? target : discriminant;
+    prop.deprecatedSuggestion = deprecatedSide.deprecatedSuggestion;
+    prop.deprecatedReason = deprecatedSide.deprecatedReason;
 
     // We're trying to follow the following rules for both read and write types:
     // * If the type is present on both properties, intersect it, and return

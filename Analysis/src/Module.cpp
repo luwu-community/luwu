@@ -10,6 +10,7 @@
 #include "Luau/Type.h"
 #include "Luau/TypeInfer.h"
 #include "Luau/TypePack.h"
+#include "Luau/TypeUtils.h"
 #include "Luau/VisitType.h"
 
 #include <algorithm>
@@ -93,13 +94,18 @@ bool isWithinComment(const ParseResult& result, Position pos)
 
 bool isWithinHotComment(const std::vector<HotComment>& hotComments, Position pos)
 {
+    return findHotComment(hotComments, pos) != nullptr;
+}
+
+const HotComment* findHotComment(const std::vector<HotComment>& hotComments, Position pos)
+{
     for (const HotComment& hotComment : hotComments)
     {
         if (hotComment.location.containsClosed(pos))
-            return true;
+            return &hotComment;
     }
 
-    return false;
+    return nullptr;
 }
 
 bool isWithinHotComment(const SourceModule& sourceModule, Position pos)
@@ -297,6 +303,7 @@ struct ClonePublicInterface : Substitution
 
         TypeFun result{std::move(typeParams), std::move(typePackParams), type, tf.definitionLocation};
         result.definitionModuleName = tf.definitionModuleName;
+        result.deprecatedInfo = tf.deprecatedInfo;
         return result;
     }
 };
@@ -428,6 +435,7 @@ void synthesizeExportReturn(NotNull<BuiltinTypes> builtinTypes, NotNull<Module> 
                 }
 
                 props[local->name.value].location = local->location;
+                applyDeprecatedAttribute(props[local->name.value], localStat->attributes);
             }
         }
         else if (AstStatLocalFunction* localFunction = statement->as<AstStatLocalFunction>())
@@ -437,6 +445,7 @@ void synthesizeExportReturn(NotNull<BuiltinTypes> builtinTypes, NotNull<Module> 
 
             props[localFunction->name->name.value] = Property::readonly(lookupExportedBindingType(localFunction->name));
             props[localFunction->name->name.value].location = localFunction->name->location;
+            applyDeprecatedAttribute(props[localFunction->name->name.value], localFunction->func->attributes);
         }
         else if (AstStatAssign* assign = statement->as<AstStatAssign>())
         {
@@ -460,11 +469,15 @@ void synthesizeExportReturn(NotNull<BuiltinTypes> builtinTypes, NotNull<Module> 
         }
         else if (AstStatFunction* funcStat = statement->as<AstStatFunction>())
         {
+            // Luwu Export Values (rfcs/export-values.md): `export function f` that fills a forward-declared `local f` is an
+            // AstStatFunction too, with the local marked exported
             AstExprLocal* exprLocal = funcStat->name->as<AstExprLocal>();
-            if (exprLocal && exportedLocals.contains(exprLocal->local))
+            bool exported = exprLocal && (exportedLocals.contains(exprLocal->local) || exprLocal->local->isExported);
+            if (exported)
             {
                 props[exprLocal->local->name.value] = Property::readonly(lookupExprType(funcStat->func));
                 props[exprLocal->local->name.value].location = exprLocal->local->location;
+                applyDeprecatedAttribute(props[exprLocal->local->name.value], funcStat->func->attributes);
             }
         }
         else if (FFlag::LuwuClasses)
@@ -480,6 +493,7 @@ void synthesizeExportReturn(NotNull<BuiltinTypes> builtinTypes, NotNull<Module> 
 
                 props[classStat->name->name.value] = Property::readonly(ty);
                 props[classStat->name->name.value].location = classStat->name->location;
+                applyDeprecatedAttribute(props[classStat->name->name.value], classStat->attributes);
             }
         }
     }

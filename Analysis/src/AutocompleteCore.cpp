@@ -10,6 +10,8 @@
 #include "Luau/Common.h"
 #include "Luau/FileResolver.h"
 #include "Luau/Frontend.h"
+#include "Luau/LinterConfig.h"
+#include "Luau/LuwuOnlyApi.h"
 #include "Luau/TimeTrace.h"
 #include "Luau/ToString.h"
 #include "Luau/Subtyping.h"
@@ -37,12 +39,360 @@ static constexpr std::array<std::string_view, 13> kStatementStartingKeywords_CON
 static constexpr std::array<std::string_view, 14> kStatementStartingKeywords_EXPORT =
     {"while", "if", "local", "repeat", "function", "do", "for", "return", "break", "continue", "type", "export", "const", "export"};
 
-static constexpr std::array<std::string_view, 6> kHotComments = {"nolint", "nocheck", "nonstrict", "strict", "optimize", "native"};
-
-static const std::string kKnownAttributes[] = {"checked", "deprecated", "native"};
-
 namespace Luau
 {
+
+// Attributes are deliberately not part of the visited AST, so they never show up in the ancestry --
+// the enclosing node has to be asked for its own attribute arrays. Calls `visit` with each attribute list
+// the ancestry's nodes carry, innermost node first, along with the position those attributes are written
+// on, and stops at the first list `visit` returns true for.
+template<typename Visit>
+static void forEachAttributeList(const std::vector<AstNode*>& ancestry, Visit visit)
+{
+    for (auto it = ancestry.rbegin(); it != ancestry.rend(); ++it)
+    {
+        AstNode* node = *it;
+
+        if (AstExprFunction* fn = node->as<AstExprFunction>())
+        {
+            // A global `function f()` is the one function with a body the compiler can't inline
+            AstStatFunction* global = it + 1 != ancestry.rend() ? (*(it + 1))->as<AstStatFunction>() : nullptr;
+            bool inlinable = !global || global->func != fn;
+
+            if (visit(fn->attributes, inlinable ? AstAttr::Context::InlinableFunction : AstAttr::Context::Function))
+                return;
+
+            for (AstLocal* arg : fn->args)
+            {
+                if (visit(arg->attributes, AstAttr::Context::Parameter))
+                    return;
+            }
+        }
+        else if (AstStatLocal* local = node->as<AstStatLocal>())
+        {
+            if (visit(local->attributes, AstAttr::Context::Local))
+                return;
+        }
+        else if (AstStatTypeAlias* alias = node->as<AstStatTypeAlias>())
+        {
+            if (visit(alias->attributes, AstAttr::Context::TypeAlias))
+                return;
+        }
+        else if (AstStatAssign* assign = node->as<AstStatAssign>())
+        {
+            if (visit(assign->attributes, AstAttr::Context::Assignment))
+                return;
+        }
+        else if (AstExprTable* table = node->as<AstExprTable>())
+        {
+            for (const AstExprTable::Item& item : table->items)
+            {
+                if (visit(item.attributes, AstAttr::Context::TableField))
+                    return;
+            }
+        }
+        else if (AstTypeTable* tableTy = node->as<AstTypeTable>())
+        {
+            for (const AstTableProp& prop : tableTy->props)
+            {
+                if (visit(prop.attributes, AstAttr::Context::TableTypeField))
+                    return;
+            }
+
+            if (tableTy->indexer && visit(tableTy->indexer->attributes, AstAttr::Context::TableIndexer))
+                return;
+        }
+        else if (AstStatClass* cls = node->as<AstStatClass>())
+        {
+            if (visit(cls->attributes, AstAttr::Context::Class))
+                return;
+
+            for (const AstClassMember& member : cls->members)
+            {
+                if (const AstClassProperty* prop = member.get_if<AstClassProperty>())
+                {
+                    if (visit(prop->attributes, AstAttr::Context::ClassField))
+                        return;
+                }
+                else if (const AstClassMethod* method = member.get_if<AstClassMethod>())
+                {
+                    if (method->function && visit(method->function->attributes, AstAttr::Context::InlinableFunction))
+                        return;
+                }
+            }
+
+            if (cls->primaryConstructor)
+            {
+                for (AstLocal* arg : cls->primaryConstructor->args)
+                {
+                    if (visit(arg->attributes, AstAttr::Context::Parameter))
+                        return;
+                }
+            }
+        }
+        else if (AstStatDeclareFunction* declared = node->as<AstStatDeclareFunction>())
+        {
+            if (visit(declared->attributes, AstAttr::Context::Function))
+                return;
+        }
+        else if (AstTypeFunction* fnTy = node->as<AstTypeFunction>())
+        {
+            if (visit(fnTy->attributes, AstAttr::Context::Function))
+                return;
+        }
+    }
+}
+
+// An attribute the cursor is writing, and the position it's written on
+struct IncompleteAttribute
+{
+    const AstAttr* attr;
+    AstAttr::Context context;
+};
+
+// The attribute the cursor sits inside, when it isn't a known attribute yet
+static std::optional<IncompleteAttribute> findIncompleteAttribute(const std::vector<AstNode*>& ancestry, Position position)
+{
+    std::optional<IncompleteAttribute> result;
+    forEachAttributeList(
+        ancestry,
+        [&](const AstArray<AstAttr*>& attributes, AstAttr::Context context)
+        {
+            for (AstAttr* attr : attributes)
+            {
+                if (attr->location.begin <= position && position <= attr->location.end && attr->type == AstAttr::Type::Unknown)
+                {
+                    result = IncompleteAttribute{attr, context};
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    );
+
+    return result;
+}
+
+// Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): an attribute that needs arguments inserts
+// them too. After a bare `@` that means the list form, `@[inline("reason")]`, since only a list takes arguments.
+static AutocompleteEntry autocompleteAttributeEntry(const AttributeInfo& info, bool bare)
+{
+    AutocompleteEntry entry{AutocompleteEntryKind::Keyword};
+    if (info.requiredArguments)
+    {
+        std::string written = std::string(info.name) + info.requiredArguments;
+        entry.insertText = bare ? "[" + written + "]" : written;
+    }
+    return entry;
+}
+
+// The attribute whose arguments the cursor is inside, as in `@[deprecated { | }]`.
+static const AstAttr* findAttributeWithArgumentsAt(const std::vector<AstNode*>& ancestry, Position position)
+{
+    const AstAttr* result = nullptr;
+    forEachAttributeList(
+        ancestry,
+        [&](const AstArray<AstAttr*>& attributes, AstAttr::Context)
+        {
+            for (AstAttr* attr : attributes)
+            {
+                for (AstExpr* arg : attr->args)
+                {
+                    if (arg->location.containsClosed(position))
+                    {
+                        result = attr;
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+    );
+
+    return result;
+}
+
+// Luwu: the lint names, without the ones `written` already lists. `All` too when `withAll` (`--!nolint All`).
+static AutocompleteEntryMap autocompleteLintNames(const std::unordered_set<std::string>& written, bool withAll, AutocompleteEntryKind kind)
+{
+    AutocompleteEntryMap result;
+    for (const char* name : kWarningNames)
+    {
+        if (!written.count(name))
+            result[name] = {kind};
+    }
+
+    if (withAll && !written.count("All"))
+        result["All"] = {kind};
+
+    return result;
+}
+
+// Luwu: inside `@[nolint(...)]` or `@[lint(...)]`, past the name: the attribute, and the lints its other arguments name
+static const AstAttr* findLintAttributeArgumentsAt(const std::vector<AstNode*>& ancestry, Position position, std::unordered_set<std::string>& written)
+{
+    const AstAttr* result = nullptr;
+    forEachAttributeList(
+        ancestry,
+        [&](const AstArray<AstAttr*>& attributes, AstAttr::Context)
+        {
+            for (AstAttr* attr : attributes)
+            {
+                bool lintAttribute = attr->type == AstAttr::Type::Nolint || attr->type == AstAttr::Type::Lint;
+                Position nameEnd{attr->location.begin.line, attr->location.begin.column + unsigned(strlen(attr->name.value))};
+                if (!lintAttribute || !(nameEnd < position) || !attr->location.containsClosed(position))
+                    continue;
+
+                for (AstExpr* arg : attr->args)
+                {
+                    if (arg->location.containsClosed(position))
+                        continue;
+                    if (AstExprGlobal* global = arg->as<AstExprGlobal>())
+                        written.insert(global->name.value);
+                    else if (AstExprConstantString* string = arg->as<AstExprConstantString>())
+                        written.insert(std::string(string->value.data, string->value.size));
+                }
+
+                result = attr;
+                return true;
+            }
+
+            return false;
+        }
+    );
+
+    return result;
+}
+
+// Luwu: in `--@[nolint(...)]` or `--@[lint(...)]`, the lint names inside the parentheses that aren't listed yet. `typed`
+// is the comment's content up to the cursor.
+static AutocompleteEntryMap autocompleteAttributeComment(const std::string& typed)
+{
+    const bool nolint = typed.rfind("@[nolint(", 0) == 0;
+    const bool lint = typed.rfind("@[lint(", 0) == 0;
+    const size_t open = typed.find('(');
+    const bool inList = (nolint || lint) && typed.find(')') == std::string::npos;
+    if (!inList)
+        return {};
+
+    // the names before the one being typed, separated by commas
+    std::unordered_set<std::string> written;
+    const std::string list = typed.substr(open + 1);
+    size_t start = 0;
+    for (size_t comma = list.find(','); comma != std::string::npos; comma = list.find(',', start))
+    {
+        const std::string item = list.substr(start, comma - start);
+        const size_t first = item.find_first_not_of(" \t");
+        if (first != std::string::npos)
+            written.insert(item.substr(first, item.find_last_not_of(" \t") - first + 1));
+        start = comma + 1;
+    }
+
+    return autocompleteLintNames(written, nolint, AutocompleteEntryKind::HotComment);
+}
+
+// Luwu: in a comment directive, what can be written at `position`: a directive name after `--!`, a lint name after
+// `--!nolint` or `--!lint`, and an optimization level after `--!optimize`
+static AutocompleteEntryMap autocompleteHotComment(const HotComment& hotComment, Position position)
+{
+    // `content` starts after the `--!` (after the `--` for `--@[nolint(...)]`, whose content includes its '@') and has no
+    // trailing whitespace, so a cursor past its end follows a space
+    const unsigned contentStart = hotComment.location.begin.column + (hotComment.attribute ? 2 : 3);
+    const size_t offset = position.column > contentStart ? position.column - contentStart : 0;
+    std::string typed = hotComment.content.substr(0, std::min(offset, hotComment.content.size()));
+    if (offset > hotComment.content.size())
+        typed += ' ';
+
+    if (hotComment.attribute)
+        return autocompleteAttributeComment(typed);
+
+    AutocompleteEntryMap result;
+    const size_t space = typed.find_first_of(" \t");
+    if (space == std::string::npos)
+    {
+        for (const char* directive : kCommentDirectives)
+            result[directive] = {AutocompleteEntryKind::HotComment};
+        return result;
+    }
+
+    const std::string_view directive = std::string_view(typed).substr(0, space);
+    if (directive == "optimize")
+    {
+        for (const char* level : {"0", "1", "2"})
+            result[level] = {AutocompleteEntryKind::HotComment};
+        return result;
+    }
+
+    if (directive != "nolint" && directive != "lint")
+        return result;
+
+    // the names written before the one being typed
+    std::unordered_set<std::string> written;
+    std::string_view rest = std::string_view(typed).substr(space);
+    const size_t lastSpace = rest.find_last_of(" \t");
+    std::string_view finished = rest.substr(0, lastSpace);
+    size_t start = 0;
+    while (start < finished.size())
+    {
+        size_t wordStart = finished.find_first_not_of(" \t", start);
+        if (wordStart == std::string_view::npos)
+            break;
+        size_t wordEnd = finished.find_first_of(" \t", wordStart);
+        written.insert(std::string(finished.substr(wordStart, wordEnd - wordStart)));
+        start = wordEnd;
+    }
+
+    return autocompleteLintNames(written, directive == "nolint", AutocompleteEntryKind::HotComment);
+}
+
+// The fields an attribute takes that are still left to write, when the cursor is inside the braces of its
+// `{ field = ... }` argument and not in a field's value. Returns an empty map inside a value, and nullopt
+// when the attribute takes no fields or the cursor is not between the braces.
+static std::optional<AutocompleteEntryMap> autocompleteAttributeFields(const AstAttr& attr, Position position)
+{
+    const char* const* fields = nullptr;
+    for (const AttributeInfo& info : getKnownAttributes())
+    {
+        if (info.type == attr.type)
+            fields = info.argumentFields;
+    }
+
+    AstExprTable* table = attr.args.size == 1 ? attr.args.data[0]->as<AstExprTable>() : nullptr;
+    const bool insideBraces = table && table->location.begin < position && position < table->location.end;
+    if (!fields || !insideBraces)
+        return std::nullopt;
+
+    std::unordered_set<std::string> written;
+    for (const AstExprTable::Item& item : table->items)
+    {
+        // `{ us| }` is still a name being typed, which parses as a list entry.
+        const bool typingName = item.kind == AstExprTable::Item::Kind::List && item.value->is<AstExprGlobal>() &&
+                                item.value->location.containsClosed(position);
+        if (typingName)
+            continue;
+
+        if (item.value->location.containsClosed(position))
+            return AutocompleteEntryMap{};
+
+        if (item.kind != AstExprTable::Item::Kind::Record)
+            continue;
+
+        AstExprConstantString* key = item.key->as<AstExprConstantString>();
+        if (key && !key->location.containsClosed(position))
+            written.insert(std::string(key->value.data, key->value.size));
+    }
+
+    AutocompleteEntryMap result;
+    for (const char* const* field = fields; *field; ++field)
+    {
+        if (!written.count(*field))
+            result[*field] = {AutocompleteEntryKind::Property};
+    }
+
+    return result;
+}
 
 static bool alreadyHasParens(const std::vector<AstNode*>& nodes)
 {
@@ -1968,19 +2318,44 @@ AutocompleteResult autocomplete_(
     Position position,
     FileResolver* fileResolver,
     StringCompletionCallback callback,
-    bool isInHotComment
+    const HotComment* hotComment
 )
 {
     LUAU_TIMETRACE_SCOPE("Luau::autocomplete_", "AutocompleteCore");
 
-    if (isInHotComment)
+    // Checked before anything else: a cursor inside an unfinished attribute is unambiguous, and the
+    // statement- and expression-shaped branches below would otherwise claim it (an attribute above a
+    // `local` would be read as completing a local declaration). Only the attributes legal in that
+    // position are offered, taken from the parser's registry, so each attribute is suggested exactly
+    // where it declares itself valid.
+    if (std::optional<IncompleteAttribute> incomplete = findIncompleteAttribute(ancestry, position))
     {
-        AutocompleteEntryMap result;
+        AutocompleteEntryMap ret;
+        for (const AttributeInfo& info : getKnownAttributes())
+        {
+            if (AstAttr::contextAllows(info.allowedContexts, incomplete->context))
+                ret[info.name] = autocompleteAttributeEntry(info, incomplete->attr->bare);
+        }
 
-        for (const std::string_view hc : kHotComments)
-            result.emplace(hc, AutocompleteEntry{AutocompleteEntryKind::HotComment});
-        return {std::move(result), ancestry, AutocompleteContext::HotComment};
+        return {std::move(ret), ancestry, AutocompleteContext::Keyword};
     }
+
+    // Luwu: inside `@[nolint(|)]` or `@[lint(|)]`, the lint names. Its arguments aren't in the ancestry either.
+    std::unordered_set<std::string> writtenLints;
+    if (findLintAttributeArgumentsAt(ancestry, position, writtenLints))
+        return {autocompleteLintNames(writtenLints, /* withAll */ false, AutocompleteEntryKind::Keyword), ancestry, AutocompleteContext::Keyword};
+
+    // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): inside `@[deprecated { | }]`,
+    // the fields the attribute takes. Its arguments aren't in the ancestry either, so without this the
+    // cursor would complete as if it were at the enclosing statement.
+    if (const AstAttr* attr = findAttributeWithArgumentsAt(ancestry, position))
+    {
+        if (std::optional<AutocompleteEntryMap> fields = autocompleteAttributeFields(*attr, position))
+            return {std::move(*fields), ancestry, AutocompleteContext::Property};
+    }
+
+    if (hotComment)
+        return {autocompleteHotComment(*hotComment, position), ancestry, AutocompleteContext::HotComment};
 
     AstNode* node = ancestry.back();
 
@@ -2005,7 +2380,23 @@ AutocompleteResult autocomplete_(
         TypeId ty = follow(*it);
         PropIndexType indexType = indexName->op == ':' ? PropIndexType::Colon : PropIndexType::Point;
 
-        return {autocompleteProps(*module, typeArena, builtinTypes, ty, indexType, ancestry), ancestry, AutocompleteContext::Property};
+        AutocompleteEntryMap props = autocompleteProps(*module, typeArena, builtinTypes, ty, indexType, ancestry);
+
+        // Luwu: a Luau or Lua module can't use what Luwu adds to a library (LuwuOnlyApi), so it isn't offered there
+        if (module->language != Language::Luwu)
+        {
+            AstExprGlobal* global = indexName->expr->as<AstExprGlobal>();
+            std::string_view library = global ? std::string_view(global->name.value) : isString(ty) ? "string" : "";
+            for (auto prop = props.begin(); prop != props.end();)
+            {
+                if (isLuwuOnlyMember(library, prop->first))
+                    prop = props.erase(prop);
+                else
+                    ++prop;
+            }
+        }
+
+        return {std::move(props), ancestry, AutocompleteContext::Property};
     }
     else if (auto typeReference = node->as<AstTypeReference>())
     {
@@ -2136,10 +2527,13 @@ AutocompleteResult autocomplete_(
     else if (AstExprTable* exprTable = parent->as<AstExprTable>();
              exprTable && (node->is<AstExprGlobal>() || node->is<AstExprConstantString>() || node->is<AstExprInterpString>()))
     {
-        for (const auto& [kind, key, value] : exprTable->items)
+        // Not a structured binding, which would have to name every Item field.
+        for (const AstExprTable::Item& item : exprTable->items)
         {
+            AstExpr* key = item.key;
+
             // If item doesn't have a key, maybe the value is actually the key
-            if (key ? key == node : node->is<AstExprGlobal>() && value == node)
+            if (key ? key == node : node->is<AstExprGlobal>() && item.value == node)
             {
                 if (auto it = module->astExpectedTypes.find(exprTable))
                 {
@@ -2253,19 +2647,6 @@ AutocompleteResult autocomplete_(
         // can't know what to format to
         AutocompleteEntryMap map;
         return {std::move(map), ancestry, AutocompleteContext::String};
-    }
-    else if (AstExprFunction* func = node->as<AstExprFunction>())
-    {
-        for (AstAttr* attr : func->attributes)
-        {
-            if (attr->location.begin <= position && position <= attr->location.end && attr->type == AstAttr::Type::Unknown)
-            {
-                AutocompleteEntryMap ret;
-                for (const auto& attr : kKnownAttributes)
-                    ret[attr.c_str()] = {AutocompleteEntryKind::Keyword};
-                return {std::move(ret), std::move(ancestry), AutocompleteContext::Keyword};
-            }
-        }
     }
 
     if (node->is<AstExprConstantNumber>())

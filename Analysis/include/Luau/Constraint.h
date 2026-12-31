@@ -54,6 +54,9 @@ struct GeneralizationConstraint
     std::vector<TypeId> interiorTypes;
     bool hasDeprecatedAttribute = false;
     AstAttr::DeprecatedInfo deprecatedInfo;
+    // Luwu: `@nodiscard` (see FunctionType::isNodiscard)
+    bool hasNodiscardAttribute = false;
+    std::string nodiscardReason;
 
     /// If true, never introduce generics.  Always replace free types by their
     /// bounds or unknown. Presently used only to generalize the whole module.
@@ -251,6 +254,10 @@ struct AssignPropConstraint
     // not it should in turn decrement the prop count when this constraint is
     // dispatched.
     bool decrementPropCount = false;
+
+    // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): the `@deprecated` attribute above the
+    // assignment, or null without one.
+    std::shared_ptr<const AstAttr::DeprecatedInfo> deprecatedInfo;
 };
 
 struct AssignIndexConstraint

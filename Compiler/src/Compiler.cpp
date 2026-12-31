@@ -55,7 +55,7 @@ LUAU_FASTINTVARIABLE(LuwuCompileEncouragedInlineLimit, 256)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAGVARIABLE(LuauCompileStringInterpTargetTop)
-LUAU_FASTFLAG(DebugLuauNoInline)
+LUAU_FASTFLAG(LuwuNoinlineAttribute)
 LUAU_FASTFLAG(DebugLuwuEncourageInline)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAGVARIABLE(LuwuExportedClassIsNilWorkaround)
@@ -172,8 +172,7 @@ static BytecodeBuilder::StringRef sref(AstArray<const char> data)
 // needs to be a subset of what folding will later recognize (see getConstantIndex).
 static bool isConstantClassDefault(AstExpr* expr)
 {
-    while (AstExprGroup* group = expr->as<AstExprGroup>())
-        expr = group->expr;
+    expr = unwrapGroup(expr);
 
     if (expr->is<AstExprConstantNil>() || expr->is<AstExprConstantBool>() || expr->is<AstExprConstantNumber>() ||
         expr->is<AstExprConstantInteger>() || expr->is<AstExprConstantString>())
@@ -185,8 +184,7 @@ static bool isConstantClassDefault(AstExpr* expr)
     {
         AstExpr* operand = unary->expr;
 
-        while (AstExprGroup* group = operand->as<AstExprGroup>())
-            operand = group->expr;
+        operand = unwrapGroup(operand);
 
         return operand->is<AstExprConstantNumber>() || operand->is<AstExprConstantInteger>();
     }
@@ -434,6 +432,18 @@ struct Compiler
             return node->as<AstExprFunction>();
     }
 
+    bool isExportedClass(const AstLocal* local) const
+    {
+        return std::any_of(
+            exportedClasses.begin(),
+            exportedClasses.end(),
+            [local](const auto& entry)
+            {
+                return entry.first == local;
+            }
+        );
+    }
+
     void compileExportTable()
     {
         LUAU_ASSERT(!exportedLocals.empty() || !exportedClasses.empty());
@@ -478,8 +488,14 @@ struct Compiler
         if (tableCid < 0)
             CompileError::raise(locNode->location, "Exceeded constant limit; simplify the code to compile");
 
-        uint32_t iid = BytecodeBuilder::getImportId(tableCid, freezeCid);
-        int32_t cid = bytecode.addImport(iid);
+        // GETIMPORT encodes each constant index in 10 bits; past that, read `table.freeze` with a global lookup
+        int32_t cid = -1;
+        uint32_t iid = 0;
+        if (tableCid < 1024 && freezeCid < 1024)
+        {
+            iid = BytecodeBuilder::getImportId(tableCid, freezeCid);
+            cid = bytecode.addImport(iid);
+        }
 
         if (cid >= 0 && cid < 32768)
         {
@@ -488,7 +504,10 @@ struct Compiler
         }
         else
         {
-            CompileError::raise(locNode->location, "Exceeded constant limit; simplify the code to compile");
+            bytecode.emitABC(LOP_GETGLOBAL, freezeReg, 0, uint8_t(BytecodeBuilder::getStringHash(sref(tableName))));
+            bytecode.emitAux(tableCid);
+            bytecode.emitABC(LOP_GETTABLEKS, freezeReg, freezeReg, uint8_t(BytecodeBuilder::getStringHash(sref(freezeName))));
+            bytecode.emitAux(freezeCid);
         }
 
         bytecode.emitABC(LOP_MOVE, uint8_t(freezeReg + 1), tableReg, 0);
@@ -507,21 +526,30 @@ struct Compiler
                 continue;
 
             // Guaranteed to have been allocated by the caller.
-            Local* l = locals.find(func->args.data[i]);
+            AstLocal* param = func->args.data[i];
+            const Local* l = locals.find(param);
             LUAU_ASSERT(l && l->allocated);
+
+            // compiling the default can add locals, which moves every record in `locals` and leaves `l` dangling
+            const uint8_t reg = l->reg;
 
             size_t jumpLabel = bytecode.emitLabel();
             // Compare our register to nil.
-            bytecode.emitAD(LOP_JUMPXEQKNIL, l->reg, 0);
+            bytecode.emitAD(LOP_JUMPXEQKNIL, reg, 0);
             // Invert condition.
             bytecode.emitAux(0 | 0x80000000);
 
             { // Make a new scope to save on registers.
                 RegScope rs_expr(this);
-                compileExpr(defaultValue, l->reg, true);
+                compileExpr(defaultValue, reg, true);
             }
 
             patchJump(defaultValue, jumpLabel, bytecode.emitLabel());
+
+            // Luwu Function Default Arguments (rfcs/function-default-arguments.md): the default is computed in the
+            // parameter's register, and the parameter's debug range starts after that code. Error messages and
+            // debuggers then never show a half-computed value under the parameter's name.
+            locals[param].debugpc = bytecode.getDebugPC();
         }
     }
 
@@ -724,9 +752,13 @@ struct Compiler
         if (func->hasNativeAttribute())
             protoflags |= LPF_NATIVE_FUNCTION;
 
+        // Luwu @noinline (rfcs/noinline-attribute.md): upstream marks every function without multret or fenv use
+        // LPF_INLINABLE, for a native-code inliner to read. A `@noinline` function is left unmarked so that
+        // inliner honors the attribute too.
+        const bool isNoinline = FFlag::LuwuNoinlineAttribute && func->hasAttribute(AstAttr::Type::Noinline);
         // A function that calls require can't be inlined: require resolves paths from the chunk of the function that calls it.
         // debug.info and debug.traceback read the call stack. An inlined function has no frame on it.
-        bool isInlinable = !hasMultiRet && !hasRequire && !readsCallStack && !getfenvUsed && !setfenvUsed;
+        bool isInlinable = !hasMultiRet && !hasRequire && !readsCallStack && !getfenvUsed && !setfenvUsed && !isNoinline;
         uint64_t costModel = 0;
         if (isInlinable && upvals.empty())
         {
@@ -747,14 +779,7 @@ struct Compiler
         // record information for inlining
         if (options.optimizationLevel >= 2 && !func->vararg && !func->self && !getfenvUsed && !setfenvUsed)
         {
-            if (readsCallStack || (FFlag::DebugLuauNoInline && func->hasAttribute(AstAttr::Type::DebugNoinline)))
-            {
-                f.canInline = false;
-            }
-            else
-            {
-                f.canInline = true;
-            }
+            f.canInline = !readsCallStack && !isNoinline;
             f.stackSize = stackSize;
             f.costModel = costModel == 0 ? modelCost(func->body, func->args.data, func->args.size, builtins, constants) : costModel;
 
@@ -1181,7 +1206,7 @@ struct Compiler
             return "the module uses getfenv or setfenv";
         if (const Function* fi = functions.find(func); fi && fi->readsCallStack)
             return "it calls debug.info or debug.traceback";
-        return "it's also marked @debugnoinline";
+        return "it's also marked @noinline";
     }
 
     // Luwu: whether `call` calls debug.info or debug.traceback. A local alias of either function counts.
@@ -1890,6 +1915,24 @@ struct Compiler
         return func->debugname.value ? func->debugname.value : "<anonymous>";
     }
 
+    // Luwu @noinline (rfcs/noinline-attribute.md): the remark for a call that `@noinline` kept from inlining. False
+    // when the callee isn't marked.
+    bool remarkNoinline(AstExprFunction* func)
+    {
+        if (!FFlag::LuwuNoinlineAttribute || !func->hasAttribute(AstAttr::Type::Noinline))
+            return false;
+
+        const char* owner = nullptr;
+        char separator = 0;
+        const char* name = describeInlineTarget(func, owner, separator);
+
+        if (owner)
+            bytecode.addDebugRemark("inlining failed: %s%c%s is marked @noinline", owner, separator, name);
+        else
+            bytecode.addDebugRemark("inlining failed: %s is marked @noinline", name);
+        return true;
+    }
+
     // May this compilation act on a type annotation nothing verified? Only when the file says so with
     // `--!trust` and the embedder allows that directive (DebugLuwuCompilerTrustsTypeAnnotations).
     //
@@ -2091,12 +2134,6 @@ struct Compiler
             var->visit(this);
         }
 
-        static bool isComparison(AstExprBinary::Op op)
-        {
-            return op == AstExprBinary::CompareEq || op == AstExprBinary::CompareNe || op == AstExprBinary::CompareLt ||
-                   op == AstExprBinary::CompareLe || op == AstExprBinary::CompareGt || op == AstExprBinary::CompareGe;
-        }
-
         bool isKnownNonObject(AstExpr* expr, int depth = 0)
         {
             for (;;)
@@ -2242,8 +2279,7 @@ struct Compiler
 
         bool isProvenSelf(AstExpr* expr)
         {
-            while (AstExprGroup* g = expr->as<AstExprGroup>())
-                expr = g->expr;
+            expr = unwrapGroup(expr);
 
             AstExprLocal* le = expr->as<AstExprLocal>();
             return selfLocal && le && !le->upvalue && le->local == selfLocal;
@@ -2292,12 +2328,13 @@ struct Compiler
             return idx && isProvenSelf(idx->expr) && self->findInstanceMethod(cls, idx->index);
         }
 
+        // May `call` construct accessClass through its private constructor? A callee the compiler can't identify may be the class
         bool isPrivatelyConstructed(AstExprCall* call)
         {
-            AstExpr* callee = call->func;
+            if (!self->classConstructorIsPrivate(accessClass))
+                return false;
 
-            while (AstExprGroup* g = callee->as<AstExprGroup>())
-                callee = g->expr;
+            AstExpr* callee = unwrapGroup(call->func);
 
             AstName name;
 
@@ -2305,10 +2342,13 @@ struct Compiler
                 name = global->name;
             else if (AstExprLocal* local = callee->as<AstExprLocal>())
                 name = local->local->name;
-            else
-                return false;
 
-            return name == accessClass->name->name && self->classConstructorIsPrivate(accessClass);
+            if (name == accessClass->name->name)
+                return true;
+
+            const int* bfid = self->builtins.find(call);
+            bool callsBuiltin = bfid && *bfid != LBF_NONE;
+            return !callsBuiltin && !self->classBindingOf(callee) && !self->getFunctionExpr(callee);
         }
 
         void assign(AstExpr* var) override
@@ -2825,6 +2865,13 @@ struct Compiler
 
         inlineFrames.pop_back();
 
+        // Luwu: set the debug line that compileExprCall leaves behind after a CALL. Upstream keeps the last line of the inlined body.
+        // The ADD in `g(a) + g(b)` sets no line before it is written, and an error there would name a line in `g`.
+        if (AstExprIndexName* index = expr->self ? expr->func->as<AstExprIndexName>() : nullptr)
+            setDebugLine(index->indexLocation);
+        else
+            setDebugLineEnd(expr->func);
+
         for (size_t i = 0; target != originalTarget && i < targetCount; ++i)
             bytecode.emitABC(LOP_MOVE, uint8_t(originalTarget + i), uint8_t(target + i), 0);
 
@@ -2904,8 +2951,7 @@ struct Compiler
 
         AstExpr* callee = call->func;
 
-        while (AstExprGroup* group = callee->as<AstExprGroup>())
-            callee = group->expr;
+        callee = unwrapGroup(callee);
 
         AstExprGlobal* global = callee->as<AstExprGlobal>();
 
@@ -3268,8 +3314,7 @@ struct Compiler
 
         AstExpr* callee = expr->func;
 
-        while (AstExprGroup* group = callee->as<AstExprGroup>())
-            callee = group->expr;
+        callee = unwrapGroup(callee);
 
         uint8_t classReg = compileClassOperand(callee, rs);
 
@@ -3522,8 +3567,7 @@ struct Compiler
 
         AstExpr* callee = expr->func;
 
-        while (AstExprGroup* group = callee->as<AstExprGroup>())
-            callee = group->expr;
+        callee = unwrapGroup(callee);
 
         // Which parameters are read by an initializer other than their own field's?
         // A parameter that isn't used in evaluating a different field can be
@@ -3776,8 +3820,7 @@ struct Compiler
 
         AstExpr* callee = expr->func;
 
-        while (AstExprGroup* group = callee->as<AstExprGroup>())
-            callee = group->expr;
+        callee = unwrapGroup(callee);
 
         AstExprGlobal* global = callee->as<AstExprGlobal>();
         if (!global)
@@ -3909,7 +3952,7 @@ struct Compiler
                 return;
 
             // add a debug remark for cases when we didn't even call tryCompileInlinedCall
-            if (func && !(fi && fi->canInline))
+            if (func && !(fi && fi->canInline) && !remarkNoinline(func))
             {
                 refuseEncouragedInline(expr, func, whyNeverInlined(func, fi != nullptr));
 
@@ -3940,6 +3983,7 @@ struct Compiler
 
                 if (!(fi && fi->canInline))
                 {
+                    remarkNoinline(sfunc);
                     refuseEncouragedInline(expr, sfunc, whyNeverInlined(sfunc, fi != nullptr));
                     remarkCallStackRead(sfunc);
                 }
@@ -3989,6 +4033,9 @@ struct Compiler
                         /* receiverKnownBy= */ trusted ? "trusted" : "proven"
                     ))
                     return;
+
+                if (fi && !fi->canInline)
+                    remarkNoinline(mfunc);
             }
         }
 
@@ -4341,7 +4388,7 @@ struct Compiler
         {
             // we want to eagerly insert into the exported classes map, as the class may be referenced by one of its methods
             ensureExportTable(decl);
-            exportedClasses[decl->name] = dest;
+            exportedClasses.emplace_back(decl->name, dest);
         }
 
         RegScope _(this);
@@ -4663,8 +4710,7 @@ struct Compiler
     // The class a known class expression names (see isKnownClassExpr), or null.
     AstStatClass* classBindingOf(AstExpr* node)
     {
-        while (AstExprGroup* group = node->as<AstExprGroup>())
-            node = group->expr;
+        node = unwrapGroup(node);
 
         AstExprGlobal* global = node->as<AstExprGlobal>();
 
@@ -4738,8 +4784,7 @@ struct Compiler
             return nullptr;
 
         AstExpr* condition = call->args.data[0];
-        while (AstExprGroup* group = condition->as<AstExprGroup>())
-            condition = group->expr;
+        condition = unwrapGroup(condition);
 
         AstExprCall* isinstance = condition->as<AstExprCall>();
         if (!isinstance || isinstance->args.size != 2)
@@ -4747,8 +4792,7 @@ struct Compiler
 
         auto isRereadable = [&](AstExpr* arg)
         {
-            while (AstExprGroup* group = arg->as<AstExprGroup>())
-                arg = group->expr;
+            arg = unwrapGroup(arg);
 
             return arg->is<AstExprLocal>() || isConstant(arg) || isKnownClassExpr(arg);
         };
@@ -4899,8 +4943,7 @@ struct Compiler
         if (!FFlag::LuwuClasses || !currentFunction)
             return nullptr;
 
-        while (AstExprGroup* group = expr->as<AstExprGroup>())
-            expr = group->expr;
+        expr = unwrapGroup(expr);
 
         AstExprCall* call = expr->as<AstExprCall>();
         if (!call || call->args.size != 2)
@@ -4911,8 +4954,7 @@ struct Compiler
             return nullptr;
 
         AstExpr* value = call->args.data[0];
-        while (AstExprGroup* group = value->as<AstExprGroup>())
-            value = group->expr;
+        value = unwrapGroup(value);
 
         AstExprLocal* le = value->as<AstExprLocal>();
         if (!isFrameLocal(le))
@@ -4931,8 +4973,7 @@ struct Compiler
             return nullptr;
 
         AstExpr* classExpr = call->args.data[1];
-        while (AstExprGroup* group = classExpr->as<AstExprGroup>())
-            classExpr = group->expr;
+        classExpr = unwrapGroup(classExpr);
 
         AstStatClass** decl = classByName.find(classExpr->as<AstExprGlobal>()->name);
         if (!decl)
@@ -5100,8 +5141,7 @@ struct Compiler
     // doesn't run at -O0 -- a class must get the same defaults at every optimization level.
     int32_t addClassDefaultConstant(AstExpr* expr, bool negate = false)
     {
-        while (AstExprGroup* group = expr->as<AstExprGroup>())
-            expr = group->expr;
+        expr = unwrapGroup(expr);
 
         if (AstExprUnary* unary = expr->as<AstExprUnary>(); unary && unary->op == AstExprUnary::Op::Minus)
             return addClassDefaultConstant(unary->expr, !negate);
@@ -6259,7 +6299,7 @@ struct Compiler
         }
         else if (AstExprLocal* expr = node->as<AstExprLocal>())
         {
-            if (FFlag::LuauExportValueSyntax && expr->local->isExported && !exportedClasses.contains(expr->local))
+            if (FFlag::LuauExportValueSyntax && expr->local->isExported && !isExportedClass(expr->local))
             {
                 BytecodeBuilder::StringRef name = sref(expr->local->name);
                 int32_t cid = bytecode.addConstantString(name);
@@ -7132,6 +7172,19 @@ struct Compiler
             }
         }
 
+        // Luwu Export Values (rfcs/export-values.md): exported locals are read from the export table. The registers of a statement
+        // that only declares exports are freed when the statement ends. Upstream keeps them until the module ends and can't
+        // compile more than about 250 exported values.
+        std::optional<RegScope> exportRegisters;
+        bool onlyExports = FFlag::LuauExportValueSyntax &&
+                           std::all_of(stat->vars.begin(), stat->vars.end(), [](AstLocal* local) { return local->isExported; });
+        if (onlyExports)
+        {
+            // the table's register has to outlive the scope
+            ensureExportTable(stat);
+            exportRegisters.emplace(this);
+        }
+
         // note: allocReg in this case allocates into parent block register - note that we don't have RegScope here
         uint8_t vars = allocReg(stat, unsigned(stat->vars.size));
         uint32_t allocpc = bytecode.getDebugPC();
@@ -7926,6 +7979,11 @@ struct Compiler
         {
             // do nothing
         }
+        else if (isDeclaration(node))
+        {
+            // Luwu Declare Statements (rfcs/declare-statements.md): a declaration only tells the type checker what
+            // exists at runtime.
+        }
         else if (FFlag::LuwuClasses && node->is<AstStatClass>())
         {
             compileClassDeclaration(node->as<AstStatClass>());
@@ -8246,9 +8304,17 @@ struct Compiler
             bytecode.setDebugLine(node->location.end.line + 1);
     }
 
+    static bool isDeclaration(AstNode* node)
+    {
+        return node->is<AstStatDeclareGlobal>() || node->is<AstStatDeclareFunction>() || node->is<AstStatDeclareExternType>() ||
+               node->is<AstStatDeclareClass>();
+    }
+
     bool needsCoverage(AstNode* node)
     {
-        return !node->is<AstStatBlock>() && !node->is<AstStatTypeAlias>();
+        // Luwu Declare Statements (rfcs/declare-statements.md): a declaration compiles to nothing, so there is nothing
+        // to cover.
+        return !node->is<AstStatBlock>() && !node->is<AstStatTypeAlias>() && !isDeclaration(node);
     }
 
     void hintTemporaryRegType(AstExpr* expr, int reg, LuauBytecodeType expectedType, int instLength)
@@ -9275,7 +9341,8 @@ struct Compiler
     std::vector<AstStatClass*> fieldsExpansionStack;
     std::vector<Capture> captures;
     std::vector<AstLocal*> exportedLocals;
-    DenseHashMap<AstLocal*, uint8_t> exportedClasses{nullptr};
+    // Luwu Classes (rfcs/classes): each exported class and its register, kept in declaration order for deterministic bytecode
+    std::vector<std::pair<AstLocal*, uint8_t>> exportedClasses;
 };
 
 static void setCompileOptionsForNativeCompilation(CompileOptions& options)

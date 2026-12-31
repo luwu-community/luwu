@@ -22,11 +22,28 @@ public:
     const Location& getLocation() const;
     const std::string& getMessage() const;
 
+    // Luwu: an edit the error's "Did you mean" suggests, for tools to offer as a quick fix. Analysis passes it on in
+    // SyntaxError.
+    struct Fix
+    {
+        // What the fix does, leading with the action: "Prefix with 'is'"
+        std::string title;
+        // The code the fix replaces: empty for an insertion
+        Location range;
+        std::string replacement;
+
+        bool operator==(const Fix& rhs) const;
+    };
+
+    const std::vector<Fix>& getFixes() const;
+    void addFix(Fix fix);
+
     static LUAU_NORETURN void raise(const Location& location, const char* format, ...) LUAU_PRINTF_ATTR(2, 3);
 
 private:
     Location location;
     std::string message;
+    std::vector<Fix> fixes;
 };
 
 class ParseErrors : public std::exception
@@ -48,6 +65,9 @@ struct HotComment
     bool header;
     Location location;
     std::string content;
+    // Luwu: a `--@[nolint(...)]` or `--@[lint(...)]` comment, whose content includes its '@'. It turns lints off or on for
+    // the statement after it, where Luau and Lua files can't write the attribute.
+    bool attribute = false;
 };
 
 struct Comment

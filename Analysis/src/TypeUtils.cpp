@@ -909,12 +909,39 @@ bool isRecord(const AstExprTable::Item& item)
         return false;
 }
 
-AstExpr* unwrapGroup(AstExpr* expr)
+std::optional<std::string_view> runtimeTypeName(TypeId ty)
 {
-    while (auto group = expr->as<AstExprGroup>())
-        expr = group->expr;
+    ty = follow(ty);
 
-    return expr;
+    if (const PrimitiveType* pt = get<PrimitiveType>(ty))
+    {
+        switch (pt->type)
+        {
+        case PrimitiveType::NilType:
+            return "nil";
+        case PrimitiveType::Boolean:
+            return "boolean";
+        case PrimitiveType::Number:
+            return "number";
+        case PrimitiveType::String:
+            return "string";
+        case PrimitiveType::Thread:
+            return "thread";
+        case PrimitiveType::Function:
+            return "function";
+        case PrimitiveType::Buffer:
+            return "buffer";
+        case PrimitiveType::Integer:
+        case PrimitiveType::Table:
+        case PrimitiveType::NoneType:
+            return std::nullopt;
+        }
+    }
+    if (const SingletonType* st = get<SingletonType>(ty))
+        return get<BooleanSingleton>(st) ? "boolean" : "string";
+    if (get<FunctionType>(ty))
+        return "function";
+    return std::nullopt;
 }
 
 bool isOptionalType(TypeId ty, NotNull<BuiltinTypes> builtinTypes)
@@ -924,7 +951,7 @@ bool isOptionalType(TypeId ty, NotNull<BuiltinTypes> builtinTypes)
     if (ty == builtinTypes->nilType || ty == builtinTypes->anyType || ty == builtinTypes->unknownType)
         return true;
     else if (const PrimitiveType* pt = get<PrimitiveType>(ty))
-        return pt->type == PrimitiveType::NilType || pt->type == PrimitiveType::NoneType;
+        return pt->type == PrimitiveType::NilType;
     else if (const UnionType* ut = get<UnionType>(ty))
     {
         for (TypeId option : ut)
@@ -933,7 +960,7 @@ bool isOptionalType(TypeId ty, NotNull<BuiltinTypes> builtinTypes)
 
             if (option == builtinTypes->nilType || option == builtinTypes->anyType || option == builtinTypes->unknownType)
                 return true;
-            else if (const PrimitiveType* pt = get<PrimitiveType>(option); pt && (pt->type == PrimitiveType::NilType || pt->type == PrimitiveType::NoneType))
+            else if (const PrimitiveType* pt = get<PrimitiveType>(option); pt && pt->type == PrimitiveType::NilType)
                 return true;
         }
 
@@ -1129,6 +1156,7 @@ struct ContainsGenerics : public IterativeTypeVisitor
         : IterativeTypeVisitor("ContainsGenerics", /* skipBoundTypes */ true)
         , generics{generics}
     {
+        ignoresCycles = true;
     }
 
     bool found = false;
@@ -1264,6 +1292,103 @@ std::optional<std::string> describeOptionalOperands(TypeId left, std::optional<T
 bool isInsideClassDeclaration(const ExternType* cls, const ModuleName& moduleName, const Location& location)
 {
     return cls->definitionLocation && cls->definitionModuleName == moduleName && cls->definitionLocation->encloses(location);
+}
+
+static const char* luwuNominalKindOfExternType(const ExternType* etv)
+{
+    // The roots `object`, `class` and `trait` have no root of their own.
+    const ExternType* rootEtv = etv->root ? get<ExternType>(follow(*etv->root)) : etv;
+    if (!rootEtv)
+        return nullptr;
+
+    if (rootEtv->name == "object")
+        return "object";
+    if (rootEtv->name == "class")
+        return "class";
+    if (rootEtv->name == "trait")
+        return "trait";
+
+    return nullptr;
+}
+
+const char* luwuNominalKind(TypeId ty)
+{
+    ty = follow(ty);
+
+    if (const ExternType* etv = get<ExternType>(ty))
+        return luwuNominalKindOfExternType(etv);
+
+    const UnionType* utv = get<UnionType>(ty);
+    if (!utv)
+        return nullptr;
+
+    // UnionTypeIterator follows and flattens nested unions, and stops on cycles.
+    const char* kind = nullptr;
+    for (TypeId option : utv)
+    {
+        const ExternType* etv = get<ExternType>(option);
+        const char* optionKind = etv ? luwuNominalKindOfExternType(etv) : nullptr;
+        if (!optionKind || (kind && std::string_view(kind) != optionKind))
+            return nullptr;
+
+        kind = optionKind;
+    }
+
+    return kind;
+}
+
+void applyDeprecatedAttribute(Property& prop, const AstArray<AstAttr*>& attributes)
+{
+    if (std::optional<AstAttr::DeprecatedInfo> info = findDeprecatedInfo(attributes))
+        applyDeprecation(prop, *info);
+}
+
+void applyDeprecation(Property& prop, const AstAttr::DeprecatedInfo& info)
+{
+    prop.deprecated = true;
+    if (info.use)
+        prop.deprecatedSuggestion = *info.use;
+    if (info.reason)
+        prop.deprecatedReason = std::make_shared<const std::string>(*info.reason);
+}
+
+std::shared_ptr<const AstAttr::DeprecatedInfo> shareDeprecatedInfo(const AstArray<AstAttr*>& attributes)
+{
+    if (std::optional<AstAttr::DeprecatedInfo> info = findDeprecatedInfo(attributes))
+        return std::make_shared<const AstAttr::DeprecatedInfo>(std::move(*info));
+
+    return nullptr;
+}
+
+std::optional<TypeId> genericClassValueType(const Scope& scope, const AstType* argument)
+{
+    const AstTypeReference* ref = argument->as<AstTypeReference>();
+    if (!ref || ref->hasParameterList)
+        return std::nullopt;
+
+    std::optional<TypeFun> alias;
+    if (ref->prefix)
+        alias = scope.lookupImportedType(ref->prefix->value, ref->name.value);
+    else
+        alias = scope.lookupType(ref->name.value);
+
+    if (!alias || (alias->typeParams.empty() && alias->typePackParams.empty()))
+        return std::nullopt;
+
+    const ExternType* object = get<ExternType>(follow(alias->type));
+    if (!object || !object->relation)
+        return std::nullopt;
+
+    const Klass* klass = object->relation->get_if<Klass>();
+    if (!klass)
+        return std::nullopt;
+
+    return klass->ty;
+}
+
+void applyDeprecatedAttribute(TypeFun& typeFun, const AstArray<AstAttr*>& attributes)
+{
+    typeFun.deprecatedInfo = shareDeprecatedInfo(attributes);
 }
 
 } // namespace Luau

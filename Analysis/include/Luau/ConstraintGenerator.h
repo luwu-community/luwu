@@ -148,6 +148,11 @@ struct ConstraintGenerator
     // global: see the comment there.
     DenseHashSet<AstName> classGlobalNames{AstName{}};
 
+    // Luwu Declare Statements (rfcs/declare-statements.md): the placeholder type of each global a non-definition
+    // module declares. The whole file sees a declaration, so hoistDeclarations binds these before any code is
+    // visited, and the declaration's visit binds its placeholder to the declared type.
+    DenseHashMap<AstName, TypeId> hoistedDeclarations{AstName{}};
+
     NotNull<const DataFlowGraph> dfg;
     RefinementArena refinementArena;
 
@@ -183,6 +188,9 @@ struct ConstraintGenerator
     DcrLogger* logger;
 
     bool recursionLimitMet = false;
+
+    // True when `run` stopped partway through the module because of a recursion limit. Some of the module's types can then never be solved.
+    bool hitRecursionLimitException = false;
 
     NotNull<ConstraintGraph> cgraph;
 
@@ -297,6 +305,9 @@ private:
         // Sometimes the type we're discriminating against is implicitly nil.
         bool shouldAppendNilType = false;
 
+        // Luwu: the refined value is a table's property (`event.kind`)
+        bool isProperty = false;
+
         // Luwu: the tests on properties that refine this def: the path from it to the property (`enc` for `h` in
         // `not h.enc`, empty for `h.enc` itself) and the property's discriminant (`falsy`)
         std::vector<std::pair<std::string, TypeId>> propertyTests;
@@ -333,6 +344,13 @@ private:
     TypeId intersectPropertyTests(const ScopePtr& scope, Location location, const Scope::PropertyTest& last);
 
     LUAU_NOINLINE void prototypeTypeDefinitions(const ScopePtr& scope, AstStatBlock* block);
+    void checkDeclaredTypeName(const AstClassProperty& property, const Name& className);
+    void prototypeClass(
+        const ScopePtr& scope,
+        AstStatClass* classDecl,
+        DenseHashMap<Name, Location>& typeNameLocations,
+        bool declared
+    );
 
     ControlFlow visitBlockWithoutChildScope(const ScopePtr& scope, AstStatBlock* block);
 
@@ -352,6 +370,8 @@ private:
     ControlFlow visit(const ScopePtr& scope, AstStatTypeAlias* alias);
     ControlFlow visit(const ScopePtr& scope, AstStatTypeFunction* function);
     ControlFlow visit(const ScopePtr& scope, AstStatDeclareGlobal* declareGlobal);
+    ControlFlow visit(const ScopePtr& scope, AstStatDeclareClass* declaredClass);
+    void visitClass(const ScopePtr& scope, AstStatClass* statClass, bool declared);
     ControlFlow visit(const ScopePtr& scope, AstStatDeclareExternType* declaredExternType);
     ControlFlow visit(const ScopePtr& scope, AstStatDeclareFunction* global);
     ControlFlow visit(const ScopePtr& scope, AstStatClass* statClass);
@@ -423,11 +443,13 @@ private:
         std::optional<TypeId> expectedType
     );
 
-    void visitLValue(const ScopePtr& scope, AstExpr* expr, TypeId rhsType);
+    // `deprecatedInfo` is the `@deprecated` attribute above the assignment. It applies to the assigned property.
+    using DeprecatedInfoPtr = std::shared_ptr<const AstAttr::DeprecatedInfo>;
+    void visitLValue(const ScopePtr& scope, AstExpr* expr, TypeId rhsType, const DeprecatedInfoPtr& deprecatedInfo = nullptr);
     void visitLValue(const ScopePtr& scope, AstExprLocal* local, TypeId rhsType);
     void visitLValue(const ScopePtr& scope, AstExprGlobal* global, TypeId rhsType);
-    void visitLValue(const ScopePtr& scope, AstExprIndexName* expr, TypeId rhsType);
-    void visitLValue(const ScopePtr& scope, AstExprIndexExpr* indexExpr, TypeId rhsType);
+    void visitLValue(const ScopePtr& scope, AstExprIndexName* expr, TypeId rhsType, const DeprecatedInfoPtr& deprecatedInfo = nullptr);
+    void visitLValue(const ScopePtr& scope, AstExprIndexExpr* indexExpr, TypeId rhsType, const DeprecatedInfoPtr& deprecatedInfo = nullptr);
 
     struct FunctionSignature
     {
@@ -577,6 +599,12 @@ private:
      * initial scan of the AST and note what globals are defined.
      */
     void prepopulateGlobalScope(const ScopePtr& globalScope, AstStatBlock* program);
+
+    bool declaresFileGlobals() const;
+    void hoistDeclarations(AstStatBlock* block);
+    void bindDeclaration(AstName name, TypeId declaredTy);
+    void collectNestedTypeDeclarations(AstStatBlock* block, std::vector<AstStat*>& out);
+    std::unordered_map<Name, TypeFun>& externTypeBindings(Scope& scope, const AstStatDeclareExternType* declaration);
 
     // Luwu forwarded module types: a module root returning another module's value exports that module's types too
     void forwardRequiredTypes(AstStatBlock* block);
