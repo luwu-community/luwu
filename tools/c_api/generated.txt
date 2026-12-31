@@ -1,5 +1,5 @@
 # The code of the headers tools/c_api/main.luwu wrote. The build compares the headers with this file.
-c_api.luwon 3a6f87c6fc77c78032cd2a60d32fd1c45f6ba0e81508c4b3f28f2f0c25f24bb9
+c_api.luwon 27cb2d027ffe5eab3df6b40c6a3a3df6df5d5bbcf120b85eb8e15400e3846764
 == VM/include/lua.h
 #pragma once
 #include <stdarg.h>
@@ -307,8 +307,11 @@ LUA_MEMBERPUBLIC,
 LUA_MEMBERPRIVATE,
 };
 LUA_API void lua_newobject(lua_State* L, int idx);
+LUA_API int lua_istrait(lua_State* L, int idx);
+LUA_API int lua_classimplements(lua_State* L, int idx, int traitidx);
 LUA_API int lua_getmemberaccess(lua_State* L, int idx, const char* membername);
 LUA_API int lua_ismemberconst(lua_State* L, int idx, const char* membername);
+LUA_API int lua_ismemberfinal(lua_State* L, int idx, const char* membername);
 LUA_API const char* lua_getclassname(lua_State* L, int idx);
 LUA_API int lua_classof(lua_State* L, int idx);
 LUA_API int lua_classis(lua_State* L, int idx, int classidx);

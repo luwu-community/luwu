@@ -196,22 +196,22 @@ expectpass("object pcall method", function()
     assert(msg:match("Not a pythagorean triple!"), `Message was: {msg}`)
 end)
 
-expectfail("object assign nonexistent field", "objects of class 'Point' do not have a field named 'huh'", function()
+expectfail("object assign nonexistent field", "objects of class 'Point' do not have a field or function named 'huh'", function()
     local p = Point({ x = 3, y = 4 })
     p.huh = "???"
 end)
 
-expectfail("object get nonexistent field", "objects of class 'Point' do not have a field named 'huh'", function()
+expectfail("object get nonexistent field", "objects of class 'Point' do not have a field or function named 'huh'", function()
     local p = Point {}
     print(p.huh)
 end)
 
-expectfail("object assign method", "attempt to index object with 'zero'", function()
+expectfail("object assign static function", "objects of class 'Point' can't reach its static function 'zero'; use it through the class, or declare it 'shared'", function()
     local p = Point({ x = 3, y = 4 })
     p.zero = "???"
 end)
 
-expectfail("object call missing method", "objects of class 'Point' do not have a field named 'hmm'", function()
+expectfail("object call missing method", "objects of class 'Point' do not have a field or function named 'hmm'", function()
     local p = Point {}
     print(p:hmm())
 end)
@@ -246,10 +246,10 @@ class Secret
         return Secret { cb = function() return s end }
     end
 
-    function __concat(lhs, rhs)
+    function __concat(self, rhs)
         return Secret {
             cb = function ()
-                return lhs:render() .. rhs:render()
+                return self:render() .. rhs:render()
             end
         }
     end
@@ -2337,7 +2337,7 @@ expectpass("native code reading a private member through the C API is allowed", 
 
     -- Deliberate, and the counterpart to the tests above: native code that performs the access itself
     -- is trusted, whether that is the embedder calling in or a cdylib plugin Luwu code called. It
-    -- holds the C API and the LuauObject pointer besides, so `private` was never a boundary it could
+    -- holds the C API and the Object pointer besides, so `private` was never a boundary it could
     -- be held to; an embedder whose own internals are partly Luwu (and a debugger plugin) depends on
     -- this working. What is *not* allowed is Luwu code reaching a private member through a builtin,
     -- since a builtin performs no access of its own.

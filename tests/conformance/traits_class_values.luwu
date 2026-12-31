@@ -1,0 +1,135 @@
+-- Luwu Traits (rfcs/classes/traits.md): a class value implements a trait when every member the trait gives it is on the class value and none takes `self`
+
+trait Rule
+    static kind = "rule"
+    shared label = "any"
+    expect function matches(Self, value: unknown): boolean
+    function describe(Self)
+        return `{Self.kind}: {Self.label}`
+    end
+    own registry = {}
+end
+
+class Everything implements Rule
+    function matches(Self, value: unknown): boolean
+        return true
+    end
+end
+
+assert(class.implements(Everything, Rule))
+assert(class.implements(Everything(), Rule))
+assert(not class.implements(Rule, Rule))
+
+trait NamedRule needs Rule
+    static name = "named"
+end
+
+class NamedOnly implements NamedRule
+    function matches(Self, value: unknown): boolean
+        return value == Self.name
+    end
+end
+
+assert(class.implements(NamedOnly, NamedRule))
+assert(class.implements(NamedOnly, Rule))
+
+-- a field of each object, a method or a function only objects read needs an object, and so does one in a needed trait
+trait HasField
+    count = 0
+end
+
+trait HasMethod
+    function get(self)
+        return 1
+    end
+end
+
+trait ObjectsOnly
+    inherit(objects) function tick()
+        return 1
+    end
+end
+
+trait NeedsMethod needs HasMethod
+end
+
+class WithField implements HasField end
+class WithMethod implements HasMethod end
+class WithObjectsOnly implements ObjectsOnly end
+class WithNeededMethod implements NeedsMethod end
+
+assert(not class.implements(WithField, HasField))
+assert(not class.implements(WithMethod, HasMethod))
+assert(not class.implements(WithObjectsOnly, ObjectsOnly))
+assert(not class.implements(WithNeededMethod, NeedsMethod))
+assert(class.implements(WithField(), HasField))
+assert(class.implements(WithNeededMethod(), NeedsMethod))
+
+-- a trait value implements a trait it needs when everything that trait gives is copied onto needing traits' values
+trait Marker
+end
+
+trait Codec
+    inherit(traits) function encode(value: unknown): string
+        return tostring(value)
+    end
+end
+
+trait Json needs Codec, Marker
+end
+
+trait Labeled
+    expect label: string
+end
+
+trait Pet needs Labeled
+end
+
+trait Grouped needs Json
+end
+
+assert(class.implements(Json, Codec))
+assert(class.implements(Json, Marker))
+assert(class.implements(Grouped, Codec))
+assert(not class.implements(Pet, Labeled))
+assert(not class.implements(Codec, Json))
+assert(not class.implements(Json, Rule))
+--- table.discard calls a class value's __eq, as == and table.find do
+trait Alike
+    static function __eq(Self, other)
+        return true
+    end
+end
+
+class First implements Alike end
+class Second implements Alike end
+
+const alike = { First, "other", Second }
+assert(First == Second)
+-- allow(set-not-list): this checks table.find itself
+assert(table.find(alike, Second) == 1)
+assert(table.discard(alike, Second, 1) == 1)
+assert(#alike == 2 and alike[1] == "other" and rawequal(alike[2], Second))
+
+-- a class that reaches a trait only through another trait's `needs` may leave the trait's expected scoped fields without a
+-- value. Such a field reads as nil until a write gives it one.
+trait ShelfLabel
+    expect public scoped static label: any
+    expect public scoped shared badge: any
+end
+trait ShelfItem needs ShelfLabel
+end
+class ShelfJar implements ShelfItem
+end
+class ShelfCrate implements ShelfItem
+end
+do
+    assert(ShelfJar:ShelfLabel.label == nil and ShelfJar:ShelfLabel.badge == nil)
+    ShelfJar:ShelfLabel.label = { "jam" }
+    ShelfCrate:ShelfLabel.badge = "wood"
+    collectgarbage()
+    assert(ShelfJar:ShelfLabel.label[1] == "jam" and ShelfJar:ShelfLabel.badge == nil)
+    assert(ShelfCrate:ShelfLabel.badge == "wood" and ShelfCrate():ShelfLabel.badge == "wood" and ShelfCrate:ShelfLabel.label == nil)
+end
+
+return 'OK'
