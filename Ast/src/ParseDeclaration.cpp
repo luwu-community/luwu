@@ -2439,14 +2439,15 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 
             // Luwu Traits (rfcs/classes/traits.md): the declaring value's metamethod can sit next to the objects' one of the same
             // name. A trait's `classes` metamethod takes the name too: implementing classes copy it from the trait's member slot.
+            // An expected metamethod has a member slot whatever its placement.
             bool ownMetamethod = valueMetamethod && functionPlacement.isPlacedOn(PlacementWord::Own);
-            bool copiedMetamethod = isTrait && functionPlacement.isPlacedOn(PlacementWord::Classes);
+            bool hasMemberSlot = isTrait && (expectLocation || functionPlacement.isPlacedOn(PlacementWord::Classes));
 
             bool claimed = false;
             if (qualifiedTrait)
                 claimed = claimQualifiedName(qualifiedName, name.location);
             else if (ownMetamethod)
-                claimed = claimQualifiedName(std::string("Self.") + name.name.value, name.location) && (!copiedMetamethod || claimMemberName(name, claim));
+                claimed = claimQualifiedName(std::string("Self.") + name.name.value, name.location) && (!hasMemberSlot || claimMemberName(name, claim));
             // a parameter's field is read through objects, so only a function the class value alone reads may share its name
             else if (primaryConstructorParams.contains(name.name) && !functionPlacement.isValueOnly())
                 report(name.location, "Duplicate %s member '%s'", kind, name.name.value);
