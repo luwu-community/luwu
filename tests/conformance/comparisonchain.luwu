@@ -1,0 +1,204 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+print("testing comparison chaining")
+
+-- Values come through a function so that the compiler can't fold the chains
+local function id(x)
+    return x
+end
+
+local function test_values()
+    local one, two, three = id(1), id(2), id(3)
+
+    assert((one < two < three) == true)
+    assert((one < two <= two) == true)
+    assert((one <= one <= one) == true)
+    assert((one < three < two) == false)
+    assert((two < one < three) == false)
+    assert((two < two <= three) == false)
+
+    assert((three > two > one) == true)
+    assert((three >= three > two) == true)
+    assert((three > two > two) == false)
+    assert((one > two > three) == false)
+
+    -- four or more operands
+    assert((one < two < three < id(4) < id(5)) == true)
+    assert((one < two < three < id(0) < id(5)) == false)
+    assert((id(5) >= id(5) > three >= three > one) == true)
+
+    -- the result is always a boolean
+    assert(type(one < two < three) == "boolean")
+    assert(type(one < three < two) == "boolean")
+end
+test_values()
+
+local function test_strings()
+    local a, b, c = id("a"), id("b"), id("c")
+
+    assert(a < b < c)
+    assert(not (a < c < b))
+    assert(c > b >= b > a)
+end
+test_strings()
+
+local function test_nan()
+    local nan = id(0 / 0)
+
+    assert(not (1 < nan < 3))
+    assert(not (nan <= nan <= nan))
+    assert(not (3 > nan > 1))
+end
+test_nan()
+
+local function test_conditions()
+    local value = id(5)
+
+    local inside = 0
+    if 0 <= value < 10 then
+        inside += 1
+    end
+    if 0 <= value < 5 then
+        inside += 10
+    end
+    if not (10 > value >= 0) then
+        inside += 100
+    end
+    assert(inside == 1)
+
+    -- while conditions
+    local i = 0
+    while 0 <= i < 10 do
+        i += 1
+    end
+    assert(i == 10)
+
+    -- and/or, and if expressions
+    assert((1 < value < 10 and "yes" or "no") == "yes")
+    assert((1 < value < 3 and "yes" or "no") == "no")
+    assert((if 1 < value <= 5 then "yes" else "no") == "yes")
+    assert((value < 0 or 1 < value < 10) == true)
+    assert((value < 0 or 1 < value < 3) == false)
+end
+test_conditions()
+
+local function test_evaluation_order()
+    local log = {}
+    local function v(name, value)
+        table.insert(log, name)
+        return value
+    end
+
+    assert(v("a", 1) < v("b", 2) <= v("c", 3) < v("d", 4))
+    assert(table.concat(log, ",") == "a,b,c,d")
+
+    -- every operand is evaluated once, and evaluation stops at the first false comparison
+    table.clear(log)
+    assert(not (v("a", 1) < v("b", 0) < v("c", 3)))
+    assert(table.concat(log, ",") == "a,b")
+
+    table.clear(log)
+    assert(not (v("a", 1) < v("b", 2) < v("c", 0) < v("d", 4)))
+    assert(table.concat(log, ",") == "a,b,c")
+
+    -- the same holds when the chain's value is kept rather than branched on
+    table.clear(log)
+    local result = v("a", 3) > v("b", 4) > v("c", 1)
+    assert(result == false)
+    assert(table.concat(log, ",") == "a,b")
+end
+test_evaluation_order()
+
+local function test_middle_local()
+    -- The middle operand keeps the value it was first compared with, even if the next operand changes it
+    local x = 5
+    local function setx()
+        x = 100
+        return 10
+    end
+
+    -- 5 < 10, where comparing the changed x would be 100 < 10
+    assert(1 < x < setx())
+    assert(x == 100)
+end
+test_middle_local()
+
+local function test_metamethods()
+    local mt = {}
+    local calls = 0
+    mt.__lt = function(a, b)
+        calls += 1
+        return a.v < b.v
+    end
+    mt.__le = function(a, b)
+        calls += 1
+        return a.v <= b.v
+    end
+
+    local function make(v)
+        return setmetatable({v = v}, mt)
+    end
+
+    local a, b, c = make(1), make(2), make(3)
+
+    assert(a < b <= c)
+    assert(calls == 2)
+
+    calls = 0
+    assert(c > b >= a)
+    assert(calls == 2)
+
+    calls = 0
+    assert(not (b < a < c))
+    assert(calls == 1)
+
+    -- a metamethod's result is converted to a boolean
+    mt.__lt = function()
+        return "yes"
+    end
+    assert((a < b < c) == true)
+end
+test_metamethods()
+
+local function test_errors()
+    local ok, err = pcall(function()
+        return 1 < id(nil) < 3
+    end)
+    assert(not ok)
+    assert(string.find(err, "attempt to compare"))
+
+    -- an operand after a false comparison isn't evaluated, so it can't error
+    local ok2, result = pcall(function()
+        return 3 < id(1) < error("unreachable")
+    end)
+    assert(ok2 and result == false)
+end
+test_errors()
+
+local function test_grouping()
+    -- parentheses still group explicitly
+    local one, two = id(1), id(2)
+    assert(((one < two) == true) == true)
+    assert(one < (two < 3 and 5 or 0) < 6)
+
+    -- a single relational operator next to == keeps its usual grouping
+    assert((one < two == true) == true)
+end
+test_grouping()
+
+local function test_constants()
+    assert(1 < 2 < 3)
+    assert(not (1 < 3 < 2))
+    assert(3 >= 3 > 2)
+
+    -- a chain whose first comparison is false folds to false without evaluating the rest
+    local evaluated = false
+    local function f()
+        evaluated = true
+        return 0
+    end
+    assert(not (2 < 1 < f()))
+    assert(not evaluated)
+end
+test_constants()
+
+return "OK"
