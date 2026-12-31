@@ -848,6 +848,7 @@ private:
         AstExpr* right,
         std::optional<TypeId> expectedType
     );
+    Inference check(const ScopePtr& scope, AstExprCompareChain* chain);
     Inference check(const ScopePtr& scope, AstExprIfElse* ifElse, std::optional<TypeId> expectedType);
     Inference check(const ScopePtr& scope, AstExprDo* doExpr, std::optional<TypeId> expectedType);
     Inference check(const ScopePtr& scope, AstExprMatch* match, std::optional<TypeId> expectedType);
