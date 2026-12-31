@@ -961,6 +961,17 @@ std::optional<std::string_view> runtimeTypeName(TypeId ty)
     return std::nullopt;
 }
 
+std::optional<TypeId> rawArrayElement(const TableType& table, NotNull<BuiltinTypes> builtinTypes)
+{
+    if (table.indexer && isNumber(follow(table.indexer->indexType)))
+        return table.indexer->indexResultType;
+
+    if (!table.indexer && table.props.empty())
+        return builtinTypes->neverType;
+
+    return std::nullopt;
+}
+
 bool isOptionalType(TypeId ty, NotNull<BuiltinTypes> builtinTypes)
 {
     ty = follow(ty);
