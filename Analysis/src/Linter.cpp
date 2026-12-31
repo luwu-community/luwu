@@ -2703,6 +2703,9 @@ private:
     bool anyDeprecatedTypeName = false;
     // Whether a module this one requires exports a deprecated type. References to imported types are only looked up then.
     bool anyDeprecatedImport = false;
+    // Locals holding a deprecated export, as in `local bark = sounds.bark`. The declaration gets the warning in an importing
+    // module, and later uses of the local get none.
+    DenseHashSet<AstLocal*> localsHoldingExports{nullptr};
     // The node whose children visitWithTypeNames is currently visiting; see there.
     AstNode* expandingNode = nullptr;
 
@@ -2736,7 +2739,7 @@ private:
 
         bool visit(AstStatTypeAlias* node) override
         {
-            if (findDeprecatedInfo(node->attributes))
+            if (!node->exported && findDeprecatedInfo(node->attributes))
                 outer->anyDeprecatedTypeName = true;
 
             return true;
@@ -2744,6 +2747,9 @@ private:
 
         bool visit(AstStatClass* node) override
         {
+            if (node->exported)
+                return true;
+
             // A class is a value and a type under the same name, and its value use resolves as a
             // global rather than a local. Its type name is scoped like an alias's.
             if (std::optional<AstAttr::DeprecatedInfo> info = findDeprecatedInfo(node->attributes))
@@ -2799,8 +2805,12 @@ private:
         reportAttributeDeprecation(node->nameLocation, noun, node->name.value, *type->deprecatedInfo, offersReplacement);
     }
 
-    static std::optional<AttributeDeprecation> declaredDeprecation(const AstArray<AstAttr*>& attributes, const char* noun)
+    // An exported type or class only warns in the modules that import it.
+    static std::optional<AttributeDeprecation> declaredDeprecation(const AstArray<AstAttr*>& attributes, const char* noun, bool exported)
     {
+        if (exported)
+            return std::nullopt;
+
         if (std::optional<AstAttr::DeprecatedInfo> info = findDeprecatedInfo(attributes))
             return AttributeDeprecation{*info, noun};
 
@@ -2855,11 +2865,11 @@ private:
         for (AstStat* stat : node->body)
         {
             if (AstStatTypeAlias* alias = stat->as<AstStatTypeAlias>())
-                typeNames.push_back(TypeName{alias->name, declaredDeprecation(alias->attributes, "Type")});
+                typeNames.push_back(TypeName{alias->name, declaredDeprecation(alias->attributes, "Type", alias->exported)});
             else if (AstStatTypeFunction* function = stat->as<AstStatTypeFunction>())
                 typeNames.push_back(TypeName{function->name, std::nullopt});
             else if (AstStatClass* cls = stat->as<AstStatClass>())
-                typeNames.push_back(TypeName{cls->name->name, declaredDeprecation(cls->attributes, "Class")});
+                typeNames.push_back(TypeName{cls->name->name, declaredDeprecation(cls->attributes, "Class", cls->exported)});
         }
 
         if (typeNames.size() == mark)
@@ -2923,8 +2933,37 @@ private:
         return false;
     }
 
+    bool holdsDeprecatedExport(AstExpr* value)
+    {
+        if (AstExprLocal* local = value->as<AstExprLocal>())
+            return local->local->isExported || localsHoldingExports.contains(local->local);
+
+        AstExprIndexName* index = value->as<AstExprIndexName>();
+        std::optional<TypeId> receiver = index ? context->getType(index->expr) : std::nullopt;
+        const TableType* table = receiver ? get<TableType>(follow(*receiver)) : nullptr;
+        if (!table)
+            return false;
+
+        auto prop = table->props.find(index->index.value);
+        return prop != table->props.end() && prop->second.deprecated;
+    }
+
+    bool visit(AstStatLocal* node) override
+    {
+        for (size_t i = 0; i < std::min(node->vars.size, node->values.size); ++i)
+        {
+            if (holdsDeprecatedExport(node->values.data[i]))
+                localsHoldingExports.insert(node->vars.data[i]);
+        }
+
+        return true;
+    }
+
     bool visit(AstExprLocal* node) override
     {
+        if (node->local->isExported || localsHoldingExports.contains(node->local))
+            return true;
+
         if (const AttributeDeprecation* deprecation = deprecatedLocals.find(node->local))
             reportAttributeDeprecation(node->location, deprecation->noun, node->local->name.value, deprecation->info);
 
@@ -3265,13 +3304,14 @@ private:
 
     LintWarning* report(const Location& location, const Property& prop, const char* container, const char* field)
     {
-        std::string suggestion = prop.deprecatedSuggestion.empty() ? "" : format(", use '%s' instead", prop.deprecatedSuggestion.c_str());
+        AstAttr::DeprecatedInfo info;
+        info.deprecated = true;
+        if (!prop.deprecatedSuggestion.empty())
+            info.use = prop.deprecatedSuggestion;
+        if (prop.deprecatedReason)
+            info.reason = *prop.deprecatedReason;
 
-        if (container)
-            return emitWarning(
-                *context, LintWarning::Code_DeprecatedApi, location, "Member '%s.%s' is deprecated%s", container, field, suggestion.c_str()
-            );
-        return emitWarning(*context, LintWarning::Code_DeprecatedApi, location, "Member '%s' is deprecated%s", field, suggestion.c_str());
+        return report(location, container, field, info);
     }
 
     void report(const Location& location, const char* tableName, const char* functionName)

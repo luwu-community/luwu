@@ -445,6 +445,7 @@ void synthesizeExportReturn(NotNull<BuiltinTypes> builtinTypes, NotNull<Module> 
 
             props[localFunction->name->name.value] = Property::readonly(lookupExportedBindingType(localFunction->name));
             props[localFunction->name->name.value].location = localFunction->name->location;
+            applyDeprecatedAttribute(props[localFunction->name->name.value], localFunction->func->attributes);
         }
         else if (AstStatAssign* assign = statement->as<AstStatAssign>())
         {

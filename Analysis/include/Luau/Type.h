@@ -471,6 +471,9 @@ struct Property
 
     bool deprecated = false;
     std::string deprecatedSuggestion;
+    // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): the `reason` of a `@deprecated` attribute, or
+    // null without one. A pointer because almost no property has a reason.
+    std::shared_ptr<const std::string> deprecatedReason;
 
     // Luwu Classes (rfcs/classes): true if this property was declared `private` on a class.
     // Private members may only be accessed from within the class's own definition block.
