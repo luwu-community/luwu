@@ -22,6 +22,7 @@ LUAU_DYNAMIC_FASTFLAG(DebugLuauReportReturnTypeVariadicWithTypeSuffix)
 LUAU_FASTFLAG(LuauCstAttr)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuwuNoinlineAttribute)
+LUAU_FASTFLAG(LuauCstAttr)
 LUAU_FASTFLAG(DebugLuwuEncourageInline)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(LuwuClasses)
@@ -8076,22 +8077,23 @@ TEST_CASE_FIXTURE(Fixture, "explicit_type_instantiation_errors")
     matchParseError("local a = x:a<<T>>", "Expected '(', '{' or <string> when parsing function call, got <eof>");
 }
 
+// Luwu: every export is const, so upstream's `export local` declarations are plain exports here, and its forward
+// declarations (`export local f, g`) are locals exported once they're assigned
 TEST_CASE_FIXTURE(Fixture, "export_value_rfc")
 {
     ScopedFastFlag sffs[] = {{FFlag::LuauExportValueSyntax, true}};
 
     AstStatBlock* block = parse(R"(
-export local version = "1.0.0"
-export const TAU = math.pi * 2
-export local settings: Settings = getSettings()
-export local a, b, c = 1, 2, 3
-export local d
+export version = "1.0.0"
+export TAU = math.pi * 2
+export settings: Settings = getSettings()
+export a, b, c = 1, 2, 3
 
 export function add(a: number, b: number): number
     return a + b
 end
 
-export local f, g
+local f, g
 function f()
     return g()
 end
@@ -8099,88 +8101,53 @@ end
 function g()
     return 42
 end
+export f, g = f, g
 
 local function ret(): (string, number, boolean)
     return "heh", 42, false
 end
-export local x, y, z = ret()
+export x, y, z = ret()
     )");
 
     REQUIRE(block != nullptr);
     REQUIRE_EQ(11, block->body.size);
 
-    AstStatLocal* version = block->body.data[0]->as<AstStatLocal>();
-    REQUIRE(version != nullptr);
-    CHECK(version->isExported);
-    CHECK(!version->isConst);
-    REQUIRE_EQ(1, version->vars.size);
-    CHECK(version->vars.data[0]->isExported);
-    CHECK(!version->vars.data[0]->isConst);
-
-    AstStatLocal* tau = block->body.data[1]->as<AstStatLocal>();
-    REQUIRE(tau != nullptr);
-    CHECK(tau->isExported);
-    CHECK(tau->isConst);
-    REQUIRE_EQ(1, tau->vars.size);
-    CHECK(tau->vars.data[0]->isExported);
-    CHECK(tau->vars.data[0]->isConst);
+    // The exported declarations, which are all const
+    for (size_t index : {0, 1, 2, 3, 8, 10})
+    {
+        INFO(index);
+        AstStatLocal* exported = block->body.data[index]->as<AstStatLocal>();
+        REQUIRE(exported != nullptr);
+        CHECK(exported->isExported);
+        CHECK(exported->isConst);
+        for (AstLocal* local : exported->vars)
+        {
+            CHECK(local->isExported);
+            CHECK(local->isConst);
+        }
+    }
 
     AstStatLocal* settings = block->body.data[2]->as<AstStatLocal>();
-    REQUIRE(settings != nullptr);
-    CHECK(settings->isExported);
-    CHECK(!settings->isConst);
     REQUIRE_EQ(1, settings->vars.size);
     REQUIRE(settings->vars.data[0]->annotation != nullptr);
 
-    AstStatLocal* abc = block->body.data[3]->as<AstStatLocal>();
-    REQUIRE(abc != nullptr);
-    CHECK(abc->isExported);
-    CHECK(!abc->isConst);
-    REQUIRE_EQ(3, abc->vars.size);
-    for (AstLocal* local : abc->vars)
-    {
-        CHECK(local->isExported);
-        CHECK(!local->isConst);
-    }
+    REQUIRE_EQ(3, block->body.data[3]->as<AstStatLocal>()->vars.size);
 
-    AstStatLocal* d = block->body.data[4]->as<AstStatLocal>();
-    REQUIRE(d != nullptr);
-    CHECK(d->isExported);
-    CHECK(!d->isConst);
-    REQUIRE_EQ(1, d->vars.size);
-    CHECK_EQ(0, d->values.size);
-    CHECK(d->vars.data[0]->isExported);
-
-    AstStatLocalFunction* add = block->body.data[5]->as<AstStatLocalFunction>();
+    AstStatLocalFunction* add = block->body.data[4]->as<AstStatLocalFunction>();
     REQUIRE(add != nullptr);
     CHECK(add->name->isExported);
     CHECK(add->name->isConst);
 
-    AstStatLocal* forwardDecls = block->body.data[6]->as<AstStatLocal>();
+    AstStatLocal* forwardDecls = block->body.data[5]->as<AstStatLocal>();
     REQUIRE(forwardDecls != nullptr);
-    CHECK(forwardDecls->isExported);
-    CHECK(!forwardDecls->isConst);
+    CHECK(!forwardDecls->isExported);
     REQUIRE_EQ(2, forwardDecls->vars.size);
     CHECK_EQ(0, forwardDecls->values.size);
-    for (AstLocal* local : forwardDecls->vars)
-    {
-        CHECK(local->isExported);
-        CHECK(!local->isConst);
-    }
 
+    REQUIRE(block->body.data[6]->is<AstStatFunction>());
     REQUIRE(block->body.data[7]->is<AstStatFunction>());
-    REQUIRE(block->body.data[8]->is<AstStatFunction>());
 
-    AstStatLocal* xyz = block->body.data[3]->as<AstStatLocal>();
-    REQUIRE(xyz != nullptr);
-    CHECK(xyz->isExported);
-    CHECK(!xyz->isConst);
-    REQUIRE_EQ(3, xyz->vars.size);
-    for (AstLocal* local : xyz->vars)
-    {
-        CHECK(local->isExported);
-        CHECK(!local->isConst);
-    }
+    REQUIRE_EQ(3, block->body.data[10]->as<AstStatLocal>()->vars.size);
 
     parse(R"(
 export type Config = {
@@ -8207,10 +8174,8 @@ TEST_CASE_FIXTURE(Fixture, "export_value_parse_failures")
         return result;
     };
 
+    // Luwu: `export foo = 5` is `export const foo = 5`, so only the forms without a value fail
     for (const std::string source : {
-             R"(
-export foo = 5
-    )",
              R"(
 export foo
     )",
@@ -8229,14 +8194,14 @@ end
     }
 
     ParseResult duplicateExport = expectParseError(R"(
-export local foo = 1
-export local foo = 2
+export foo = 1
+export foo = 2
     )");
     CHECK_NE(duplicateExport.errors.front().getMessage().find("foo"), std::string::npos);
 
     matchParseError(
         R"(
-export local answer = 42
+export answer = 42
 return {answer = answer}
     )",
         "Exporting values is not compatible with top-level return (export/return conflict)"
@@ -8248,7 +8213,7 @@ if skip then
     return
 end
 
-export local answer = 42
+export answer = 42
     )",
         "Exporting values is not compatible with top-level return (export/return conflict)"
     );
@@ -8276,32 +8241,32 @@ return Player {health = 100}
     for (const std::string source : {
              R"(
 if true then
-    export local insideIf = 1
+    export insideIf = 1
 end
     )",
              R"(
 do
-    export const insideDo = 1
+    export insideDo = 1
 end
     )",
              R"(
 while true do
-    export local insideWhile = 1
+    export insideWhile = 1
 end
     )",
              R"(
 repeat
-    export local insideRepeat = 1
+    export insideRepeat = 1
 until true
     )",
              R"(
 for i = 1, 1 do
-    export local insideFor = i
+    export insideFor = i
 end
     )",
              R"(
 local function test()
-    export local insideFunction = 1
+    export insideFunction = 1
 end
     )",
          })
@@ -8325,16 +8290,205 @@ export()
     CHECK(contextualKeywordUses->body.data[1]->is<AstStatCompoundAssign>());
     CHECK(contextualKeywordUses->body.data[2]->is<AstStatExpr>());
 
-    parse("export local x = 5");
-    parse("export const x = 5");
+    parse("export x = 5");
     parse(R"(
 export function foo()
 end
     )");
 
+    // Luwu Export Values (rfcs/export-values.md): `export name = value` declares a const export
+    AstStatBlock* luwuForms = parse(R"(
+export function bar()
+end
+export answer = 42
+export a, b: number = 1, 2
+    )");
+    REQUIRE(luwuForms != nullptr);
+    REQUIRE_EQ(3, luwuForms->body.size);
+
+    AstStatLocalFunction* bar = luwuForms->body.data[0]->as<AstStatLocalFunction>();
+    REQUIRE(bar != nullptr);
+    CHECK(bar->name->isExported);
+    CHECK(bar->name->isConst);
+
+    for (size_t i = 1; i < 3; ++i)
+    {
+        AstStatLocal* implied = luwuForms->body.data[i]->as<AstStatLocal>();
+        REQUIRE(implied != nullptr);
+        CHECK(implied->isExported);
+        CHECK(implied->isConst);
+        CHECK(!implied->keywordLocation);
+        for (AstLocal* local : implied->vars)
+        {
+            CHECK(local->isExported);
+            CHECK(local->isConst);
+        }
+    }
+
+    matchParseError("export answer", "Exported values are const and must be initialized");
     matchParseError("export 42", "Incomplete statement: expected assignment or a function call");
     matchParseError("export if true then end", "Incomplete statement: expected assignment or a function call");
     matchParseError("export", "Incomplete statement: expected assignment or a function call");
+}
+
+// Luwu Export Values (rfcs/export-values.md): exports are always const, so `local` or `const` after `export` is an error,
+// and only a Luwu module can export values
+TEST_CASE_FIXTURE(Fixture, "export_local_and_const_are_errors")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuauExportValueSyntax, true}};
+
+    const std::string exportLocal =
+        "Luwu does not support 'export local' syntax (exported values are always const), use a local binding and export it later";
+    const std::string exportConst = "Remove this 'const' keyword, exported values are always const";
+    matchParseError("export local x = 5", exportLocal);
+    matchParseError("export const x = 5", exportConst);
+    matchParseError("export const function f() end", exportConst);
+    const std::string hoistHint =
+        "Forward declare a local binding to export a hoisted function: local f; ... export function f() ... end";
+    matchParseError("export x", "Exported values are const and must be initialized");
+    matchParseError("export a, b = 1", "Exported values are const and must be initialized");
+    matchParseError("export local is_odd: (number) -> boolean", hoistHint);
+    // assigned later, so it was meant as a forward declaration (the assignment also reports reassigning a const)
+    ParseResult assignedLater = tryParse("export x\nx = 1");
+    bool hinted = std::any_of(
+        assignedLater.errors.begin(),
+        assignedLater.errors.end(),
+        [&](const ParseError& error)
+        {
+            return error.getMessage() == hoistHint;
+        }
+    );
+    CHECK(hinted);
+
+    // `export function f` assigns a local `f` that's already declared, like `function f()` does
+    AstStatBlock* filled = parse(R"(
+local is_odd
+export function is_even(n: number): boolean
+    return if n == 0 then true else is_odd(n - 1)
+end
+export function is_odd(n: number): boolean
+    return if n == 0 then false else is_even(n - 1)
+end
+    )");
+    REQUIRE(filled != nullptr);
+    REQUIRE_EQ(3, filled->body.size);
+    AstStatFunction* isOdd = filled->body.data[2]->as<AstStatFunction>();
+    REQUIRE(isOdd != nullptr);
+    AstExprLocal* isOddLocal = isOdd->name->as<AstExprLocal>();
+    REQUIRE(isOddLocal != nullptr);
+    CHECK_EQ(isOddLocal->local, filled->body.data[0]->as<AstStatLocal>()->vars.data[0]);
+    CHECK(isOddLocal->local->isExported);
+    CHECK(isOddLocal->local->isConst);
+
+    matchParseError("const c = 1\nexport function c() end", "Variable 'c' is constant and may not be reassigned");
+
+    ScopedFastFlag classes{FFlag::LuwuClasses, true};
+
+    // an exported local is const in the whole module, including above its `export function`
+    for (const char* source : {
+             "local f\nlocal function set() f = 9 end\nexport function f() end",
+             "local f\nlocal function set() f += 9 end\nexport function f() end",
+             "local f\nlocal function set() local a; a, f = 1, 2 end\nexport function f() end",
+             "local f\nlocal function set() function f() end end\nexport function f() end",
+             "local f\nf = 9\nexport function f() end",
+             "local f\nexport function f() f = 9 end",
+         })
+    {
+        CAPTURE(std::string(source));
+        ParseResult reassigned = tryParse(source);
+        REQUIRE_EQ(1, reassigned.errors.size());
+        CHECK_EQ("Variable 'f' is constant and may not be reassigned", reassigned.errors[0].getMessage());
+    }
+
+    // neither a shadowing local nor a local that isn't exported becomes const
+    ParseResult shadowed = tryParse("local f\ndo local f; f = 1 end\nlocal g\ng = 2\nexport function f() end");
+    CHECK_EQ(0, shadowed.errors.size());
+
+    // a class's name can't be exported as a function, in either order
+    for (const auto& [source, line] : {
+             std::pair{"class K\nend\nexport function K() end", 1},
+             std::pair{"export function K() end\nclass K\nend", 2},
+         })
+    {
+        ParseResult replaced = tryParse(source);
+        REQUIRE_EQ(1, replaced.errors.size());
+        CHECK_EQ(
+            format("'K' refers to a class and cannot be used as a variable name (defined on line %d)", line), replaced.errors[0].getMessage()
+        );
+    }
+
+    // typing a longer name passes through `export function f` and `export function K`. Both report a clash.
+    checkTypewriting(
+        *this,
+        "local f\nlocal function set() f = nil end\nclass K\nend\n",
+        "export function fib() end\nexport function Kind() end\n",
+        "",
+        {"is constant and may not be reassigned", "refers to a class"}
+    );
+
+    // One error each, and the code after still parses
+    ParseResult result = tryParse(R"(
+export local x = 5
+export const y = 6
+export z = x + y
+    )");
+    REQUIRE_EQ(2, result.errors.size());
+    CHECK_EQ(result.errors[0].getLocation(), Location{{1, 7}, {1, 12}});
+    CHECK_EQ(result.errors[1].getLocation(), Location{{2, 7}, {2, 12}});
+    REQUIRE(result.root != nullptr);
+    REQUIRE_EQ(3, result.root->body.size);
+
+    // Both declare a const export, and the AST keeps the keyword that was written
+    for (size_t i = 0; i < 2; ++i)
+    {
+        AstStatLocal* declared = result.root->body.data[i]->as<AstStatLocal>();
+        REQUIRE(declared != nullptr);
+        CHECK(declared->isConst);
+        CHECK(declared->isExported);
+        CHECK_EQ(declared->exportWrittenAsLocal, i == 0);
+        REQUIRE(declared->keywordLocation);
+        CHECK_EQ(*declared->keywordLocation, result.errors[i].getLocation());
+        REQUIRE_EQ(1, declared->vars.size);
+        CHECK(declared->vars.data[0]->isConst);
+        CHECK(declared->vars.data[0]->isExported);
+    }
+
+    // Assigning an `export local` reports it like assigning any const
+    ParseResult reassigned = tryParse("export local x = 5\nx = 6");
+    REQUIRE_EQ(2, reassigned.errors.size());
+    CHECK_EQ(reassigned.errors[1].getMessage(), "Variable 'x' is constant and may not be reassigned");
+
+    // `export local function f()` is exported like `export function f()`, with one error
+    ParseResult localFunction = tryParse("export local function f() end\nprint(f)");
+    REQUIRE_EQ(1, localFunction.errors.size());
+    CHECK_EQ(localFunction.errors[0].getMessage(), "'export' must be followed by an identifier or 'function'; try removing 'local'");
+    REQUIRE(localFunction.root != nullptr);
+    REQUIRE_EQ(2, localFunction.root->body.size);
+    AstStatLocalFunction* exportedFunction = localFunction.root->body.data[0]->as<AstStatLocalFunction>();
+    REQUIRE(exportedFunction != nullptr);
+    CHECK(exportedFunction->name->isExported);
+    CHECK(exportedFunction->name->isConst);
+
+    ParseOptions luau;
+    luau.language = Language::Luau;
+    for (const char* source : {"export x = 5", "export function f() end", "export local x = 5", "export local x", "export const x"})
+    {
+        INFO(source);
+        ParseResult inLuau = tryParse(source, luau);
+        REQUIRE_EQ(1, inLuau.errors.size());
+        CHECK(inLuau.errors.front().getMessage().find("Luwu-only feature") != std::string::npos);
+    }
+
+    ParseResult typeInLuau = tryParse("export type T = number", luau);
+    CHECK(typeInLuau.errors.empty());
+}
+
+TEST_CASE("export_const_fix_removes_the_const")
+{
+    ScopedFastFlag luauExportValueSyntax{FFlag::LuauExportValueSyntax, true};
+
+    checkParseFix("Remove 'const'", "export const x = 1", "export x = 1");
+    checkParseFix("Remove 'local'", "export local function f() end", "export function f() end");
 }
 
 TEST_CASE_FIXTURE(Fixture, "extern_read_write_attributes")
@@ -9017,6 +9171,66 @@ TEST_CASE_FIXTURE(Fixture, "declarations_have_no_value")
     }
 }
 
+TEST_CASE_FIXTURE(Fixture, "lint_attributes_take_bare_lint_names")
+{
+    ScopedFastFlag cstAttr{FFlag::LuauCstAttr, true};
+
+    AstStatBlock* stat = parse(R"(
+@[nolint(LocalUnused, "LoopConcat")]
+local function f() end
+@[nolint]
+local function g() end
+@[lint(LocalUnused)]
+local function h() end
+)");
+    REQUIRE(stat != nullptr);
+    REQUIRE(3 == stat->body.size);
+
+    AstStatLocalFunction* f = stat->body.data[0]->as<AstStatLocalFunction>();
+    REQUIRE(f);
+    REQUIRE(1 == f->func->attributes.size);
+    CHECK(f->func->attributes.data[0]->type == AstAttr::Type::Nolint);
+    CHECK(2 == f->func->attributes.data[0]->args.size);
+
+    AstStatLocalFunction* h = stat->body.data[2]->as<AstStatLocalFunction>();
+    REQUIRE(h);
+    REQUIRE(1 == h->func->attributes.size);
+    CHECK(h->func->attributes.data[0]->type == AstAttr::Type::Lint);
+}
+
+TEST_CASE_FIXTURE(Fixture, "lint_attributes_reject_other_arguments")
+{
+    ScopedFastFlag cstAttr{FFlag::LuauCstAttr, true};
+
+    ParseResult result = tryParse(R"(
+@[nolint(1)]
+local function f() end
+@[lint]
+local function g() end
+)");
+
+    REQUIRE(2 == result.errors.size());
+    CHECK_EQ("Lint attributes take lint names, like '@[nolint(LocalUnused)]'", result.errors[0].getMessage());
+    CHECK_EQ("@lint needs the lints to turn on, like '@[lint(LocalUnused)]'", result.errors[1].getMessage());
+}
+
+TEST_CASE_FIXTURE(Fixture, "nodiscard_takes_an_optional_reason")
+{
+    ScopedFastFlag cstAttr{FFlag::LuauCstAttr, true};
+
+    ParseResult result = tryParse(R"(
+@nodiscard
+local function a() end
+@[nodiscard("use the copy")]
+local function b() end
+@[nodiscard(1)]
+local function c() end
+)");
+
+    REQUIRE(1 == result.errors.size());
+    CHECK_EQ("@nodiscard takes at most one string, the reason: '@[nodiscard(\"use the returned copy\")]'", result.errors[0].getMessage());
+}
+
 TEST_CASE_FIXTURE(Fixture, "luau_modules_write_attributes_outside_functions_as_comments")
 {
     ScopedFastFlag attributesEverywhere{FFlag::LuwuAttributesEverywhere, true};
@@ -9181,6 +9395,31 @@ local y = 1
     CHECK_EQ(result.root->body.data[0]->as<AstStatLocal>()->attributes.size, 0);
 }
 
+TEST_CASE_FIXTURE(Fixture, "lint_comments_are_left_to_the_linter")
+{
+    ScopedFastFlag attributesEverywhere{FFlag::LuwuAttributesEverywhere, true};
+
+    ParseOptions analysis;
+    analysis.analysisErrors = true;
+
+    // The linter applies them to the next statement, whatever it is
+    ParseResult result = tryParse(
+        R"(
+--@[nolint(LocalUnused)]
+if true then
+end
+
+--@[lint(ConstLocal)]
+local x = 1
+)",
+        analysis
+    );
+
+    CHECK_EQ(result.errors.size(), 0);
+    REQUIRE_EQ(result.root->body.size, 2);
+    CHECK_EQ(result.root->body.data[1]->as<AstStatLocal>()->attributes.size, 0);
+}
+
 TEST_CASE_FIXTURE(Fixture, "comment_attributes_are_comments_without_the_flag")
 {
     ScopedFastFlag attributesEverywhere{FFlag::LuwuAttributesEverywhere, false};
@@ -9206,6 +9445,61 @@ TEST_CASE_FIXTURE(Fixture, "comment_attributes_typewriting")
         "\n    read: (string) -> string,\n    readfile: (string) -> string,\n}\n"
     );
     checkTypewriting(*this, "--", "@[deprecated]", "\ntype Old = number\n");
+}
+
+// Luwu Export Values (rfcs/export-values.md): only a plain name can be exported, never a function path like `t.foo`
+TEST_CASE_FIXTURE(Fixture, "export_function_takes_a_plain_name")
+{
+    ScopedFastFlag exportValues{FFlag::LuauExportValueSyntax, true};
+
+    for (const auto& [source, path] : {
+             std::pair{"local t = {}\nexport function t.foo() end\nexport function t.bar() end", "t.foo"},
+             std::pair{"local t = {}\nexport function t.a.b:c() end", "t.a.b:c"},
+             std::pair{"export function t.foo() end", "t.foo"},
+         })
+    {
+        ParseResult result = tryParse(source);
+        REQUIRE(!result.errors.empty());
+        CHECK_EQ(format("'export function' takes a plain name, not '%s'", path), result.errors[0].getMessage());
+
+        for (const ParseError& error : result.errors)
+            CHECK(error.getMessage().find("Duplicate") == std::string::npos);
+    }
+
+    checkTypewriting(
+        *this, "local t = {}\n", "export function t.foo() end\n", "", {"takes a plain name"}
+    );
+}
+
+// Luwu Export Values (rfcs/export-values.md): `export` typed above a statement leaves that statement alone
+TEST_CASE_FIXTURE(Fixture, "export_stops_at_a_statement_on_the_next_line")
+{
+    ScopedFastFlag exportValues{FFlag::LuauExportValueSyntax, true};
+
+    for (const char* next : {
+             "set()",
+             "set.x = 1",
+             "set[1] = 2",
+             "set \"a\"",
+             "set { 1 }",
+             "set += 1",
+             "set:run()",
+             "local x = 1",
+             "const y = 2",
+         })
+    {
+        ParseResult result = tryParse(std::string("local set\nexport\n") + next);
+        REQUIRE_EQ(1, result.errors.size());
+        CHECK_EQ("'export' must be followed by an identifier or 'function'", result.errors[0].getMessage());
+        CHECK_EQ(3, result.root->body.size);
+    }
+
+    // what can be exported may start on the next line
+    for (const char* next : {"x = 1", "x: number = 1", "x: typeof(1) = 1", "a, b = 1, 2", "function f() end"})
+        CHECK(tryParse(std::string("export\n") + next).errors.empty());
+
+    checkTypewriting(*this, "local function set() end\n", "export function fib() end", "\nset()\n");
+    checkTypewriting(*this, "local function use(a: number) return a end\n", "export function fib() end", "\nlocal x = 1\nuse(x)\n");
 }
 
 // Luwu: the statement covers its attributes, so tools that move or remove it take them along
