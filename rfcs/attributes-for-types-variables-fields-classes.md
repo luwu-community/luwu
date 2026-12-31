@@ -260,8 +260,8 @@ const function speak(@[deprecated { use = "sound" }] noise: string?, sound: stri
 end
 ```
 
-A deprecated function parameter is reported at every call that passes an argument for it. Code in the function can use the parameter without a
-warning.
+A deprecated function parameter is reported at every call that passes an argument for it. Passing `nil` gives no warning, because it is the only way
+to skip a parameter that comes before others. Code in the function can use the parameter without a warning.
 
 A parameter with an access specifier in a class's [primary constructor](./classes/classes.md) also declares a field, and its attributes apply to that
 field. Here, code that reads `alg` from an `SshKey` object is reported:
@@ -361,6 +361,8 @@ second way to write `@deprecated`.
 
 ## Future work
 
+- Checking an argument's type at runtime when the parameter has `@checked`.
+- An attribute like `@mut` for a parameter that the function mutates. It would remind the caller that the argument changes.
 - Attributes right after the `=` of a type alias. The original proposal mentions this position but doesn't describe it.
 
 ## Prior art
