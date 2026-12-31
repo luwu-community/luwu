@@ -3025,6 +3025,10 @@ static l_noret luaR_traitrequirementerror(
 // Luwu Traits (rfcs/classes/traits.md): whether `c` defines `name` as a member its value reads, which meets an `expect own`
 static bool luaR_definesown(const Class* c, TString* name)
 {
+    // a value's own metamethod is in its metatable, with no member slot
+    if (luaR_findvaluemetamethod(c, name))
+        return true;
+
     uint32_t offset = luaR_classvalueoffset(c, name);
     if (offset == LUAR_NOMEMBER || offset < c->fieldcount)
         return false;
@@ -3059,8 +3063,9 @@ static void luaR_checkownexpectations(lua_State* L, LuaTable* edges, Class* trai
                 continue;
 
             uint32_t own = luaR_classvalueoffset(trait, name);
-            bool defined = own != LUAR_NOMEMBER && own >= trait->fieldcount &&
+            bool hasslot = own != LUAR_NOMEMBER && own >= trait->fieldcount &&
                            luaR_placement(trait->members[own].flags).isPlacedOn(PlacementWord::Own) && !(trait->members[own].flags & LBC_CLASSMEMBER_EXPECTED);
+            bool defined = hasslot || luaR_findvaluemetamethod(trait, name);
             if (!defined)
                 luaG_contracterror(
                     L, trait,
@@ -3191,8 +3196,14 @@ static void luaR_checktraitexpectations(lua_State* L, const TraitImplementer& wh
             bool isstatic = luaR_isstaticat(trait, off, instances);
             uint32_t own = luaR_counterpart(who, name, trait, off);
             const TValue* provider = luaH_getstr(added[isstatic], name);
+            // the class's own metamethod of its class value: a public function with no member slot to compare
+            bool ownmetamethod = isstatic && who.classdef && luaR_findvaluemetamethod(who.classdef, name);
 
-            if (own != LUAR_NOMEMBER)
+            if (ownmetamethod)
+            {
+                LUAU_ASSERT(!isfield);
+            }
+            else if (own != LUAR_NOMEMBER)
             {
                 ImplementerMember member = luaR_implementermember(who, own, trait, off);
                 foundisfield = member.isfield;
@@ -3218,7 +3229,8 @@ static void luaR_checktraitexpectations(lua_State* L, const TraitImplementer& wh
             }
 
             // `expect class to implement` and `expect trait to implement` say who may provide the member
-            if (luaR_expecttarget(trait, off) == LBC_EXPECTTARGET_TRAIT && own != LUAR_NOMEMBER)
+            bool classprovides = ownmetamethod || own != LUAR_NOMEMBER;
+            if (luaR_expecttarget(trait, off) == LBC_EXPECTTARGET_TRAIT && classprovides)
                 luaR_contracterror(
                     L, who,
                     luaG_errortext(
@@ -3230,7 +3242,7 @@ static void luaR_checktraitexpectations(lua_State* L, const TraitImplementer& wh
                     )
                 );
 
-            if (luaR_expecttarget(trait, off) == LBC_EXPECTTARGET_CLASS && own == LUAR_NOMEMBER && ttisclass(provider))
+            if (luaR_expecttarget(trait, off) == LBC_EXPECTTARGET_CLASS && !classprovides && ttisclass(provider))
                 luaG_contracterror(
                     L, classvalue(provider),
                     luaG_errortext(
