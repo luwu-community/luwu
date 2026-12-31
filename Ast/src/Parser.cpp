@@ -2170,10 +2170,7 @@ AstStat* Parser::parseAttributeStat()
             {
                 // A type function is not a position any attribute allows, and it has nowhere to keep
                 // them, so they are refused rather than dropped.
-                if (lexer.current().type == Lexeme::ReservedFunction)
-                    report(Location(attributeStart, expr->location), "Attributes cannot be applied to a type function");
-                else
-                    validateAttributeContexts(attributes, AstAttr::Context::TypeAlias);
+                validateTypeAttributes(attributeStart, expr->location, attributes);
 
                 return parseTypeAlias(attributeStart, /* exported= */ false, expr->location.begin, expr->location, attributes);
             }
@@ -2404,18 +2401,22 @@ AstStat* Parser::parseReturn()
     return node;
 }
 
-AstStat* Parser::parseExportedType(const Location& start, const Location& exportLocation, const AstArray<AstAttr*>& attributes)
+void Parser::validateTypeAttributes(const Location& start, const Location& typeKeywordLocation, const AstArray<AstAttr*>& attributes)
 {
-    const Location typeKeywordLocation = lexer.current().location;
-    nextLexeme();
-
-    const bool isTypeFunction = lexer.current().type == Lexeme::ReservedFunction;
-    if (!isTypeFunction)
+    if (lexer.current().type != Lexeme::ReservedFunction)
         validateAttributeContexts(attributes, AstAttr::Context::TypeAlias);
     else if (attributes.size != 0 && !attributes.data[0]->comment)
         report(Location(start, typeKeywordLocation), "Attributes cannot be applied to a type function");
     else
         reportStatementAttributes(attributes);
+}
+
+AstStat* Parser::parseExportedType(const Location& start, const Location& exportLocation, const AstArray<AstAttr*>& attributes)
+{
+    const Location typeKeywordLocation = lexer.current().location;
+    nextLexeme();
+
+    validateTypeAttributes(start, typeKeywordLocation, attributes);
 
     AstStat* stat = parseTypeAlias(start, /* exported= */ true, typeKeywordLocation.begin, typeKeywordLocation, attributes);
     if (AstStatTypeAlias* alias = stat->as<AstStatTypeAlias>())

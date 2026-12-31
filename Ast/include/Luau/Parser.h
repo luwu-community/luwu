@@ -258,6 +258,9 @@ private:
     // return [explist]
     AstStat* parseReturn();
 
+    // Checks the attributes of a type declaration. The current token is the one after `type`.
+    void validateTypeAttributes(const Location& start, const Location& typeKeywordLocation, const AstArray<AstAttr*>& attributes);
+
     // Parses `export type ...` from `type` on. `start` is where the statement or its first attribute begins.
     AstStat* parseExportedType(const Location& start, const Location& exportLocation, const AstArray<AstAttr*>& attributes);
 
