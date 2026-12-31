@@ -110,12 +110,25 @@ const RefinementKey* DataFlowGraph::getRefinementKey(const AstExpr* expr) const
     return nullptr;
 }
 
+const RefinementKey* DataFlowGraph::getRefinementKey(const AstLocal* local) const
+{
+    if (auto key = ifBindingRefinementKeys.find(local))
+        return *key;
+
+    return nullptr;
+}
+
 std::optional<Symbol> DataFlowGraph::getSymbolFromDef(const Def* def) const
 {
     if (auto ref = defToSymbol.find(def))
         return *ref;
 
     return std::nullopt;
+}
+
+bool DataFlowGraph::isAssigningRightSide(const AstExpr* right) const
+{
+    return assigningRightSides.contains(right);
 }
 
 bool DataFlowGraph::callNeverReturns(const AstExprCall* call) const
@@ -148,11 +161,11 @@ std::optional<DefId> DfgScope::lookup(DefId def, const std::string& key) const
     return std::nullopt;
 }
 
-void DfgScope::inherit(const DfgScope* childScope)
+void DfgScope::inherit(const DfgScope* childScope, OuterDefCache* outerDefs)
 {
     for (const auto& [k, a] : childScope->bindings)
     {
-        if (lookup(k))
+        if (outerDefs ? outerDefs->lookup(this, k) : lookup(k))
             bindings[k] = a;
     }
 
@@ -164,6 +177,66 @@ void DfgScope::inherit(const DfgScope* childScope)
         for (const auto& [k2, a2] : a1)
             props[k1][k2] = a2;
     }
+}
+
+template<typename Find>
+void OuterDefCache::search(Entry& entry, const DfgScope* from, Find find)
+{
+    entry = Entry{};
+    for (const DfgScope* current = from; current; current = current->parent)
+    {
+        if (const Def* def = find(current))
+        {
+            entry = Entry{current, def};
+            return;
+        }
+    }
+}
+
+std::optional<DefId> OuterDefCache::lookup(const DfgScope* scope, Symbol symbol)
+{
+    // Joins write to `scope` itself. Only the results from the scopes around it are remembered.
+    if (auto def = scope->bindings.find(symbol))
+        return NotNull{*def};
+
+    auto find = [&](const DfgScope* current) -> const Def*
+    {
+        auto def = current->bindings.find(symbol);
+        return def ? *def : nullptr;
+    };
+
+    auto [entry, fresh] = bindings.try_insert(symbol, Entry{});
+    if (fresh || (entry.scope && entry.scope->depth >= scope->depth))
+        search(entry, scope->parent, find);
+
+    if (!entry.def)
+        return std::nullopt;
+    return NotNull{entry.def};
+}
+
+std::optional<DefId> OuterDefCache::lookup(const DfgScope* scope, DefId def, const std::string& key)
+{
+    auto find = [&](const DfgScope* current) -> const Def*
+    {
+        auto found = current->props.find(def);
+        if (!found)
+            return nullptr;
+
+        auto it = found->find(key);
+        return it != found->end() ? it->second : nullptr;
+    };
+
+    if (const Def* found = find(scope))
+        return NotNull{found};
+
+    auto [it, fresh] = props[def].try_emplace(key);
+    Entry& entry = it->second;
+    if (fresh || (entry.scope && entry.scope->depth >= scope->depth))
+        search(entry, scope->parent, find);
+
+    if (!entry.def)
+        return std::nullopt;
+    return NotNull{entry.def};
 }
 
 DataFlowGraphBuilder::DataFlowGraphBuilder(NotNull<DefArena> defArena, NotNull<RefinementKeyArena> keyArena)
@@ -232,8 +305,8 @@ void DataFlowGraphBuilder::resolveCaptures()
     for (const auto& [_, capture] : captures)
     {
         std::vector<DefId> operands;
-        for (size_t i = capture.versionOffset; i < capture.allVersions.size(); ++i)
-            collectOperands(capture.allVersions[i], &operands);
+        LUAU_ASSERT(capture.versionOffset <= capture.allVersions.size());
+        collectOperands({capture.allVersions.begin() + capture.versionOffset, capture.allVersions.end()}, &operands);
 
         for (DefId captureDef : capture.captureDefs)
         {
@@ -256,14 +329,19 @@ DfgScope* DataFlowGraphBuilder::makeChildScope(DfgScope::ScopeType scopeType)
     return scopes.emplace_back(new DfgScope{currentScope(), scopeType}).get();
 }
 
-void DataFlowGraphBuilder::join(DfgScope* p, DfgScope* a, DfgScope* b)
+void DataFlowGraphBuilder::join(DfgScope* p, DfgScope* a, DfgScope* b, OuterDefCache* outerDefs)
 {
-    joinBindings(p, *a, *b);
-    joinProps(p, *a, *b);
+    joinBindings(p, *a, *b, outerDefs);
+    joinProps(p, *a, *b, outerDefs);
 }
 
-void DataFlowGraphBuilder::joinBindings(DfgScope* p, const DfgScope& a, const DfgScope& b)
+void DataFlowGraphBuilder::joinBindings(DfgScope* p, const DfgScope& a, const DfgScope& b, OuterDefCache* outerDefs)
 {
+    auto lookup = [&](Symbol sym)
+    {
+        return outerDefs ? outerDefs->lookup(p, sym) : p->lookup(sym);
+    };
+
     auto join = [&](auto sym, auto def1, auto def2)
     {
         // Refinements are keyed on `DefId`s, meaning that allocating
@@ -278,20 +356,25 @@ void DataFlowGraphBuilder::joinBindings(DfgScope* p, const DfgScope& a, const Df
     {
         if (auto def2 = b.bindings.find(sym))
             join(sym, def1, *def2);
-        else if (auto def2 = p->lookup(sym))
+        else if (auto def2 = lookup(sym))
             join(sym, def1, *def2);
     }
 
     for (const auto& [sym, def1] : b.bindings)
     {
-        if (auto def2 = p->lookup(sym))
+        if (auto def2 = lookup(sym))
             join(sym, def1, *def2);
     }
 }
 
-void DataFlowGraphBuilder::joinProps(DfgScope* result, const DfgScope& a, const DfgScope& b)
+void DataFlowGraphBuilder::joinProps(DfgScope* result, const DfgScope& a, const DfgScope& b, OuterDefCache* outerDefs)
 {
-    auto phinodify = [this](DfgScope* scope, const auto& a, const auto& b, DefId parent) mutable
+    auto lookup = [&](DefId parent, const std::string& key)
+    {
+        return outerDefs ? outerDefs->lookup(result, parent, key) : result->lookup(parent, key);
+    };
+
+    auto phinodify = [&](DfgScope* scope, const auto& a, const auto& b, DefId parent) mutable
     {
         auto& p = scope->props[parent];
         for (const auto& [k, defA] : a)
@@ -300,7 +383,7 @@ void DataFlowGraphBuilder::joinProps(DfgScope* result, const DfgScope& a, const 
                 p[k] = defArena->phi(NotNull{it->second}, NotNull{defA});
             else if (auto it = p.find(k); it != p.end())
                 p[k] = defArena->phi(NotNull{it->second}, NotNull{defA});
-            else if (auto def2 = scope->lookup(parent, k))
+            else if (auto def2 = lookup(parent, k))
                 p[k] = defArena->phi(*def2, NotNull{defA});
             else
                 p[k] = defA;
@@ -312,7 +395,7 @@ void DataFlowGraphBuilder::joinProps(DfgScope* result, const DfgScope& a, const 
                 continue;
             else if (auto it = p.find(k); it != p.end())
                 p[k] = defArena->phi(NotNull{it->second}, NotNull{defB});
-            else if (auto def2 = scope->lookup(parent, k))
+            else if (auto def2 = lookup(parent, k))
                 p[k] = defArena->phi(*def2, NotNull{defB});
             else
                 p[k] = defB;
@@ -448,6 +531,8 @@ ControlFlow DataFlowGraphBuilder::visit(AstStat* s)
         return visit(b);
     else if (auto i = s->as<AstStatIf>())
         return visit(i);
+    else if (auto m = s->as<AstStatMatch>())
+        return visit(m);
     else if (auto w = s->as<AstStatWhile>())
         return visit(w);
     else if (auto r = s->as<AstStatRepeat>())
@@ -458,6 +543,10 @@ ControlFlow DataFlowGraphBuilder::visit(AstStat* s)
         return visit(c);
     else if (auto r = s->as<AstStatReturn>())
         return visit(r);
+    else if (auto g = s->as<AstStatGive>())
+        return visit(g);
+    else if (auto i = s->as<AstStatComprehensionItem>())
+        return visit(i);
     else if (auto e = s->as<AstStatExpr>())
         return visit(e);
     else if (auto l = s->as<AstStatLocal>())
@@ -497,16 +586,38 @@ ControlFlow DataFlowGraphBuilder::visit(AstStat* s)
         handle->ice("Unknown AstStat in DataFlowGraphBuilder::visit");
 }
 
+// Luwu If Local (rfcs/control-flow/if-local.md): visits a `when` chain in the scope of the branch it guards. A binding's
+// declaration is an ordinary `local`; its def also gets the refinement key the binding is narrowed through.
+void DataFlowGraphBuilder::visitIfClauses(const AstArray<AstIfClause>& clauses)
+{
+    for (const AstIfClause& clause : clauses)
+    {
+        if (!clause.declaration)
+        {
+            visitExpr(clause.expr);
+            continue;
+        }
+
+        visit(clause.declaration);
+
+        DefId def = graph.getDef(clause.local);
+        graph.ifBindingRefinementKeys[clause.local] = keyArena->leaf(def);
+        graph.defToSymbol[def] = clause.local;
+    }
+}
+
 ControlFlow DataFlowGraphBuilder::visit(AstStatIf* i)
 {
-    visitExpr(i->condition);
-
     DfgScope* thenScope = makeChildScope();
     DfgScope* elseScope = makeChildScope();
+
+    if (i->clauses.size == 0)
+        visitExpr(i->condition);
 
     ControlFlow thencf;
     {
         PushScope ps{scopeStack, thenScope};
+        visitIfClauses(i->clauses);
         thencf = visit(i->thenbody);
     }
 
@@ -517,15 +628,27 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatIf* i)
         elsecf = visit(i->elsebody);
     }
 
+    return joinBranches(thenScope, elseScope, thencf, elsecf);
+}
+
+// What the code after a two-way branch sees, and how the whole statement leaves
+ControlFlow DataFlowGraphBuilder::joinBranches(
+    DfgScope* thenScope,
+    DfgScope* elseScope,
+    ControlFlow thencf,
+    ControlFlow elsecf,
+    OuterDefCache* outerDefs
+)
+{
     DfgScope* scope = currentScope();
     // If the control flow from the `if` or `else` block is non-linear,
     // then we should assume that the _other_ branch is the one taken.
     if (thencf != ControlFlow::None && elsecf == ControlFlow::None)
-        scope->inherit(elseScope);
+        scope->inherit(elseScope, outerDefs);
     else if (thencf == ControlFlow::None && elsecf != ControlFlow::None)
-        scope->inherit(thenScope);
+        scope->inherit(thenScope, outerDefs);
     else if ((thencf | elsecf) == ControlFlow::None)
-        join(scope, thenScope, elseScope);
+        join(scope, thenScope, elseScope, outerDefs);
 
     // Luwu: nothing reads a branch's properties after this join. Upstream keeps them, so each branch of an `if` chain holds
     // a copy of what all the branches after it read, a global's members included.
@@ -538,6 +661,84 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatIf* i)
         return ControlFlow::Returns;
     else
         return ControlFlow::None;
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the header's declaration of the subject, or the local the
+// arms test
+void DataFlowGraphBuilder::visitMatchSubject(const AstMatchSubject& subject)
+{
+    if (subject.declaration)
+        visit(subject.declaration);
+    else
+        visitExpr(subject.value);
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the arms run like an `if` chain, in a scope that holds the
+// subject
+ControlFlow DataFlowGraphBuilder::visit(AstStatMatch* m)
+{
+    DfgScope* outer = currentScope();
+    DfgScope* matchScope = makeChildScope();
+
+    ControlFlow cf;
+    {
+        PushScope ps{scopeStack, matchScope};
+        visitMatchSubject(m->subject);
+        cf = visitMatchArmBlocks(m->arms);
+    }
+
+    outer->inherit(matchScope);
+    return cf;
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): each arm and the arms after it run as an `if` whose `else`
+// is the rest. This loops over the arms because recursing once per arm overflows the stack on a long `match`.
+ControlFlow DataFlowGraphBuilder::visitMatchArmBlocks(const AstArray<AstMatchArm>& arms)
+{
+    struct Branch
+    {
+        DfgScope* thenScope;
+        DfgScope* restScope;
+        ControlFlow thencf;
+    };
+
+    std::vector<Branch> branches;
+    ControlFlow cf = ControlFlow::None;
+
+    for (const AstMatchArm& arm : arms)
+    {
+        if (!arm.condition)
+        {
+            cf = visit(arm.body);
+            break;
+        }
+
+        DfgScope* thenScope = makeChildScope();
+        DfgScope* restScope = makeChildScope();
+
+        if (arm.clauses.size == 0)
+            visitExpr(arm.condition);
+
+        ControlFlow thencf;
+        {
+            PushScope ps{scopeStack, thenScope};
+            visitIfClauses(arm.clauses);
+            thencf = visit(arm.body);
+        }
+
+        branches.push_back({thenScope, restScope, thencf});
+        // The arms after this one are visited inside `restScope`
+        scopeStack.push_back(restScope);
+    }
+
+    OuterDefCache outerDefs;
+    for (auto branch = branches.rbegin(); branch != branches.rend(); ++branch)
+    {
+        scopeStack.pop_back();
+        cf = joinBranches(branch->thenScope, branch->restScope, branch->thencf, cf, &outerDefs);
+    }
+
+    return cf;
 }
 
 ControlFlow DataFlowGraphBuilder::visit(AstStatWhile* w)
@@ -559,7 +760,11 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatWhile* w)
     ControlFlow cf;
     {
         PushScope ps{scopeStack, whileScope};
-        visitExpr(w->condition);
+        // Luwu If Local (rfcs/control-flow/if-local.md): a `when` chain's bindings are declared in the loop's scope
+        if (w->clauses.size == 0)
+            visitExpr(w->condition);
+        else
+            visitIfClauses(w->clauses);
         cf = visit(w->body);
     }
 
@@ -1122,6 +1327,15 @@ DataFlowResult DataFlowGraphBuilder::visitExpr(AstExpr* e)
         // Luwu Traits (rfcs/classes/traits.md): `Self` in a trait method is its `class.of(self)` call
         else if (auto s = e->as<AstExprSelfClass>())
             return visitExpr(s->classOf);
+        else if (auto d = e->as<AstExprDo>())
+            return visitExpr(d);
+        else if (auto m = e->as<AstExprMatch>())
+            return visitExpr(m);
+        // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a pattern is checked as what it means in plain code
+        else if (auto p = e->as<AstExprMatchPattern>())
+            return visitExpr(p->checked);
+        else if (auto c = e->as<AstExprTableComprehension>())
+            return visitExpr(c);
         else if (auto glob = e->as<AstExprGlobDestructure>())
         {
             visitExpr(glob->value);
@@ -1399,11 +1613,34 @@ DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprUnary* u)
 DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprBinary* b)
 {
     auto left = visitExpr(b->left);
-    auto right = visitExpr(b->right);
+
+    std::optional<DataFlowResult> right;
+    if (b->op == AstExprBinary::And || b->op == AstExprBinary::Or)
+    {
+        // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): the right side may not run, and a `do` in it can assign
+        const size_t doCountBefore = doCount;
+        DfgScope* rightScope = makeChildScope();
+        {
+            PushScope ps{scopeStack, rightScope};
+            right = visitExpr(b->right);
+        }
+
+        // Without a `do`, this keeps upstream's defs: the right side's bindings (`table.freeze(t)`) always apply
+        if (doCount == doCountBefore || rightScope->bindings.empty())
+            currentScope()->inherit(rightScope);
+        else
+        {
+            join(currentScope(), rightScope, makeChildScope());
+            graph.assigningRightSides.insert(b->right);
+        }
+    }
+    else
+        right = visitExpr(b->right);
+
     // I think there's some subtlety here. There are probably cases where
     // X or Y / X and Y can _never_ "be subscripted."
     auto subscripted = (b->op == AstExprBinary::And || b->op == AstExprBinary::Or) &&
-                       (containsSubscriptedDefinition(left.def) || containsSubscriptedDefinition(right.def));
+                       (containsSubscriptedDefinition(left.def) || containsSubscriptedDefinition(right->def));
     return {defArena->freshCell(Symbol{}, b->location, subscripted), nullptr};
 }
 
@@ -1415,13 +1652,218 @@ DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprTypeAssertion* t)
     return {def, key};
 }
 
+// Luwu Do Expressions (rfcs/control-flow/do-expressions.md): a branch can assign (`if c then do x = 1 give x else x`), so each branch
+// gets its own scope and the code after the expression sees the join of both, as after an `if` statement. Upstream
+// visits all three parts in one scope, which is only right while expressions can't assign.
 DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprIfElse* i)
 {
-    visitExpr(i->condition);
-    visitExpr(i->trueExpr);
-    visitExpr(i->falseExpr);
+    DfgScope* thenScope = makeChildScope();
+    DfgScope* elseScope = makeChildScope();
+
+    if (i->clauses.size == 0)
+        visitExpr(i->condition);
+
+    {
+        PushScope ps{scopeStack, thenScope};
+        // Luwu If Local (rfcs/control-flow/if-local.md): the chain's bindings are in scope only in the `then` branch
+        visitIfClauses(i->clauses);
+        visitExpr(i->trueExpr);
+    }
+
+    {
+        PushScope ps{scopeStack, elseScope};
+        visitExpr(i->falseExpr);
+    }
+
+    join(currentScope(), thenScope, elseScope);
 
     return {defArena->freshCell(Symbol{}, i->location), nullptr};
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the arms run like an if-else chain, in a scope that holds
+// the subject
+DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprMatch* m)
+{
+    DfgScope* outer = currentScope();
+    DfgScope* matchScope = makeChildScope();
+
+    {
+        PushScope ps{scopeStack, matchScope};
+        visitMatchSubject(m->subject);
+        visitMatchArmValues(m->arms);
+    }
+
+    outer->inherit(matchScope);
+    return {defArena->freshCell(Symbol{}, m->location), nullptr};
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): each arm and the arms after it run as an if-else expression
+// whose `else` is the rest. A last arm that matches every value is the only way out of the rest. This loops over the arms
+// because recursing once per arm overflows the stack on a long `match`.
+void DataFlowGraphBuilder::visitMatchArmValues(const AstArray<AstMatchArm>& arms)
+{
+    struct Branch
+    {
+        DfgScope* thenScope;
+        DfgScope* restScope;
+    };
+
+    std::vector<Branch> branches;
+
+    for (size_t index = 0; index < arms.size; ++index)
+    {
+        const AstMatchArm& arm = arms.data[index];
+        if (!arm.condition)
+        {
+            visitExpr(arm.value);
+            break;
+        }
+
+        DfgScope* thenScope = makeChildScope();
+        if (arm.clauses.size == 0)
+            visitExpr(arm.condition);
+
+        {
+            PushScope ps{scopeStack, thenScope};
+            visitIfClauses(arm.clauses);
+            visitExpr(arm.value);
+        }
+
+        if (index + 1 == arms.size && arm.catchAll)
+        {
+            currentScope()->inherit(thenScope);
+            break;
+        }
+
+        DfgScope* restScope = makeChildScope();
+        branches.push_back({thenScope, restScope});
+        // The arms after this one are visited inside `restScope`
+        scopeStack.push_back(restScope);
+    }
+
+    OuterDefCache outerDefs;
+    for (auto branch = branches.rbegin(); branch != branches.rend(); ++branch)
+    {
+        scopeStack.pop_back();
+        join(currentScope(), branch->thenScope, branch->restScope, &outerDefs);
+        branch->thenScope->props = DfgScope::Props{nullptr};
+        branch->restScope->props = DfgScope::Props{nullptr};
+    }
+}
+
+// Luwu Do Expressions (rfcs/control-flow/do-expressions.md): the block always ends in a `give`, `return`, `break` or `continue`, so
+// nothing falls out of its end. Code after the expression runs only after a `give`, and sees the join of what each
+// `give` saw.
+DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprDo* d)
+{
+    DfgScope* outer = currentScope();
+    DfgScope* body = makeChildScope();
+
+    // `x or give v` gives from the enclosing `do` expression
+    if (d->shorthand)
+    {
+        PushScope ps{scopeStack, body};
+        visitBlockWithoutChildScope(d->body);
+        return {defArena->freshCell(Symbol{}, d->location), nullptr};
+    }
+
+    ++doCount;
+    giveExits.push_back({outer, nullptr});
+    {
+        PushScope ps{scopeStack, body};
+        visitBlockWithoutChildScope(d->body);
+    }
+
+    DfgScope* joined = giveExits.back().joined;
+    giveExits.pop_back();
+
+    if (joined)
+        outer->inherit(joined);
+
+    return {defArena->freshCell(Symbol{}, d->location), nullptr};
+}
+
+// Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): the loop is an ordinary loop statement, scoped to the
+// expression
+DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprTableComprehension* c)
+{
+    DfgScope* inner = makeChildScope();
+    {
+        PushScope ps{scopeStack, inner};
+
+        if (c->it)
+        {
+            DefId def = defArena->freshCell(c->it, c->it->location);
+            graph.localDefs[c->it] = def;
+            currentScope()->bindings[c->it] = def;
+            currentScope()->locals.push_back(def);
+            captures[c->it].allVersions.push_back(def);
+        }
+
+        visit(c->loop);
+    }
+
+    currentScope()->inherit(inner);
+
+    return {defArena->freshCell(Symbol{}, c->location), nullptr};
+}
+
+ControlFlow DataFlowGraphBuilder::visit(AstStatComprehensionItem* i)
+{
+    if (i->key)
+        visitExpr(i->key);
+
+    visitExpr(i->value);
+    return ControlFlow::None;
+}
+
+// Luwu Do Expressions (rfcs/control-flow/do-expressions.md): records what this path assigned since the `do` expression started, and
+// joins it with the other `give`s. Inside the block, a `give` leaves like `return`.
+ControlFlow DataFlowGraphBuilder::visit(AstStatGive* g)
+{
+    if (g->item)
+        visit(g->item);
+    else
+        visitExpr(g->value);
+
+    // The parser only accepts `give` inside a `do` expression
+    if (giveExits.empty())
+        return ControlFlow::None;
+
+    DfgScope* outer = giveExits.back().outer;
+    DfgScope* path = scopes.emplace_back(new DfgScope{outer, DfgScope::Linear}).get();
+
+    // The innermost scope's def for a symbol wins
+    for (DfgScope* scope = currentScope(); scope && scope != outer; scope = scope->parent)
+    {
+        for (const auto& [symbol, def] : scope->bindings)
+        {
+            if (!path->bindings.find(symbol))
+                path->bindings[symbol] = def;
+        }
+
+        for (const auto& [parent, props] : scope->props)
+        {
+            auto& pathProps = path->props[parent];
+            for (const auto& [key, def] : props)
+                pathProps.try_emplace(key, def);
+        }
+    }
+
+    DfgScope* joined = giveExits.back().joined;
+
+    if (!joined)
+    {
+        giveExits.back().joined = path;
+    }
+    else
+    {
+        DfgScope* merged = scopes.emplace_back(new DfgScope{outer, DfgScope::Linear}).get();
+        join(merged, joined, path);
+        giveExits.back().joined = merged;
+    }
+
+    return ControlFlow::Returns;
 }
 
 DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprInterpString* i)
