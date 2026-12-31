@@ -528,8 +528,6 @@ static void traverseobject(global_State* g, Object* object)
     // Luwu collections: an `OrderedMap`'s entries. An empty slot holds nils.
     if (LuauMapStorage* map = luaR_mapstorage(object))
     {
-        if (map->ids)
-            markobject(g, map->ids);
         for (uint32_t i = 0; i < map->used; i++)
         {
             markvalue(g, &map->entries[i].key);

@@ -261,6 +261,81 @@ do
     end
 end
 
+-- a map with an index finds the same keys as a table does, for every type of key
+do
+    local function makekeys(count)
+        const keys = { true, false, math.huge, -math.huge, 0.1 }
+        for i = 1, count do
+            table.insert(keys, i)
+            table.insert(keys, i / 1024)
+            table.insert(keys, -i * 2 ^ 40)
+            table.insert(keys, `key{i}`)
+            table.insert(keys, string.rep("long", i))
+            table.insert(keys, vector.create(i, 0, 0))
+            table.insert(keys, vector.create(i % 7, i // 7, -i))
+            table.insert(keys, bundle.pack(i, `b{i}`))
+            table.insert(keys, { i })
+            table.insert(keys, function()
+                return i
+            end)
+            table.insert(keys, buffer.create(1))
+            table.insert(keys, coroutine.create(print))
+            table.insert(keys, newproxy())
+            if integer then
+                table.insert(keys, integer.create(i))
+            end
+        end
+        return keys
+    end
+
+    local function compare(map, held, keys)
+        local count = 0
+        for i, key in keys do
+            assert(map:get(key) == held[key] and map:has(key) == (held[key] ~= nil), `key {i}`)
+            count += if held[key] == nil then 0 else 1
+        end
+        assert(#map == count)
+        assert(map:get(0 / 0) == nil and map:get(nil) == nil and not map:has(vector.create(0 / 0, 0, 0)))
+    end
+
+    local function run(count)
+        const keys = makekeys(count)
+        const map = collections.OrderedMap()
+        const held = {}
+        for i, key in keys do
+            map:set(key, i)
+            held[key] = i
+        end
+        compare(map, held, keys)
+        for i = 1, #keys * 4 do
+            const key = keys[math.random(#keys)]
+            if math.random(2) == 1 then
+                map:set(key, i)
+                held[key] = i
+            else
+                assert(map:remove(key) == held[key])
+                held[key] = nil
+            end
+        end
+        compare(map, held, keys)
+        -- an equal bundle, vector, and zero is the same key
+        map:set(bundle.pack(1, "b1"), "bundle")
+        map:set(vector.create(1, 0, 0), "vector")
+        map:set(0, "zero")
+        assert(map:get(bundle.pack(1, "b1")) == "bundle" and map:get(vector.create(1, -0, 0)) == "vector")
+        assert(map:get(-0) == "zero" and map:remove(-0) == "zero" and not map:has(0))
+        collectgarbage("collect")
+        for _, key in keys do
+            map:remove(key)
+        end
+        assert(#map == 0 and map:at(1) == nil)
+    end
+
+    run(1)
+    run(3)
+    run(120)
+end
+
 -- removing the oldest entry and adding a new one doesn't grow the map, even with every slot in use
 do
     local function checkbounded(size)

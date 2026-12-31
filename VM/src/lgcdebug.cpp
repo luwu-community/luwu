@@ -193,8 +193,6 @@ static void validateobject(global_State* g, Object* inst)
 
     // Luwu collections: an `OrderedMap`'s entries
     LuauMapStorage* map = luaR_mapstorage(inst);
-    if (map && map->ids)
-        validateobjref(g, obj, obj2gco(map->ids));
     for (uint32_t i = 0; map && i < map->used; i++)
     {
         validateref(g, obj, &map->entries[i].key);
@@ -1151,8 +1149,6 @@ static void enumobject(EnumContext* ctx, Object* inst)
 
     // Luwu collections: an `OrderedMap`'s entries
     LuauMapStorage* map = luaR_mapstorage(inst);
-    if (map && map->ids)
-        enumedge(ctx, obj, obj2gco(map->ids), "ids");
     for (uint32_t i = 0; map && i < map->used; i++)
     {
         if (iscollectable(&map->entries[i].key))
