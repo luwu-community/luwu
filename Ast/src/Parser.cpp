@@ -94,6 +94,35 @@ static bool cantFollowTypeName(const Lexeme& l)
     return l.type != '.' && cantFollowBindingName(l);
 }
 
+// Luwu: the token after `probe`'s current one, past comments
+static const Lexeme& nextToken(Lexer& probe)
+{
+    const Lexeme* next = &probe.next();
+    while (next->type == Lexeme::Comment || next->type == Lexeme::BlockComment)
+        next = &probe.next();
+    return *next;
+}
+
+// Luwu Export Values (rfcs/export-values.md): `t.a.b:c`, the name of `function t.a.b:c()`, or "" when part of it is missing
+static std::string functionPath(AstExpr* name, AstName missingName)
+{
+    if (AstExprIndexName* index = name->as<AstExprIndexName>())
+    {
+        std::string prefix = functionPath(index->expr, missingName);
+        if (prefix.empty() || index->index == missingName)
+            return "";
+
+        return prefix + index->op + index->index.value;
+    }
+
+    if (AstExprLocal* local = name->as<AstExprLocal>())
+        return local->local->name.value;
+    if (AstExprGlobal* global = name->as<AstExprGlobal>())
+        return global->name.value;
+
+    return "";
+}
+
 namespace
 {
 
@@ -103,6 +132,10 @@ namespace
 // Users have read that as "my Luwu build is broken", so say what is actually wrong.
 const LuwuFeature kClassesFeature{"classes", /* plural= */ true, "LuwuClasses"};
 const LuwuFeature kDefaultArgumentsFeature{"default arguments", /* plural= */ true, "LuwuDefaultArguments"};
+// Luwu Export Values (rfcs/export-values.md): exporting values (`export x = v`, `export function`). Upstream only has
+// them behind LuauExportValueSyntax, which its library and Roblox leave off, so they're Luwu's. `export type` is ordinary
+// Luau.
+const LuwuFeature kExportsFeature{"exported values", /* plural= */ true, "LuauExportValueSyntax"};
 // Luwu Declare Statements (rfcs/declare-statements.md): outside definition files, `declare` is only allowed where it
 // visibly applies to the whole file.
 const char* const kDeclarationPlacementError =
@@ -250,11 +283,58 @@ std::vector<std::pair<Location, std::string>> deprecatedArgsValidator(Location a
     return errors;
 }
 
+// Luwu: `@[nolint(...)]` and `@[lint(...)]` take lint names, written bare like `--!nolint` takes them
+// (`@[nolint(LocalUnused)]`), or as strings. The linter checks that the names exist; the parser doesn't know them.
+std::vector<std::pair<Location, std::string>> lintNamesArgsValidator(Location attrLoc, const AstArray<AstExpr*>& args)
+{
+    std::vector<std::pair<Location, std::string>> errors;
+    for (AstExpr* arg : args)
+    {
+        bool isName = arg->is<AstExprGlobal>() || arg->is<AstExprLocal>() || arg->is<AstExprConstantString>();
+        if (!isName)
+            errors.emplace_back(arg->location, "Lint attributes take lint names, like '@[nolint(LocalUnused)]'");
+    }
+    return errors;
+}
+
+// Luwu: `@nodiscard`, or `@[nodiscard("reason")]` with one string saying what to do with the result
+std::vector<std::pair<Location, std::string>> nodiscardArgsValidator(Location attrLoc, const AstArray<AstExpr*>& args)
+{
+    bool valid = args.size == 0 || (args.size == 1 && args.data[0]->is<AstExprConstantString>());
+    if (!valid)
+        return {{attrLoc, "@nodiscard takes at most one string, the reason: '@[nodiscard(\"use the returned copy\")]'"}};
+
+    return {};
+}
+
+// Luwu: `@[lint]` has to name what it turns on. "Every lint" would include the ones the type checking mode turns off
+// because the checker already reports them, such as UnknownGlobal in strict mode.
+std::vector<std::pair<Location, std::string>> lintOnArgsValidator(Location attrLoc, const AstArray<AstExpr*>& args)
+{
+    if (args.size == 0)
+        return {{attrLoc, "@lint needs the lints to turn on, like '@[lint(LocalUnused)]'"}};
+
+    return lintNamesArgsValidator(attrLoc, args);
+}
+
+// Luwu: the attributes whose arguments are names rather than literals
+static bool takesNameArguments(const char* attributeName)
+{
+    return strcmp(attributeName, "nolint") == 0 || strcmp(attributeName, "lint") == 0;
+}
+
 // @checked and @native describe how a function is compiled or typechecked, so they mean nothing
 // anywhere else. @deprecated marks an API as one callers should stop using, which every position
 // can have.
 // The fields deprecatedArgsValidator accepts.
 const char* const kDeprecatedArgumentFields[] = {"use", "reason", nullptr};
+
+// Luwu: where `@[nolint]` and `@[lint]` may be written: anything with a body whose warnings they scope, and a `local`
+// or `const`, whose bindings they cover wherever a lint reports their use
+const AstAttr::Context kLintScopeContexts = AstAttr::Context(
+    unsigned(AstAttr::Context::AnyFunction) | unsigned(AstAttr::Context::Class) | unsigned(AstAttr::Context::ClassField) |
+    unsigned(AstAttr::Context::Local)
+);
 
 // Luwu: `@[inline(reason)]` takes one string constant, why the function should be inlined
 std::vector<std::pair<Location, std::string>> inlineArgsValidator(Location attrLoc, const AstArray<AstExpr*>& args)
@@ -272,6 +352,9 @@ AttributeEntry kAttributeEntries[] = {
     {"checked", AstAttr::Type::Checked, AstAttr::Context::AnyFunction, "functions", nullptr, {}},
     {"native", AstAttr::Type::Native, AstAttr::Context::AnyFunction, "functions", nullptr, {}},
     {"deprecated", AstAttr::Type::Deprecated, AstAttr::Context::Any, nullptr, kDeprecatedArgumentFields, deprecatedArgsValidator},
+    {"nolint", AstAttr::Type::Nolint, kLintScopeContexts, "functions, classes, class fields and locals", nullptr, lintNamesArgsValidator, "()"},
+    {"lint", AstAttr::Type::Lint, kLintScopeContexts, "functions, classes, class fields and locals", nullptr, lintOnArgsValidator, "()"},
+    {"nodiscard", AstAttr::Type::Nodiscard, AstAttr::Context::AnyFunction, "functions", nullptr, nodiscardArgsValidator},
     {nullptr, AstAttr::Type::Checked, AstAttr::Context::None, nullptr, nullptr, {}}
 };
 
@@ -663,6 +746,9 @@ AstStatBlock* Parser::parseChunk()
     if (lexer.current().type != Lexeme::Eof)
         expectAndConsumeFail(Lexeme::Eof, nullptr);
 
+    reportValuelessExports(result);
+    reportExportedClassNames();
+
     return result;
 }
 
@@ -939,6 +1025,11 @@ AstStat* Parser::parseStat()
                 Location typeKeywordLocation = current.location;
                 nextLexeme();
                 return parseTypeAlias(expr->location, /* exported= */ true, typeKeywordPosition, typeKeywordLocation, commentAttributes);
+            }
+            // Luwu: `export value = y` is `export const value = y`
+            else if (current.type == Lexeme::Name)
+            {
+                return parseExportValue(expr->location, expr->location, AstArray<AstAttr*>({nullptr, 0}));
             }
         }
         // TODO: remove with LuauExportValueSyntax
@@ -1418,6 +1509,7 @@ AstStatFunction* Parser::parseFunctionStat(const AstArray<AstAttr*>& attributes,
     {
         expr = reportLValueError(expr);
     }
+    recordAssignment(expr);
 
     matchRecoveryStopOnToken[Lexeme::ReservedEnd]++;
 
@@ -1526,8 +1618,9 @@ void Parser::parseAttrList(TempVector<AstAttr*>& attributes, TempVector<CstAttrL
                 auto [args, argsLocation, _exprLocation] =
                     options.storeCstData ? parseCallList(&argCommaPositions, &closeParenPosition) : parseCallList(nullptr, nullptr);
 
-                // A mistake in the arguments gets one error: the validator only checks literal arguments
-                const bool literalArgs = checkAttributeArgsAreLiterals(args, argsLocation, errorsBeforeArgs);
+                // A mistake in the arguments gets one error: the validator only checks literal arguments, or names for an
+                // attribute that takes names
+                const bool literalArgs = takesNameArguments(attrName) || checkAttributeArgsAreLiterals(args, argsLocation, errorsBeforeArgs);
 
                 std::optional<AstAttr::Type> type = validateAttribute(nameLoc, attrName, attributes, literalArgs ? args : empty, context);
 
@@ -1679,7 +1772,7 @@ void Parser::parseAttribute_DEPRECATED(TempVector<AstAttr*>& attributes, AstAttr
                     const size_t errorsBeforeArgs = parseErrors.size();
                     auto [args, argsLocation, _exprLocation] = parseCallList(nullptr);
 
-                    const bool literalArgs = checkAttributeArgsAreLiterals(args, argsLocation, errorsBeforeArgs);
+                    const bool literalArgs = takesNameArguments(attrName) || checkAttributeArgsAreLiterals(args, argsLocation, errorsBeforeArgs);
 
                     std::optional<AstAttr::Type> type = validateAttribute(nameLoc, attrName, attributes, literalArgs ? args : empty, context);
 
@@ -2271,7 +2364,10 @@ AstStat* Parser::parseLocal(
         // declaration as-is, as it's still reasonable syntactically.
         // Luwu: a name that's still being typed (`const` alone) already reported that, so the missing value isn't
         // reported too. Upstream reports both.
-        if (isConst && !isEnoughValues(values, vars.size()) && !namesReportedError)
+        bool missingValue = isConst && !isEnoughValues(values, vars.size()) && !namesReportedError;
+        if (missingValue && parsingExport)
+            valuelessExports.push_back({node->location, node, /* writtenAsLocal= */ false});
+        else if (missingValue)
             report(node->location, "Missing initializer in const declaration");
 
         return node;
@@ -4144,11 +4240,19 @@ AstExprError* Parser::reportLValueError(AstExpr* expr)
     return reportExprError(expr->location, copy({expr}), "Assigned expression must be a variable or a field");
 }
 
+void Parser::recordAssignment(AstExpr* target)
+{
+    // Only a top-level local can be exported
+    if (AstExprLocal* local = target->as<AstExprLocal>(); local && local->local->functionDepth == 0)
+        localAssignments[local->local].push_back(local->location);
+}
+
 // varlist `=' explist
 AstStat* Parser::parseAssignment(AstExpr* initial)
 {
     if (!isExprLValue(initial))
         initial = reportLValueError(initial);
+    recordAssignment(initial);
 
     TempVector<AstExpr*> vars(scratchExpr);
     TempVector<Position> varsCommaPositions(scratchPosition);
@@ -4164,6 +4268,7 @@ AstStat* Parser::parseAssignment(AstExpr* initial)
 
         if (!isExprLValue(expr))
             expr = reportLValueError(expr);
+        recordAssignment(expr);
 
         vars.push_back(expr);
     }
@@ -4181,6 +4286,116 @@ AstStat* Parser::parseAssignment(AstExpr* initial)
     return node;
 }
 
+// Luwu Export Values (rfcs/export-values.md): `local` or `const` after `export`, which every export already is. An
+// exported local without a value waits for reportValuelessExports, which knows whether the module assigns it later.
+void Parser::reportRedundantExportKeyword(
+    const Location& keywordLocation,
+    const char* keyword,
+    AstStatLocal* stat,
+    size_t errorsBeforeDeclaration
+)
+{
+    // Outside a Luwu module the export itself is the error
+    if (options.language != Language::Luwu)
+        return;
+
+    // A declaration that's still being typed reports that first
+    if (parseErrors.size() > errorsBeforeDeclaration)
+        return;
+
+    // parseLocal already recorded a value-less export. `export local x` is how upstream forward declares an export.
+    bool valueless = stat && stat->values.size == 0 && stat->vars.size > 0;
+    bool writtenAsLocal = strcmp(keyword, "local") == 0;
+    if (valueless && writtenAsLocal)
+    {
+        for (ValuelessExport& recorded : valuelessExports)
+        {
+            if (recorded.stat == stat)
+            {
+                recorded.location = keywordLocation;
+                recorded.writtenAsLocal = true;
+            }
+        }
+    }
+    else if (writtenAsLocal)
+        report(
+            keywordLocation,
+            "Luwu does not support 'export local' syntax (exported values are always const), use a local binding and export it later"
+        );
+    else if (!valueless)
+    {
+        report(keywordLocation, "Remove this 'const' keyword, exported values are always const");
+        addEditToReported(keywordLocation, keywordLocation, "");
+    }
+}
+
+// Luwu Export Values (rfcs/export-values.md): an export without a value usually lacks one by mistake. Written as
+// `export local x`, or assigned by a later top-level statement (`function x()`, `x = ...`), it was meant as a forward
+// declaration instead.
+void Parser::reportValuelessExports(AstStatBlock* root)
+{
+    // Outside a Luwu module the export itself is the error
+    if (options.language != Language::Luwu)
+        return;
+
+    for (const ValuelessExport& valueless : valuelessExports)
+    {
+        AstStatLocal* stat = valueless.stat;
+        auto declaredHere = [stat](AstExpr* expr)
+        {
+            // An assignment to a const export is wrapped in the error that reports it
+            if (AstExprError* error = expr->as<AstExprError>(); error && error->expressions.size > 0)
+                expr = error->expressions.data[0];
+
+            AstExprLocal* local = expr->as<AstExprLocal>();
+            return local && std::find(stat->vars.begin(), stat->vars.end(), local->local) != stat->vars.end();
+        };
+
+        bool assignedLater = false;
+        bool afterDeclaration = false;
+        for (AstStat* later : root->body)
+        {
+            if (later == stat)
+                afterDeclaration = true;
+            else if (!afterDeclaration)
+                continue;
+            else if (AstStatFunction* function = later->as<AstStatFunction>(); function && declaredHere(function->name))
+                assignedLater = true;
+            else if (AstStatAssign* assign = later->as<AstStatAssign>())
+                assignedLater = assignedLater || std::any_of(assign->vars.begin(), assign->vars.end(), declaredHere);
+        }
+
+        if (valueless.writtenAsLocal || assignedLater)
+            report(
+                valueless.location,
+                "Forward declare a local binding to export a hoisted function: local f; ... export function f() ... end"
+            );
+        else
+            report(valueless.location, "Exported values are const and must be initialized");
+    }
+}
+
+// Luwu Export Values (rfcs/export-values.md): `export function` can't take a class's name, just as an assignment can't.
+// The class may be declared below the function.
+void Parser::reportExportedClassNames()
+{
+    for (const Name& function : exportedFunctionNames)
+    {
+        AstStatClass** found = classesWithinModule.find(function.name);
+
+        // An exported class of the same name is already a duplicate export
+        if (!found || (*found)->exported)
+            continue;
+
+        report(
+            function.location,
+            "'%s' refers to a class and cannot be used as a variable name (defined on line %d)",
+            function.name.value,
+            (*found)->location.begin.line + 1
+        );
+    }
+}
+
 AstStat* Parser::parseExportValue(
     const Location& start,
     const Location& keywordLocation,
@@ -4193,6 +4408,15 @@ AstStat* Parser::parseExportValue(
 
     if (hasModuleReturn)
         report(start, "Exporting values is not compatible with top-level return (export/return conflict)");
+
+    if (startsUnexportableStatement())
+        return reportStatError(start, {}, {}, "'export' must be followed by an identifier or 'function'");
+
+    // `export class` and `export declare` report their own feature
+    Lexeme next = lexer.current();
+    bool exportsOwnFeature = next.type == Lexeme::Name && (AstName(next.name) == "class" || AstName(next.name) == "declare");
+    if (!exportsOwnFeature)
+        checkLuwuFeature(start, kExportsFeature, /* enabled= */ true);
 
     auto checkDuplicateExport = [&](AstName name, const Location& location) -> bool
     {
@@ -4228,6 +4452,79 @@ AstStat* Parser::parseExportValue(
         return stat;
     };
 
+    // `constKeywordLocation` is the `const` of `export const function`, if written
+    auto exportFunctionStat = [&]() -> AstStat*
+    {
+        // Luwu Export Values (rfcs/export-values.md): only a plain name can be exported. `export function t.foo()` is an
+        // error. It's parsed as `function t.foo()` and neither exports `t` nor makes it const.
+        Lexer probe = lexer;
+        bool named = nextToken(probe).type == Lexeme::Name;
+        Lexeme::Type afterName = named ? nextToken(probe).type : Lexeme::Eof;
+        if (afterName == Lexeme::Type('.') || afterName == Lexeme::Type(':'))
+        {
+            AstStat* parsed = parseFunctionStat(attributes, cstAttrLists);
+            if (AstStatFunction* function = parsed->as<AstStatFunction>())
+            {
+                std::string path = functionPath(function->name, nameError);
+                if (!path.empty())
+                    report(function->name->location, "'export function' takes a plain name, not '%s'", path.c_str());
+            }
+            return parsed;
+        }
+
+        // Luwu Export Values (rfcs/export-values.md): like `function f()`, `export function f()` assigns a local `f` that's
+        // already declared, so functions declared before it can call it. Upstream declares a new local, which leaves a
+        // forward declaration (`local f`) nil.
+        Lexeme name = lexer.lookahead();
+        AstLocal** declared = name.type == Lexeme::Name ? localMap.find(AstName(name.name)) : nullptr;
+        if (declared && *declared)
+        {
+            AstLocal* local = *declared;
+            const bool wasConst = local->isConst;
+            AstStat* parsed = parseFunctionStat(attributes, cstAttrLists);
+
+            // a function with no name is an error statement (functionNameIsMissing) and exports nothing
+            AstStatFunction* filled = parsed->as<AstStatFunction>();
+            if (!filled)
+                return parsed;
+
+            if (!checkDuplicateExport(local->name, local->location))
+                report(filled->name->location, "Duplicate exported identifier '%s'", local->name.value);
+
+            local->isExported = true;
+            local->isConst = true;
+
+            // The assignments parsed while the local wasn't const yet. Assignments to an already const local are reported as they're parsed.
+            const std::vector<Location>* assigned = localAssignments.find(local);
+            if (assigned && !wasConst)
+            {
+                for (const Location& location : *assigned)
+                {
+                    // the function statement itself fills the local
+                    if (location != filled->name->location)
+                        report(location, "Variable '%s' is constant and may not be reassigned", local->name.value);
+                }
+            }
+
+            return filled;
+        }
+
+        auto funcStat = parseLocal(start, keywordLocation, attributes, true, cstAttrLists);
+        if (!funcStat->is<AstStatLocalFunction>())
+            // parseLocal returned a parse error
+            return funcStat;
+
+        auto func = funcStat->as<AstStatLocalFunction>();
+
+        if (!checkDuplicateExport(func->name->name, func->name->location))
+            report(func->name->location, "Duplicate exported identifier '%s'", func->name->name.value);
+
+        func->name->isExported = true;
+        func->name->isConst = true;
+        exportedFunctionNames.emplace_back(func->name->name, func->name->location);
+        return func;
+    };
+
     if (attributes.size != 0 && lexer.current().type != Lexeme::ReservedFunction)
     {
         report(
@@ -4241,45 +4538,55 @@ AstStat* Parser::parseExportValue(
     {
         Location localKeywordLocation = lexer.current().location;
 
-        if (lexer.lookahead().type == Lexeme::ReservedFunction)
+        nextLexeme();
+
+        // Luwu: the function is parsed as `export function f()`. Upstream leaves `local` unread and parses a binding
+        // list from it, which reports a second error.
+        if (lexer.current().type == Lexeme::ReservedFunction)
         {
             report(start, "'export' must be followed by an identifier or 'function'; try removing 'local'");
             addEditToReported(start, localKeywordLocation, "");
-            // still parse the function for error recovery
-            return parseLocal(start, localKeywordLocation, {nullptr, 0}, true);
+            return exportFunctionStat();
         }
 
-        return exportLocalStat(parseLocal(start, keywordLocation, {nullptr, 0}, false), localKeywordLocation);
+        // Luwu Export Values (rfcs/export-values.md): exports are always const, so `export local` is an error. Upstream
+        // exports a mutable local, which raises anyway once its module returns and freezes the export table. The
+        // declaration is still parsed as a const export.
+        size_t errorsBeforeDeclaration = parseErrors.size();
+        parsingExport = true;
+        AstStat* stat = exportLocalStat(parseLocal(start, start, {nullptr, 0}, true), localKeywordLocation);
+        parsingExport = false;
+        if (AstStatLocal* localStat = stat->as<AstStatLocal>())
+        {
+            localStat->exportWrittenAsLocal = true;
+            reportRedundantExportKeyword(localKeywordLocation, "local", localStat, errorsBeforeDeclaration);
+        }
+        return stat;
     }
     else if (lexer.current().type == Lexeme::ReservedFunction)
     {
-        auto funcStat = parseLocal(start, keywordLocation, attributes, true, cstAttrLists);
-        if (!funcStat->is<AstStatLocalFunction>())
-            // parseLocal returned a parse error
-            return funcStat;
-
-        auto func = funcStat->as<AstStatLocalFunction>();
-
-        if (!checkDuplicateExport(func->name->name, func->name->location))
-            report(func->name->location, "Duplicate exported identifier '%s'", func->name->name.value);
-
-        func->name->isExported = true;
-        func->name->isConst = true;
-        return func;
+        return exportFunctionStat();
     }
     else if (lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "const")
     {
+        // Luwu Export Values (rfcs/export-values.md): exports are always const, so `const` after `export` is an error. The
+        // declaration is parsed as `export x = v`, with `keywordLocation` at the `const`.
         Location constKeywordLocation = lexer.current().location;
         nextLexeme();
 
         if (lexer.current().type == Lexeme::ReservedFunction)
         {
-            report(start, "'export' must be followed by an identifier or 'function'");
-            // still parse the function for error recovery
-            return parseLocal(start, constKeywordLocation, {nullptr, 0}, true);
+            reportRedundantExportKeyword(constKeywordLocation, "const", nullptr, parseErrors.size());
+            return exportFunctionStat();
         }
 
-        return exportLocalStat(parseLocal(start, constKeywordLocation, {nullptr, 0}, true), constKeywordLocation);
+        size_t errorsBeforeDeclaration = parseErrors.size();
+        parsingExport = true;
+        AstStat* stat = exportLocalStat(parseLocal(start, start, {nullptr, 0}, true), constKeywordLocation);
+        parsingExport = false;
+        if (AstStatLocal* localStat = stat->as<AstStatLocal>())
+            reportRedundantExportKeyword(constKeywordLocation, "const", localStat, errorsBeforeDeclaration);
+        return stat;
     }
     else if (lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "class")
     {
@@ -4298,6 +4605,16 @@ AstStat* Parser::parseExportValue(
         }
         return stat;
     }
+    else if (lexer.current().type == Lexeme::Name)
+    {
+        // Luwu: `export value = y` is `export const value = y`. It has no `const` keyword to point at.
+        parsingExport = true;
+        AstStat* stat = exportLocalStat(parseLocal(start, start, {nullptr, 0}, true), start);
+        parsingExport = false;
+        if (AstStatLocal* localStat = stat->as<AstStatLocal>())
+            localStat->keywordLocation = std::nullopt;
+        return stat;
+    }
 
     return reportStatError(start, {}, {}, "'export' must be followed by an identifier or 'function'");
 }
@@ -4309,6 +4626,7 @@ AstStat* Parser::parseCompoundAssignment(AstExpr* initial, AstExprBinary::Op op)
     {
         initial = reportLValueError(initial);
     }
+    recordAssignment(initial);
 
     Position opPosition = lexer.current().location.begin;
     nextLexeme();
@@ -7494,21 +7812,13 @@ bool Parser::startsTypeAliasDeclaration()
         return false;
 
     Lexer probe = lexer;
-    auto advance = [&probe]() -> const Lexeme&
-    {
-        const Lexeme* next = &probe.next();
-        while (next->type == Lexeme::Comment || next->type == Lexeme::BlockComment)
-            next = &probe.next();
-        return *next;
-    };
-
     unsigned int line = current.location.begin.line;
-    const Lexeme* next = &advance();
+    const Lexeme* next = &nextToken(probe);
     if (word == "export")
     {
         if (next->type != Lexeme::Name || AstName(next->name) != "type" || next->location.begin.line != line)
             return false;
-        next = &advance();
+        next = &nextToken(probe);
     }
 
     if (next->location.begin.line != line)
@@ -7518,8 +7828,37 @@ bool Parser::startsTypeAliasDeclaration()
     if (next->type != Lexeme::Name)
         return false;
 
-    Lexeme::Type after = advance().type;
+    Lexeme::Type after = nextToken(probe).type;
     return after == '=' || after == '<';
+}
+
+// Luwu Export Values (rfcs/export-values.md): whether the token after `export` is on a new line and starts a statement
+// that can't be exported, as when `export` is typed above `set()`. `export` followed by any of these is a parse error
+// either way. Stopping here only decides where the error goes.
+bool Parser::startsUnexportableStatement()
+{
+    if (continuesOnSameLine())
+        return false;
+
+    if (lexer.current().type == Lexeme::ReservedLocal || startsConstDeclaration())
+        return true;
+
+    if (nextLineStartsStatement(cantFollowBindingName))
+        return true;
+
+    // without this check, `obj:method()` reads as the name `obj` annotated with the type `method`
+    if (!nextLineStartsStatement([](const Lexeme& afterName) { return afterName.type == ':'; }))
+        return false;
+
+    Lexer probe = lexer;
+    nextToken(probe); // `:`
+    const Lexeme& method = nextToken(probe);
+    bool named = method.type == Lexeme::Name && AstName(method.name) != "typeof";
+    if (!named)
+        return false;
+
+    Lexeme::Type call = nextToken(probe).type;
+    return call == '(' || call == '{' || call == Lexeme::QuotedString || call == Lexeme::RawString;
 }
 
 // Luwu: the statement being parsed already reported an error (`local function` with no name yet), so what follows
@@ -8066,6 +8405,21 @@ AstTypeError* Parser::reportMissingTypeError(const Location& parseErrorLocation,
     return allocator.alloc<AstTypeError>(astErrorLocation, AstArray<AstType*>{}, true, unsigned(parseErrors.size() - 1));
 }
 
+// Luwu: a `--@[nolint...]` or `--@[lint...]` comment
+static bool isLintScopeComment(const Lexeme& comment)
+{
+    const std::string_view text(comment.data, comment.getLength());
+    for (std::string_view name : {"@[nolint", "@[lint"})
+    {
+        if (text.substr(0, name.size()) != name)
+            continue;
+
+        if (text.size() == name.size() || !(isalnum(static_cast<unsigned char>(text[name.size()])) || text[name.size()] == '_'))
+            return true;
+    }
+    return false;
+}
+
 void Parser::nextLexeme()
 {
     pendingCommentAttributes.clear();
@@ -8085,7 +8439,11 @@ void Parser::nextLexeme()
             return;
 
         // Comments starting with ! are called "hot comments" and contain directives for type checking / linting / compiling
-        if (lexeme.type == Lexeme::Comment && lexeme.getLength() && lexeme.data[0] == '!')
+        // Luwu: so are `--@[nolint(...)]` and `--@[lint(...)]`, the attributes written as comments. Upstream can't parse
+        // `@[nolint]`, so a comment is the only way a Luau or Lua file can turn a lint off for one statement.
+        const bool directive = lexeme.type == Lexeme::Comment && lexeme.getLength() && lexeme.data[0] == '!';
+        const bool attribute = lexeme.type == Lexeme::Comment && lexeme.getLength() >= 2 && lexeme.data[0] == '@' && lexeme.data[1] == '[';
+        if (directive || attribute)
         {
             const char* text = lexeme.data;
 
@@ -8093,13 +8451,15 @@ void Parser::nextLexeme()
             while (end > 0 && isSpace(text[end - 1]))
                 --end;
 
-            hotcomments.push_back({hotcommentHeader, lexeme.location, std::string(text + 1, text + end)});
+            // A directive's content starts after its '!'; an attribute's includes its '@'
+            const unsigned int start = directive ? 1 : 0;
+            hotcomments.push_back({hotcommentHeader, lexeme.location, std::string(text + start, text + end), attribute});
         }
 
         // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): `--@[...]` is an attribute written
-        // as a comment. Luau and Lua files need it outside functions, where upstream can't parse attributes.
-        const bool commentAttribute = lexeme.type == Lexeme::Comment && lexeme.getLength() >= 2 && lexeme.data[0] == '@' && lexeme.data[1] == '[';
-        if (FFlag::LuwuAttributesEverywhere && commentAttribute)
+        // as a comment. Luau and Lua files need it outside functions, where upstream can't parse attributes. The linter
+        // applies `--@[nolint(...)]` and `--@[lint(...)]` to the next statement itself, whatever statement it is.
+        if (FFlag::LuwuAttributesEverywhere && attribute && !isLintScopeComment(lexeme))
             pendingCommentAttributes.push_back(lexeme);
 
         type = lexer.next(/* skipComments= */ false, /* updatePrevLocation= */ false).type;
