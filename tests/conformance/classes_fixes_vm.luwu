@@ -364,6 +364,38 @@ do
         assert(string.match(err, "^[^:]+:%d+: "), `no location in: {err}`)
     end
 end
+-- the default constructor can't yield: neither a field default nor the argument's `__index` suspends it halfway
+--- a class whose field default yields
+class YieldingDefault
+    public x: any = coroutine.yield("from default")
+end
+
+--- a class whose argument is read through `__index`
+class Reads
+    public x: any
+end
+
+do
+    const argument = setmetatable({}, {
+        __index = function()
+            return coroutine.yield("from __index")
+        end,
+    })
+
+    for _, construct: () -> unknown in {
+        function()
+            return YieldingDefault()
+        end,
+        function()
+            return Reads(argument)
+        end,
+    } do
+        const co = coroutine.create(construct)
+        const ok, err = coroutine.resume(co)
+        assert(not ok and string.find(tostring(err), "yield"), `construction yielded: {err}`)
+        assert(coroutine.status(co) == "dead")
+    end
+end
 
 -- A field default may yield, like `__init` and everything else construction runs: the constructor fills the object in
 -- steps that resume after the yield. An argument's `__index` can't, as no metamethod can.
