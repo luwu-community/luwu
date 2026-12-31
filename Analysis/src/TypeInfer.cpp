@@ -1081,8 +1081,7 @@ ControlFlow TypeChecker::check(const ScopePtr& scope, const AstStatLocal& local)
         if (local.values.size == 1)
         {
             AstExpr* e = local.values.data[0];
-            while (auto group = e->as<AstExprGroup>())
-                e = group->expr;
+            e = unwrapGroup(e);
             if (e->is<AstExprCall>())
                 ctx = CountMismatch::FunctionResult;
         }
@@ -2586,10 +2585,10 @@ std::string opToMetaTableEntry(const AstExprBinary::Op& op)
     case AstExprBinary::CompareEq:
         return "__eq";
     case AstExprBinary::CompareLt:
-    case AstExprBinary::CompareGe:
+    case AstExprBinary::CompareGt:
         return "__lt";
     case AstExprBinary::CompareLe:
-    case AstExprBinary::CompareGt:
+    case AstExprBinary::CompareGe:
         return "__le";
     case AstExprBinary::Add:
         return "__add";
@@ -2896,6 +2895,10 @@ TypeId TypeChecker::checkRelationalOperation(
                 return errorRecoveryType(booleanType);
             }
         }
+
+        // Without `__le` the VM answers `a >= b` with `__lt`
+        if (expr.op == AstExprBinary::CompareGe && !findMetatableEntry(lhsType, metamethodName, expr.location, /* addErrors= */ false))
+            metamethodName = "__lt";
 
         if (leftMetatable)
         {
@@ -5894,7 +5897,10 @@ TypeId TypeChecker::resolveTypeWorker(const ScopePtr& scope, const AstType& anno
             else if (prop.access == AstTableAccess::Write)
                 reportError(prop.accessLocation.value_or(Location{}), GenericError{"write keyword is illegal here"});
             else if (prop.access == AstTableAccess::ReadWrite)
+            {
                 props[prop.name.value] = {resolveType(scope, *prop.type), /* deprecated: */ false, {}, std::nullopt, {}, std::nullopt, prop.location};
+                applyDeprecatedAttribute(props[prop.name.value], prop.attributes);
+            }
             else
                 ice("Unexpected property access " + std::to_string(int(prop.access)));
         }

@@ -32,7 +32,8 @@ LUAU_FASTFLAG(LuauIntegerBufferFastcalls)
 LUAU_FASTFLAG(LuauCompileStringInterpTargetTop)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuwuExportedClassIsNilWorkaround)
-LUAU_FASTFLAG(DebugLuauNoInline)
+LUAU_FASTFLAG(LuwuAttributesEverywhere)
+LUAU_FASTFLAG(LuwuNoinlineAttribute)
 LUAU_FASTFLAG(DebugLuwuEncourageInline)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(LuwuClasses)
@@ -3617,6 +3618,42 @@ a
 )");
 }
 
+// Luwu: the instructions after an inlined call get the same debug line as they do after a CALL
+TEST_CASE("DebugLineInfoAfterInlinedCall")
+{
+    Luau::BytecodeBuilder bcb;
+    bcb.setDumpFlags(Luau::BytecodeBuilder::Dump_Code | Luau::BytecodeBuilder::Dump_Lines);
+
+    Luau::CompileOptions options;
+    options.optimizationLevel = 2;
+    Luau::compileOrThrow(bcb, R"(
+local function g(x)
+    if x == nil then
+        return 1
+    end
+    return x
+end
+
+local function f(a, b)
+    return g(a)
+        + g(b)
+end
+)", options);
+
+    CHECK_EQ("\n" + bcb.dumpFunction(1), R"(
+3: JUMPXEQKNIL R0 L0 NOT
+4: LOADN R3 1
+4: JUMP L1
+6: L0: MOVE R3 R0
+3: L1: JUMPXEQKNIL R1 L2 NOT
+4: LOADN R4 1
+4: JUMP L3
+6: L2: MOVE R4 R1
+11: L3: ADD R2 R3 R4
+11: RETURN R2 1
+)");
+}
+
 TEST_CASE("DebugSource")
 {
     const char* source = R"(
@@ -3832,6 +3869,42 @@ local 4: reg 0, start pc 0 line 4, end pc 5 line 8
 6: LOADN R3 2
 6: LOADNIL R4
 8: RETURN R0 0
+)");
+}
+
+TEST_CASE("DebugLocalsDefaultArguments")
+{
+    ScopedFastFlag sff{FFlag::LuwuDefaultArguments, true};
+
+    // an error in a default has to name the value that was read, and the parameter therefore counts as a local
+    // only after its default is computed
+    const char* source = R"(
+function f(a, b = missing.n, c = b.n)
+    return a, b, c
+end
+)";
+
+    Luau::BytecodeBuilder bcb;
+    bcb.setDumpFlags(Luau::BytecodeBuilder::Dump_Code | Luau::BytecodeBuilder::Dump_Locals);
+    bcb.setDumpSource(source);
+
+    Luau::CompileOptions options;
+    options.optimizationLevel = 0;
+    options.debugLevel = 2;
+
+    Luau::compileOrThrow(bcb, source, options);
+
+    CHECK_EQ("\n" + bcb.dumpFunction(0), R"(
+local 0: reg 0, start pc 0 line 2, end pc 12 line 3
+local 1: reg 1, start pc 6 line 2, end pc 12 line 3
+local 2: reg 2, start pc 12 line 3, end pc 12 line 3
+JUMPXEQKNIL R1 L0 NOT
+GETGLOBAL R1 K0 ['missing']
+GETTABLEKS R1 R1 K1 ['n']
+L0: JUMPXEQKNIL R2 L1 NOT
+GETGLOBAL R2 K2 ['b']
+GETTABLEKS R2 R2 K1 ['n']
+L1: RETURN R0 3
 )");
 }
 
@@ -10490,6 +10563,21 @@ end
     );
 }
 
+// The table of function types names a userdata type the way the dump of a function does
+TEST_CASE("TypeTableNamesUserdataTypes")
+{
+    static const char* kUserdataCompileTypes[] = {"vec2", nullptr};
+
+    Luau::BytecodeBuilder bcb;
+    bcb.setDumpFlags(Luau::BytecodeBuilder::Dump_Code);
+    Luau::CompileOptions options;
+    options.typeInfoLevel = 1;
+    options.userdataTypes = kUserdataCompileTypes;
+    Luau::compileOrThrow(bcb, "function f(a: vec2, b: vec2?, c: number) end", options);
+
+    CHECK_EQ(bcb.dumpTypeInfo(), "0: function(vec2, vec2?, number)\n");
+}
+
 TEST_CASE("BuiltinFoldMathK")
 {
     // Each value is doubled since the test source code multiplies by 2.
@@ -13168,14 +13256,40 @@ RETURN R0 1
 )");
 }
 
-TEST_CASE("DebugNoInline")
+TEST_CASE("commented_out_noinline_still_inlines")
 {
-    ScopedFastFlag noInline{FFlag::DebugLuauNoInline, true};
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuwuNoinlineAttribute, true},
+    };
+
+    auto compileWith = [](const std::string& line)
+    {
+        const std::string source = line + R"(
+local function double(x)
+    return x * 2
+end
+
+local y = ...
+return double(y)
+)";
+        return compileFunction(source.c_str(), 1, 2);
+    };
+
+    const std::string inlined = compileWith("-- a comment");
+    CHECK(inlined.find("CALL") == std::string::npos);
+    CHECK_EQ(compileWith("--@[noinline]"), inlined);
+    CHECK_NE(compileWith("@noinline"), inlined);
+}
+
+TEST_CASE("NoinlineAttribute")
+{
+    ScopedFastFlag noInline{FFlag::LuwuNoinlineAttribute, true};
 
     CHECK_EQ(
         "\n" + compileFunction(
                    R"(
-@debugnoinline
+@noinline
 local function foo()
     return 42
 end
@@ -13197,7 +13311,7 @@ RETURN R1 1
     CHECK_EQ(
         "\n" + compileFunction(
                    R"(
-@debugnoinline
+@noinline
 local function foo(a, b, c)
     if a then
         return b
@@ -13223,6 +13337,138 @@ CALL R1 -1 1
 RETURN R1 1
 )"
     );
+}
+
+TEST_CASE("NoinlineStaticFunctionExplainsItselfInRemarks")
+{
+    ScopedFastFlag noInline{FFlag::LuwuNoinlineAttribute, true};
+    ScopedFastFlag classes{FFlag::LuwuClasses, true};
+
+    std::string remarks = compileWithRemarks(R"(
+class Size
+    @noinline
+    function double(n: number): number
+        return n * 2
+    end
+end
+
+return Size.double(2)
+)");
+
+    CHECK_MESSAGE(remarks.find("inlining failed: Size.double is marked @noinline") != std::string::npos, remarks);
+}
+
+TEST_CASE("NoinlineAttributeExplainsItselfInRemarks")
+{
+    ScopedFastFlag noInline{FFlag::LuwuNoinlineAttribute, true};
+    ScopedFastFlag classes{FFlag::LuwuClasses, true};
+
+    std::string remarks = compileWithRemarks(R"(
+@noinline
+local function foo()
+    return 42
+end
+
+class Cat
+    @noinline
+    function meow(self)
+        return 1
+    end
+end
+
+local cat = Cat()
+return foo(), cat:meow()
+)");
+
+    CHECK(remarks.find("inlining failed: foo is marked @noinline") != std::string::npos);
+    CHECK(remarks.find("inlining failed: Cat:meow is marked @noinline") != std::string::npos);
+}
+
+TEST_CASE("NoinlineAttributeIsNotMarkedInlinable")
+{
+    ScopedFastFlag sff{FFlag::LuwuNoinlineAttribute, true};
+
+    Luau::BytecodeBuilder bcb;
+    Luau::CompileOptions options;
+    options.optimizationLevel = 2;
+    Luau::compileOrThrow(
+        bcb,
+        R"(
+local function plain(x) return x end
+
+@noinline
+local function kept(x) return x end
+
+-- reading `plain` keeps its body, which is stubbed once inlining compiles every call to it
+return plain(1) + kept(2), plain
+)",
+        options
+    );
+
+    // A function's serialized header is maxstacksize, numparams, numupvalues and isvararg, then its
+    // proto flags.
+    constexpr size_t kProtoFlagsOffset = 4;
+
+    std::string plain = bcb.getFunctionData(0);
+    std::string kept = bcb.getFunctionData(1);
+    REQUIRE(plain.size() > kProtoFlagsOffset);
+    REQUIRE(kept.size() > kProtoFlagsOffset);
+
+    CHECK((uint8_t(plain[kProtoFlagsOffset]) & LPF_INLINABLE) != 0);
+    CHECK((uint8_t(kept[kProtoFlagsOffset]) & LPF_INLINABLE) == 0);
+}
+
+TEST_CASE("NoinlineAttributeInEveryInlinablePosition")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuNoinlineAttribute, true}, {FFlag::LuwuClasses, true}};
+
+    // Each position rfcs/noinline-attribute.md allows, written once without the attribute to show the
+    // call really inlines there, and once with it to show it no longer does. A class method goes through
+    // its own inlining path (tryResolveMethodCall), so it is not covered by the local function case.
+    struct InlinableForm
+    {
+        const char* name;
+        const char* before;
+        const char* after;
+    };
+    const InlinableForm forms[] = {
+        {"const function", "", "const function callee(x)\n    return x * 2\nend\n"},
+        {"function expression", "local callee = ", "function(x)\n    return x * 2\nend\n"},
+    };
+
+    // `use` is function 1: the callee compiles first, then `use`, then the main chunk.
+    auto callSurvives = [](const std::string& source)
+    {
+        Luau::BytecodeBuilder bcb;
+        bcb.setDumpFlags(Luau::BytecodeBuilder::Dump_Code);
+
+        Luau::CompileOptions options;
+        options.optimizationLevel = 2;
+        Luau::compileOrThrow(bcb, source, options);
+
+        return bcb.dumpFunction(1).find("CALL") != std::string::npos;
+    };
+
+    for (const InlinableForm& form : forms)
+    {
+        CAPTURE(form.name);
+
+        const std::string use = "\nfunction use(n)\n    local r = callee(n)\n    return r\nend\n";
+        CHECK_FALSE(callSurvives(std::string(form.before) + form.after + use));
+        CHECK(callSurvives(std::string(form.before) + "@noinline " + form.after + use));
+    }
+
+    // The receiver is constructed right here, so `cat:meow()` resolves to Cat.meow and inlines.
+    auto methodSource = [](const char* attribute)
+    {
+        return std::string("class Cat\n    public name: string\n\n    ") + attribute +
+               "public function meow(self): string\n        return self.name\n    end\nend\n\n"
+               "function use(n: string)\n    local cat = Cat(n)\n    local r = cat:meow()\n    return r\nend\n";
+    };
+
+    CAPTURE("class method");
+    CHECK_FALSE(callSurvives(methodSource("")));
+    CHECK(callSurvives(methodSource("@noinline ")));
 }
 
 TEST_CASE("FoldConstTableProps")
@@ -13882,6 +14128,32 @@ TEST_CASE("LBCConstantRegressionTest")
     CHECK_EQ(LBC_CONSTANT_VECTORD, 11);
 
     CHECK_EQ(LBC_CONSTANT__COUNT, 12);
+}
+
+TEST_CASE("ExportedClassesKeepDeclarationOrder")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuExportedClassIsNilWorkaround, false},
+    };
+
+    const std::vector<std::string> names = {"Ant", "Bee", "Cat", "Dog", "Eel", "Fox", "Gnu", "Hen"};
+
+    std::string source;
+    for (const std::string& name : names)
+        source += "export class " + name + "\nend\n";
+
+    const std::string bytecode = compileFunction0(source.c_str());
+
+    size_t previous = 0;
+    for (const std::string& name : names)
+    {
+        const size_t position = bytecode.find("['" + name + "']");
+        REQUIRE(position != std::string::npos);
+        CHECK_MESSAGE(position > previous, bytecode);
+        previous = position;
+    }
 }
 
 TEST_CASE("ExportClass")
@@ -14645,8 +14917,8 @@ TEST_CASE("InlineOnlyCallSiteRegardlessOfCost")
                          "end\n";
     CHECK_EQ(countCalls(compileFunction(native, 1, 2)), 1);
 
-    ScopedFastFlag noInline{FFlag::DebugLuauNoInline, true};
-    const char* optedOut = "@debugnoinline\n"
+    ScopedFastFlag noInline{FFlag::LuwuNoinlineAttribute, true};
+    const char* optedOut = "@noinline\n"
                            "local function big(t)\n" LUWU_EXPENSIVE_BODY "end\n"
                            "local function main(t)\n"
                            "    big(t)\n"

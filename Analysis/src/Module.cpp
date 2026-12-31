@@ -10,6 +10,7 @@
 #include "Luau/Type.h"
 #include "Luau/TypeInfer.h"
 #include "Luau/TypePack.h"
+#include "Luau/TypeUtils.h"
 #include "Luau/VisitType.h"
 
 #include <algorithm>
@@ -297,6 +298,7 @@ struct ClonePublicInterface : Substitution
 
         TypeFun result{std::move(typeParams), std::move(typePackParams), type, tf.definitionLocation};
         result.definitionModuleName = tf.definitionModuleName;
+        result.deprecatedInfo = tf.deprecatedInfo;
         return result;
     }
 };
@@ -437,6 +439,7 @@ void synthesizeExportReturn(NotNull<BuiltinTypes> builtinTypes, NotNull<Module> 
 
             props[localFunction->name->name.value] = Property::readonly(lookupExportedBindingType(localFunction->name));
             props[localFunction->name->name.value].location = localFunction->name->location;
+            applyDeprecatedAttribute(props[localFunction->name->name.value], localFunction->func->attributes);
         }
         else if (AstStatAssign* assign = statement->as<AstStatAssign>())
         {
@@ -480,6 +483,7 @@ void synthesizeExportReturn(NotNull<BuiltinTypes> builtinTypes, NotNull<Module> 
 
                 props[classStat->name->name.value] = Property::readonly(ty);
                 props[classStat->name->name.value].location = classStat->name->location;
+                applyDeprecatedAttribute(props[classStat->name->name.value], classStat->attributes);
             }
         }
     }

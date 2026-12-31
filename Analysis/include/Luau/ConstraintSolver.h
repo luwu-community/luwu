@@ -229,6 +229,8 @@ public:
     bool tryDispatch(const HasIndexerConstraint& c, NotNull<const Constraint> constraint);
 
     bool tryDispatch(const AssignPropConstraint& c, NotNull<const Constraint> constraint);
+    // Marks the property that `c` assigned as deprecated, for `@deprecated module.dog = "woof"`.
+    void deprecateAssignedProperty(const AssignPropConstraint& c);
     bool tryDispatch(const AssignIndexConstraint& c, NotNull<const Constraint> constraint);
     bool tryDispatch(const UnpackConstraint& c, NotNull<const Constraint> constraint);
     bool tryDispatch(const ReduceConstraint& c, NotNull<const Constraint> constraint, bool force);
@@ -376,6 +378,10 @@ public:
      * @returns whether or not it is unsafe to replace the free type by one of its bounds
      */
     bool hasUnresolvedConstraints(TypeId ty);
+
+    // Luwu: see MagicFunction::unfilledArgument and MagicFunction::signatureFor
+    bool mustWaitForArgument(const FunctionType& callee, TypePackId arguments, bool force) const;
+    std::optional<TypeId> magicSignature(const FunctionType& callee, TypePackId arguments);
 
     /** Attempts to unify subTy with superTy.  If doing so would require unifying
      * BlockedTypes, fail and block the constraint on those BlockedTypes.

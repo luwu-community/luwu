@@ -159,8 +159,7 @@ static std::optional<AstExpr*> forwardedRequirePath(AstStatBlock* block)
         return std::nullopt;
 
     AstExpr* value = ret->list.data[0];
-    while (const AstExprGroup* group = value->as<AstExprGroup>())
-        value = group->expr;
+    value = unwrapGroup(value);
 
     if (const AstExprCall* call = value->as<AstExprCall>())
         return matchRequire(*call);
@@ -404,7 +403,18 @@ ConstraintGenerator::ConstraintGenerator(
 
 ConstraintSet ConstraintGenerator::run(AstStatBlock* block)
 {
-    visitModuleRoot(block);
+    // Luwu: past a recursion limit, `run` reports CodeTooComplex and returns an empty constraint set.
+    // Upstream raises an internal compiler error.
+    try
+    {
+        visitModuleRoot(block);
+    }
+    catch (const RecursionLimitException&)
+    {
+        reportCodeTooComplex(block->location);
+        hitRecursionLimitException = true;
+        return ConstraintSet{NotNull{rootScope}, {}, {}, DenseHashMap<Scope*, TypeId>{nullptr}, std::move(errors)};
+    }
 
     if (FFlag::DebugLuauCyclicRequireTypeInference)
         return ConstraintSet{NotNull{rootScope}, {}, {}, DenseHashMap<Scope*, TypeId>{nullptr}, std::move(errors)};
@@ -439,6 +449,8 @@ void ConstraintGenerator::visitModuleRoot(AstStatBlock* block)
     localTypeFunctionScope->location = block->location;
     typeFunctionRuntime->rootScope = localTypeFunctionScope;
 
+    // A module can be given any arguments. A value read from `...` would get an error type once narrowed if the pack had no type.
+    rootScope->varargPack = builtinTypes->anyTypePack;
     rootScope->returnType = freshTypePack(scope, Polarity::Positive);
     TypeId moduleFnTy = arena->addType(FunctionType{TypeLevel{}, builtinTypes->anyTypePack, rootScope->returnType});
 
@@ -731,6 +743,7 @@ void ConstraintGenerator::unionRefinements(
         dest.insert(def, {});
         dest.get(def)->discriminantTypes.push_back(makeUnion(scope, location, leftDiscriminantTy, rightDiscriminantTy));
         dest.get(def)->shouldAppendNilType |= partition.shouldAppendNilType || rhsIt->second.shouldAppendNilType;
+        dest.get(def)->isProperty = partition.isProperty;
     }
 }
 
@@ -805,6 +818,7 @@ void ConstraintGenerator::computeRefinement(
         {
             refis->insert(key->def, {});
             refis->get(key->def)->discriminantTypes.push_back(discriminantTy);
+            refis->get(key->def)->isProperty = key->propName.has_value();
             if (testsProperty)
             {
                 refis->get(key->def)->propertyTests.emplace_back(propertyPath, propertyDiscriminantTy);
@@ -848,6 +862,7 @@ struct FindSimplificationBlockers : IterativeTypeVisitor
     FindSimplificationBlockers()
         : IterativeTypeVisitor("FindSimplificationBlockers", /* skipBoundTypes */ true)
     {
+        ignoresCycles = true;
     }
 
     bool visit(TypeId) override
@@ -930,7 +945,9 @@ void ConstraintGenerator::applyRefinements(const ScopePtr& scope, Location locat
 
     for (auto& [def, partition] : refinements)
     {
-        if (std::optional<TypeId> defTy = lookup(scope, location, def))
+        // Luwu: branches that read a property give it a merged definition. Refining the table covers the property when the
+        // merged definition has no type in this scope. Upstream makes a type up from the branches and gives `never`.
+        if (std::optional<TypeId> defTy = lookup(scope, location, def, /* prototype */ !partition.isProperty))
         {
             TypeId ty = *defTy;
             // Intersect ty with every discriminant type. If either type is not
@@ -1141,6 +1158,7 @@ void ConstraintGenerator::prototypeTypeDefinitions(const ScopePtr& scope, AstSta
                 initialFun.typePackParams.push_back(genPack);
             }
             initialFun.definitionLocation = alias->location;
+            applyDeprecatedAttribute(initialFun, alias->attributes);
 
             if (alias->exported)
                 scope->exportedTypeBindings[alias->name.value] = std::move(initialFun);
@@ -1201,6 +1219,7 @@ void ConstraintGenerator::prototypeTypeDefinitions(const ScopePtr& scope, AstSta
             TypeFun typeFunction{std::move(quantifiedTypeParams), typeFunctionTy};
 
             typeFunction.definitionLocation = function->location;
+            applyDeprecatedAttribute(typeFunction, function->attributes);
 
             // Set type bindings and definition locations for this user-defined type function
             if (function->exported)
@@ -1334,6 +1353,8 @@ void ConstraintGenerator::prototypeTypeDefinitions(const ScopePtr& scope, AstSta
                             // we'll ICE or misbehave.
                             p = Property::rw(propertyType);
                             p.location = classProp.nameLocation;
+
+                            applyDeprecatedAttribute(p, classProp.attributes);
                             if (FFlag::LuwuClasses)
                             {
                                 p.isPrivate = classProp.visibility == AstClassMemberVisibility::Private;
@@ -1423,6 +1444,10 @@ void ConstraintGenerator::prototypeTypeDefinitions(const ScopePtr& scope, AstSta
                         const AstClassPrimaryConstructorParamQualifiers& qualifiers = classDecl->primaryConstructor->argsQualifiers.data[i];
                         p.isPrivate = qualifiers.visibility == AstClassMemberVisibility::Private;
                         p.isConst = qualifiers.isConst;
+
+                        // without an access specifier, the attributes are the parameter's
+                        if (qualifiers.qualifierLocation)
+                            applyDeprecatedAttribute(p, param->attributes);
                     }
                 }
             }
@@ -1567,12 +1592,13 @@ void ConstraintGenerator::prototypeTypeDefinitions(const ScopePtr& scope, AstSta
 
             emplaceType<BoundType>(asMutable(theTy), externTy);
 
+            TypeFun classTypeFun{classTypeParams, classTypePackParams, classInstanceTy, classDecl->location};
+            applyDeprecatedAttribute(classTypeFun, classDecl->attributes);
+
             if (classDecl->exported)
-                scope->exportedTypeBindings[classDecl->name->name.value] =
-                    TypeFun{classTypeParams, classTypePackParams, classInstanceTy, classDecl->location};
+                scope->exportedTypeBindings[classDecl->name->name.value] = std::move(classTypeFun);
             else
-                scope->privateTypeBindings[classDecl->name->name.value] =
-                    TypeFun{classTypeParams, classTypePackParams, classInstanceTy, classDecl->location};
+                scope->privateTypeBindings[classDecl->name->name.value] = std::move(classTypeFun);
 
             classDeclRecords[classDecl->name] = std::make_unique<ClassDeclRecord>(
                 ClassDeclRecord{
@@ -2359,9 +2385,10 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatAssign* ass
             getMutable<BlockedType>(t)->setOwner(uc);
     }
 
+    const DeprecatedInfoPtr deprecatedInfo = shareDeprecatedInfo(assign->attributes);
     for (size_t i = 0; i < assign->vars.size; ++i)
     {
-        visitLValue(scope, assign->vars.data[i], valueTypes[i]);
+        visitLValue(scope, assign->vars.data[i], valueTypes[i], deprecatedInfo);
     }
 
     return ControlFlow::None;
@@ -2927,8 +2954,13 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatDeclareFunc
     }
 
     ftv->argNames.reserve(global->paramNames.size);
-    for (const auto& el : global->paramNames)
-        ftv->argNames.emplace_back(FunctionArgument{el.first.value, el.second});
+    for (size_t i = 0; i < global->paramNames.size; ++i)
+    {
+        const auto& [name, location] = global->paramNames.data[i];
+        ftv->argNames.emplace_back(
+            FunctionArgument{name.value, location, i < global->paramAttributes.size ? shareDeprecatedInfo(global->paramAttributes.data[i]) : nullptr}
+        );
+    }
     Name fnName(global->name.value);
 
     module->declaredGlobals[fnName] = fnType;
@@ -3213,7 +3245,11 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatClass* stat
 
             ctorArgs.push_back(argTy);
             initArgs.push_back(argTy);
-            argNames.push_back(FunctionArgument{param->name.value, param->location});
+            // with an access specifier, the attributes are the field's
+            const bool declaresField = i < primaryConstructor->argsQualifiers.size && primaryConstructor->argsQualifiers.data[i].qualifierLocation;
+            argNames.push_back(
+                FunctionArgument{param->name.value, param->location, declaresField ? nullptr : shareDeprecatedInfo(param->attributes)}
+            );
 
             // the parameter's own field, when the class body doesn't restate it (a restatement
             // resolves the member type itself, above)
@@ -4494,16 +4530,16 @@ std::tuple<TypeId, TypeId, RefinementId> ConstraintGenerator::checkBinary(
     }
 }
 
-void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExpr* expr, TypeId rhsType)
+void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExpr* expr, TypeId rhsType, const DeprecatedInfoPtr& deprecatedInfo)
 {
     if (auto e = expr->as<AstExprLocal>())
         visitLValue(scope, e, rhsType);
     else if (auto e = expr->as<AstExprGlobal>())
         visitLValue(scope, e, rhsType);
     else if (auto e = expr->as<AstExprIndexName>())
-        visitLValue(scope, e, rhsType);
+        visitLValue(scope, e, rhsType, deprecatedInfo);
     else if (auto e = expr->as<AstExprIndexExpr>())
-        visitLValue(scope, e, rhsType);
+        visitLValue(scope, e, rhsType, deprecatedInfo);
     else if (auto e = expr->as<AstExprError>())
     {
         // If we end up with some sort of error expression in an lvalue
@@ -4599,7 +4635,7 @@ void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExprGlobal* glob
     }
 }
 
-void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExprIndexName* expr, TypeId rhsType)
+void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExprIndexName* expr, TypeId rhsType, const DeprecatedInfoPtr& deprecatedInfo)
 {
     TypeId lhsTy = check(scope, expr->expr).ty;
     TypeId propTy = arena->addType(BlockedType{});
@@ -4608,7 +4644,7 @@ void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExprIndexName* e
     bool incremented = recordPropertyAssignment(lhsTy);
 
     auto apc =
-        addConstraint(scope, expr->location, AssignPropConstraint{lhsTy, expr->index.value, rhsType, expr->indexLocation, propTy, incremented});
+        addConstraint(scope, expr->location, AssignPropConstraint{lhsTy, expr->index.value, rhsType, expr->indexLocation, propTy, incremented, deprecatedInfo});
     getMutable<BlockedType>(propTy)->setOwner(apc);
 
     forgetPropertyTests(scope, expr, expr->expr, expr->index.value);
@@ -4636,7 +4672,7 @@ void ConstraintGenerator::forgetPropertyTests(const ScopePtr& scope, AstExpr* as
     updateRValueRefinements(scope, *propertyDef, declared);
 }
 
-void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExprIndexExpr* expr, TypeId rhsType)
+void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExprIndexExpr* expr, TypeId rhsType, const DeprecatedInfoPtr& deprecatedInfo)
 {
     if (auto constantString = expr->index->as<AstExprConstantString>())
     {
@@ -4649,7 +4685,7 @@ void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExprIndexExpr* e
         bool incremented = recordPropertyAssignment(lhsTy);
 
         auto apc = addConstraint(
-            scope, expr->location, AssignPropConstraint{lhsTy, propName, rhsType, expr->index->location, propTy, incremented}
+            scope, expr->location, AssignPropConstraint{lhsTy, propName, rhsType, expr->index->location, propTy, incremented, deprecatedInfo}
         );
         getMutable<BlockedType>(propTy)->setOwner(apc);
 
@@ -4722,7 +4758,11 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprTable* expr, 
             if (AstExprConstantString* key = item.key->as<AstExprConstantString>())
             {
                 std::string propName{key->value.data, key->value.size};
+                // `@deprecated` on the entry. The lint checks a Property's own deprecation before it
+                // looks at the value's type, which is what gives the RFC's rule that an attribute on
+                // the field wins over one on the value bound to it.
                 ttv->props[propName] = {itemTy, /*deprecated*/ false, {}, key->location};
+                applyDeprecatedAttribute(ttv->props[propName], item.attributes);
             }
             else
             {
@@ -4851,7 +4891,7 @@ ConstraintGenerator::FunctionSignature ConstraintGenerator::checkFunctionSignatu
 
     const FunctionType* expectedFunction = expectedType ? get<FunctionType>(*expectedType) : nullptr;
     // This check ensures that expectedType is precisely optional and not any (since any is also an optional type)
-    if (expectedType && isOptional(*expectedType) && !get<AnyType>(*expectedType))
+    if (expectedType && mayBeNilOrNone(*expectedType) && !get<AnyType>(*expectedType))
     {
         if (auto ut = get<UnionType>(*expectedType))
         {
@@ -4982,7 +5022,7 @@ ConstraintGenerator::FunctionSignature ConstraintGenerator::checkFunctionSignatu
 
             argTypes.push_back(argTy);
         }
-        argNames.emplace_back(FunctionArgument{local->name.value, local->location});
+        argNames.emplace_back(FunctionArgument{local->name.value, local->location, shareDeprecatedInfo(local->attributes)});
 
         signatureScope->bindings[local] = Binding{argTy, local->location};
 
@@ -5269,6 +5309,10 @@ TypeId ConstraintGenerator::resolveTableType(const ScopePtr& scope, AstType* ty,
 
         propRef.typeLocation = prop.location;
 
+        // `@deprecated` on a field of a table type: the DeprecatedApi lint already reports on a
+        // Property marked this way, so the attribute only has to reach it.
+        applyDeprecatedAttribute(propRef, prop.attributes);
+
         switch (prop.access)
         {
         case AstTableAccess::ReadWrite:
@@ -5310,6 +5354,9 @@ TypeId ConstraintGenerator::resolveTableType(const ScopePtr& scope, AstType* ty,
         }
         else
             ice->ice("Unexpected property access " + std::to_string(int(astIndexer->access)));
+
+        if (indexer)
+            indexer->deprecatedInfo = shareDeprecatedInfo(astIndexer->attributes);
     }
 
     polarity = p;
@@ -5391,12 +5438,14 @@ TypeId ConstraintGenerator::resolveFunctionType(
     ftv.genericPacks = std::move(genericTypePacks);
 
     ftv.argNames.reserve(fn->argNames.size);
-    for (const auto& el : fn->argNames)
+    for (size_t i = 0; i < fn->argNames.size; ++i)
     {
-        if (el)
+        if (const std::optional<AstArgumentName>& el = fn->argNames.data[i])
         {
             const auto& [name, location] = *el;
-            ftv.argNames.emplace_back(FunctionArgument{name.value, location});
+            ftv.argNames.emplace_back(
+                FunctionArgument{name.value, location, i < fn->argAttributes.size ? shareDeprecatedInfo(fn->argAttributes.data[i]) : nullptr}
+            );
         }
         else
             ftv.argNames.emplace_back(std::nullopt);

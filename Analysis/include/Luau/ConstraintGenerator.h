@@ -184,6 +184,9 @@ struct ConstraintGenerator
 
     bool recursionLimitMet = false;
 
+    // True when `run` stopped partway through the module because of a recursion limit. Some of the module's types can then never be solved.
+    bool hitRecursionLimitException = false;
+
     NotNull<ConstraintGraph> cgraph;
 
     CFG::TypeStateMap* typestate = nullptr;
@@ -296,6 +299,9 @@ private:
 
         // Sometimes the type we're discriminating against is implicitly nil.
         bool shouldAppendNilType = false;
+
+        // Luwu: the refined value is a table's property (`event.kind`)
+        bool isProperty = false;
 
         // Luwu: the tests on properties that refine this def: the path from it to the property (`enc` for `h` in
         // `not h.enc`, empty for `h.enc` itself) and the property's discriminant (`falsy`)
@@ -423,11 +429,13 @@ private:
         std::optional<TypeId> expectedType
     );
 
-    void visitLValue(const ScopePtr& scope, AstExpr* expr, TypeId rhsType);
+    // `deprecatedInfo` is the `@deprecated` attribute above the assignment. It applies to the assigned property.
+    using DeprecatedInfoPtr = std::shared_ptr<const AstAttr::DeprecatedInfo>;
+    void visitLValue(const ScopePtr& scope, AstExpr* expr, TypeId rhsType, const DeprecatedInfoPtr& deprecatedInfo = nullptr);
     void visitLValue(const ScopePtr& scope, AstExprLocal* local, TypeId rhsType);
     void visitLValue(const ScopePtr& scope, AstExprGlobal* global, TypeId rhsType);
-    void visitLValue(const ScopePtr& scope, AstExprIndexName* expr, TypeId rhsType);
-    void visitLValue(const ScopePtr& scope, AstExprIndexExpr* indexExpr, TypeId rhsType);
+    void visitLValue(const ScopePtr& scope, AstExprIndexName* expr, TypeId rhsType, const DeprecatedInfoPtr& deprecatedInfo = nullptr);
+    void visitLValue(const ScopePtr& scope, AstExprIndexExpr* indexExpr, TypeId rhsType, const DeprecatedInfoPtr& deprecatedInfo = nullptr);
 
     struct FunctionSignature
     {

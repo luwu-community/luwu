@@ -23,6 +23,7 @@ LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(LuwuHelpfulSubtypingErrors)
 LUAU_FASTFLAG(LuauInstantiateInSubtyping)
 LUAU_FASTINT(LuauCheckRecursionLimit)
+LUAU_FASTINT(LuauVisitRecursionLimit)
 LUAU_FASTINT(LuauNormalizeCacheLimit)
 LUAU_FASTINT(LuauRecursionLimit)
 LUAU_FASTINT(LuauTypeInferTypePackLoopLimit)
@@ -437,6 +438,32 @@ TEST_CASE_FIXTURE(Fixture, "check_block_recursion_limit")
     CHECK(nullptr != get<CodeTooComplex>(result.errors[0]));
 }
 
+TEST_CASE_FIXTURE(Fixture, "a_table_type_nested_past_the_simplifier_limit_is_too_complex")
+{
+    ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check("local x: " + rep("{ a: ", 100) + "number" + rep(" }", 100) + " = nil :: any");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(get<CodeTooComplex>(result.errors[0]));
+}
+
+TEST_CASE_FIXTURE(Fixture, "a_chain_of_generic_aliases_past_the_visitor_limit_is_too_complex")
+{
+    ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};
+    ScopedFastInt visitLimit{FInt::LuauVisitRecursionLimit, 100};
+
+    std::string source = "type Box<T> = { v: T }\ntype A0 = Box<number>\n";
+    for (int i = 1; i <= 200; ++i)
+        source += "type A" + std::to_string(i) + " = Box<A" + std::to_string(i - 1) + ">\n";
+    source += "local x: A200 = nil :: any";
+
+    CheckResult result = check(source);
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(get<CodeTooComplex>(result.errors[0]));
+}
+
 TEST_CASE_FIXTURE(Fixture, "check_expr_recursion_limit")
 {
 #if defined(LUAU_ENABLE_ASAN)
@@ -693,7 +720,10 @@ function hello(x: number, y: number): number
     return x + y
 end)");
 
-    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    // Luwu: one error for the non-literal argument. Upstream also reports "Only constant string allowed as value for
+    // 'reason'" from @deprecated's validator about the same argument.
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(get<SyntaxError>(result.errors[0]));
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "index_expr_should_be_checked")
