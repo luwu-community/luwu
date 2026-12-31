@@ -125,6 +125,15 @@ struct AstLocal
     // Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): the `it` a table comprehension binds to the
     // table it builds. No statement declares it.
     bool isComprehensionTable = false;
+    // Luwu Final Bindings (rfcs/final-bindings.md): declared with `final`, or the name of a class, trait, enum, or tag
+    // declared in a block. `isConst` is set too.
+    bool isFinal = false;
+    // Luwu Final Bindings (rfcs/final-bindings.md): set when code above the declaration reads the binding, to the position
+    // where the declaration has given the binding its value. For `final function` and `class` this is the start of the
+    // declaration because the bodies only run after that.
+    std::optional<Position> hoistedUntil;
+    // The class, trait, enum, or tag that a local declared in a block names
+    class AstStatClass* classStat = nullptr;
 
     AstType* annotation;
 
@@ -149,6 +158,18 @@ struct AstLocal
         , isConst(isConst)
         , annotation(annotation)
     {
+    }
+
+    // The keyword that declares it
+    const char* keyword() const
+    {
+        return isFinal ? "final" : isConst ? "const" : "local";
+    }
+
+    // Whether code at `use` can run before the binding has its value
+    bool mayBeNilAt(const Location& use) const
+    {
+        return hoistedUntil && use.begin < *hoistedUntil;
     }
 };
 
@@ -2202,6 +2223,41 @@ public:
     AstTagKind tagKind = AstTagKind::None;
     // Luwu Tags (rfcs/tags.md): how the `tag` statement declares it
     AstTagStatement tagStatement;
+    // Luwu Classes (rfcs/classes): where a class, trait, or enum is declared. Declarations nested in its body have
+    // the same scope.
+    enum class Scope : uint8_t
+    {
+        // a global of the module
+        Module,
+        // A local of the block it's in. It hoists to the start of that block.
+        Block,
+        // A local of a block in a function or loop. Each run of the statement creates another class.
+        EachRun,
+    };
+    // allow(crowded-struct): no other field here says where the statement is
+    Scope scope = Scope::Module;
+
+    bool isBlockScoped() const
+    {
+        return scope != Scope::Module;
+    }
+
+    bool isNewEachRun() const
+    {
+        return scope == Scope::EachRun;
+    }
+
+    // whether code reads this declaration through the local `name`, not through a global of that name
+    // Luwu Tags (rfcs/tags.md): whether this is a tag with a `with` body, the last trait it implements
+    bool hasTagBody() const
+    {
+        return isTag() && implements.size > 0 && implements.data[implements.size - 1].isTagBody;
+    }
+
+    bool bindsLocal() const
+    {
+        return tagStatement.isLocal || isBlockScoped();
+    }
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the types, classes and traits declared in the body, in
     // declaration order

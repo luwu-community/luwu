@@ -75,10 +75,11 @@ const function call_repeatedly(fn: (n: number) -> ...unknown, calls: number)
     end
 end
 
--- The bytes one call of `fn` allocates, averaged over 1000. The calls before the measurement let runtime
+-- The bytes one call of `fn` allocates, averaged over 10000. The count is in whole kilobytes. Fewer
+-- calls would let one small allocation look like a byte per call. The calls before the measurement let runtime
 -- inlining make its copies first because each copy allocates.
 const function allocated_by(fn: (n: number) -> ...unknown): number
-    const calls = 1000
+    const calls = 10000
     call_repeatedly(fn, 100)
 
     collectgarbage()

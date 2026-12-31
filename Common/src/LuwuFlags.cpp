@@ -152,3 +152,8 @@ LUAU_FASTFLAGVARIABLE(DebugLuwuFFlagsReflection)
 // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): fields named by their position
 // (`1: string`, `public const 2: Node`). In progress, so a Debug flag. It only changes what the parser accepts.
 LUAU_FASTFLAGVARIABLE(DebugLuwuNamelessFields)
+
+// Luwu Classes (rfcs/classes): classes, traits, enums, and the `with` bodies of tags in blocks, control flow, and functions.
+// Each run of the declaration makes a new one. Still in progress. The parser gates the syntax. A class in a function
+// uses a form of NEWCLASSMEMBER and class shape fields that only WIP bytecode (version 200) has. Needs LuwuClasses.
+LUAU_FASTFLAGVARIABLE(DebugLuwuClassesInFunctions)

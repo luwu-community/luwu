@@ -1,0 +1,128 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+-- Reads of const class fields that the compiler folds, and calls through `Outer.Inner` paths
+
+local function fails(f, text)
+    local ok, message = pcall(f)
+    assert(not ok and string.find(tostring(message), text, 1, true), tostring(message))
+end
+
+-- a read that can run before the class exists isn't folded
+const function early() return Late.N end
+fails(early, "attempt to index nil")
+class Late
+    public static const N: number = 5
+    public static count: number = 6
+    private static const HIDDEN: number = 7
+    public const field: number = 8
+    public static const LIST = { 1 }
+    public static function own() return Late.N end
+    public static function hidden() return Late.HIDDEN end
+end
+assert(early() == 5 and Late.N == 5 and Late.own() == 5 and Late.hidden() == 7)
+assert(Late.LIST == Late.LIST and Late.LIST[1] == 1)
+Late.count = 60
+assert(Late.count == 60)
+fails(function() return (Late :: any).HIDDEN end, "private")
+fails(function() return (Late :: any).field end, "field")
+
+-- a static field's default can call a function that reads the class too early
+const function peek() return Loud.LAST end
+class Loud
+    static const FIRST: any = select(2, pcall(peek))
+    static const SECOND: any = select(2, pcall(function() return Loud.get() end))
+    static const LAST: number = 1
+    static function get() return Loud.LAST end
+end
+assert(Loud.FIRST == nil and Loud.SECOND == nil)
+assert(Loud.LAST == 1 and Loud.get() == 1)
+
+-- traits: only the fields a trait keeps for itself are read through it
+trait Limits
+    static const LOW: number = 1
+    scoped static const MID: number = 2
+    shared const HIGH: number = 3
+end
+class Limited implements Limits
+end
+assert(Limits.LOW == 1 and Limited.HIGH == 3)
+fails(function() return (Limits :: any).MID end, "MID")
+
+-- nested classes
+class List
+    static const SIZE: number = 4
+    class Node(value: number)
+        static const WIDTH: number = 8
+        function get(self) return self.value end
+        static function make(n: number) return Node(n) end
+    end
+    own class Replaced(value: number)
+        function get(self) return self.value end
+    end
+    function first(self) return Node(1):get() + Node.WIDTH end
+    static function viaPath() return List.Node(6):get() end
+end
+const node = List.Node(3)
+assert(node:get() == 3)
+assert(List.Node.WIDTH == 8 and List.SIZE == 4)
+assert(List.Node.make(5):get() == 5)
+assert(List():first() == 9 and List.viaPath() == 6)
+const Node = List.Node
+assert(Node(9):get() + Node.WIDTH == 17)
+assert(List.Replaced(2):get() == 2)
+class Other(value: number)
+    function get(self) return self.value * 100 end
+end
+(List :: any).Replaced = Other
+assert(List.Replaced(2):get() == 200)
+fails(function() (List :: any).Node = Other end, "const")
+
+-- a path through a trait or an enum
+trait Shape
+    static const SIDES: number = 0
+    class Square(size: number) implements Shape
+        static const SIDES: number = 4
+        function area(self) return self.size * self.size end
+    end
+end
+const square = Shape.Square(3)
+assert(square:area() == 9 and Shape.Square.SIDES == 4 and Shape.SIDES == 0)
+
+enum Pet
+    class Dog(age: number)
+        static const LEGS: number = 4
+        function years(self) return self.age * 7 end
+    end
+end
+const dog = Pet.Dog(2)
+assert(dog:years() == 14 and Pet.Dog.LEGS == 4)
+
+-- nested classes in a block, two with the same path
+local Made1
+local Made2
+do
+    class Outer
+        class Inner(v: number)
+            static const K: number = 1
+            function get(self) return self.v + Inner.K end
+        end
+    end
+    assert(Outer.Inner(1):get() == 2)
+    Made1 = Outer
+end
+do
+    class Outer
+        class Inner(v: number)
+            static const K: number = 2
+            function get(self) return self.v + Inner.K end
+        end
+    end
+    assert(Outer.Inner(1):get() == 3)
+    Made2 = Outer
+end
+const inner1 = Made1.Inner(10)
+const inner2 = Made2.Inner(10)
+assert(inner1:get() == 11 and inner2:get() == 12)
+assert(Made1.Inner.K == 1 and Made2.Inner.K == 2)
+assert(Made1.Inner ~= Made2.Inner)
+
+return "OK"
