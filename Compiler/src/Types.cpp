@@ -121,7 +121,7 @@ static LuauBytecodeType getType(
     const DenseHashMap<AstName, uint8_t>& userdataTypes,
     BytecodeBuilder& bytecode,
     SeenAliases& seenAliases,
-    const DenseHashSet<AstName>& nominalTypes,
+    const DenseHashMap<AstName, LuauBytecodeType>& nominalTypes,
     const DenseHashSet<AstName>& classGenerics
 )
 {
@@ -540,6 +540,8 @@ struct TypeMapper
             exitIndexName(indexName);
         else if (AstExprBinary* binary = node->as<AstExprBinary>())
             exitBinary(binary);
+        else if (AstExprCompareChain* chain = node->as<AstExprCompareChain>())
+            exitCompareChain(chain);
         else if (AstExprIndexExpr* indexExpr = node->as<AstExprIndexExpr>())
             exitIndexExpr(indexExpr);
         else if (AstExprGroup* group = node->as<AstExprGroup>())

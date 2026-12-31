@@ -46,11 +46,13 @@ static bool isIntegerArithmetic(AstExprBinary::Op op)
 
 IntegerProofs::IntegerProofs(
     const NodeIndex& index,
+    const DenseHashMap<AstName, Global>& globals,
     const DenseHashMap<AstLocal*, Variable>& variables,
     const DenseHashMap<AstExprCall*, int>& builtins,
     const NodeMap<AstExpr, Constant>& constants
 )
     : index(index)
+    , globals(globals)
     , variables(variables)
     , builtins(builtins)
     , constants(constants)
@@ -221,9 +223,72 @@ void IntegerProofs::findLocals(AstNode* root)
     }
 }
 
-// The value `expr` checks is an integer when `expr` is `type(value) == "integer"` with the builtin `type`, or null
+// What `expr` holds when it's a local nothing writes, followed through such locals
+AstExpr* IntegerProofs::initialValueOf(AstExpr* expr) const
+{
+    // a local's initializer can't name the local itself, but a bound keeps a malformed chain from looping
+    constexpr int kMaxLocals = 16;
+    for (int i = 0; i < kMaxLocals; ++i)
+    {
+        while (AstExprGroup* group = expr->as<AstExprGroup>())
+            expr = group->expr;
+
+        AstExprLocal* local = expr->as<AstExprLocal>();
+        AstExpr* init = local ? getKnownInit(variables, local) : nullptr;
+        if (!init)
+            return expr;
+
+        expr = init;
+    }
+    return expr;
+}
+
+std::optional<IntegerMode> IntegerProofs::modeNamedBy(AstExpr* expr) const
+{
+    AstExprIndexName* field = initialValueOf(expr)->as<AstExprIndexName>();
+    if (!field)
+        return std::nullopt;
+
+    AstExprGlobal* library = initialValueOf(field->expr)->as<AstExprGlobal>();
+    if (!library || library->name != "integer" || getGlobalState(globals, library->name) != Global::Default)
+        return std::nullopt;
+
+    if (field->index == "dynamic")
+        return IntegerMode_Dynamic;
+
+    for (int mode = IntegerMode_I8; mode <= IntegerMode_U64; mode++)
+    {
+        if (field->index == integerModeSuffix(IntegerMode(mode)))
+            return IntegerMode(mode);
+    }
+    return std::nullopt;
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the value `value is integer` or `value is integer.u8`
+// checks is an integer. Every alternative must be one of these, and the pattern must bind nothing.
+AstExpr* IntegerProofs::patternValue(AstExprMatchPattern* pattern) const
+{
+    if (pattern->negated || pattern->implements || !pattern->value || pattern->subject || pattern->alternatives.size == 0)
+        return nullptr;
+
+    for (const AstPatternAlternative& alternative : pattern->alternatives)
+    {
+        bool tag = alternative.kind == AstPatternAlternative::Tag && !alternative.tagIsTypeof && alternative.tag == "integer";
+        bool mode = alternative.kind == AstPatternAlternative::Class && alternative.operand && modeNamedBy(alternative.operand);
+        if (alternative.fields || (!tag && !mode))
+            return nullptr;
+    }
+
+    return pattern->value;
+}
+
+// The value `expr` checks is an integer when `expr` is an integer pattern (patternValue), or `type(value) == "integer"` with
+// the builtin `type`, or null
 AstExpr* IntegerProofs::testedValue(AstExpr* expr) const
 {
+    if (AstExprMatchPattern* pattern = expr->as<AstExprMatchPattern>())
+        return patternValue(pattern);
+
     AstExprBinary* compare = expr->as<AstExprBinary>();
     if (!compare || compare->op != AstExprBinary::CompareEq)
         return nullptr;
@@ -430,7 +495,7 @@ IntegerCalls findIntegerCalls(AstStatBlock* root, AstNameTable& names)
         /* classConstants= */ DenseHashMap<AstExprIndexName*, AstExpr*>{nullptr}
     );
 
-    IntegerProofs proofs{index, variables, builtins, constants};
+    IntegerProofs proofs{index, globals, variables, builtins, constants};
     proofs.findLocals(root);
 
     IntegerCalls calls;
