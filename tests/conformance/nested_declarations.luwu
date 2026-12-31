@@ -503,4 +503,43 @@ class Outside implements Stage, Stage.Marks.Ready end
 class NotReady implements Stage end
 assert(class.implements(Stage.Go(), Stage.Marks.Ready) and Outside():ready() and not NotReady():ready())
 
+--- A value in a body can run code that uses a nested class before the class is created. The class is nil until then.
+class Early
+    static called: boolean = pcall(function() return Early.make() end)
+    static tested: boolean = pcall(function() return Early.is_entry(1) end)
+    class Entry
+        value: number = 1
+        static function again(): Entry return Entry() end
+    end
+    static made: Entry = Early.make()
+    static function make(): Entry return Entry() end
+    static function is_entry(value: any): boolean return class.isinstance(value, Entry) end
+end
+assert(not Early.called and not Early.tested)
+assert(Early.made.value == 1 and Early.is_entry(Early.make()) and not Early.is_entry(1) and Early.Entry.again().value == 1)
+
+-- the call in the first value is inlined at -O2, unlike the ones in functions above
+raises(loadstring([[
+    class Outer
+        static x: any = Outer.make()
+        class Entry value: any = 1 end
+        static function make() return Entry() end
+    end
+]]), "attempt to call a nil value")
+
+-- a scoped field's value uses a nested class: it raises or gets a real object of the class
+const scoped_values = {
+    [[trait T class N public v: any = 1 end scoped static s: any = N() end class C implements T end return C:T.s.v]],
+    [[
+        trait P expect scoped static s: any end
+        trait Q needs P class N v: any = 1 end static P.s = N() end
+        class C implements Q, P end
+        return C:P.s.v
+    ]],
+}
+for _, source in scoped_values do
+    const ok, value = pcall(assert(loadstring(source)))
+    assert(if ok then value == 1 else string.find(value, "attempt to call a nil value", 1, true) ~= nil)
+end
+
 return "OK"
