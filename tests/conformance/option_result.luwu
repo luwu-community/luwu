@@ -44,18 +44,101 @@ do
     assert(hit.value == "ada")
     raises(function()
         hit.value = 1
-    end, "'value' is a const member of 'Some'")
+    end, if tags then "tags can't be changed" else "'value' is a const member of 'Some'")
 
     const long = string.rep("\"quoted\"\n", 500)
     assert(#tostring(Some(long)) > #long)
 
-    -- the classes print by name, like the other builtin classes
-    assert(tostring(Some) == "builtin class Option.Some")
-    assert(tostring(Ok) == "builtin class Result.Ok")
+    -- the classes print by name, like the other builtin classes, and a tag prints as its name
+    assert(tostring(Some) == if tags then "Some" else "builtin class Option.Some")
+    assert(tostring(Ok) == if tags then "Ok" else "builtin class Result.Ok")
     assert(tostring(Err) == "builtin class Result.Err")
     assert(tostring(Option) == "builtin enum Option" and tostring(Result) == "builtin enum Result")
     assert(typeof(Some(1)) == "some" and typeof(Ok(1)) == "ok" and typeof(Err("x")) == "err")
-    assert(type(Some(1)) == "object")
+    -- Luwu Tags (rfcs/tags.md): with tags, a `Some` is one
+    assert(type(Some(1)) == (if tags then "tag" else "object"))
+    assert(type(Some) == (if tags then "tag" else "class") and type(Err) == "class")
+end
+
+-- Luwu Tags (rfcs/tags.md): `Some` and `Ok` are tags whose methods are in a trait
+if tags then
+    const some, ok = Some(1), Ok("x")
+    assert(class.of(some) == Some and class.of(ok) == Ok and class.of(Some) == Some)
+    assert(typeof(Some) == "tag" and Option.Some == Some and Result.Ok == Ok)
+
+    -- the methods check `self`, and take it from the tag too
+    assert(Some.get(some) == 1 and Ok.expect(ok, "why") == "x")
+    raises(function()
+        Some.get(ok)
+    end, "'Some.get' with 'self' of tag 'Ok'")
+    raises(function()
+        Some.get(1)
+    end, "'Some.get' with 'self' of type 'number'")
+    raises(function()
+        Some.get(Some)
+    end, "Some(...)")
+    raises(function()
+        Ok.err()
+    end, "'self'")
+
+    raises(function()
+        print(some.nope)
+    end, "'nope'")
+    raises(function()
+        print(Some.value)
+    end, "'value'")
+
+    -- the tag itself isn't an option
+    raises(function()
+        collections.Vec.of(Option, Some)
+    end, "must be an option")
+    assert(collections.Vec.of(Some, some):table()[1] == some)
+
+    -- a value that needs a box, and one the collector has to keep
+    const nested = {}
+    for i = 1, 200 do
+        nested[i] = Some(if i % 2 == 0 then Some({ i }) else vector.create(i, 0, 0))
+    end
+    collectgarbage()
+    for i = 1, 200 do
+        const value = nested[i]:get()
+        assert(if i % 2 == 0 then value:get()[1] == i else value == vector.create(i, 0, 0))
+    end
+end
+
+-- an expression and a branch give the same answer to an instance test of any value
+do
+    const function is_some(value: unknown): boolean
+        local branch = false
+        if class.isinstance(value, Some) then
+            branch = true
+        end
+        assert(class.isinstance(value, Some) == branch)
+        return branch
+    end
+    const values: { unknown } = { 1, "x", false, None, Some, Ok, Ok(1), Err(1), {}, Option, vector.one }
+    for _ = 1, 50 do
+        for _, value in values do
+            assert(not is_some(value))
+        end
+        assert(is_some(Some(1)) and is_some(Some({})) and is_some(Some(nil)) and is_some(Some(vector.one)))
+    end
+
+    -- a value isn't a type
+    const function test_type(value: unknown, kind: unknown): boolean
+        -- allow(guard): this checks the instance test as the condition of a branch
+        if class.isinstance(value, kind) then
+            return true
+        end
+        return false
+    end
+    assert(test_type(Some(1), Some) and test_type(Ok(1), Ok) and not test_type(Ok(1), Some))
+    raises(function()
+        test_type(Some(1), Some(1))
+    end, "class expected")
+    raises(function()
+        return class.isinstance(Some(1), Some(1))
+    end, "class expected")
 end
 
 -- a result is an `Ok` or an `Err` object

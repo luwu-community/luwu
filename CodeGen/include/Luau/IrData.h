@@ -875,6 +875,22 @@ enum class IrCmd : uint8_t
     // A: pointer (Class)
     NEW_OBJECT_DEFAULTS,
 
+    // Luwu Tags (rfcs/tags.md): the `extra` word of a tag that a constructor makes (luaY_settag). It holds the payload's
+    // integer mode and tag. The declaration id comes from the `extra` of the constructor (`Some` of `tag Some(value: T)`). Jumps when the payload is one that's boxed. A nil payload is stored.
+    // A: int (the constructor's extra)
+    // B: tag (the payload's)
+    // C: int (the payload's extra)
+    // D: block/vmexit
+    MAKE_TAG_EXTRA,
+
+    // Luwu Tags (rfcs/tags.md): the TValue of a tag holding the unboxed payload A: its value, the `extra` word B
+    // (MAKE_TAG_EXTRA) and LUA_TGCTAG when the payload is a GC object, LUA_TTAG otherwise. Storing it whole
+    // keeps a later load of the register from stalling on narrower stores.
+    // A: TValue (the payload)
+    // B: int (extra)
+    // C: tag (the payload's)
+    TAG_TVALUE,
+
     // Try to get the address of a static member on a Luwu Classes class object using the cached
     // member slot at the given bytecode position, or jump if the slot is stale (out of range for
     // static members, or doesn't name the expected member) -- see rfcs/classes
@@ -1195,6 +1211,13 @@ enum class IrCmd : uint8_t
     // B: Rn (value)
     // C: Rn (object)
     FALLBACK_SETPOSITIONAL,
+
+    // Luwu Tags (rfcs/tags.md): LOP_DECLARETAG. Runs no Luau code, but can run the collector.
+    // A: unsigned int (bytecode instruction index)
+    // B: Rn (the tag: written, and read without LBC_DECLARETAG_NEW)
+    // C: Rn (the function computing the field's default) or undef
+    // D: int (LBC_DECLARETAG_* flags)
+    FALLBACK_DECLARETAG,
 
     // Instruction that passes value through, it is produced by constant folding and users substitute it with the value
     // A: operand of any type

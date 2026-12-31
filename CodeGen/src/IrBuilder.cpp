@@ -12,6 +12,8 @@
 
 #include <string.h>
 
+LUAU_FASTFLAG(DebugLuwuTags)
+
 namespace Luau
 {
 namespace CodeGen
@@ -770,7 +772,7 @@ void IrBuilder::translateInst(LuauOpcode op, const Instruction* pc, int i)
         // TRAITCOPY and qualified forms a value and its trait
         int regCount = 1;
         if (LUAU_INSN_B(*pc) == LBC_NEWCLASSMEMBER_IMPLEMENTS)
-            regCount = int(pc[1]) * 2;
+            regCount = int(LBC_IMPLEMENTS_COUNT(pc[1])) * 2;
         else if (LBC_NEWCLASSMEMBER_ISTRAITCOPY(LUAU_INSN_B(*pc)) || LBC_NEWCLASSMEMBER_ISQUALIFIED(LUAU_INSN_B(*pc)))
             regCount = 2;
         inst(IrCmd::FALLBACK_NEWCLASSMEMBER, constUint(i), vmReg(LUAU_INSN_A(*pc)), vmReg(LUAU_INSN_C(*pc)), constInt(regCount));
@@ -841,6 +843,17 @@ void IrBuilder::translateInst(LuauOpcode op, const Instruction* pc, int i)
             constInt(LUAU_INSN_OP(*pc) == LOP_SETTABLEBUNDLE)
         );
         break;
+
+    case LOP_MAKETAG:
+        translateInstMakeTag(*this, pc, i);
+        break;
+
+    case LOP_DECLARETAG:
+    {
+        IrOp fielddefault = (LUAU_INSN_B(*pc) & LBC_DECLARETAG_DEFAULT) ? vmReg(LUAU_INSN_C(*pc)) : undef();
+        inst(IrCmd::FALLBACK_DECLARETAG, constUint(i), vmReg(LUAU_INSN_A(*pc)), fielddefault, constInt(LUAU_INSN_B(*pc)));
+        break;
+    }
 
     case LOP_GETQUALIFIED:
         inst(IrCmd::FALLBACK_GETQUALIFIED, constUint(i), vmReg(LUAU_INSN_A(*pc)), vmReg(LUAU_INSN_B(*pc)), vmReg(LUAU_INSN_C(*pc)));
@@ -941,6 +954,42 @@ void IrBuilder::beginBlock(IrOp block)
 void IrBuilder::loadAndCheckTag(IrOp loc, uint8_t tag, IrOp fallback)
 {
     inst(IrCmd::CHECK_TAG, inst(IrCmd::LOAD_TAG, loc), constTag(tag), fallback);
+}
+
+// allow(similar-code): the integer translations compare the modes of two integers, not the ids of two tags
+void IrBuilder::jumpIfTagOfType(IrOp value, IrOp type, IrOp matched, IrOp unmatched, IrOp fail)
+{
+    if (!FFlag::DebugLuwuTags)
+        return;
+
+    IrOp typeIsTag = block(IrBlockKind::Internal);
+    IrOp typeIsNotTag = block(IrBlockKind::Internal);
+    IrOp notPlainTag = block(IrBlockKind::Internal);
+    IrOp tagValue = block(IrBlockKind::Internal);
+    IrOp sameId = block(IrBlockKind::Internal);
+
+    inst(IrCmd::JUMP_EQ_TAG, inst(IrCmd::LOAD_TAG, type), constTag(LUA_TTAG), typeIsTag, typeIsNotTag);
+
+    // the codes from LUAY_PAYLOAD_CONSTRUCTOR up are a constructor and a tag that holds nothing
+    beginBlock(typeIsTag);
+    IrOp typeCode = inst(IrCmd::BITAND_UINT, inst(IrCmd::LOAD_EXTRA, type), constInt((1 << LUAY_TAG_BITS) - 1));
+    inst(IrCmd::CHECK_CMP_INT, typeCode, constInt(LUAY_PAYLOAD_CONSTRUCTOR), cond(IrCondition::GreaterEqual), fail);
+    inst(IrCmd::JUMP_EQ_TAG, inst(IrCmd::LOAD_TAG, value), constTag(LUA_TTAG), tagValue, notPlainTag);
+
+    beginBlock(notPlainTag);
+    inst(IrCmd::JUMP_EQ_TAG, inst(IrCmd::LOAD_TAG, value), constTag(LUA_TGCTAG), tagValue, unmatched);
+
+    beginBlock(tagValue);
+    IrOp difference = inst(IrCmd::BITXOR_UINT, inst(IrCmd::LOAD_EXTRA, value), inst(IrCmd::LOAD_EXTRA, type));
+    IrOp idDifference = inst(IrCmd::BITRSHIFT_UINT, difference, constInt(LUAY_ID_SHIFT));
+    inst(IrCmd::JUMP_CMP_INT, idDifference, constInt(0), cond(IrCondition::Equal), sameId, unmatched);
+
+    // a constructor isn't one of the tags it makes
+    beginBlock(sameId);
+    IrOp valueCode = inst(IrCmd::BITAND_UINT, inst(IrCmd::LOAD_EXTRA, value), constInt((1 << LUAY_TAG_BITS) - 1));
+    inst(IrCmd::JUMP_CMP_INT, valueCode, constInt(LUAY_PAYLOAD_CONSTRUCTOR), cond(IrCondition::Equal), unmatched, matched);
+
+    beginBlock(typeIsNotTag);
 }
 
 void IrBuilder::checkSafeEnv(int pcpos)
