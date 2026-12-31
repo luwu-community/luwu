@@ -168,7 +168,8 @@ bool IntegerProofs::isIntegerWrite(const Write& write) const
     return write.value && arithmetic && isInteger(write.value);
 }
 
-// Every local declared with a value starts out as an integer. Then a local drops out when its initial value or a write to it
+// Every local declared with a value starts out as an integer. That leaves out a final binding read above its declaration
+// because the binding can be nil there. Then a local drops out when its initial value or a write to it
 // might not be an integer, until a pass drops none. Each local left only ever gets integers computed from integers.
 void IntegerProofs::findLocals(AstNode* root)
 {
@@ -177,7 +178,7 @@ void IntegerProofs::findLocals(AstNode* root)
 
     for (auto& [local, variable] : variables)
     {
-        if (variable.init)
+        if (variable.init && !local->hoistedUntil)
             integerLocals[local] = true;
     }
 
@@ -425,7 +426,8 @@ IntegerCalls findIntegerCalls(AstStatBlock* root, AstNameTable& names)
         /* libraryMemberConstantCb= */ nullptr,
         root,
         names,
-        tableConstants
+        tableConstants,
+        /* classConstants= */ DenseHashMap<AstExprIndexName*, AstExpr*>{nullptr}
     );
 
     IntegerProofs proofs{index, variables, builtins, constants};
