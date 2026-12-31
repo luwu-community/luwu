@@ -6784,6 +6784,15 @@ struct Compiler
         return 0;
     }
 
+    // Luwu Tags (rfcs/tags.md): the form of LOP_NEWCLASSMEMBER that gives a field on the class value its value. Several
+    // members can share a name when different values read each one. The form says which of them this is.
+    static uint8_t fieldValueForm(Placement placement)
+    {
+        if (!placement.isInstancesOnly())
+            return LBC_NEWCLASSMEMBER_FIELD;
+        return placement.isPlacedOn(PlacementWord::Objects) ? LBC_NEWCLASSMEMBER_OBJECTSFIELD : LBC_NEWCLASSMEMBER_TAGSFIELD;
+    }
+
     // Luwu Traits (rfcs/classes/traits.md): the bits of a field on the class value
     static uint32_t classFieldFlags(AstStatClass* decl, const AstClassProperty& prop)
     {
@@ -7434,12 +7443,7 @@ struct Compiler
 
                 int reg = getLocalReg(nested->name);
                 LUAU_ASSERT(reg >= 0);
-                // a field only the class value reads may share the name of a nested class only objects read
-                Placement placement = (*nestedClasses)[nextNested].declaration->placement;
-                uint8_t form = LBC_NEWCLASSMEMBER_FIELD;
-                if (placement.isInstancesOnly())
-                    form = placement.isPlacedOn(PlacementWord::Objects) ? LBC_NEWCLASSMEMBER_OBJECTSFIELD : LBC_NEWCLASSMEMBER_TAGSFIELD;
-                bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, form, uint8_t(reg));
+                bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, fieldValueForm((*nestedClasses)[nextNested].declaration->placement), uint8_t(reg));
                 bytecode.emitAux(nestedClassNames[nextNested]);
             }
 
@@ -7459,7 +7463,7 @@ struct Compiler
             }
 
             compileExprTemp(field.prop->defaultValue, temp);
-            bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, LBC_NEWCLASSMEMBER_FIELD, temp);
+            bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, fieldValueForm(field.prop->placement), temp);
             bytecode.emitAux(field.nameCid);
         }
 

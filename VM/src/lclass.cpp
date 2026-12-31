@@ -1228,7 +1228,7 @@ void luaR_addvaluemetamethod(lua_State* L, Class* classdef, TString* name, const
     invalidateTMcache(classdef->classmetatable);
 }
 
-static void luaR_giveclassfield(lua_State* L, const Class* outer, Class* trait, TString* name, const TValue* value);
+static void luaR_giveclassfield(lua_State* L, const Class* outer, Class* trait, uint32_t offset, const TValue* value);
 
 void luaR_addclassfield(lua_State* L, Class* classdef, TString* name, const TValue* value, LuauNewMemberLookup lookup)
 {
@@ -1242,8 +1242,8 @@ void luaR_addclassfield(lua_State* L, Class* classdef, TString* name, const TVal
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the member holds a class or trait declared in this one's body
     if (!(classdef->members[offsetint].flags & LBC_CLASSMEMBER_NESTED))
     {
-        if (classdef->istrait && lookup == LUAR_NEWMEMBER_CLASSVALUE)
-            luaR_giveclassfield(L, classdef, classdef, name, value);
+        if (classdef->istrait && lookup != LUAR_NEWMEMBER_SCOPED)
+            luaR_giveclassfield(L, classdef, classdef, offsetint, value);
         return;
     }
 
@@ -1286,14 +1286,13 @@ static bool luaR_overridesclassfield(const Class* inner, const Class* trait, TSt
 static const TValue* luaR_getbyclass(const LuaTable* t, const Class* key);
 
 // Luwu Tags (rfcs/tags.md): luaR_giveclassfield for a tag. `traits` is its LuwuTagInfo::traits and may be NULL.
-static void luaR_givetagfield(lua_State* L, const LuaTable* traits, Class* trait, TString* name, const TValue* value)
+static void luaR_givetagfield(lua_State* L, const LuaTable* traits, Class* trait, uint32_t offset, const TValue* value)
 {
     if (!traits)
         return;
 
     const TValue* values = luaR_getbyclass(traits, trait);
-    uint32_t offset = luaR_classvalueoffset(trait, name);
-    if (!ttistable(values) || offset == LUAR_NOMEMBER)
+    if (!ttistable(values))
         return;
 
     int slot = int(offset) + 1;
@@ -1306,9 +1305,13 @@ static void luaR_givetagfield(lua_State* L, const LuaTable* traits, Class* trait
 
 // Luwu Nested Declarations (rfcs/nested-declarations.md): a class starts with the value a trait's field has when the class
 // implements the trait, and a class nested in the trait does that before the fields below it have values. This gives
-// `value` to the classes declared in `outer` that are still missing it.
-static void luaR_giveclassfield(lua_State* L, const Class* outer, Class* trait, TString* name, const TValue* value)
+// `value` to the classes declared in `outer` that are still missing it. `offset` is the field's in `trait`.
+static void luaR_giveclassfield(lua_State* L, const Class* outer, Class* trait, uint32_t offset, const TValue* value)
 {
+    TString* name = trait->members[offset].name;
+    // Luwu Tags (rfcs/tags.md): a class can have a different member with the name of a field for tags
+    bool readbyclasses = luaR_placement(trait->members[offset].flags) != PlacementWord::Tags;
+
     for (uint32_t off = outer->fieldcount; off < outer->membercount; off++)
     {
         const TValue* member = &outer->slots[off - outer->fieldcount];
@@ -1318,7 +1321,7 @@ static void luaR_giveclassfield(lua_State* L, const Class* outer, Class* trait, 
         // Luwu Tags (rfcs/tags.md): a tag has no declarations in it
         if (ttistag(member))
         {
-            luaR_givetagfield(L, luaY_traitsof(L->global, member), trait, name, value);
+            luaR_givetagfield(L, luaY_traitsof(L->global, member), trait, offset, value);
             continue;
         }
 
@@ -1327,7 +1330,9 @@ static void luaR_giveclassfield(lua_State* L, const Class* outer, Class* trait, 
             continue;
 
         Class* nested = classvalue(member);
-        luaR_giveclassfield(L, nested, trait, name, value);
+        luaR_giveclassfield(L, nested, trait, offset, value);
+        if (!readbyclasses)
+            continue;
 
         bool implements = false;
         bool overridden = false;
