@@ -228,6 +228,8 @@ What the error lists depends on the value:
   positions up to the first private one, because a pattern can't skip a position.
 - A table also gets the names in the tables behind its `__index`. An empty table whose `__index` is a function, or whose metatable is
   locked, gets an error saying that the names can't be listed.
+- An opaque class, object, table, or userdata gets an error saying that the names can't be listed. Code inside the class gets
+  the same error because its callers can catch it.
 - `nil`, an empty table, or a number has nothing to list, and the error says so.
 - A loop gets the names of the first item, and the error says that later items can have other names. A loop over nothing doesn't raise.
 - A value with more than 64 names gets the first 64, and the error says how many are left.

@@ -172,6 +172,8 @@ static void validateclass(global_State* g, Class* lco)
         validateobjref(g, obj, obj2gco(lco->valuemetamethods.records[i].name));
     if (lco->objectmetatable)
         validateobjref(g, obj, obj2gco(lco->objectmetatable));
+    if (lco->reflectioncache)
+        validateobjref(g, obj, obj2gco(lco->reflectioncache));
     if (lco->outerclass)
         validateobjref(g, obj, obj2gco(lco->outerclass));
     if (lco->nameinouter)

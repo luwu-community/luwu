@@ -622,7 +622,8 @@ struct TableEscapeFacts
         AstStatClass,
         AstStatGive,
         AstStatComprehensionItem,
-        AstExprTry>;
+        AstExprTry,
+        AstExprGlobDestructure>;
     using Ignores = Concat<
         NodeKinds<AstStatTypeFunction, AstExprGlobal>,
         Without<
@@ -630,6 +631,7 @@ struct TableEscapeFacts
             AstStatGive,
             AstStatComprehensionItem,
             AstExprTry,
+            AstExprGlobDestructure,
             AstExprBinary,
             AstExprIndexExpr,
             AstExprCall,
