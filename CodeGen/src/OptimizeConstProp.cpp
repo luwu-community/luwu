@@ -2473,6 +2473,8 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
     case IrCmd::GET_UPVALUE:
         state.substituteOrRecordVmUpvalueLoad(inst);
         break;
+    case IrCmd::GET_CLOSURE_UPVALUE:
+        break;
     case IrCmd::SET_UPVALUE:
         state.forwardVmUpvalueStoreToLoad(inst);
 
