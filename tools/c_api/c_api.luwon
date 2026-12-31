@@ -1815,6 +1815,30 @@ const lua_compat = {
         returns = c.void,
     },
     Function {
+        name = "lua_istrait",
+        docs = [[ Luwu Traits (rfcs/classes/traits.md): whether the value at `idx` is a trait. A trait's lua_type is LUA_TCLASS. ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_classimplements",
+        docs = [[
+            Luwu Traits (rfcs/classes/traits.md): `class.implements` for embedders. Returns 1 if the value at `idx` is an object whose
+            class implements the trait at `traitidx`, directly or through `needs`, or a class or trait value that has everything the
+            trait gives (see `class.implements`), and 0 otherwise. Raises if the value at `traitidx` isn't a trait.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("traitidx", c.int) },
+        returns = c.int,
+        contract = {
+            index_in_frame,
+            Calls("the code in a trait's `needs` list, the first time a class or trait is checked against that trait"),
+            Raises("the value at `traitidx` isn't a trait"),
+            Raises("a trait's `needs` list raises, or the traits in it can't be combined"),
+            out_of_memory,
+        },
+    },
+    Function {
         name = "lua_getmemberaccess",
         params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("membername", c.ConstPtr(c.char)) },
         returns = c.int,
@@ -1823,6 +1847,21 @@ const lua_compat = {
         name = "lua_ismemberconst",
         params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("membername", c.ConstPtr(c.char)) },
         returns = c.int,
+    },
+    Function {
+        name = "lua_ismemberfinal",
+        docs = [[
+            Luwu Traits (rfcs/classes/traits.md): whether `membername` of the trait, class or object at `idx` is `final`. Returns 0
+            if the member doesn't exist. Raises if the value at `idx` isn't a trait, class or object.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("membername", c.ConstPtr(c.char)) },
+        returns = c.int,
+        contract = {
+            index_in_frame,
+            Precondition("`membername` isn't NULL"),
+            Raises("the value at `idx` isn't a trait, class or object"),
+            out_of_memory,
+        },
     },
     Function {
         name = "lua_getclassname",
