@@ -510,6 +510,8 @@ static void traverseclass(global_State* g, Class* classdef)
         markobject(g, classdef->compiledcopies);
     if (classdef->versionsbytrait)
         markobject(g, classdef->versionsbytrait);
+    if (classdef->reflectioncache)
+        markobject(g, classdef->reflectioncache);
     if (classdef->typeofname)
         markobject(g, classdef->typeofname);
     if (classdef->hostnamespace)

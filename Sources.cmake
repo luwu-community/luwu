@@ -5,6 +5,7 @@ target_sources(Luwu.Common PRIVATE
     Common/include/Luau/BytecodeUtils.h
     Common/include/Luau/BytecodeWire.h
     Common/include/Luau/ClassMemberNames.h
+    Common/include/Luau/ClassMemberWords.h
     Common/include/Luau/Clock.h
     Common/include/Luau/CollectionMethods.h
     Common/include/Luau/DenseHash.h

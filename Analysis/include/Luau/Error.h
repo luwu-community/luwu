@@ -846,6 +846,15 @@ struct ScopedFieldPlacement
     bool operator==(const ScopedFieldPlacement& rhs) const;
 };
 
+// Luwu class reflection (rfcs/classes): `member:is(...)` asked for two words that no member can have together
+struct ContradictoryMemberWords
+{
+    std::string first;
+    std::string second;
+
+    bool operator==(const ContradictoryMemberWords& rhs) const;
+};
+
 // Luwu Traits (rfcs/classes/traits.md): an `implements`/`needs` entry whose type arguments grow without end
 // (`trait T<X> needs U<T<{X}>>`).
 struct ExpandingTraitEntry
@@ -1262,6 +1271,7 @@ using TypeErrorData = Variant<
     ScopedFieldPlacement,
     MetamethodMissingSelf,
     ImpossiblePattern,
+    ContradictoryMemberWords,
     ExpandingTraitEntry,
     UnlistedNeededTrait>;
 
