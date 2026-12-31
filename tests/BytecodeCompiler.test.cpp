@@ -19,6 +19,7 @@ using namespace Luau;
 using namespace Luau::Bytecode;
 
 LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(DebugLuwuClassesInFunctions)
 
 namespace
 {
@@ -124,6 +125,32 @@ struct BytecodeCompilerFixture
             std::string orig = extractCode(bytecode->first);
             std::string dumped = extractCode(Bytecode::toFunctionBytecode(*func));
             REQUIRE_EQ(orig, dumped);
+        }
+    }
+
+    // For the function `functionId`, whose child closures are all the functions before it. checkRoundtrip serializes into an
+    // empty builder without the child closures.
+    void checkRoundtripWithChildren(std::string_view snippet, uint32_t functionId)
+    {
+        for (int optLevel = 0; optLevel <= 2; optLevel++)
+        {
+            auto bytecode = getFunctionBytecode(snippet, optLevel, functionId);
+            REQUIRE(bytecode);
+            std::vector<std::string_view> table;
+            for (std::string& str : bytecode->second)
+                table.push_back(str);
+            std::optional<CompTimeBcFunction> function = Bytecode::fromFunctionBytecode(bytecode->first, table);
+            REQUIRE(function);
+
+            BytecodeBuilder bcb;
+            for (uint32_t child = 0; child < functionId; child++)
+            {
+                bcb.beginFunction(0);
+                bcb.emitABC(LOP_RETURN, 0, 1, 0);
+                bcb.endFunction(1, 0);
+            }
+
+            REQUIRE_EQ(extractCode(bytecode->first), extractCode(Bytecode::toFunctionBytecode(bcb, *function)));
         }
     }
 
@@ -1162,27 +1189,39 @@ TEST_CASE_FIXTURE(BytecodeCompilerFixture, "classes_declaration_roundtrips")
     CHECK_EQ(members, 2);
     CHECK_EQ(constructors, 3);
 
-    // checkRoundtrip serializes into an empty builder, where the module's child closures don't exist
-    for (int optLevel = 0; optLevel <= 2; optLevel++)
+    checkRoundtripWithChildren(kClassConstructionSource, 6);
+}
+
+// Luwu Classes (rfcs/classes): a class in a function is made with NEWCLASSMEMBER's NEWCLASS form. The form writes a register
+TEST_CASE_FIXTURE(BytecodeCompilerFixture, "a_class_made_each_run")
+{
+    ScopedFastFlag sff[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuClassesInFunctions, true}};
+    const char* source = R"(
+local function make(greeting)
+    class Greeting
+        function text(self) return greeting end
+    end
+    return Greeting
+end
+return make
+)";
+
+    std::optional<CompTimeBcFunction> fn = buildBytecode(source, 1, 2);
+    REQUIRE(fn);
+
+    size_t made = 0;
+    for (BcOp op : fn->blockOp(fn->entryBlock).ops)
     {
-        auto bytecode = getFunctionBytecode(kClassConstructionSource, optLevel, 6);
-        REQUIRE(bytecode);
-        std::vector<std::string_view> table;
-        for (std::string& str : bytecode->second)
-            table.push_back(str);
-        std::optional<CompTimeBcFunction> module = Bytecode::fromFunctionBytecode(bytecode->first, table);
-        REQUIRE(module);
-
-        BytecodeBuilder bcb;
-        for (int child = 0; child < 6; child++)
-        {
-            bcb.beginFunction(0);
-            bcb.emitABC(LOP_RETURN, 0, 1, 0);
-            bcb.endFunction(1, 0);
-        }
-
-        REQUIRE_EQ(extractCode(bytecode->first), extractCode(Bytecode::toFunctionBytecode(bcb, *module)));
+        BcInst& insn = fn->instOp(op);
+        // the class's member is added to the class the form made, not to the constant
+        if (insn.op == LOP_NEWCLASSMEMBER && insn.ops.size() == 3)
+            CHECK_EQ(fn->instOp(insn.ops[0]).op, LOP_NEWCLASSMEMBER);
+        else if (insn.op == LOP_NEWCLASSMEMBER)
+            made++;
     }
+    CHECK_EQ(made, 1);
+
+    checkRoundtripWithChildren(source, 2);
 }
 
 // A comparison used as a value compiles to two LOADBs, and the first one skips the second

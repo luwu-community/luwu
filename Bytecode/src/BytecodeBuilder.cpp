@@ -1305,6 +1305,10 @@ void BytecodeBuilder::writeClassShape(std::string& ss, const ClassShape& cs) con
         shapeFlags |= LBC_CLASSSHAPE_ENUM;
     if (cs.isVariant)
         shapeFlags |= LBC_CLASSSHAPE_VARIANT;
+    if (cs.isInLoop)
+        shapeFlags |= LBC_CLASSSHAPE_INLOOP;
+    if (cs.isTagBody)
+        shapeFlags |= LBC_CLASSSHAPE_TAGBODY;
     if (!cs.expectTargets.empty())
         shapeFlags |= LBC_CLASSSHAPE_EXPECTTARGETS;
     if (cs.parameterFields)
@@ -1312,6 +1316,7 @@ void BytecodeBuilder::writeClassShape(std::string& ss, const ClassShape& cs) con
     if (!cs.staticPositions.empty())
         shapeFlags |= LBC_CLASSSHAPE_STATICPOSITIONS;
     writeVarInt(ss, shapeFlags);
+    writeVarInt(ss, uint32_t(cs.line));
     // Each member's name and flags byte are written together (properties first, then methods,
     // matching offset order) so the reader can fill in offsetToMember/memberFlags in one pass.
     for (size_t i = 0; i < cs.propertyNames.size(); i++)
@@ -2247,7 +2252,7 @@ void BytecodeBuilder::validateInstructions() const
 
             if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_IMPLEMENTS)
             {
-                VREGRANGE(LUAU_INSN_C(insn), int(LBC_IMPLEMENTS_COUNT(insns[i + 1])) * 2);
+                VREGRANGE(LUAU_INSN_C(insn), int(LBC_IMPLEMENTS_REGISTERS(insns[i + 1])));
             }
             else if (LBC_NEWCLASSMEMBER_ISTRAITCOPY(LUAU_INSN_B(insn)) || LBC_NEWCLASSMEMBER_ISQUALIFIED(LUAU_INSN_B(insn)))
             {
@@ -2256,10 +2261,12 @@ void BytecodeBuilder::validateInstructions() const
             }
             else if (
                 LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_CONSTRUCTOR || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_RESOLVETRAITCOPIES ||
-                LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_IMPLEMENTED
+                LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_IMPLEMENTED || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_NEWCLASS
             )
             {
                 VREG(LUAU_INSN_C(insn));
+                // no released version has the form or the class shape's line
+                LUAU_ASSERT(LUAU_INSN_B(insn) != LBC_NEWCLASSMEMBER_NEWCLASS || getVersion() == LWBC_VERSION_WIP);
             }
             else
             {
@@ -3416,14 +3423,16 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
         {
             const char* variant = (*code & LBC_IMPLEMENTS_TAGVARIANT) ? " VARIANT" : "";
             const char* body = (*code & LBC_IMPLEMENTS_TAGBODY) ? " BODY" : "";
+            const char* declaration = (*code & LBC_IMPLEMENTS_TAGDECLARATION) ? " DECLARATION" : "";
             formatAppend(
                 result,
-                "NEWCLASSMEMBER R%d IMPLEMENTS R%d %d%s%s\n",
+                "NEWCLASSMEMBER R%d IMPLEMENTS R%d %d%s%s%s\n",
                 LUAU_INSN_A(insn),
                 LUAU_INSN_C(insn),
                 int(LBC_IMPLEMENTS_COUNT(*code)),
                 variant,
-                body
+                body,
+                declaration
             );
         }
         else if (LBC_NEWCLASSMEMBER_ISTRAITCOPY(LUAU_INSN_B(insn)) || LBC_NEWCLASSMEMBER_ISQUALIFIED(LUAU_INSN_B(insn)))
@@ -3452,6 +3461,10 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
         else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_RESOLVETRAITCOPIES)
         {
             formatAppend(result, "NEWCLASSMEMBER R%d RESOLVETRAITCOPIES\n", LUAU_INSN_A(insn));
+        }
+        else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_NEWCLASS)
+        {
+            formatAppend(result, "NEWCLASSMEMBER R%d NEWCLASS\n", LUAU_INSN_A(insn));
         }
         else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_IMPLEMENTED)
         {

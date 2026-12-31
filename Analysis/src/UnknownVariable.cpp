@@ -9,6 +9,8 @@
 #include <cctype>
 #include <limits>
 
+LUAU_FASTFLAG(DebugLuwuFinalBindings)
+
 namespace Luau
 {
 
@@ -45,12 +47,48 @@ struct DeclarationCollector : AstVisitor
 {
     std::vector<Declaration>& declarations;
     DenseHashMap<const AstNode*, const AstStatBlock*>& parentBlocks;
+    DenseHashSet<const AstLocal*>& assignedLocals;
+    DenseHashSet<AstName>& assignedGlobals;
     std::vector<Location> belowGlobs;
 
-    DeclarationCollector(std::vector<Declaration>& declarations, DenseHashMap<const AstNode*, const AstStatBlock*>& parentBlocks)
+    DeclarationCollector(
+        std::vector<Declaration>& declarations,
+        DenseHashMap<const AstNode*, const AstStatBlock*>& parentBlocks,
+        DenseHashSet<const AstLocal*>& assignedLocals,
+        DenseHashSet<AstName>& assignedGlobals
+    )
         : declarations(declarations)
         , parentBlocks(parentBlocks)
+        , assignedLocals(assignedLocals)
+        , assignedGlobals(assignedGlobals)
     {
+    }
+
+    void assign(const AstExpr* target)
+    {
+        if (const AstExprLocal* local = target->as<AstExprLocal>())
+            assignedLocals.insert(local->local);
+        else if (const AstExprGlobal* global = target->as<AstExprGlobal>())
+            assignedGlobals.insert(global->name);
+    }
+
+    bool visit(AstStatAssign* node) override
+    {
+        for (const AstExpr* target : node->vars)
+            assign(target);
+        return true;
+    }
+
+    bool visit(AstStatCompoundAssign* node) override
+    {
+        assign(node->var);
+        return true;
+    }
+
+    bool visit(AstStatFunction* node) override
+    {
+        assign(node->name);
+        return true;
     }
 
     bool visit(AstStatBlock* node) override
@@ -304,8 +342,9 @@ const char* constructName(const AstNode* statement)
 
 } // namespace
 
-UnknownVariableExplainer::UnknownVariableExplainer(AstStatBlock* root)
+UnknownVariableExplainer::UnknownVariableExplainer(AstStatBlock* root, Language language)
     : root(root)
+    , language(language)
 {
 }
 
@@ -315,7 +354,7 @@ void UnknownVariableExplainer::index()
     if (!root)
         return;
 
-    DeclarationCollector collector{declarations, parentBlocks};
+    DeclarationCollector collector{declarations, parentBlocks, assignedLocals, assignedGlobals};
     root->visit(&collector);
     belowGlobs = std::move(collector.belowGlobs);
     for (size_t i = 0; i < declarations.size(); ++i)
@@ -357,6 +396,35 @@ const std::vector<std::string>& UnknownVariableExplainer::globalsOf(const Scope&
         }
     }
     return globals;
+}
+
+// Luwu Final Bindings (rfcs/final-bindings.md): how to make `declaration` visible in the functions above it. None when the block
+// declares the name twice or something assigns to it. A final binding allows neither.
+UnknownSymbol::FinalHint UnknownVariableExplainer::finalHintFor(const Declaration& declaration, const std::vector<size_t>& sameName) const
+{
+    const bool canDeclareFinal = FFlag::DebugLuwuFinalBindings && language == Language::Luwu;
+    const bool isAssigned = assignedLocals.contains(declaration.local) || assignedGlobals.contains(declaration.local->name);
+    if (!canDeclareFinal || declaration.local->isExported || isAssigned)
+        return UnknownSymbol::FinalHint::None;
+
+    const AstStatBlock* const* block = parentBlocks.find(declaration.owner);
+    for (size_t i : sameName)
+    {
+        const Declaration& other = declarations[i];
+        const AstStatBlock* const* otherBlock = other.local != declaration.local ? parentBlocks.find(other.owner) : nullptr;
+        if (otherBlock && isStatement(other) && *otherBlock == *block)
+            return UnknownSymbol::FinalHint::None;
+    }
+
+    if (declaration.kind == DeclarationKind::LocalFunction)
+        return UnknownSymbol::FinalHint::Function;
+
+    const AstStatLocal* values = declaration.owner->as<AstStatLocal>();
+    if (!values || values->values.size == 0)
+        return UnknownSymbol::FinalHint::None;
+
+    const bool holdsFunction = values->vars.size == 1 && values->values.data[0]->is<AstExprFunction>();
+    return holdsFunction ? UnknownSymbol::FinalHint::Function : UnknownSymbol::FinalHint::Value;
 }
 
 // Words Luwu uses or reserves as keywords. A stray one is unfinished syntax, not a misspelling: `match x` isn't `math`.
@@ -456,6 +524,8 @@ UnknownVariableExplanation UnknownVariableExplainer::explain(const AstExprGlobal
         {
             result.unbound = UnknownSymbol::Unbound::BeforeDefinition;
             result.definition = declaration.local->location;
+            if (crossesFunction(site.ancestry, *parentBlocks.find(declaration.owner)))
+                result.finalHint = finalHintFor(declaration, *sameName);
             return result;
         }
     }
@@ -549,6 +619,7 @@ UnknownSymbol unknownVariableError(
     error.unbound = explanation.unbound;
     error.meant = std::move(explanation.meant);
     error.definition = explanation.definition;
+    error.finalHint = explanation.finalHint;
     for (DiagnosticNote& note : explanation.notes)
         notes.push_back(std::move(note));
     return error;
