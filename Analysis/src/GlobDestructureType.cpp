@@ -155,12 +155,26 @@ struct GlobTypeReader
         return result;
     }
 
+    // Luwu bundles: one position per value, which has no name. The methods aren't listed.
+    static ValueNames readBundle(const BundleShape& shape)
+    {
+        if (shape.head.empty())
+            return shape.rest ? unlistable("its type doesn't say how many values it has") : nothing("an empty bundle");
+
+        ValueNames result;
+        result.positions.resize(shape.head.size());
+        return result;
+    }
+
     ValueNames readExternType(const ExternType* type)
     {
+        if (std::optional<BundleShape> shape = bundleShape(type))
+            return readBundle(*shape);
+
         ValueNames result;
         for (const ExternType* cls = type; cls; cls = cls->parent ? get<ExternType>(follow(*cls->parent)) : nullptr)
         {
-            for (const auto& [name, prop] : cls->props)
+            for (const auto& [name, prop] : cls->props())
             {
                 bool isMetamethod = name.rfind("__", 0) == 0;
                 bool isReadable = prop.readTy && (!prop.isPrivate || isInsideClassDeclaration(cls, moduleName, location));
