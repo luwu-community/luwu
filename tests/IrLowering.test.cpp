@@ -8897,7 +8897,8 @@ TEST_CASE_FIXTURE(LoweringFixture, "CollectionMethodBuiltinsRunInline")
     ScopedFastFlag collections{FFlag::DebugLuwuBuiltinClasses, true};
 
     // Luwu collections: `v:at(i)` is the builtin's FASTCALL2 on an untyped receiver. The builtin reads the entry inline
-    // from the storage block after checking for a `Vec` or `VecDeque`, and anything else falls back to the NAMECALL.
+    // from the storage block after checking for a `Vec` or `VecDeque`. An `OrderedMap` runs the builtin's C function in
+    // bb_fallback_2, and anything else falls back to the NAMECALL.
     CHECK_EQ(
         "\n" + getCodegenAssembly(
                    R"(
@@ -8915,7 +8916,7 @@ bb_bytecode_0:
   implicit CHECK_SAFE_ENV exit(0)
   CHECK_TAG R0, tobject, bb_fallback_1
   %3 = LOAD_POINTER R0
-  CHECK_STORAGE %3, 3i, bb_fallback_1
+  CHECK_STORAGE %3, 3i, bb_fallback_2
   %6 = LOAD_STORAGE %3
   CHECK_TAG R1, tnumber, bb_fallback_1
   %9 = LOAD_DOUBLE R1
@@ -8925,12 +8926,44 @@ bb_bytecode_0:
   CHECK_CMP_INT %11, %12, u_lt, bb_fallback_1
   COPY_STORAGE_ENTRY R2, %6, %11
   ADJUST_STACK_TO_REG R2, 1i
-  JUMP bb_2
-bb_2:
+  JUMP bb_3
+bb_3:
+  JUMP bb_4
+bb_4:
   INTERRUPT 6u
   RETURN R2, -1i
 )"
     );
+}
+
+TEST_CASE_FIXTURE(LoweringFixture, "OrderedMapMethodBuiltinsRunWithoutACall")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag collections{FFlag::DebugLuwuBuiltinClasses, true};
+    assemblyOptions.includeOutlinedCode = true;
+
+    // Luwu collections: 64 is LUAR_STORAGE_MAP. An `OrderedMap` runs `get` with INVOKE_FASTCALL and goes on to the return.
+    // Only other receivers reach the NAMECALL and the CALL in bb_fallback_1.
+    std::string code = getCodegenAssembly(
+        R"(
+local function get(m, k)
+    return m:get(k)
+end
+)",
+        /* includeIrTypes= */ false,
+        /* debugLevel= */ 1,
+        /* optimizationLevel= */ 2
+    );
+    CHECK(code.find(R"(
+bb_fallback_2:
+  %17 = LOAD_POINTER R0
+  CHECK_STORAGE %17, 64i, bb_fallback_1
+  SET_SAVEDPC 2u
+  %20 = INVOKE_FASTCALL 141u, R2, R0, R1, undef, 2i, -1i
+  CHECK_FASTCALL_RES %20, bb_fallback_1
+  ADJUST_STACK_TO_REG R2, %20
+  JUMP bb_3
+)") != std::string::npos);
 }
 
 TEST_CASE_FIXTURE(LoweringFixture, "CollectionsFastMethodsRunWithoutACall")

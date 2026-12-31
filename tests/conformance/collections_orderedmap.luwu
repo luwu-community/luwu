@@ -1,0 +1,366 @@
+--!nocheck
+-- Luwu collections: random changes to an OrderedMap of every size, compared with a simple model of it
+
+--- What an OrderedMap should hold: a list of the keys in order and a table of the values
+class Model()
+    keys = {}
+    values = {}
+
+    function place(self, key)
+        return table.find(self.keys, key)
+    end
+
+    function insert(self, position, key, value)
+        -- allow(if-const): this branch doesn't have `if const`
+        const from = self:place(key)
+        if from then
+            table.remove(self.keys, from)
+        end
+        table.insert(self.keys, position, key)
+        self.values[key] = value
+    end
+
+    function remove(self, key)
+        -- allow(if-const): this branch doesn't have `if const`
+        const from = self:place(key)
+        if from then
+            table.remove(self.keys, from)
+        end
+        const value = self.values[key]
+        self.values[key] = nil
+        return value
+    end
+end
+
+-- an OrderedMap agrees with a Model through random changes, at sizes on both sides of where it starts keeping a hash
+-- table (8 keys) and where its block grows
+do
+    local function check(map, model, pool)
+        assert(#map == #model.keys)
+        for position, key in model.keys do
+            const found, value = map:at(position)
+            assert(found == key and value == model.values[key])
+            assert(map:index(key) == position and map:get(key) == value and map:has(key))
+        end
+        -- allow(loop-when): this branch doesn't have `when`
+        for _, key in pool do
+            if model.values[key] == nil then
+                assert(map:get(key) == nil and not map:has(key) and map:index(key) == nil)
+            end
+        end
+        local visited = 0
+        for key, value in map do
+            visited += 1
+            assert(key == model.keys[visited] and value == model.values[key])
+        end
+        assert(visited == #model.keys)
+    end
+
+    -- the first keys are of every type because a small map compares each type in a different way
+    local function makepool(size)
+        const pool = { true, false, vector.create(1, 2, 3), bundle.pack(1, "x"), {}, 0.5, function() end }
+        for i = #pool + 1, size do
+            pool[i] = if i % 2 == 0 then i else `key{i}`
+        end
+        return pool
+    end
+
+    -- makes one random change to both
+    local function change(map, model, pool, step)
+        const key = pool[math.random(#pool)]
+        const count = #model.keys
+        const from = model:place(key)
+        const action = math.random(9)
+        if action <= 3 then
+            map:set(key, step)
+            if from then
+                model.values[key] = step
+            else
+                model:insert(count + 1, key, step)
+            end
+        elseif action <= 5 then
+            assert(map:remove(key) == model:remove(key))
+        elseif action == 6 then
+            const position = math.random(if from then count else count + 1)
+            map:insert(position, key, { step })
+            model:insert(position, key, (map:get(key)))
+        elseif action == 7 and from then
+            const position = math.random(count)
+            map:move(key, position)
+            model:insert(position, key, model.values[key])
+        elseif action == 8 and from then
+            const other = model.keys[math.random(count)]
+            const to = model:place(other)
+            map:swap(key, other)
+            model.keys[from], model.keys[to] = other, key
+        elseif action == 9 then
+            map:sort(function(a, b)
+                return tostring(a) < tostring(b)
+            end)
+            table.sort(model.keys, function(a, b)
+                return tostring(a) < tostring(b)
+            end)
+        end
+    end
+
+    local function run(size)
+        const pool = makepool(size)
+        while #pool > size do
+            table.remove(pool)
+        end
+        const map = collections.OrderedMap()
+        const model = Model()
+        check(map, model, pool)
+        for step = 1, 200 do
+            change(map, model, pool, step)
+            if step % 7 == 0 then
+                collectgarbage("collect")
+            end
+            check(map, model, pool)
+        end
+    end
+
+    for _, size in { 1, 2, 3, 7, 8, 9, 12, 16, 17, 40 } do
+        run(size)
+    end
+
+    -- The VM cuts the order of a map with more than 128 slots into chunks. The changes below fill, split, empty, and
+    -- join the chunks.
+    local function loopwhilechanging(map, model)
+        local previous = nil
+        local steps = 0
+        for key, value in map do
+            const at = if previous == nil then 1 else model:place(previous) + 1
+            assert(key == model.keys[at] and value == model.values[key])
+            previous = key
+            steps += 1
+            -- allow(guard): this branch doesn't have guards
+            if steps == 400 then
+                return
+            end
+
+            const count = #model.keys
+            const other = model.keys[math.random(count)]
+            const action = math.random(4)
+            if action == 1 and other ~= key then
+                assert(map:remove(other) == model:remove(other))
+            elseif action == 2 then
+                const position = math.random(count)
+                map:move(other, position)
+                model:insert(position, other, model.values[other])
+            elseif action == 3 then
+                map:insert(at, `during{steps}`, steps)
+                model:insert(at, `during{steps}`, steps)
+            elseif action == 4 then
+                -- the loop continues from the new position of a key that the body removes and adds again
+                map:remove(key)
+                model:remove(key)
+                const position = math.random(count)
+                map:insert(position, key, steps)
+                model:insert(position, key, steps)
+            end
+        end
+    end
+
+    local function runlarge(size)
+        const map = collections.OrderedMap()
+        const model = Model()
+        const pool = makepool(size)
+        local added = 0
+        for i, key in pool do
+            map:set(key, i)
+            model:insert(i, key, i)
+        end
+
+        const function add(position)
+            added += 1
+            map:insert(position, `new{added}`, added)
+            model:insert(position, `new{added}`, added)
+        end
+        const function remove(position)
+            const key = map:at(position)
+            assert(key == model.keys[position] and map:remove(key) == model:remove(key))
+        end
+        const function verify()
+            check(map, model, pool)
+        end
+
+        for step = 1, 600 do
+            change(map, model, pool, step)
+        end
+        verify()
+        -- one place gets every new entry
+        const middle = #model.keys // 2
+        for i = 1, 400 do
+            add(middle + i % 3)
+        end
+        verify()
+        for i = 1, 400 do
+            add(1)
+        end
+        verify()
+        -- `remove` empties whole chunks in the middle of the map, then at the start and the end
+        for i = 1, 500 do
+            remove(#model.keys // 2)
+        end
+        verify()
+        for i = 1, math.min(300, (#model.keys - 1) // 2) do
+            remove(1)
+            remove(#model.keys)
+        end
+        verify()
+        collectgarbage("collect")
+        loopwhilechanging(map, model)
+        verify()
+        -- the oldest entry leaves as a new one comes in, and used keys go to the end
+        for i = 1, size * 2 do
+            add(#model.keys + 1)
+            remove(1)
+            if i % 2 == 0 then
+                const key = model.keys[math.random(#model.keys)]
+                map:move(key, #model.keys)
+                model:insert(#model.keys, key, model.values[key])
+            end
+        end
+        verify()
+        for i = 1, 200 do
+            const a, b = model.keys[math.random(#model.keys)], model.keys[math.random(#model.keys)]
+            map:movebefore(a, b)
+            if a ~= b then
+                const value = model:remove(a)
+                model:insert(model:place(b), a, value)
+            end
+            map:moveafter(b, a)
+            if a ~= b then
+                const value = model:remove(b)
+                model:insert(model:place(a) + 1, b, value)
+            end
+        end
+        verify()
+        map:sort(function(a, b)
+            return tostring(a) < tostring(b)
+        end)
+        table.sort(model.keys, function(a, b)
+            return tostring(a) < tostring(b)
+        end)
+        verify()
+        while #model.keys > 0 do
+            remove(math.random(#model.keys))
+            if #model.keys % 500 == 0 or #model.keys == 128 or #model.keys == 129 then
+                verify()
+            end
+        end
+        verify()
+        for i = 1, 300 do
+            add(math.random(#model.keys + 1))
+        end
+        verify()
+    end
+
+    for _, size in { 129, 256, 257, 1024, 3000 } do
+        runlarge(size)
+    end
+end
+
+-- a map with an index finds the same keys as a table does, for every type of key
+do
+    local function makekeys(count)
+        const keys = { true, false, math.huge, -math.huge, 0.1 }
+        for i = 1, count do
+            table.insert(keys, i)
+            table.insert(keys, i / 1024)
+            table.insert(keys, -i * 2 ^ 40)
+            table.insert(keys, `key{i}`)
+            table.insert(keys, string.rep("long", i))
+            table.insert(keys, vector.create(i, 0, 0))
+            table.insert(keys, vector.create(i % 7, i // 7, -i))
+            table.insert(keys, bundle.pack(i, `b{i}`))
+            table.insert(keys, { i })
+            table.insert(keys, function()
+                return i
+            end)
+            table.insert(keys, buffer.create(1))
+            table.insert(keys, coroutine.create(print))
+            table.insert(keys, newproxy())
+            if integer then
+                table.insert(keys, integer.create(i))
+            end
+        end
+        return keys
+    end
+
+    local function compare(map, held, keys)
+        local count = 0
+        for i, key in keys do
+            assert(map:get(key) == held[key] and map:has(key) == (held[key] ~= nil), `key {i}`)
+            count += if held[key] == nil then 0 else 1
+        end
+        assert(#map == count)
+        assert(map:get(0 / 0) == nil and map:get(nil) == nil and not map:has(vector.create(0 / 0, 0, 0)))
+    end
+
+    local function run(count)
+        const keys = makekeys(count)
+        const map = collections.OrderedMap()
+        const held = {}
+        for i, key in keys do
+            map:set(key, i)
+            held[key] = i
+        end
+        compare(map, held, keys)
+        for i = 1, #keys * 4 do
+            const key = keys[math.random(#keys)]
+            if math.random(2) == 1 then
+                map:set(key, i)
+                held[key] = i
+            else
+                assert(map:remove(key) == held[key])
+                held[key] = nil
+            end
+        end
+        compare(map, held, keys)
+        -- an equal bundle, vector, and zero is the same key
+        map:set(bundle.pack(1, "b1"), "bundle")
+        map:set(vector.create(1, 0, 0), "vector")
+        map:set(0, "zero")
+        assert(map:get(bundle.pack(1, "b1")) == "bundle" and map:get(vector.create(1, -0, 0)) == "vector")
+        assert(map:get(-0) == "zero" and map:remove(-0) == "zero" and not map:has(0))
+        collectgarbage("collect")
+        for _, key in keys do
+            map:remove(key)
+        end
+        assert(#map == 0 and map:at(1) == nil)
+    end
+
+    run(1)
+    run(3)
+    run(120)
+end
+
+-- removing the oldest entry and adding a new one doesn't grow the map, even with every slot in use
+do
+    local function checkbounded(size)
+        const map = collections.OrderedMap()
+        for i = 1, size do
+            map:set(i, i)
+        end
+        const function churn(first, last)
+            for i = first, last do
+                assert(map:remove(i) == i)
+                map:set(i + size, i + size)
+            end
+            collectgarbage("collect")
+            return collectgarbage("count")
+        end
+        const before = churn(1, size)
+        const after = churn(size + 1, size * 8)
+        assert(after <= before + 1, `{size} entries grew from {before} to {after} KB`)
+        assert(#map == size and map:at(1) == size * 8 + 1 and map:index(size * 9) == size)
+    end
+
+    for _, size in { 8, 128, 1024 } do
+        checkbounded(size)
+    end
+end
+
+return "OK"
