@@ -170,6 +170,10 @@ static void validateclass(global_State* g, Class* lco)
         validateobjref(g, obj, obj2gco(lco->valuemetamethods.records[i].name));
     if (lco->objectmetatable)
         validateobjref(g, obj, obj2gco(lco->objectmetatable));
+    if (lco->outerclass)
+        validateobjref(g, obj, obj2gco(lco->outerclass));
+    if (lco->nameinouter)
+        validateobjref(g, obj, obj2gco(lco->nameinouter));
 
     if (!lco->istrait)
         return;
@@ -1088,6 +1092,10 @@ static void enumclass(EnumContext* ctx, Class* lco)
         enumedge(ctx, obj, obj2gco(lco->classmetatable), "metatable");
     if (lco->objectmetatable)
         enumedge(ctx, obj, obj2gco(lco->objectmetatable), "instancemetatable");
+    if (lco->outerclass)
+        enumedge(ctx, obj, obj2gco(lco->outerclass), "outerclass");
+    if (lco->nameinouter)
+        enumedge(ctx, obj, obj2gco(lco->nameinouter), "membername");
 }
 
 static void enumobject(EnumContext* ctx, Object* inst)
