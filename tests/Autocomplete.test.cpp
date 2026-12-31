@@ -48,6 +48,7 @@ LUAU_FASTFLAG(DebugLuwuEncourageInline)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuauExportValueTypecheck)
 LUAU_FASTFLAG(LuwuTableDiscard)
+LUAU_FASTFLAG(DebugLuwuMatchExpressions)
 
 using namespace Luau;
 
@@ -4051,6 +4052,76 @@ TEST_CASE_FIXTURE(ACBuiltinsFixture, "autocomplete_bundle_literals_against_union
     CHECK(!ac.entryMap.count("join"));
 }
 
+// Luwu bundles: comparing a bundle's position with a string completes the singletons the position can be, which a
+// function's multiple returns put there
+TEST_CASE_FIXTURE(ACBuiltinsFixture, "autocomplete_string_singletons_compared_with_bundle_positions")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuDestructuring, true},
+    };
+
+    check(R"(
+        type Status = "ok" | "err"
+        local function status(): (Status, number)
+            return "ok", 1
+        end
+        local r = .(status())
+        if r.1 == "@1" then
+        end
+        local label = if r.1 == "@2" then 1 else 2
+    )");
+
+    for (char marker : {'1', '2'})
+    {
+        auto ac = autocomplete(marker);
+        CHECK(ac.entryMap.count("ok"));
+        CHECK(ac.entryMap.count("err"));
+        CHECK_EQ(ac.context, AutocompleteContext::String);
+    }
+}
+
+// Luwu bundles: a `.(...)` literal where a union of bundles goes completes their strings, and marks their booleans as
+// fitting
+TEST_CASE_FIXTURE(ACBuiltinsFixture, "autocomplete_dot_positional_literals_against_unions_of_bundles")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuDestructuring, true},
+    };
+
+    check(R"(
+        type Event = .("join", number) | .("leave", string) | .("kick", string)
+        local any: Event = .("@1", 1)
+        local named: Event = .("@2", "spam")
+        local flagged: .(true, number) | .(false, string) = .(@3)
+    )");
+
+    auto ac = autocomplete('1');
+    CHECK(ac.entryMap.count("join"));
+    CHECK(ac.entryMap.count("leave"));
+    CHECK(ac.entryMap.count("kick"));
+
+    ac = autocomplete('2');
+    CHECK(ac.entryMap.count("leave"));
+    CHECK(ac.entryMap.count("kick"));
+    CHECK(!ac.entryMap.count("join"));
+
+    ac = autocomplete('3');
+    REQUIRE(ac.entryMap.count("true"));
+    REQUIRE(ac.entryMap.count("false"));
+    CHECK_EQ(ac.entryMap["true"].typeCorrect, TypeCorrectKind::Correct);
+    CHECK_EQ(ac.entryMap["false"].typeCorrect, TypeCorrectKind::Correct);
+}
+
 TEST_CASE_FIXTURE(ACFixture, "autocomplete_string_singletons_in_trait_arguments")
 {
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
@@ -7210,6 +7281,138 @@ TEST_CASE_FIXTURE(ACFixture, "destructuring_hidden_local_is_not_suggested")
     CHECK(!ac.entryMap.count(kDestructuredLocalName));
 }
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the `.{...}` after a type test completes the fields of the class it tests for, in a
+// condition and in a `case` pattern
+TEST_CASE_FIXTURE(ACFixture, "type_test_pattern_keys_complete_the_class_fields")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    check(R"(
+        class Point
+            x: number
+            y: number
+        end
+        class Segment
+            start: Point
+            label: string
+        end
+        local function f(p: Point | string, s: Segment | number)
+            if p is Point {@1} then end
+            if p is Point {x, @2} then end
+            if s is Segment {start as .{@3}} then end
+            local _ = match p
+                case is Point {@4} then 1
+                else 2
+        end
+    )");
+
+    AutocompleteResult ac = autocomplete('1');
+    CHECK_EQ(ac.context, AutocompleteContext::Property);
+    CHECK(ac.entryMap.count("x"));
+    CHECK(ac.entryMap.count("y"));
+    CHECK(!ac.entryMap.count("p"));
+
+    ac = autocomplete('2');
+    CHECK(!ac.entryMap.count("x"));
+    CHECK(ac.entryMap.count("y"));
+
+    ac = autocomplete('3');
+    CHECK(ac.entryMap.count("x"));
+    CHECK(!ac.entryMap.count("label"));
+
+    ac = autocomplete('4');
+    CHECK_EQ(ac.context, AutocompleteContext::Property);
+    CHECK(ac.entryMap.count("x"));
+    CHECK(ac.entryMap.count("y"));
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a table pattern completes the keys of the tested value
+TEST_CASE_FIXTURE(ACFixture, "table_pattern_autocomplete_offers_keys")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    check(R"(
+        type Event = { kind: string, pos: { x: number, y: number } }
+        local function f(event: Event)
+            if event is {@1} then end
+            if event is { kind, @2} then end
+            if event is { pos.{@3} } then end
+            local _ = match event
+                case {@4} then 1
+                else 2
+        end
+    )");
+
+    for (char marker : {'1', '4'})
+    {
+        CAPTURE(marker);
+        AutocompleteResult ac = autocomplete(marker);
+        CHECK_EQ(ac.context, AutocompleteContext::Property);
+        CHECK(ac.entryMap.count("kind"));
+        CHECK(ac.entryMap.count("pos"));
+        CHECK(!ac.entryMap.count("event"));
+    }
+
+    AutocompleteResult ac = autocomplete('2');
+    CHECK(!ac.entryMap.count("kind"));
+    CHECK(ac.entryMap.count("pos"));
+
+    ac = autocomplete('3');
+    CHECK(ac.entryMap.count("x"));
+    CHECK(!ac.entryMap.count("kind"));
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): an element of a type test's `.(...)` declares a local, so nothing is offered there, and a
+// `.{...}` nested in one completes the field it destructures
+TEST_CASE_FIXTURE(ACFixture, "type_test_positional_pattern_elements_complete_nothing")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    check(R"(
+        class Point(x: number, y: number) end
+        class Segment(start: Point, label: string) end
+        local function f(p: Point | string, s: Segment | number)
+            if p is Point(@1) then end
+            if p is Point(x, @2) then end
+            if s is Segment(start.{@3}) then end
+            local _ = match p
+                case is Point(@4) then 1
+                else 2
+        end
+    )");
+
+    for (char marker : {'1', '2', '4'})
+    {
+        INFO(marker);
+        AutocompleteResult ac = autocomplete(marker);
+        CHECK(ac.entryMap.empty());
+        CHECK_EQ(ac.context, AutocompleteContext::Unknown);
+    }
+
+    AutocompleteResult ac = autocomplete('3');
+    CHECK_EQ(ac.context, AutocompleteContext::Property);
+    CHECK(ac.entryMap.count("x"));
+    CHECK(ac.entryMap.count("y"));
+    CHECK(!ac.entryMap.count("label"));
+}
+
 // Luwu Destructuring (rfcs/destructuring.md): a `.` alone where an expression goes starts a `.{...}` table, so nothing
 // is offered after it, not every global
 TEST_CASE_FIXTURE(ACFixture, "a_bare_dot_in_an_expression_completes_nothing")
@@ -7316,12 +7519,51 @@ TEST_CASE_FIXTURE(ACFixture, "match_arm_then_completes_the_keyword")
     CHECK(ac.entryMap.count("when"));
 }
 
+// Luwu try expressions: the `then` of a `catch` arm and of `try const x = e` completes as the keyword too
+TEST_CASE_FIXTURE(ACFixture, "try_arm_then_completes_the_keyword")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    check(R"(
+        local thenable = 1
+        local function load(): number
+            return thenable
+        end
+        try load()
+        catch is string then@1
+            print(thenable)
+        catch err @2
+        end
+        try const loaded = load() then@3
+            print(loaded)
+        catch err then
+            print(err)
+        end
+    )");
+
+    for (char marker : {'1', '2', '3'})
+    {
+        CAPTURE(marker);
+        auto ac = autocomplete(marker);
+        CHECK_EQ(ac.context, AutocompleteContext::Keyword);
+        CHECK(ac.entryMap.count("then"));
+        CHECK(!ac.entryMap.count("thenable"));
+    }
+    CHECK(autocomplete('2').entryMap.count("when"));
+}
+
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): every query an editor's hover, docs and autocomplete
-// make answers at every position of `match` expressions and statements, finished or still being typed, without crashing
+// make answers at every position of a `match` or a `try` with arms, finished or still being typed, without crashing
 TEST_CASE_FIXTURE(ACFixture, "every_query_at_every_position_of_a_match")
 {
     ScopedFastFlag sffs[] = {
         {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::DebugLuwuTryExpressions, true},
         {FFlag::LuwuIfLocal, true},
         {FFlag::LuwuDoExpr, true},
     };
@@ -7360,6 +7602,28 @@ print(f(1))
         "local x = 1\nlocal y = match x\n    case is 1 then\n",
         "match\n",
         "local x = 1\nmatch x\nend\n",
+        R"(local function load(): number
+    return 4
+end
+const label = try const n = load() when n > 2 then "big" else "small" catch is string then "raised" catch err then "failed"
+try load()
+catch err is string when err ~= "" then
+    print(err, label)
+catch other then
+    print(other)
+end
+try const n = load()
+catch err implements Error then
+    print(err)
+end
+)",
+        "try f()\ncatch err\n",
+        "try f()\ncatch\n",
+        "try const\n",
+        "try const n = f()\n",
+        "try const n = f() when\n",
+        "local y = try const n = f() when n then n\n",
+        "local y = try f() catch\n",
     };
 
     for (const char* source : sources)
