@@ -19,6 +19,7 @@
 
 #include "Luau/ClassMemberNames.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -102,9 +103,16 @@ Class* luaR_newclass(
     classdef->constantoverridecount = 0;
     classdef->overriddendefaults = NULL;
     classdef->compiledcopies = NULL;
+    classdef->fastmethods = NULL;
     classdef->versionsbytrait = NULL;
     classdef->objectpositions = NULL;
     classdef->objectpositioncount = -1;
+    classdef->typeofname = NULL;
+    classdef->nativedatasize = 0;
+    classdef->nativedestructor = NULL;
+    classdef->hostnamespace = NULL;
+    classdef->madeby = MadeBy::User;
+    classdef->isopaque = false;
     classdef->outerclass = NULL;
     classdef->nameinouter = NULL;
 
@@ -115,6 +123,7 @@ Class* luaR_newclass(
         trait->neededtraits = NULL;
         trait->copiesfromneeded = NULL;
         trait->copyowners = NULL;
+        trait->nativeneeds = NULL;
         trait->isenum = false;
         trait->resolvestate = LUAR_TRAITCOPIES_PENDING;
         trait->needsobject = false;
@@ -333,8 +342,10 @@ size_t luaR_classsize(const Class* classdef)
            (classdef->fielddefaults ? classdef->fieldcount * sizeof(TValue) : 0) +
            // ... plus what it keeps about the traits it implements ...
            (classdef->traitcount * sizeof(ImplementedTrait)) + (classdef->constantoverridecount * sizeof(uint32_t)) +
-           // ... plus the offsets of its positional members.
-           (classdef->objectpositions ? classdef->objectpositioncount * sizeof(uint32_t) : 0);
+           // ... plus the offsets of its positional members ...
+           (classdef->objectpositions ? classdef->objectpositioncount * sizeof(uint32_t) : 0) +
+           // ... plus a builtin class's fast methods.
+           (classdef->fastmethods ? classdef->membercount * sizeof(luaR_FastMethod) : 0);
 }
 
 bool luaR_closureisinit(const Class* classdef, const Closure* cl)
@@ -367,7 +378,7 @@ bool luaR_closureistraitinit(const Class* classdef, const Closure* cl)
 
 bool luaR_isvminternalfunction(lua_State* L, const Closure* cl)
 {
-    return !cl->isC && (cl->l.p->flags & LPF_VM_INTERNAL) != 0;
+    return cl->isC ? cl->isnativeinit != 0 : (cl->l.p->flags & LPF_VM_INTERNAL) != 0;
 }
 
 bool luaR_closureownsprivateaccess(const Class* classdef, const Closure* cl)
@@ -506,6 +517,17 @@ void luaR_checkprivatemember(lua_State* L, const TValue* key, const Class* class
     
     // A builtin doesn't count as native code here: Luwu code reaching a member through one (pcall, xpcall, coroutine lib fns)
     // is still checked (see luaR_callinglua).
+    //
+    // Luwu builtin classes: no code but the VM's may use a builtin class's private fields. They hold pointers and sizes that
+    // the VM trusts, like the storage block of a container. Luwu code can also get here without a Lua frame: a coroutine
+    // that starts in `pcall` has none.
+    if (classdef->madeby == MadeBy::Builtin && offset < classdef->fieldcount)
+    {
+        if (classdef->isopaque && ttisstring(key))
+            luaG_classmembererror(L, classdef, /* isobject= */ true, tsvalue(key));
+        luaG_privateaccesserror(L, key, classdef->name);
+    }
+
     if (!cl || cl->isC)
         return;
 
@@ -517,7 +539,28 @@ void luaR_checkprivatemember(lua_State* L, const TValue* key, const Class* class
     if ((classdef->members[offset].flags & LBC_CLASSMEMBER_NESTED) && luaR_isdeclaredin(cl->l.p->ownerclass, classdef))
         return;
 
+    // Luwu opaque values: an opaque class doesn't confirm that a private member exists. A private field can only be
+    // reached through an object, and a private static member is reported as read through the class.
+    if (classdef->isopaque && ttisstring(key))
+        luaG_classmembererror(L, classdef, offset < classdef->fieldcount, tsvalue(key));
+
     luaG_privateaccesserror(L, key, classdef->name);
+}
+
+bool luaR_isopaque(lua_State* L, const TValue* value)
+{
+    if (ttisclass(value))
+        return classvalue(value)->isopaque;
+    if (ttisobject(value))
+        return objectvalue(value)->lclass->isopaque;
+
+    LuaTable* metatable = NULL;
+    if (ttistable(value))
+        metatable = hvalue(value)->metatable;
+    else if (ttisuserdata(value))
+        metatable = uvalue(value)->metatable;
+
+    return metatable && !l_isfalse(luaH_getstr(metatable, luaS_new(L, LUWU_OPAQUE_MARK)));
 }
 
 // defined with the trait helpers below
@@ -903,6 +946,21 @@ static int luaR_traitmethodcont(lua_State* L, int status)
     return lua_gettop(L);
 }
 
+// Luwu Traits (rfcs/classes/traits.md): whether `fn` is a trait method's dispatcher (luaR_traitmethod) rather than a function
+// the trait defines, which may be a C function too
+static bool luaR_istraitdispatcher(const TValue* fn)
+{
+    return ttisfunction(fn) && clvalue(fn)->isC && clvalue(fn)->c.f == luaR_traitmethod;
+}
+
+// Luwu Traits (rfcs/classes/traits.md): gives a class's copy of a trait function the class's private access. A shared C
+// function has no proto to stamp.
+static void luaR_stamptraitcopy(lua_State* L, Closure* copy, Class* classdef)
+{
+    if (!copy->isC)
+        luaR_stampownerclass(L, copy->l.p, classdef);
+}
+
 // The metamethod `name` of `classdef`'s objects
 static void luaR_addobjectmetamethod(lua_State* L, Class* classdef, TString* name, const TValue* value)
 {
@@ -987,6 +1045,8 @@ void luaR_addclassmember(lua_State* L, Class* classdef, TString* name, TValue* v
     {
         LUAU_ASSERT(luaR_initslot(L, classdef) == offsetint);
         classdef->initoffset = offsetint;
+        if (mcl->isC)
+            mcl->isnativeinit = 1;
     }
     else if (name == luaS_newlstr(L, "__defaults", 10))
     {
@@ -1001,11 +1061,12 @@ void luaR_addclassmember(lua_State* L, Class* classdef, TString* name, TValue* v
 
 void luaR_addvaluemetamethod(lua_State* L, Class* classdef, TString* name, const TValue* fn, uint32_t flags)
 {
-    // the compiler only passes the names the registry allows on values (Luau::ClassMemberName::onValues)
-    LUAU_ASSERT(ttisfunction(fn) && !clvalue(fn)->isC);
+    // the compiler and luaR_newbuiltinclass only pass the names the registry allows on values (Luau::ClassMemberName::onValues)
+    LUAU_ASSERT(ttisfunction(fn));
     LUAU_ASSERT(Luau::findClassMemberName(getstr(name)) && Luau::findClassMemberName(getstr(name))->onValues);
 
-    luaR_stampownerclass(L, clvalue(fn)->l.p, classdef);
+    if (!clvalue(fn)->isC)
+        luaR_stampownerclass(L, clvalue(fn)->l.p, classdef);
 
     Member* metamethod = luaR_findvaluemetamethod(classdef, name);
     if (!metamethod)
@@ -1363,11 +1424,24 @@ Object* luaR_newobjectuninit(lua_State* L, Class* classdef)
     // fills every one of them immediately, with nothing in between that could trigger a GC step --
     // traverseobject reads them all.
     uint32_t nummembers = classdef->fieldcount;
-    Object* object = luaM_newgco(L, Object, luaR_objectsize(nummembers), L->activememcat);
+    uint32_t nativedatasize = classdef->nativedatasize;
+    size_t size = nativedatasize == 0 ? luaR_objectsize(nummembers) : luaR_nativeallocsize(nummembers, nativedatasize);
+    Object* object = luaM_newgco(L, Object, size, L->activememcat);
     luaC_init(L, object, LUA_TOBJECT);
+    object->storagekind = nativedatasize == 0 ? LUAR_STORAGE_NONE : LUAR_STORAGE_NATIVE;
     object->lclass = classdef;
     object->numberofmembers = nummembers;
+    classdef->stage = ClassStage::Constructed;
 
+    // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the data is zeroed, so a destructor can tell what construction
+    // never got to
+    if (LUAU_UNLIKELY(nativedatasize != 0))
+    {
+        LuauNativeData* native = luaR_nativedata(object);
+        native->size = nativedatasize;
+        native->dtor = classdef->nativedestructor;
+        memset(native + 1, 0, nativedatasize);
+    }
     return object;
 }
 
@@ -1377,11 +1451,8 @@ Object* luaR_newobject(lua_State* L, Class* classdef)
     // object per instance instead of two, which halves both the allocator traffic and the sweep cost
     // of constructing objects. Both the interpreter (luaR_members) and native code
     // (LUAR_OBJECT_MEMBERS_OFFSET) address them from the object pointer.
-    uint32_t nummembers = classdef->fieldcount;
-    Object* object = luaM_newgco(L, Object, luaR_objectsize(nummembers), L->activememcat);
-    luaC_init(L, object, LUA_TOBJECT);
-    object->lclass = classdef;
-    object->numberofmembers = nummembers;
+    Object* object = luaR_newobjectuninit(L, classdef);
+    uint32_t nummembers = object->numberofmembers;
 
     // Initialize every member before anything can trigger a GC step, since traverseobject reads them
     // all. Constant defaults go straight in here, so the common case writes each member exactly once
@@ -1516,12 +1587,33 @@ void luaR_freeclass(lua_State* L, Class* classdef, lua_Page* page)
         luaM_freearray(L, classdef->fielddefaults, classdef->fieldcount, TValue, classdef->memcat);
     if (classdef->objectpositions)
         luaM_freearray(L, classdef->objectpositions, classdef->objectpositioncount, uint32_t, classdef->memcat);
+    if (classdef->fastmethods)
+        luaM_freearray(L, classdef->fastmethods, classdef->membercount, luaR_FastMethod, classdef->memcat);
     luaM_freegco(L, classdef, classdef->istrait ? sizeof(Trait) : sizeof(Class), classdef->memcat, page);
 }
 
 void luaR_freeobject(lua_State* L, Object* object, lua_Page* page)
 {
-    luaM_freegco(L, object, luaR_objectsize(object->numberofmembers), object->memcat, page);
+    // A block that buffers from `buffer` share goes to them, and the last one frees it
+    if (LuauStorage* storage = luaR_storage(object))
+    {
+        if (storage->views > 0)
+            storage->abandoned = 1;
+        else
+            luaM_free_(L, storage, luaR_storagesize(storage->capacity, storage->slotshift), object->memcat);
+    }
+
+    if (LuauMapStorage* storage = luaR_mapstorage(object))
+        luaM_free_(L, storage, luaR_mapstoragesize(storage->capacity), object->memcat);
+
+    // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): like a userdata's destructor, this runs during the sweep, so it must
+    // not run Luwu code or allocate GC objects
+    if (LuauNativeData* native = luaR_nativedata(object))
+    {
+        if (native->dtor)
+            native->dtor(L, native + 1);
+    }
+    luaM_freegco(L, object, luaR_objectallocsize(object), object->memcat, page);
 }
 
 // Luwu Traits (rfcs/classes/traits.md)
@@ -1712,18 +1804,21 @@ static const TValue* luaR_traitownfunction(const Class* trait, uint32_t off)
 
     const TValue* fn = &trait->slots[off - trait->fieldcount];
     LUAU_ASSERT(ttisfunction(fn));
-    if (clvalue(fn)->isC)
+    if (luaR_istraitdispatcher(fn))
         fn = &clvalue(fn)->c.upvals[2];
 
-    LUAU_ASSERT(ttisfunction(fn) && !clvalue(fn)->isC);
+    LUAU_ASSERT(ttisfunction(fn));
     return fn;
 }
 
 // `classdef`'s copy of the trait function `fn`, the trait's own closure: the copy the compiler made when the trait is
 // declared in the same file (luaR_addcompiledtraitcopy), and otherwise a copy made now. Either way the caller stamps it
-// with the class.
+// with the class (luaR_stamptraitcopy). A C function belongs to no class, so every class shares it.
 static Closure* luaR_classtraitfunction(lua_State* L, Class* classdef, const TValue* fn)
 {
+    if (clvalue(fn)->isC)
+        return clvalue(fn);
+
     if (classdef->compiledcopies)
     {
         const TValue* compiled = luaH_get(classdef->compiledcopies, fn);
@@ -2013,17 +2108,30 @@ static int luaR_collecttraits(lua_State* L, Class* classdef, ptrdiff_t listedslo
     // The queue is the stack itself: each trait's needed traits are appended after the traits already in it.
     for (int cur = first; cur < cast_int(L->top - L->base); cur++)
     {
-        Class* trait = classvalue(L->base + cur);
+        Trait* trait = luaR_astrait(classvalue(L->base + cur));
         const TValue* needs = luaR_findstaticmember(L, trait, "__needs");
 
-        if (!needs)
+        if (!needs && !trait->nativeneeds)
             continue;
 
-        luaD_checkstack(L, 1);
         int resultsbase = cast_int(L->top - L->base);
-        setobj2s(L, L->top, needs);
-        L->top++;
-        luaD_callny(L, L->top - 1, LUA_MULTRET);
+        if (needs)
+        {
+            luaD_checkstack(L, 1);
+            setobj2s(L, L->top, needs);
+            L->top++;
+            luaD_callny(L, L->top - 1, LUA_MULTRET);
+        }
+        else
+        {
+            int count = luaH_getn(trait->nativeneeds);
+            luaD_checkstack(L, count);
+            for (int i = 1; i <= count; i++)
+            {
+                setobj2s(L, L->top, luaH_getnum(trait->nativeneeds, i));
+                L->top++;
+            }
+        }
 
         int end = cast_int(L->top - L->base);
         int keep = resultsbase;
@@ -2226,9 +2334,16 @@ void luaR_resolvetraitcopies(lua_State* L, Trait* trait)
 
             // A function is copied for the trait, like a class's copy of a trait's function. A method's slot holds the
             // dispatcher to the receiver's class, so the copy is of the trait's own closure.
-            if (!isfield && !(flags & LBC_CLASSMEMBER_FIELD) && ttisfunction(value))
+            // A C function belongs to no trait, so every needing trait shares it.
+            bool copied = !isfield && !(flags & LBC_CLASSMEMBER_FIELD) && ttisfunction(value);
+            const TValue* own = copied ? luaR_traitownfunction(needed, off) : NULL;
+            if (own && clvalue(own)->isC)
             {
-                Closure* copy = luaR_copytraitfunction(L, clvalue(luaR_traitownfunction(needed, off)));
+                setobj2s(L, L->top - 1, own);
+            }
+            else if (own)
+            {
+                Closure* copy = luaR_copytraitfunction(L, clvalue(own));
                 setclvalue(L, L->top - 1, copy);
                 luaR_stampownerclass(L, copy->l.p, trait);
             }
@@ -2891,8 +3006,9 @@ void luaR_addqualified(lua_State* L, Class* classdef, const TValue* trait, TStri
     }
 
     bool isfield = form != LBC_NEWCLASSMEMBER_QUALIFIED;
-    // an implementation is a function, and a per-object field's value is the class's object slot that holds it
-    LUAU_ASSERT(isfield || (ttisfunction(value) && !clvalue(value)->isC));
+    // an implementation is a function (a C one from lua_setqualified), and a per-object field's value is the class's
+    // object slot that holds it
+    LUAU_ASSERT(isfield || ttisfunction(value));
     LUAU_ASSERT(form != LBC_NEWCLASSMEMBER_QUALIFIEDFIELD || ttisnumber(value));
     // a trait gives a needed trait's scoped field one value on its classes (the parser refuses one in each object)
     LUAU_ASSERT(!classdef->istrait || form != LBC_NEWCLASSMEMBER_QUALIFIEDFIELD);
@@ -2926,7 +3042,7 @@ void luaR_addqualified(lua_State* L, Class* classdef, const TValue* trait, TStri
     else
     {
         // a qualified implementation is the class's code, or the trait's until a class copies it
-        luaR_stampownerclass(L, clvalue(value)->l.p, classdef);
+        luaR_stamptraitcopy(L, clvalue(value), classdef);
     }
 
     // A trait's version is checked here, since nothing checks it later against the trait's own declaration
@@ -3055,7 +3171,7 @@ static void luaR_addtraitdefaultcopy(lua_State* L, Class* classdef, const Class*
     luaD_checkstack(L, 1);
     setclvalue(L, L->top, copy);
     L->top++;
-    luaR_stampownerclass(L, copy->l.p, classdef);
+    luaR_stamptraitcopy(L, copy, classdef);
 
     TValue* slot = luaH_set(L, classdef->overriddendefaults, traitfn);
     setclvalue(L, slot, copy);
@@ -3259,7 +3375,7 @@ static void luaR_implementqualified(lua_State* L, Class* classdef, int first, in
                 luaD_checkstack(L, 1);
                 setclvalue(L, L->top, providedcopy);
                 L->top++;
-                luaR_stampownerclass(L, providedcopy->l.p, classdef);
+                luaR_stamptraitcopy(L, providedcopy, classdef);
                 names = luaR_qualifiedtable(L, classdef, trait, true);
                 setclvalue(L, luaH_setstr(L, names, name), providedcopy);
                 luaC_barriert(L, names, L->top - 1);
@@ -3284,7 +3400,7 @@ static void luaR_implementqualified(lua_State* L, Class* classdef, int first, in
             luaD_checkstack(L, 1);
             setclvalue(L, L->top, copy);
             L->top++;
-            luaR_stampownerclass(L, copy->l.p, classdef);
+            luaR_stamptraitcopy(L, copy, classdef);
 
             names = luaR_qualifiedtable(L, classdef, trait, true);
             setclvalue(L, luaH_setstr(L, names, name), copy);
@@ -3358,6 +3474,9 @@ void luaR_implementtraits(lua_State* L, Class* classdef, StkId listed, uint32_t 
         L->top = restorestack(L, oldtop);
         return;
     }
+
+    // An allocated object has no room for the fields a trait adds. Construction refuses a class whose traits are pending.
+    // lua_implementtraits refuses a class that has constructed an object (ClassStage::Constructed).
 
     auto traitat = [&](int i)
     {
@@ -3900,7 +4019,7 @@ void luaR_implementtraits(lua_State* L, Class* classdef, StkId listed, uint32_t 
 
             // only a method reads as a dispatcher; a static is called as itself
             const TValue* fn = &trait->slots[off - trait->fieldcount];
-            if (!ttisfunction(fn) || !clvalue(fn)->isC)
+            if (!luaR_istraitdispatcher(fn))
                 continue;
 
             // pass 1 credits the trait with every default the class doesn't define itself; a scoped one is
@@ -4009,6 +4128,10 @@ void luaR_implementtraits(lua_State* L, Class* classdef, StkId listed, uint32_t 
     classdef->stage = ClassStage::Ready;
     // every compiled copy the class uses is a member, a trait default or a trait initializer by now
     classdef->compiledcopies = NULL;
+
+    // Luwu opaque values: only the builtin trait `class.Opaque` provides `__opaque`, so implementing it marks the class
+    if (!ttisnil(luaH_getstr(classdef->offsetsbyname, luaS_newliteral(L, LUWU_OPAQUE_MARK))))
+        classdef->isopaque = true;
 
     // LBC_NEWCLASSMEMBER_IMPLEMENTED runs the `__implemented` hooks once the fields on the class value have their values
     for (int i = 0; i < numtraits; i++)
@@ -4144,7 +4267,511 @@ bool luaR_implements(const Class* classdef, const Class* trait)
         if (classdef->traits[i].trait == trait)
             return true;
 
+    // Luwu opaque values: `class.Opaque` is the only opaque trait (luaopen_class), and a class marked through
+    // lua_setclassopaque implements it too
+    return trait->istrait && trait->isopaque && classdef->isopaque;
+}
+
+// Luwu bundles: how deep bundles nest inside a key before an inner one counts by identity. It bounds the C stack a table
+// lookup uses: a chain of bundles can be as deep as a list.
+static const int kKeyByValueDepth = 32;
+
+// Luwu bundles: the heaviest bundle (LuauBundleKey::weight) that compares by value. Bundles can share nested bundles, so
+// a few small ones can unfold to billions of values, and comparing two equal copies would visit all of them.
+static const uint32_t kBundleWeightLimit = 1 << 16;
+
+// Mixes `value` into the hash `h`. The shift brings the high bits down because the multiplication only moves bits up, and
+// small whole numbers differ only in the high bits. Many pairs in a large grid would share a hash without it.
+static unsigned int mixkeyhash(unsigned int h, unsigned int value)
+{
+    h = (h ^ value) * 0x01000193u;
+    return h ^ (h >> 15);
+}
+
+// A value's hash. Values that are raw equal hash the same: the sign of a zero is dropped. A nested bundle gives the hash it
+// was built with.
+static unsigned int keyvaluehash(const TValue* value)
+{
+    switch (ttype(value))
+    {
+    case LUA_TNUMBER:
+    {
+        double n = nvalue(value);
+        uint64_t bits;
+        memcpy(&bits, &n, sizeof(bits));
+        bits &= ~(uint64_t(1) << 63);
+        return unsigned(bits) ^ unsigned(bits >> 32);
+    }
+    case LUA_TINTEGER:
+    {
+        uint64_t bits = uint64_t(lvalue(value));
+        return unsigned(bits) ^ unsigned(bits >> 32);
+    }
+    case LUA_TBOOLEAN:
+        return unsigned(bvalue(value));
+    case LUA_TSTRING:
+        return tsvalue(value)->hash;
+    case LUA_TLIGHTUSERDATA:
+        return unsigned(uintptr_t(pvalue(value)));
+    case LUA_TOBJECT:
+        if (luaR_isbundle(objectvalue(value)))
+            return luaR_bundlekey(objectvalue(value))->hash;
+        return unsigned(uintptr_t(gcvalue(value)));
+    case LUA_TVECTOR:
+        return luaH_hashkey(value);
+    default:
+        return iscollectable(value) ? unsigned(uintptr_t(gcvalue(value))) : unsigned(ttype(value));
+    }
+}
+
+// The key of a bundle holding `n` values: its hash, and its weight (the size of the tree it unfolds to)
+static LuauBundleKey bundlekeyof(const TValue* values, uint32_t n)
+{
+    unsigned int h = mixkeyhash(0x811c9dc5u, n);
+    uint64_t weight = 1;
+
+    for (uint32_t i = 0; i < n; i++)
+    {
+        h = mixkeyhash(h, keyvaluehash(&values[i]));
+
+        bool nested = ttisobject(&values[i]) && luaR_isbundle(objectvalue(&values[i]));
+        weight += nested ? luaR_bundlekey(objectvalue(&values[i]))->weight : 1;
+    }
+
+    // MurmurHash3 32-bit finalizer, as table keys use for pointers
+    h ^= h >> 16;
+    h *= 0x85ebca6bu;
+    h ^= h >> 13;
+    h *= 0xc2b2ae35u;
+    h ^= h >> 16;
+
+    LuauBundleKey key;
+    key.hash = h;
+    key.weight = weight > UINT32_MAX ? UINT32_MAX : uint32_t(weight);
+    return key;
+}
+
+void luaR_sealbundle(Object* bundle)
+{
+    *luaR_bundlekey(bundle) = bundlekeyof(luaR_members(bundle), bundle->numberofmembers);
+}
+
+unsigned int luaR_keyhash(const Object* bundle)
+{
+    return luaR_bundlekey(bundle)->hash;
+}
+
+bool luaR_bundletooheavy(const Object* bundle)
+{
+    return luaR_bundlekey(bundle)->weight > kBundleWeightLimit;
+}
+
+static bool keyvaluesequal(const TValue* left, const TValue* right, uint32_t n, int depth);
+
+// Past kKeyByValueDepth, or past the weight limit, a bundle is only equal to itself
+static bool keyequal(const Object* a, const Object* b, int depth)
+{
+    if (a == b)
+        return true;
+    if (!luaR_isbundle(a) || !luaR_isbundle(b) || depth == 0)
+        return false;
+    if (a->numberofmembers != b->numberofmembers || luaR_bundlekey(a)->hash != luaR_bundlekey(b)->hash)
+        return false;
+    if (luaR_bundletooheavy(a) || luaR_bundletooheavy(b))
+        return false;
+
+    return keyvaluesequal(luaR_members(a), luaR_members(b), a->numberofmembers, depth - 1);
+}
+
+static bool keyvaluesequal(const TValue* left, const TValue* right, uint32_t n, int depth)
+{
+    for (uint32_t i = 0; i < n; i++)
+    {
+        bool equal;
+        if (ttisobject(&left[i]) && ttisobject(&right[i]))
+            equal = keyequal(objectvalue(&left[i]), objectvalue(&right[i]), depth);
+        else
+            equal = luaO_rawequalObj(&left[i], &right[i]);
+
+        if (!equal)
+            return false;
+    }
+    return true;
+}
+
+bool luaR_keyequal(const Object* a, const Object* b)
+{
+    return keyequal(a, b, kKeyByValueDepth);
+}
+
+bool luaR_bundlekeyprobe(const TValue* values, uint32_t n, unsigned int* hash)
+{
+    LuauBundleKey key = bundlekeyof(values, n);
+    *hash = key.hash;
+    return key.weight <= kBundleWeightLimit;
+}
+
+bool luaR_bundlekeyequals(const Object* bundle, unsigned int hash, const TValue* values, uint32_t n)
+{
+    // what keyequal decides for this bundle and a new one holding `values`, which is never the same object
+    if (!luaR_isbundle(bundle) || bundle->numberofmembers != n || luaR_bundlekey(bundle)->hash != hash || luaR_bundletooheavy(bundle))
+        return false;
+
+    return keyvaluesequal(luaR_members(bundle), values, n, kKeyByValueDepth - 1);
+}
+
+// The class of a bundle of `size` values
+static Class* bundleclass(lua_State* L, int size)
+{
+    if (size <= LUWU_BUNDLE_FIXED_MAX)
+        return L->global->builtinclasses[LUWU_BUILTIN_BUNDLE0 + size];
+    return L->global->builtinclasses[LUWU_BUILTIN_BIGBUNDLE];
+}
+
+Object* luaR_newbundleuninit(lua_State* L, int size, const char* what)
+{
+    LUAU_ASSERT(size >= 0);
+    if (size > LUWU_BUNDLE_LIMIT)
+        luaG_runerror(L, "%s: a bundle holds at most %d values, but got %d", what, LUWU_BUNDLE_LIMIT, size);
+
+    Class* classdef = bundleclass(L, size);
+    if (!classdef)
+        luaG_runerror(L, "%s: open the bundle library (luaopen_bundle) before building a bundle", what);
+
+    Object* bundle = luaM_newgco(L, Object, luaR_bundleallocsize(uint32_t(size)), L->activememcat);
+    luaC_init(L, bundle, LUA_TOBJECT);
+    bundle->storagekind = LUAR_STORAGE_BUNDLE;
+    bundle->lclass = classdef;
+    bundle->numberofmembers = uint32_t(size);
+    return bundle;
+}
+
+int luaR_bundlesize(const TValue* value)
+{
+    if (!ttisobject(value) || !luaR_isbundle(objectvalue(value)))
+        return -1;
+    return int(objectvalue(value)->numberofmembers);
+}
+
+void luaR_getbundleposition(lua_State* L, const Object* bundle, const TValue* key, StkId val)
+{
+    if (!ttisnumber(key))
+        luaG_runerror(L, "a bundle is indexed by position, but got %s", luaT_objtypename(L, key));
+
+    // checked before converting, which is undefined for a number out of an int's range
+    double position = nvalue(key);
+    bool inrange = position >= 1 && position <= double(bundle->numberofmembers) && position == floor(position);
+    if (!inrange)
+        luaG_runerror(L, "position %.14g is out of range 1 to %d", position, int(bundle->numberofmembers));
+
+    setobj2s(L, val, &luaR_members(bundle)[int(position) - 1]);
+}
+
+l_noret luaR_bundleassignerror(lua_State* L, const TValue* key)
+{
+    if (ttisnumber(key))
+        luaG_runerror(L, "a bundle can't be changed; b:with(%.14g, value) makes a copy with that position replaced", nvalue(key));
+    luaG_runerror(L, "a bundle can't be changed");
+}
+
+// Whether a builtin class's member is the class value's own metamethod: a name the registry allows on values, written
+// static (luaR_NativeMember). Its function is a `method`, or for lua_newclass, one on the stack.
+static bool luaR_isnativevaluemetamethod(const luaR_NativeMember& member)
+{
+    bool hasfunction = member.method || (member.isfunction && !(member.flags & LBC_CLASSMEMBER_EXPECTED));
+    const Luau::ClassMemberName* special = Luau::findClassMemberName(member.name);
+    return hasfunction && special && special->onValues && luaR_placement(member.flags).isValueOnly();
+}
+
+// A builtin class's member's bits as the class keeps them: its placement is the default when it gives none, a field on
+// each object and a function as a method (luaR_NativeMember)
+static uint32_t luaR_nativememberflags(const luaR_NativeMember& member)
+{
+    bool isfield = !member.method && !member.isfunction;
+    uint32_t flags = member.flags | (isfield ? LBC_CLASSMEMBER_FIELD : 0);
+
+    if (!(flags & LBC_CLASSMEMBER_PLACEMENT))
+        flags |= isfield ? LBC_CLASSMEMBER_OBJECTS : LBC_CLASSMEMBER_ONVALUE | LBC_CLASSMEMBER_OBJECTS;
+    return flags;
+}
+
+// Whether a builtin class's member follows the registry's rules for its name, as the parser holds a class body to them: a
+// `__` field is one the registry names as a field, and a `__` function a metamethod, placed on the objects or (when the
+// registry allows it) on the class value
+#if defined(LUAU_ASSERTENABLED)
+static bool luaR_isvalidnativemember(const luaR_NativeMember& member, bool istrait)
+{
+    if (member.name[0] != '_' || member.name[1] != '_')
+        return true;
+
+    const Luau::ClassMemberName* special = Luau::findClassMemberName(member.name);
+    if (!special)
+        return false;
+
+    if (!member.method && !member.isfunction)
+        return special->kind == Luau::ClassMemberNameKind::Field || special->kind == Luau::ClassMemberNameKind::BuiltinTraitField;
+
+    // Luwu Traits (rfcs/classes/traits.md): a trait's `__implemented` and `__create` are its own, on the trait value, and so
+    // is the `__needs` a native trait gives
+    if (special->kind == Luau::ClassMemberNameKind::TraitHook)
+        return istrait && (member.flags & LBC_CLASSMEMBER_PLACEMENT) == LBC_CLASSMEMBER_OWN;
+    if (special->kind == Luau::ClassMemberNameKind::Internal)
+        return istrait && strcmp(member.name, "__needs") == 0 && (member.flags & LBC_CLASSMEMBER_PLACEMENT) == LBC_CLASSMEMBER_OWN;
+
+    bool placed = luaR_placement(member.flags).isValueOnly();
+    return special->kind == Luau::ClassMemberNameKind::Metamethod && (!placed || special->onValues);
+}
+#endif
+
+// Whether a native member is a field: one with neither a method nor the marker of a function without one
+static bool luaR_isnativefieldmember(const luaR_NativeMember& member)
+{
+    return !member.method && !member.isfunction;
+}
+
+// Whether a native member is a field each object holds: objects read it, and the class value doesn't (Placement::isValueOnly)
+static bool luaR_isnativefield(const luaR_NativeMember& member)
+{
+    uint32_t flags = luaR_nativememberflags(member);
+    return luaR_isnativefieldmember(member) && (flags & LBC_CLASSMEMBER_OBJECTS) && !(flags & LBC_CLASSMEMBER_ONVALUE);
+}
+
+// Whether a native member's slot stays empty: an expected function, which implementing classes define
+static bool luaR_isnativeexpected(const luaR_NativeMember& member)
+{
+    return member.isfunction && !member.method && (member.flags & LBC_CLASSMEMBER_EXPECTED);
+}
+
+static Closure* luaR_newnativemethod(lua_State* L, const char* name, lua_CFunction method)
+{
+    Closure* cl = luaF_newCclosure(L, 0, L->gt);
+    cl->c.f = method;
+    cl->c.debugname = name;
+    return cl;
+}
+
+static void luaR_addnativemethod(lua_State* L, Class* classdef, const char* name, lua_CFunction method)
+{
+    TValue value;
+    setclvalue(L, &value, luaR_newnativemethod(L, name, method));
+    luaR_addclassmember(L, classdef, luaS_new(L, name), &value, LUAR_NEWMEMBER_CLASSVALUE);
+}
+
+int luaR_builtinclasstostring(lua_State* L)
+{
+    // the class value's metatable only calls it with that class
+    LUAU_ASSERT(L->top > L->base && ttisclass(L->base));
+    const Class* classdef = classvalue(L->base);
+    lua_pushfstring(L, "builtin %s %s", luaR_kindname(classdef), getstr(classdef->name));
+    return 1;
+}
+
+// Builds a native class, or a trait when `istrait` is set (which has no `init`). A function member without a `method`
+// that isn't expected takes the next function on the stack from `functions` up, when `functions` is set.
+static Class* luaR_newnative(
+    lua_State* L,
+    const char* name,
+    const luaR_NativeMember* members,
+    int count,
+    lua_CFunction init,
+    bool istrait,
+    StkId functions
+)
+{
+    LUAU_ASSERT(!istrait || !init);
+    ptrdiff_t functionsslot = functions ? savestack(L, functions) : 0;
+
+    uint32_t numfields = 0;
+    while (numfields < uint32_t(count) && luaR_isnativefield(members[numfields]))
+        numfields++;
+
+    // the class value's own metamethods have no member slot
+    uint32_t numvalue = 0;
+    for (int idx = 0; idx < count; idx++)
+    {
+#if defined(LUAU_ASSERTENABLED)
+        LUAU_ASSERT(luaR_isvalidnativemember(members[idx], istrait));
+        LUAU_ASSERT(!luaR_isnativeexpected(members[idx]) || istrait);
+#endif
+        numvalue += luaR_isnativevaluemetamethod(members[idx]) ? 1 : 0;
+    }
+
+    luaD_checkstack(L, 1);
+
+    // Every part of the class is allocated separately, as the loader does it, so no GC step may run until the class is
+    // anchored on the stack
+    const ScopedSetGCThreshold pauseGC{L->global, SIZE_MAX};
+
+    // every class has an `__init` member, `init` or the one that's only there to be refused by name
+    uint32_t numslots = uint32_t(count) - numvalue;
+    uint32_t numstatic = numslots - numfields + 1;
+    Class* classdef = luaR_newclass(L, luaS_new(L, name), numfields, numstatic, /* hasmemberdefaults= */ false, istrait);
+    LuaTable** scopedoffsets = istrait ? &luaR_astrait(classdef)->scopedoffsetsbyname : NULL;
+    setclassvalue(L, L->top, classdef);
+    incr_top(L);
+
+    // Luwu Traits (rfcs/classes/traits.md): the slots only the class value reads (Placement::isValueOnly) come last, so
+    // `__init` goes in front of them
+    uint32_t initslot = numslots;
+    uint32_t slot = 0;
+    for (int idx = 0; idx < count; idx++)
+    {
+        if (luaR_isnativevaluemetamethod(members[idx]))
+            continue;
+
+        uint32_t flags = luaR_nativememberflags(members[idx]);
+        bool isstatic = luaR_placement(flags).isValueOnly();
+        if (isstatic && initslot == numslots)
+            initslot = slot++;
+
+        LUAU_ASSERT((slot < numfields) == luaR_isnativefield(members[idx]));
+        LUAU_ASSERT(isstatic == (initslot < slot));
+        TString* membername = luaS_new(L, members[idx].name);
+        classdef->members[slot].name = membername;
+        classdef->members[slot].flags = flags;
+        // a trait's scoped member may share an unscoped one's name
+        luaR_mapmembername(L, classdef->offsetsbyname, scopedoffsets, membername, slot, classdef->members, numfields);
+
+        if (members[idx].fast)
+        {
+            if (!classdef->fastmethods)
+            {
+                classdef->fastmethods = luaM_newarray(L, classdef->membercount, luaR_FastMethod, classdef->memcat);
+                for (uint32_t i = 0; i < classdef->membercount; i++)
+                    classdef->fastmethods[i] = NULL;
+            }
+            classdef->fastmethods[slot] = members[idx].fast;
+        }
+        slot++;
+    }
+
+    TString* initname = luaS_newliteral(L, "__init");
+    classdef->members[initslot].name = initname;
+    classdef->members[initslot].flags = 0;
+    setnvalue(luaH_setstr(L, classdef->offsetsbyname, initname), double(initslot));
+
+    luaR_sealclassshape(L, classdef);
+
+    int nextfunction = 0;
+    for (int idx = int(numfields); idx < count; idx++)
+    {
+        const luaR_NativeMember& member = members[idx];
+        // a field on the class value stays nil until lua_setmemberdefault gives it a value
+        if (luaR_isnativeexpected(member) || luaR_isnativefieldmember(member))
+            continue;
+
+        luaD_checkstack(L, 1);
+        if (member.method)
+        {
+            setclvalue(L, L->top, luaR_newnativemethod(L, member.name, member.method));
+        }
+        else
+        {
+            setobj2s(L, L->top, restorestack(L, functionsslot) + nextfunction++);
+        }
+        incr_top(L);
+
+        TString* membername = luaS_new(L, member.name);
+        if (luaR_isnativevaluemetamethod(member))
+            luaR_addvaluemetamethod(L, classdef, membername, L->top - 1, member.flags);
+        else
+        {
+            bool scoped = istrait && (member.flags & LBC_CLASSMEMBER_SCOPED) != 0;
+            bool objectsonly = (member.flags & (LBC_CLASSMEMBER_ONVALUE | LBC_CLASSMEMBER_OBJECTS)) == LBC_CLASSMEMBER_OBJECTS;
+            LuauNewMemberLookup lookup = scoped ? LUAR_NEWMEMBER_SCOPED : objectsonly ? LUAR_NEWMEMBER_OBJECTS : LUAR_NEWMEMBER_CLASSVALUE;
+            luaR_addclassmember(L, classdef, membername, L->top - 1, lookup);
+        }
+        L->top--;
+    }
+
+    if (init)
+        luaR_addnativemethod(L, classdef, "__init", init);
+
+    return classdef;
+}
+
+Class* luaR_newbuiltinclass(lua_State* L, const char* name, const luaR_NativeMember* members, int count, lua_CFunction init)
+{
+    Class* classdef = luaR_newnative(L, name, members, count, init, /* istrait= */ false, /* functions= */ NULL);
+    classdef->madeby = MadeBy::Builtin;
+    return classdef;
+}
+
+Class* luaR_newbuiltintrait(lua_State* L, const char* name, const luaR_NativeMember* members, int count)
+{
+    Class* trait = luaR_newnative(L, name, members, count, /* init= */ NULL, /* istrait= */ true, /* functions= */ NULL);
+    trait->madeby = MadeBy::Builtin;
+
+    TValue print;
+    setclvalue(L, &print, luaR_newnativemethod(L, "__tostring", luaR_builtinclasstostring));
+    luaR_addvaluemetamethod(L, trait, luaS_newliteral(L, "__tostring"), &print, /* flags= */ 0);
+    return trait;
+}
+
+Class* luaR_newnativewith(
+    lua_State* L,
+    const char* name,
+    const luaR_NativeMember* members,
+    int count,
+    bool istrait,
+    StkId functions
+)
+{
+    return luaR_newnative(L, name, members, count, /* init= */ NULL, istrait, functions);
+}
+
+void luaR_setnativedefault(lua_State* L, Class* classdef, const char* name, const TValue* value)
+{
+    const TValue* offset = luaH_getstr(classdef->offsetsbyname, luaS_new(L, name));
+    LUAU_ASSERT(!ttisnil(offset) && uint32_t(nvalue(offset)) < classdef->fieldcount);
+    uint32_t slot = uint32_t(nvalue(offset));
+
+    if (!classdef->fielddefaults)
+    {
+        classdef->fielddefaults = luaM_newarray(L, classdef->fieldcount, TValue, classdef->memcat);
+        for (uint32_t i = 0; i < classdef->fieldcount; i++)
+            setnilvalue(&classdef->fielddefaults[i]);
+    }
+
+    setobj(L, &classdef->fielddefaults[slot], value);
+    luaC_barrier(L, classdef, value);
+    classdef->members[slot].flags |= LBC_CLASSMEMBER_HASDEFAULT | LBC_CLASSMEMBER_CONSTDEFAULT;
+}
+
+void luaR_setclassnativedata(Class* classdef, uint32_t size, lua_Destructor dtor)
+{
+    classdef->nativedatasize = size;
+    classdef->nativedestructor = dtor;
+}
+
+bool luaR_methodchecksself(const TValue* fn)
+{
+    if (!ttisfunction(fn) || clvalue(fn)->isC)
+        return false;
+
+    // The compiler puts the check first, after PREPVARARGS in a vararg method. A breakpoint replaces an opcode with
+    // LOP_BREAK and keeps the original in `debuginsn`.
+    const Proto* p = clvalue(fn)->l.p;
+    for (int pc = 0; pc < p->sizecode && pc < 2; ++pc)
+    {
+        uint8_t op = p->debuginsn ? p->debuginsn[pc] : uint8_t(LUAU_INSN_OP(p->code[pc]));
+        if (op == LOP_CHECKSELFCLASS)
+            return LUAU_INSN_A(p->code[pc]) == 0;
+        if (op != LOP_PREPVARARGS)
+            return false;
+    }
+
     return false;
+}
+
+Object* luaR_checknativeself(lua_State* L, const Class* classdef, const char* method)
+{
+    if (L->top > L->base && ttisobject(L->base) && objectvalue(L->base)->lclass == classdef)
+        return objectvalue(L->base);
+
+    TValue none;
+    setnilvalue(&none);
+    luaG_selfclasserror(L, L->top > L->base ? L->base : &none, classdef, luaS_new(L, method), false);
 }
 
 // Luwu Traits (rfcs/classes/traits.md): the trait and the receiver's class of a qualified read or write (`verb`) of `name`.
@@ -4348,4 +4975,19 @@ void luaR_setqualified(lua_State* L, const TValue* receiver, const TValue* trait
 
     setobj2t(L, entry, value);
     luaC_barriert(L, names, value);
+}
+
+void luaR_setneeds(lua_State* L, Trait* trait, int n)
+{
+    LUAU_ASSERT(n >= 0);
+    LuaTable* list = luaH_new(L, n, 0);
+    trait->nativeneeds = list;
+    luaC_objbarrier(L, trait, list);
+    for (int i = 0; i < n; i++)
+    {
+        TValue* slot = luaH_setnum(L, list, i + 1);
+        setobj2t(L, slot, L->top - n + i);
+        luaC_barriert(L, list, L->top - n + i);
+    }
+    L->top -= n;
 }
