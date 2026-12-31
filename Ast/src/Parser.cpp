@@ -3930,7 +3930,7 @@ AstType* Parser::parseMisplacedTypeDeclaration(const Location& typeKeywordLocati
         switch (site)
         {
         case TypeDeclarationSite::TableField:
-            report(where, "Declare '%s' as an entry in these braces and write '%s' here: types can't be declared at a field's type", name, name);
+            report(where, "Declare '%s' as an entry in these braces and write '%s' here: types can't be declared at a property's type", name, name);
             break;
         case TypeDeclarationSite::ConstructorParameter:
             report(

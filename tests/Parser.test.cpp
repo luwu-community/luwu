@@ -11932,7 +11932,7 @@ TEST_CASE_FIXTURE(Fixture, "nested_declaration_parse_errors")
 
     matchParseError(
         "type T = { err: type Reason = string }",
-        "Declare 'Reason' as an entry in these braces and write 'Reason' here: types can't be declared at a field's type"
+        "Declare 'Reason' as an entry in these braces and write 'Reason' here: types can't be declared at a property's type"
     );
     matchParseError(
         "class P(gold: type Gold = number) end",
