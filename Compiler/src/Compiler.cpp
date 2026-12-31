@@ -6879,7 +6879,23 @@ struct Compiler
 
     bool isClassBoundAt(AstStatClass* decl, const Location& use)
     {
-        return !(use.begin < decl->location.begin);
+        if (use.begin < decl->location.begin)
+            return false;
+
+        if (!decl->outerClass)
+            return true;
+
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): the outer class's functions exist before its nested
+        // classes do, and a value in its body can call those functions. Position isn't enough here. In the function that
+        // creates the nested class, the code creating it must already be emitted. In any other function, only the nested
+        // class's body is sure to run after that.
+        if (getLocalReg(decl->name) >= 0)
+        {
+            const bool* finalized = classLocalFinalized.find(decl->name);
+            return finalized && *finalized;
+        }
+
+        return decl->location.encloses(use);
     }
 
     // Luwu Classes (rfcs/classes): `assert(class.isinstance(x, C))` as a statement says the same thing
