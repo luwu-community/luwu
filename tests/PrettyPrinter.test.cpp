@@ -19,6 +19,7 @@ LUAU_FASTFLAG(LuwuTableComprehensions)
 LUAU_FASTFLAG(LuwuTableFunctionFields)
 LUAU_FASTFLAG(LuwuTableFunctionFields)
 LUAU_FASTFLAG(DebugLuwuPoperators)
+LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(LuauCstAttr)
@@ -2333,6 +2334,18 @@ end
 }
 
 // Luwu Traits (rfcs/classes/traits.md): traits, `needs` and `implements` lists, and every member modifier print as written
+// Luwu Tags (rfcs/tags.md): the trait the parser makes from a `with` body prints as that body
+TEST_CASE("tag_bodies_print_as_written")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
+
+    for (const std::string code : {
+             "tag Meters(value: number) implements Length with\n    function get(self)\n        return self.value\n    end\nend\nlocal x = 1\n",
+             "tag Start, Finish with\n    function name(self)\n        return 1\n    end\nend\n",
+         })
+        CHECK_EQ(code, prettyPrint(code, {}, /* withTypes= */ true).code);
+}
+
 TEST_CASE("traits_and_member_modifiers_print_as_written")
 {
     ScopedFastFlag flags[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
@@ -2473,6 +2486,45 @@ class Point
     end
     private @native function scaled(self)
         return 100
+    end
+end
+    )";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+}
+
+// Luwu Tags (rfcs/tags.md)
+TEST_CASE("tag_round_trip")
+{
+    ScopedFastFlag fflags[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuTags, true},
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    std::string code = R"(
+tag Continue
+trait Named
+end
+export tag Idle implements Named
+tag Busy implements  Named
+export tag Wins(count: number)
+tag Cats, Dogs
+tag Birds, Fish implements Named
+tag Losses(count: number);
+export tag Draws(count: number) implements Named
+class Status
+    tag Start(date: number)
+    tag Paused, Cancelled
+end
+local function f()
+    tag Step(n: number)
+    return Step
+end
+tag Meters(value: number) with
+    function add(self, other: Meters): Meters
+        return Meters(self.value + other.value)
     end
 end
     )";

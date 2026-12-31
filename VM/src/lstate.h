@@ -412,6 +412,53 @@ struct LuwuErrorRecord
     TString* message;
 };
 
+// Luwu Tags (rfcs/tags.md): the tag declarations of one kind. A freed entry has no name.
+template<typename Info>
+struct LuwuTagArray
+{
+    Info* infos;
+    uint32_t* marks; // one bit per entry, set once this cycle's marking reached it
+    int markwords;   // how many words `marks` has
+    int count;
+    int capacity;
+    int firstfree; // the first freed entry, or -1
+
+    bool has(int index) const
+    {
+        return unsigned(index) < unsigned(count) && infos[index].name;
+    }
+
+    bool ismarked(int index) const
+    {
+        return (marks[index >> 5] >> (index & 31)) & 1;
+    }
+
+    // Returns false when the entry was marked already
+    bool mark(int index)
+    {
+        LUAU_ASSERT(has(index));
+        if (ismarked(index))
+            return false;
+
+        marks[index >> 5] |= 1u << (index & 31);
+        return true;
+    }
+};
+
+// Luwu Tags (rfcs/tags.md): the tag declarations of a state. The id in a tag's `extra` says which array its declaration is in
+// (LUAY_PLAIN_ID). A tag value doesn't reference its declaration. The GC marks the tag's id instead (luaC_marktag), and the
+// atomic phase frees the ids it didn't reach.
+struct LuwuTagRegistry
+{
+    LuwuTagArray<struct LuwuPlainTagInfo> plain;
+    LuwuTagArray<struct LuwuTagInfo> full;
+    // The ids of the builtin tags `Some` and `Ok`, -1 while they're classes. The traits with their methods are in
+    // global_State::builtinclasses.
+    int some;
+    int ok;
+    TValue construct; // the function a call on any constructor (`Some` of `tag Some(value: T)`) runs, nil until the first
+};
+
 typedef struct global_State
 {
     stringtable strt; // hash table for strings
@@ -448,7 +495,7 @@ typedef struct global_State
     struct lua_State* mainthread;
     UpVal uvhead; // head of double-linked list of all open upvalues
     struct LuaTable* mt[LUA_T_COUNT]; // metatables for basic types
-    TString* ttname[LUA_T_COUNT]; // names for basic types, as returned by tostring()/error messages (LUA_TSYMNONE reports as "none")
+    TString* ttname[LUA_T_COUNT]; // names for basic types, as returned by tostring()/error messages
     TString* ttypename[LUA_T_COUNT]; // names for basic types, as returned by type() (matches luaT_typenames verbatim)
     TString* traittypename;          // Luwu Traits (rfcs/classes/traits.md): "trait", which type() and typeof() give for a trait
     TString* integermodename[IntegerMode_U64 + 1]; // Luwu Integers (rfcs/integers.md): "int", "u8", ..., which typeof() gives
@@ -458,6 +505,7 @@ typedef struct global_State
     // Luwu Integers (rfcs/integers.md): the `integer.Mode` object of each mode once the integer library has built them,
     // NULL until then. A GC root, like builtinclasses.
     struct Object* integermodes[IntegerMode_U64 + 1];
+    LuwuTagRegistry tags; // Luwu Tags (rfcs/tags.md)
     LuwuErrorRecord errorrecord; // Luwu structured runtime errors: the error in flight, see LuwuErrorRecord
     // Luwu structured runtime errors: the value of each `Error.Blame`, nil until the result library is open. GC roots.
     TValue errorblames[LUWU_BLAME__COUNT];
