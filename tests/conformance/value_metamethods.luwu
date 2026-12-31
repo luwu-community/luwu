@@ -242,4 +242,67 @@ do
     assert(not ok and string.find(tostring(err), "'__len' is final in trait 'Sized' and can't be overridden", 1, true), tostring(err))
 end
 
+-- a class's `static` metamethod meets a trait's expected metamethod of class values, however the trait asks for it
+trait Negates
+    expect inherit(classes) function __unm(Self): string
+end
+
+trait Measures
+    expect static function __len(Self): number
+end
+
+trait Joins
+    expect class to implement own function __concat(Self, other): string
+end
+
+class Meeting implements Negates, Measures, Joins
+    static function __unm(Self) return "negated" end
+    static function __len(Self) return 3 end
+    static function __concat(Self, other) return `joined {other}` end
+end
+
+-- a needing trait's `own` metamethod meets the expectations asked of the traits that need one
+trait OwnNegation
+    expect own function __unm(Self): string
+end
+
+trait NeedingNegation
+    expect trait to implement own function __len(Self): number
+end
+
+trait ForwardedConcat
+    expect inherit(traits) function __concat(Self, other): string
+end
+
+trait Negation needs OwnNegation, NeedingNegation, ForwardedConcat
+    own function __unm(Self) return "own unm" end
+    own function __len(Self) return 4 end
+    own function __concat(Self, other) return `own {other}` end
+end
+
+class NegatedByTrait implements Negation
+end
+
+do
+    assert(-Meeting == "negated" and #Meeting == 3 and Meeting .. "x" == "joined x")
+    assert(-Negation == "own unm" and #Negation == 4 and Negation .. "y" == "own y")
+    assert(NegatedByTrait() ~= nil)
+
+    local function fails(expected, source)
+        local ok, err = pcall(function()
+            return assert(loadstring(source))()
+        end)
+        assert(not ok and string.find(tostring(err), expected, 1, true), tostring(err))
+    end
+
+    fails("missing function '__unm' required for 'X' to implement 'N'", [[
+        trait N expect inherit(classes) function __unm(Self): any end
+        class X implements N end
+    ]])
+    fails("class 'X' can't provide '__unm': only traits that need 'N' can", [[
+        trait N expect trait to implement inherit(classes) function __unm(Self): any end
+        class X implements N static function __unm(Self) return 1 end end
+    ]])
+end
+
 return "OK"
