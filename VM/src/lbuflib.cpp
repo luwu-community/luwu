@@ -2,6 +2,8 @@
 #include "lua.h"
 #include "lualib.h"
 
+#include "lstate.h"
+#include "lcommon.h"
 #include "lbuffer.h"
 #include "lapi.h"
 #include "ldebug.h"
@@ -728,6 +730,8 @@ static int buffer_writeintegerofmode(lua_State* L)
 
 int luaopen_buffer(lua_State* L)
 {
+    LuaOpeningBuiltins opening(L);
+
     luaL_register(L, LUA_BUFFERLIBNAME, bufferlib);
 
     if (FFlag::LuwuBufferBatched)

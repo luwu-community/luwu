@@ -11407,6 +11407,68 @@ end
     );
 }
 
+TEST_CASE("TypeAliasSelfReference")
+{
+    // both uses of t inside its definition have to end the search
+    CHECK_EQ(
+        "\n" + compileTypeTable(R"(
+type t = (t) | (t)
+type a = b | b
+type b = a | a
+
+function myfunc(f1: t, f2: a, f3: number)
+end
+)"),
+        R"(
+0: function(any, any, number)
+)"
+    );
+}
+
+TEST_CASE("TypeAliasUsedTwice")
+{
+    CHECK_EQ(
+        "\n" + compileTypeTable(R"(
+type Id = number
+type Pair = Id | Id
+type Maybe = Id | nil
+
+function myfunc(f1: Pair, f2: Maybe, f3: Pair | Id)
+end
+)"),
+        R"(
+0: function(number, number?, number)
+)"
+    );
+}
+
+TEST_CASE("TypeAliasChain")
+{
+    // resolving an alias again at each use would take 2^64 steps
+    std::string doubling = "type a0 = number\n";
+    for (int i = 1; i <= 64; ++i)
+        doubling += "type a" + std::to_string(i) + " = a" + std::to_string(i - 1) + " | a" + std::to_string(i - 1) + "\n";
+
+    CHECK_EQ(
+        "\n" + compileTypeTable((doubling + "function myfunc(f: a64)\nend\n").c_str()),
+        R"(
+0: function(number)
+)"
+    );
+
+    // a chain this long would overflow the native stack
+    std::string chain = "type a0 = number\n";
+    for (int i = 1; i <= 200000; ++i)
+        chain += "type a" + std::to_string(i) + " = a" + std::to_string(i - 1) + "\n";
+
+    CHECK_EQ(
+        "\n" + compileTypeTable((chain + "function myfunc(f1: a200000, f2: a10)\nend\n").c_str()),
+        R"(
+0: function(any, number)
+)"
+    );
+}
+
 TEST_CASE("TypeUnionIntersection")
 {
     CHECK_EQ(

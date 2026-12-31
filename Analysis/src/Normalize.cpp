@@ -906,62 +906,41 @@ Normalizer::Normalizer(
 {
 }
 
-static bool isCacheable(TypeId ty, Set<TypeId>& seen);
-
-static bool isCacheable(TypePackId tp, Set<TypeId>& seen)
-{
-    tp = follow(tp);
-
-    auto it = begin(tp);
-    auto endIt = end(tp);
-    for (; it != endIt; ++it)
-    {
-        if (!isCacheable(*it, seen))
-            return false;
-    }
-
-    if (auto tail = it.tail())
-    {
-        if (get<FreeTypePack>(*tail) || get<BlockedTypePack>(*tail) || get<TypeFunctionInstanceTypePack>(*tail))
-            return false;
-    }
-
-    return true;
-}
-
-static bool isCacheable(TypeId ty, Set<TypeId>& seen)
-{
-    if (seen.contains(ty))
-        return true;
-    seen.insert(ty);
-
-    ty = follow(ty);
-
-    if (get<FreeType>(ty) || get<BlockedType>(ty) || get<PendingExpansionType>(ty))
-        return false;
-
-    if (auto tfi = get<TypeFunctionInstanceType>(ty))
-    {
-        for (TypeId t : tfi->typeArguments)
-        {
-            if (!isCacheable(t, seen))
-                return false;
-        }
-
-        for (TypePackId tp : tfi->packArguments)
-        {
-            if (!isCacheable(tp, seen))
-                return false;
-        }
-    }
-
-    return true;
-}
-
+// Luwu: this visits a type function's arguments in a loop. Refining a value many times nests one type function per
+// refinement. Upstream recurses into the arguments and overflows the native stack when the nesting is deep enough.
 static bool isCacheable(TypeId ty)
 {
     Set<TypeId> seen{nullptr};
-    return isCacheable(ty, seen);
+    std::vector<TypeId> toCheck{ty};
+
+    while (!toCheck.empty())
+    {
+        TypeId current = follow(toCheck.back());
+        toCheck.pop_back();
+
+        if (!seen.insert(current))
+            continue;
+
+        if (get<FreeType>(current) || get<BlockedType>(current) || get<PendingExpansionType>(current))
+            return false;
+
+        auto tfi = get<TypeFunctionInstanceType>(current);
+        if (!tfi)
+            continue;
+
+        toCheck.insert(toCheck.end(), tfi->typeArguments.begin(), tfi->typeArguments.end());
+
+        for (TypePackId tp : tfi->packArguments)
+        {
+            auto [head, tail] = flatten(tp);
+            if (tail && (get<FreeTypePack>(*tail) || get<BlockedTypePack>(*tail) || get<TypeFunctionInstanceTypePack>(*tail)))
+                return false;
+
+            toCheck.insert(toCheck.end(), head.begin(), head.end());
+        }
+    }
+
+    return true;
 }
 
 std::shared_ptr<const NormalizedType> Normalizer::normalize(TypeId ty)
@@ -1746,22 +1725,22 @@ NormalizationResult Normalizer::unionNormals(NormalizedType& here, const Normali
         return NormalizationResult::True;
     }
 
-    for (auto it = there.tyvars.begin(); it != there.tyvars.end(); it++)
+    for (const auto& [tyvar, interPtr] : there.tyvars)
     {
-        TypeId tyvar = it->first;
-        const NormalizedType& inter = *it->second;
+        const NormalizedType& inter = *interPtr;
         int index = tyvarIndex(tyvar);
         if (index <= ignoreSmallerTyvars)
             continue;
-        auto [emplaced, fresh] = here.tyvars.emplace(tyvar, std::make_unique<NormalizedType>(NormalizedType{builtinTypes}));
+        auto [emplaced, fresh] = here.tyvars.try_insert(tyvar, std::make_unique<NormalizedType>(NormalizedType{builtinTypes}));
+        NormalizedType& target = *emplaced.second;
         if (fresh)
         {
-            NormalizationResult res = unionNormals(*emplaced->second, here, index);
+            NormalizationResult res = unionNormals(target, here, index);
             if (res != NormalizationResult::True)
                 return res;
         }
 
-        NormalizationResult res = unionNormals(*emplaced->second, inter, index);
+        NormalizationResult res = unionNormals(target, inter, index);
         if (res != NormalizationResult::True)
             return res;
     }
@@ -1818,6 +1797,10 @@ NormalizationResult Normalizer::intersectNormalWithNegationTy(TypeId toNegate, N
     std::optional<NormalizedType> negated;
 
     std::shared_ptr<const NormalizedType> normal = normalize(toNegate);
+
+    if (!normal)
+        return NormalizationResult::False;
+
     negated = negateNormal(*normal);
 
     if (!negated)
@@ -3279,16 +3262,14 @@ NormalizationResult Normalizer::intersectTyvarsWithTy(
 {
     consumeFuel();
 
-    for (auto it = here.begin(); it != here.end();)
+    for (auto& [tyvar, interPtr] : here)
     {
-        NormalizedType& inter = *it->second;
+        NormalizedType& inter = *interPtr;
         NormalizationResult res = intersectNormalWithTy(inter, there, seenTablePropPairs, seenSetTypes);
         if (res != NormalizationResult::True)
             return res;
-        if (isShallowInhabited(inter))
-            ++it;
-        else
-            it = here.erase(it);
+        if (!isShallowInhabited(inter))
+            here.erase(tyvar);
     }
     return NormalizationResult::True;
 }
@@ -3318,10 +3299,10 @@ NormalizationResult Normalizer::intersectNormals(NormalizedType& here, const Nor
         int index = tyvarIndex(tyvar);
         if (ignoreSmallerTyvars < index)
         {
-            auto [found, fresh] = here.tyvars.emplace(tyvar, std::make_unique<NormalizedType>(NormalizedType{builtinTypes}));
+            auto [found, fresh] = here.tyvars.try_insert(tyvar, std::make_unique<NormalizedType>(NormalizedType{builtinTypes}));
             if (fresh)
             {
-                NormalizationResult res = unionNormals(*found->second, here, index);
+                NormalizationResult res = unionNormals(*found.second, here, index);
                 if (res != NormalizationResult::True)
                     return res;
             }
@@ -3343,29 +3324,28 @@ NormalizationResult Normalizer::intersectNormals(NormalizedType& here, const Nor
     intersectFunctions(here.functions, there.functions);
     intersectTables(here.tables, there.tables);
 
-    for (auto it = here.tyvars.begin(); it != here.tyvars.end();)
+    for (auto& [tyvar, interPtr] : here.tyvars)
     {
-        TypeId tyvar = it->first;
-        NormalizedType& inter = *it->second;
+        NormalizedType& inter = *interPtr;
         int index = tyvarIndex(tyvar);
         LUAU_ASSERT(ignoreSmallerTyvars < index);
-        auto found = there.tyvars.find(tyvar);
-        if (found == there.tyvars.end())
+
+        if (auto found = there.tyvars.find(tyvar))
+        {
+            NormalizationResult res = intersectNormals(inter, **found, index);
+            if (res != NormalizationResult::True)
+                return res;
+        }
+        else
         {
             NormalizationResult res = intersectNormals(inter, there, index);
             if (res != NormalizationResult::True)
                 return res;
         }
-        else
-        {
-            NormalizationResult res = intersectNormals(inter, *found->second, index);
-            if (res != NormalizationResult::True)
-                return res;
-        }
-        if (isShallowInhabited(inter))
-            it++;
-        else
-            it = here.tyvars.erase(it);
+
+        // The loop can go on after erasing the entry it's on: erasing moves no other entry
+        if (!isShallowInhabited(inter))
+            here.tyvars.erase(tyvar);
     }
     return NormalizationResult::True;
 }
