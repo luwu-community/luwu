@@ -630,6 +630,20 @@ struct Obj
     TypeId ty;
 };
 
+// Luwu: the identity of a class or trait made by `types.newclass` or `types.newtrait`. `key` spells out its kind, name,
+// members, and the traits it implements or needs. Two generated types with equal keys are the same type. A generated
+// type used in another's members adds only its hash to that key, which keeps keys small.
+struct GeneratedNominalKey
+{
+    std::string key;
+    size_t hash = 0;
+
+    bool operator==(const GeneratedNominalKey& rhs) const
+    {
+        return hash == rhs.hash && key == rhs.key;
+    }
+};
+
 struct Klass
 {
     TypeId ty;
@@ -757,6 +771,10 @@ struct ExternType
     // `needs`), or of the traits a trait's `needs` list names. An object whose class implements a trait is a subtype
     // of it (isSubclass follows these), which is what lets a trait's function take `self` of every implementing class.
     std::vector<TypeId> implementedTraits;
+
+    // Luwu: set on classes and traits made by `types.newclass` or `types.newtrait` (see GeneratedNominalKey).
+    // isNominalSubclass compares it, because the type function making them runs again in every module that uses it.
+    std::shared_ptr<const GeneratedNominalKey> generatedKey;
 
     // Luwu Traits (rfcs/classes/traits.md): a member as its trait declares it. Two members of a trait may share a name when no
     // reader reads both, or when one is scoped, so a name alone doesn't say which member is meant.
