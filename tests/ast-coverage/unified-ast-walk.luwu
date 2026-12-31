@@ -18,7 +18,7 @@ end
 
 const limit: number = 10
 local count, name = 0, "corpus"
-local integer = 42i
+local integer = 42int
 local copied: typeof(count) = count :: number
 
 @native
