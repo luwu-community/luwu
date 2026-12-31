@@ -11,6 +11,7 @@ target_sources(Luwu.Common PRIVATE
     Common/include/Luau/FlagPresets.h
     Common/include/Luau/GlobDestructure.h
     Common/include/Luau/HashUtil.h
+    Common/include/Luau/LuwuFlags.h
     Common/include/Luau/InsertionOrderedMap.h
     Common/include/Luau/PageSize.h
     Common/include/Luau/Pcg32.h
