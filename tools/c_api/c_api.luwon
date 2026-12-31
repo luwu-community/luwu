@@ -1051,6 +1051,29 @@ const lua_compat = {
         params = { Param("L", c.Ptr(c.LuwuState)), Param("narr", c.int), Param("nrec", c.int) },
         returns = c.void,
     },
+    Function {
+        name = "lua_createstringarray",
+        docs = [[
+            Luwu: pushes a new table whose array part holds the `n` strings of `lens[i]` bytes from `data[i]`, in order. It's the
+            same as lua_createtable and then lua_pushlstring and lua_rawseti for each string, but makes the strings in batches
+            that overlap their string-table lookups, and writes the table directly.
+        ]],
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("data", c.ConstPtr(c.ConstPtr(c.char))),
+            Param("lens", c.ConstPtr(c.size_t)),
+            Param("n", c.int),
+        },
+        returns = c.void,
+        contract = {
+            Precondition("`n` is at least 0"),
+            Precondition("`data` and `lens` have `n` items, and each `data[i]` has `lens[i]` bytes"),
+            Pushes(table),
+            stack_full,
+            Raises("there's no memory left, or a string or the table is over the largest size"),
+            collects_garbage,
+        },
+    },
     BlankLine,
     Function {
         name = "lua_setreadonly",
