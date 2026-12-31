@@ -494,6 +494,10 @@ static void traverseclass(global_State* g, Class* classdef)
         markobject(g, classdef->compiledcopies);
     if (classdef->versionsbytrait)
         markobject(g, classdef->versionsbytrait);
+    if (classdef->outerclass)
+        markobject(g, classdef->outerclass);
+    if (classdef->nameinouter)
+        markobject(g, classdef->nameinouter);
 
     if (!classdef->istrait)
         return;

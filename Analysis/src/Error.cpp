@@ -1186,6 +1186,12 @@ struct ErrorConverter
                 return "Unknown type '" + e.name + "': '" + e.module + "' isn't a required module";
             case UnknownSymbol::Qualifier::NotExported:
                 return "Unknown type '" + e.name + "': module '" + e.module + "' exports no type named '" + e.member + "'";
+            case UnknownSymbol::Qualifier::NoMemberType:
+                return "Unknown type '" + e.name + "': '" + e.module + "' has no member type named '" + e.member + "'";
+            case UnknownSymbol::Qualifier::PrivateMemberType:
+                return "Type '" + e.name + "' is private to '" + e.module + "'; only code in '" + e.module + "' can name it";
+            case UnknownSymbol::Qualifier::SelfMemberType:
+                return "Write 'Self." + e.name + "' here: a member type a class gets from its trait is named through 'Self'";
             case UnknownSymbol::Qualifier::Unknown:
                 break;
             }
@@ -1991,6 +1997,8 @@ struct ErrorConverter
     std::string operator()(const PrivatePropertyAccess& e) const
     {
         const std::string member = "'" + e.key + "' of " + declarationKind(e.table) + " '" + e.className + "' is private; ";
+        if (e.nestedKind)
+            return std::string(strcmp(e.nestedKind, "trait") == 0 ? "Trait " : "Class ") + member + "using it here will raise a runtime error";
         if (e.isFunction)
             return "Function " + member + "calling it here will raise a runtime error";
         return "Field " + member + "accessing it here will raise a runtime error";
@@ -2109,6 +2117,16 @@ struct ErrorConverter
     std::string operator()(const LoopVariableMistake& e) const
     {
         return e.message;
+    }
+
+    std::string operator()(const EnumImplemented& e) const
+    {
+        return format(
+            "'%s' can't %s enum '%s': only the variants declared in its body can",
+            e.user.c_str(),
+            e.userIsTrait ? "need" : "implement",
+            e.enumName.c_str()
+        );
     }
 
     std::string operator()(const NoTypeUse& e) const
@@ -2566,6 +2584,11 @@ static std::vector<std::string> typeNamesInScope(const Scope& scope)
             names.push_back(name);
         for (const auto& [name, _] : s->privateTypeBindings)
             names.push_back(name);
+        for (const Scope* body = s; body; body = body->enclosingBody)
+        {
+            for (const auto& [name, _] : body->nestedDeclarations)
+                names.push_back(name);
+        }
     }
     return names;
 }
@@ -2575,6 +2598,18 @@ UnknownSymbol unknownTypeReference(const Scope& scope, const AstTypeReference& r
     if (!reference.prefix)
     {
         UnknownSymbol error{reference.name.value, UnknownSymbol::Context::Type};
+
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): a member type of the class whose body this is
+        for (const Scope* s = &scope; s; s = s->parent.get())
+        {
+            auto self = s->importedTypeBindings.find("Self");
+            if (self != s->importedTypeBindings.end() && self->second.count(error.name))
+            {
+                error.qualifier = UnknownSymbol::Qualifier::SelfMemberType;
+                return error;
+            }
+        }
+
         // A value with this name (`keyof<Colours>` for a local `Colours`) is what was meant, not a type spelled like it
         bool namesAValue = scope.linearSearchForBinding(error.name).has_value();
         if (!FFlag::LuwuHelpfulSubtypingErrors || namesAValue)
@@ -2587,15 +2622,27 @@ UnknownSymbol unknownTypeReference(const Scope& scope, const AstTypeReference& r
         return error;
     }
 
-    std::string module = reference.prefix->value;
-    std::string member = reference.name.value;
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): `Response.Success.X` qualifies `X` with `Response.Success`
+    return unknownMemberType(scope, reference.prefixKey(), reference.name.value);
+}
+
+UnknownSymbol unknownMemberType(const Scope& scope, std::string module, std::string member)
+{
     UnknownSymbol error{module + "." + member, UnknownSymbol::Context::Type};
 
     for (const Scope* s = &scope; s; s = s->parent.get())
     {
+        if (s->privateMemberTypes.count(error.name))
+        {
+            error.qualifier = UnknownSymbol::Qualifier::PrivateMemberType;
+            break;
+        }
+
+        // a type with member types is a prefix too, which no module is bound to
         if (s->importedTypeBindings.count(module))
         {
-            error.qualifier = UnknownSymbol::Qualifier::NotExported;
+            bool isModule = s->importedModules.count(module) > 0;
+            error.qualifier = isModule ? UnknownSymbol::Qualifier::NotExported : UnknownSymbol::Qualifier::NoMemberType;
             break;
         }
 
@@ -2603,6 +2650,10 @@ UnknownSymbol unknownTypeReference(const Scope& scope, const AstTypeReference& r
         if (s->unresolvedRequires.count(module))
             return error;
     }
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): a type that declares no member types
+    if (error.qualifier == UnknownSymbol::Qualifier::Unknown && scope.lookupType(module))
+        error.qualifier = UnknownSymbol::Qualifier::NoMemberType;
 
     if (error.qualifier == UnknownSymbol::Qualifier::Unknown)
         error.qualifier = UnknownSymbol::Qualifier::NotAModule;
@@ -2625,7 +2676,8 @@ bool PropertyAccessViolation::operator==(const PropertyAccessViolation& rhs) con
 
 bool PrivatePropertyAccess::operator==(const PrivatePropertyAccess& rhs) const
 {
-    return *table == *rhs.table && key == rhs.key && isFunction == rhs.isFunction && className == rhs.className;
+    return *table == *rhs.table && key == rhs.key && isFunction == rhs.isFunction && className == rhs.className &&
+           nestedKind == rhs.nestedKind;
 }
 
 bool ConstPropertyAssignment::operator==(const ConstPropertyAssignment& rhs) const
@@ -2691,6 +2743,11 @@ bool UnlistedNeededTrait::operator==(const UnlistedNeededTrait& rhs) const
 bool LoopVariableMistake::operator==(const LoopVariableMistake& rhs) const
 {
     return message == rhs.message && fix == rhs.fix;
+}
+
+bool EnumImplemented::operator==(const EnumImplemented& rhs) const
+{
+    return user == rhs.user && userIsTrait == rhs.userIsTrait && enumName == rhs.enumName;
 }
 
 bool NoTypeUse::operator==(const NoTypeUse& rhs) const
@@ -3337,7 +3394,8 @@ void copyError(T& e, TypeArena& destArena, CloneState& cloneState)
     }
     else if constexpr (std::is_same_v<T, LoopVariableMistake> || std::is_same_v<T, ClassTypeofSpelling> ||
                        std::is_same_v<T, ScopedFieldPlacement> || std::is_same_v<T, MetamethodMissingSelf> ||
-                       std::is_same_v<T, ExpandingTraitEntry> || std::is_same_v<T, UnlistedNeededTrait>)
+                       std::is_same_v<T, EnumImplemented> || std::is_same_v<T, ExpandingTraitEntry> ||
+                       std::is_same_v<T, UnlistedNeededTrait>)
     {
     }
     else if constexpr (std::is_same_v<T, UninitializableClassField>)
