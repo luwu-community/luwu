@@ -2624,6 +2624,14 @@ static Class* luaR_overridingtrait(
                 const Class* a = providerat(i);
                 const Class* b = providerat(j);
 
+                // defining a final member in the class wouldn't settle the clash
+                const Class* clashing[] = {a, b};
+                for (const Class* provider : clashing)
+                {
+                    if (provider->members[luaR_traitmemberoffset(provider, name, isstatic)].flags & LBC_CLASSMEMBER_FINAL)
+                        luaR_finalmembererror(L, classdef, name, provider);
+                }
+
                 luaG_contracterror(
                     L, classdef,
                     luaG_errortext(L, "traits '%s' and '%s' both provide '%s' and neither needs the other; define '%s' in class '%s' to choose", getstr(a->name), getstr(b->name), getstr(name), getstr(name), getstr(classdef->name))
@@ -2647,14 +2655,14 @@ static Class* luaR_overridingtrait(
         bool isfield = luaR_isfieldat(overridden, off);
         bool winnerisfield = luaR_isfieldat(winner, winneroff);
 
+        if (flags & LBC_CLASSMEMBER_FINAL)
+            luaR_finalmembererror(L, winner, name, overridden);
+
         if (isfield != winnerisfield)
             luaG_contracterror(
                 L, winner,
                 luaG_errortext(L, "trait '%s' can't redefine '%s' as a %s: it is a %s in trait '%s'", getstr(winner->name), getstr(name), luaR_memberkind(winnerisfield), luaR_memberkind(isfield), getstr(overridden->name))
             );
-
-        if (flags & LBC_CLASSMEMBER_FINAL)
-            luaR_finalmembererror(L, winner, name, overridden);
 
         if (!luaR_sameplacement(overridden, off, winner, winneroff))
             luaG_contracterror(
@@ -3560,14 +3568,14 @@ void luaR_implementtraits(lua_State* L, Class* classdef, StkId listed, uint32_t 
             {
                 uint32_t ownflags = classdef->members[own].flags;
 
+                if (flags & LBC_CLASSMEMBER_FINAL)
+                    luaR_finalmembererror(L, classdef, name, trait);
+
                 if (luaR_isfieldat(trait, off) != luaR_isfieldat(classdef, own))
                     luaG_contracterror(
                         L, classdef,
                         luaG_errortext(L, "class '%s' can't declare '%s': trait '%s' already provides it", getstr(classdef->name), getstr(name), getstr(trait->name))
                     );
-
-                if (flags & LBC_CLASSMEMBER_FINAL)
-                    luaR_finalmembererror(L, classdef, name, trait);
 
                 // a member is redeclared where the trait put it: on each object, shared or static
                 if (!luaR_sameplacement(trait, off, classdef, own))
@@ -3642,6 +3650,19 @@ void luaR_implementtraits(lua_State* L, Class* classdef, StkId listed, uint32_t 
             if (!isfield && luaR_placement(winner->members[winneroff].flags).isValueOnly())
                 newclassonly++;
         }
+    }
+
+    // Luwu ok operators: a static `__ok` decides whether the class value is ok. A trait with a final `__ok` for objects refuses
+    // one too.
+    TString* okname = L->global->tmname[TM_OK];
+    const TValue* okprovider = luaH_getstr(added[0], okname);
+    if (ttisclass(okprovider))
+    {
+        Class* trait = classvalue(okprovider);
+        bool isfinal = (trait->members[luaR_traitmemberoffset(trait, okname, false)].flags & LBC_CLASSMEMBER_FINAL) != 0;
+        bool hasstatic = luaR_classvalueoffset(classdef, okname) != LUAR_NOMEMBER || !ttisnil(luaH_getstr(added[1], okname));
+        if (isfinal && hasstatic)
+            luaR_finalmembererror(L, classdef, okname, trait);
     }
 
     // Pass 2: an optional expected function that neither the class nor any trait defines still gets a slot
@@ -4519,6 +4540,10 @@ static uint32_t luaR_nativememberflags(const luaR_NativeMember& member)
     bool isfield = !member.method && !member.isfunction;
     uint32_t flags = member.flags | (isfield ? LBC_CLASSMEMBER_FIELD : 0);
 
+    // Luwu Traits (rfcs/classes/traits.md): a final field is also const, as the compiler marks one written in Luwu
+    if (isfield && (flags & LBC_CLASSMEMBER_FINAL))
+        flags |= LBC_CLASSMEMBER_CONST;
+
     if (!(flags & LBC_CLASSMEMBER_PLACEMENT))
         flags |= isfield ? LBC_CLASSMEMBER_OBJECTS : LBC_CLASSMEMBER_ONVALUE | LBC_CLASSMEMBER_OBJECTS;
     return flags;
@@ -4548,7 +4573,11 @@ static bool luaR_isvalidnativemember(const luaR_NativeMember& member, bool istra
         return istrait && (strcmp(member.name, "__needs") == 0 || strcmp(member.name, "__traitinit") == 0) &&
                (member.flags & LBC_CLASSMEMBER_PLACEMENT) == LBC_CLASSMEMBER_OWN;
 
+    // Luwu ok operators: `__ok` can be a method of objects
     bool placed = luaR_placement(member.flags).isValueOnly();
+    if (special->kind == Luau::ClassMemberNameKind::Field)
+        return !placed;
+
     return special->kind == Luau::ClassMemberNameKind::Metamethod && (!placed || special->onValues);
 }
 #endif
@@ -4587,6 +4616,13 @@ static void luaR_addnativemethod(lua_State* L, Class* classdef, const char* name
     TValue value;
     setclvalue(L, &value, luaR_newnativemethod(L, name, method));
     luaR_addclassmember(L, classdef, luaS_new(L, name), &value, LUAR_NEWMEMBER_CLASSVALUE);
+}
+
+int luaR_falsemember(lua_State* L)
+{
+    // never called: luaR_newbuiltinclass stores `false` in the member instead
+    LUAU_ASSERT(false);
+    return 0;
 }
 
 // Adds how code reaches `classdef` to `b`: its outer classes' names, then its member name (`Error.NotFound`)
@@ -4713,6 +4749,13 @@ static Class* luaR_newnative(
         // a field on the class value stays nil until lua_setmemberdefault gives it a value
         if (luaR_isnativeexpected(member) || luaR_isnativefieldmember(member))
             continue;
+
+        if (member.method == luaR_falsemember)
+        {
+            uint32_t offset = luaR_classvalueoffset(classdef, luaS_new(L, member.name));
+            setbvalue(&classdef->slots[offset - classdef->fieldcount], false);
+            continue;
+        }
 
         luaD_checkstack(L, 1);
         if (member.method)
