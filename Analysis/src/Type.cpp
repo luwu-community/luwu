@@ -34,6 +34,7 @@ LUAU_FASTFLAG(LuauInstantiateInSubtyping)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
+LUAU_FASTFLAG(DebugLuwuTags)
 
 namespace Luau
 {
@@ -918,6 +919,7 @@ BuiltinTypes::BuiltinTypes()
     , functionType(arena->addType(Type{PrimitiveType{PrimitiveType::Function}, /*persistent*/ true}))
     , externType(arena->addType(Type{ExternType{"userdata", {}, std::nullopt, std::nullopt, {}, {}, {}, {}}, /*persistent*/ true}))
     , objectType(arena->addType(Type{ExternType{"object", {}, std::nullopt, std::nullopt, {}, {}, {}, {}}, /*persistent*/ true}))
+    , tagType(arena->addType(Type{ExternType{"tag", {}, std::nullopt, std::nullopt, {}, {}, {}, {}}, /*persistent*/ true}))
     , classType(arena->addType(Type{ExternType{"class", {}, std::nullopt, std::nullopt, {}, {}, {}, {}}, /*persistent*/ true}))
     , traitType(arena->addType(Type{ExternType{"trait", {}, std::nullopt, std::nullopt, {}, {}, {}, {}}, /*persistent*/ true}))
     , vectorType(arena->addType(Type{ExternType{"vector", {}, std::nullopt, std::nullopt, {}, {}, {}, {}}, /*persistent*/ true}))
@@ -981,9 +983,14 @@ TypePackId BuiltinTypes::errorRecoveryTypePack(TypePackId guess) const
 
 BuiltinTypes::NominalRoots BuiltinTypes::nominalRoots() const
 {
-    // Luwu Traits (rfcs/classes/traits.md): no value is a trait without traits, so `trait` stays out of the top
-    size_t count = FFlag::LuwuClasses && FFlag::LuwuTraits ? 5 : 4;
-    return {{externType, classType, objectType, vectorType, traitType}, count};
+    // Luwu Traits (rfcs/classes/traits.md): no value is a trait without traits, so `trait` stays out of the top. Luwu
+    // Tags (rfcs/tags.md): the same goes for `tag`.
+    NominalRoots roots{{externType, classType, objectType, vectorType}, 4};
+    if (FFlag::LuwuClasses && FFlag::LuwuTraits)
+        roots.roots[roots.count++] = traitType;
+    if (FFlag::LuwuClasses && FFlag::DebugLuwuTags)
+        roots.roots[roots.count++] = tagType;
+    return roots;
 }
 
 // A nominal type's root is its parent's root (or the parent itself, if the
@@ -1079,6 +1086,16 @@ bool ExternType::Member::isField() const
     return kind == Kind::Field;
 }
 
+bool ExternType::Member::isObjectField() const
+{
+    return isField() && placement.isObjectsOnly() && !hasModifiers(Scoped);
+}
+
+bool ExternType::Member::isReadOnTagConstructors() const
+{
+    return isReadOnClassValues() || (takesClass && isPlacedOn(PlacementWord::Tags));
+}
+
 bool ExternType::Member::isReadOnClassValues() const
 {
     bool onlyOperator = kind == Kind::Metamethod && takesSelf;
@@ -1118,6 +1135,11 @@ ExternType::Member::ExpectedOf ExternType::Member::expectedOf() const
     return byTrait ? ExpectedOf::OwnOfTrait : ExpectedOf::OwnOfClassOrTrait;
 }
 
+bool ExternType::Member::isExpectedOf(PlacementWord instances) const
+{
+    return isObjectField() || !placement.forClassOf(instances).empty();
+}
+
 const ExternType::Member* ExternType::TraitInfo::find(const Name& name, Placement readers) const
 {
     for (const Member& member : members)
@@ -1126,6 +1148,13 @@ const ExternType::Member* ExternType::TraitInfo::find(const Name& name, Placemen
             return &member;
     }
     return nullptr;
+}
+
+bool ExternType::TraitInfo::isOnObjectType(const Member& member) const
+{
+    if (member.hasModifiers(Member::Scoped) || !member.placement.isOnInstances())
+        return false;
+    return member.isPlacedOn(PlacementWord::Objects) || !find(member.name, PlacementWord::Objects);
 }
 
 const ExternType::Member* ExternType::TraitInfo::findScoped(const Name& name) const
@@ -1154,6 +1183,9 @@ const char* nominalValueKind(const ExternType& etv)
         return "class";
     if (rootEtv && rootEtv->name == "trait")
         return "trait";
+    // Luwu Tags (rfcs/tags.md): `Some` of `tag Some(value: T)`
+    if (rootEtv && rootEtv->name == "tag")
+        return "tag";
     return nullptr;
 }
 
@@ -1433,7 +1465,12 @@ static bool isSameNominalDeclaration(const ExternType* a, const ExternType* b)
     // the same AstStatClass, so they share name, module and location. `root` is what tells them
     // apart (`class` vs `object`); without this, `local c: class<Cat> = someCat` and
     // `local o: Cat = Cat` both typecheck.
-    return a->root == b->root;
+    if (a->root != b->root)
+        return false;
+
+    // Luwu Tags (rfcs/tags.md): `tag State(name: string)` and the tags it makes share the root `tag`. Only the declaration's
+    // value has a value kind.
+    return (nominalValueKind(*a) != nullptr) == (nominalValueKind(*b) != nullptr);
 }
 
 static bool isSameGenericNominalInstantiation(const ExternType* a, const ExternType* b)

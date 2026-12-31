@@ -11,10 +11,11 @@
 #include "doctest.h"
 
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
+LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(DebugLuwuSerialization)
-LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
@@ -8732,6 +8733,31 @@ local Other = List.Node
 }
 
 // Luwu Nested Declarations (rfcs/nested-declarations.md)
+// Luwu Tags (rfcs/tags.md): a comparison that can't match is an error. A tag that only leaves its call may be fine.
+TEST_CASE_FIXTURE(BuiltinsFixture, "RecursiveTagFlagsATagLeavingARecursiveCall")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}};
+
+    const std::string recursive = R"(
+local function walk(n: number): unknown
+    tag Done
+    if n == 0 then
+        return Done
+    end
+    return walk(n - 1)
+end
+print(walk(3))
+)";
+    LintResult result = lint(recursive);
+    std::vector<LintWarning> found = warningsWithCode(result, LintWarning::Code_RecursiveTag);
+    REQUIRE_EQ(found.size(), 1);
+    CHECK_EQ(found[0].location.begin.line, 2);
+    CHECK(warningsWithCode(lint("--!nolint RecursiveTag\n" + recursive), LintWarning::Code_RecursiveTag).empty());
+
+    LintResult outside = lint("tag Done\nlocal function walk(n: number): unknown\n    if n == 0 then\n        return Done\n    end\n    return walk(n - 1)\nend\nprint(walk(3))\n");
+    CHECK(warningsWithCode(outside, LintWarning::Code_RecursiveTag).empty());
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "NestedShadowFlagsHiddenNames")
 {
     ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
@@ -9378,6 +9404,49 @@ return covered, missed
     REQUIRE(1 == result.warnings.size());
     CHECK_EQ(result.warnings[0].location.begin.line, 15);
     CHECK(result.warnings[0].text.find("'missed'") != std::string::npos);
+}
+
+// Luwu Tags (rfcs/tags.md)
+TEST_CASE_FIXTURE(Fixture, "MisleadingIndentationUnderABodylessTag")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    LintResult result = lint(R"(
+class Foo
+    tag Name
+        function foo(self)
+        end
+    tag Other
+    function bar(self)
+    end
+    tag Wins(count: number)
+        function baz(self)
+        end
+end
+)");
+
+    REQUIRE(2 == result.warnings.size());
+    CHECK_EQ(result.warnings[1].text, "Did you mean to give tag 'Wins' a 'with' body?");
+    CHECK_EQ(result.warnings[0].code, LintWarning::Code_MisleadingIndentation);
+    CHECK_EQ(result.warnings[0].text, "Did you mean to give tag 'Name' a 'with' body?");
+    CHECK_EQ(result.warnings[0].location.begin.line, 2);
+}
+
+// Luwu Tags (rfcs/tags.md): `tag A, B` is one statement, at the top level and in a function
+TEST_CASE_FIXTURE(Fixture, "SameLineStatementSkipsTagLists")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}};
+
+    LintResult result = lint(R"(
+tag Yes, No
+local function pick(flag)
+    tag Left, Right
+    return if flag then Left else Right
+end
+print(Yes, No, pick(true))
+)");
+
+    REQUIRE(0 == result.warnings.size());
 }
 
 TEST_SUITE_END();

@@ -18,6 +18,7 @@
 #include "Luau/ParseResult.h"
 #include "Luau/PrettyPrinter.h"
 #include "Luau/Scope.h"
+#include "Luau/TagIdentity.h"
 #include "Luau/TypeInfer.h"
 #include "Luau/TypePack.h"
 #include "Luau/TypeUtils.h"
@@ -41,6 +42,7 @@ LUAU_FASTFLAGVARIABLE(LuwuTableRemoveFootgunLint)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(LuwuStringExtensions)
+LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(DebugLuwuOkOperators)
 // Defined by the VM, which introduces `none`; without it there is nothing to mix up with `nil`.
@@ -899,6 +901,13 @@ private:
 
             // A loop's destructured fields and its `when` chain are written in the loop's header, before its body
             if (AstStatIf* guard = node->body.data[i]->as<AstStatIf>(); guard && guard->isWhenGuard)
+                continue;
+
+            // Luwu Tags (rfcs/tags.md): `tag Cats, Dogs` is one statement in the source, parsed as one declaration per name
+            if (const AstStatClass* cls = node->body.data[i]->as<AstStatClass>(); cls && cls->tagStatement.continuesList)
+                continue;
+            // the parser puts a tag's `with` body before the tag
+            if (const AstStatClass* cls = node->body.data[i - 1]->as<AstStatClass>(); cls && cls->tagStatement.isBody)
                 continue;
 
             // Luwu: a half-typed statement (`local t =`) ends on the next statement's line because the parser gave up
@@ -2498,6 +2507,9 @@ private:
         if (FFlag::LuwuClasses && (name == "class" || name == "object"))
             return Kind_Primitive;
         if (FFlag::LuwuClasses && FFlag::LuwuTraits && name == "trait")
+            return Kind_Primitive;
+        // Luwu Tags (rfcs/tags.md): `type` and `typeof` answer "tag" for a tag
+        if (FFlag::LuwuClasses && FFlag::DebugLuwuTags && name == "tag")
             return Kind_Primitive;
 
         // Luwu builtin classes: `typeof` names an object of one after what it is ("bundle", "vec"), as it does userdata
@@ -8192,8 +8204,7 @@ private:
 
                 std::optional<TypeId> fieldType = context->getType(calls.field);
                 const ExternType* object = fieldType ? get<ExternType>(follow(*fieldType)) : nullptr;
-                const char* kind = fieldType ? luwuNominalKind(*fieldType) : nullptr;
-                bool isObject = kind && std::string_view(kind) == "object";
+                bool isObject = fieldType && isMadeByClass(*fieldType);
                 bool isLocalClassObject = object && isObject && classes.count(object->name) > 0;
                 if (!isLocalClassObject)
                     continue;
@@ -10726,6 +10737,64 @@ private:
             std::string message = luaIntegerUseMessage(context->module->language, *name);
             emitWarning(*context, LintWarning::Code_LuaIntegerUse, node->location, "%s", message.c_str());
         }
+        return true;
+    }
+};
+
+// Luwu Tags (rfcs/tags.md): a class member indented under a tag declared in the class body. The layout says
+// it's a member of the tag, but only a `with` body gives a tag members.
+class LintMisleadingIndentation : AstVisitor
+{
+public:
+    LUAU_NOINLINE static void process(LintContext& context)
+    {
+        LintMisleadingIndentation pass;
+        pass.context = &context;
+
+        context.root->visit(&pass);
+    }
+
+private:
+    LintContext* context;
+
+    bool visit(AstStatClass* node) override
+    {
+        // every member's start, in source order
+        std::vector<Position> starts;
+        for (const AstClassMember& member : node->members)
+        {
+            // a member starts at its access specifier, when it has one
+            if (const AstClassProperty* prop = member.get_if<AstClassProperty>())
+                starts.push_back(prop->qualifierLocation ? prop->qualifierLocation->begin : prop->nameLocation.begin);
+            else if (const AstClassMethod* method = member.get_if<AstClassMethod>())
+                starts.push_back(method->qualifierLocation ? method->qualifierLocation->begin : method->keywordLocation.begin);
+        }
+        for (const AstClassNestedDeclaration& nested : node->nestedDeclarations)
+            starts.push_back(nested.location().begin);
+
+        std::sort(starts.begin(), starts.end());
+
+        for (const AstClassNestedDeclaration& nested : node->nestedDeclarations)
+        {
+            const AstStatClass* tag = nested.classDecl;
+            bool hasNoBody = tag && tag->isTag();
+            if (!hasNoBody)
+                continue;
+
+            auto next = std::upper_bound(starts.begin(), starts.end(), tag->location.end);
+            bool indentedUnder = next != starts.end() && next->line > tag->location.end.line &&
+                                 next->column > tag->keywordLocation.begin.column;
+            if (indentedUnder)
+                emitWarning(
+                    *context,
+                    LintWarning::Code_MisleadingIndentation,
+                    tag->name->location,
+                    // prose: left for integration
+                    "Did you mean to give tag '%s' a 'with' body?",
+                    tag->declaredName()
+                );
+        }
+
         return true;
     }
 };
@@ -14387,6 +14456,14 @@ std::vector<LintWarning> lint(
         LintLocalHygiene::process(context);
     }
 
+    // Luwu Tags (rfcs/tags.md): the code may be right. A comparison that can't match is an error instead.
+    if (FFlag::DebugLuwuTags && context.warningEnabled(LintWarning::Code_RecursiveTag))
+    {
+        for (const TagIdentityProblem& problem : findTagIdentityProblems(context.root->as<AstStatBlock>()))
+            if (!problem.isCertain())
+                emitWarning(context, LintWarning::Code_RecursiveTag, problem.location, "%s", toString(problem).c_str());
+    }
+
     if (context.warningEnabled(LintWarning::Code_NestedShadow))
         LintNestedShadow::process(context);
 
@@ -14526,6 +14603,9 @@ std::vector<LintWarning> lint(
 
     if (context.warningEnabled(LintWarning::Code_StringOperations))
         LintStringOperations::process(context);
+
+    if (context.warningEnabled(LintWarning::Code_MisleadingIndentation))
+        LintMisleadingIndentation::process(context);
 
     if (context.warningEnabled(LintWarning::Code_LuaIntegerUse))
         LintLuaIntegerUse::process(context);

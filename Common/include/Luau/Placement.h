@@ -18,11 +18,13 @@ namespace Luau
 // - `classes`: implementing classes' values (`Cat.x`). In a class, `own` and `classes` both mean the class value.
 // - `objects`: objects (`cat.x`).
 // - `traits`: each trait that needs the declaring one gets a copy.
+// - `tags`: Luwu Tags (rfcs/tags.md): the tags that implement the trait.
 #define LUWU_PLACEMENT_WORDS(X) \
     X(Own, "own", LBC_CLASSMEMBER_OWN) \
     X(Classes, "classes", LBC_CLASSMEMBER_CLASSES) \
     X(Objects, "objects", LBC_CLASSMEMBER_OBJECTS) \
-    X(Traits, "traits", LBC_CLASSMEMBER_TRAITS)
+    X(Traits, "traits", LBC_CLASSMEMBER_TRAITS) \
+    X(Tags, "tags", LBC_CLASSMEMBER_TAGS)
 
 enum class PlacementWord : uint32_t
 {
@@ -94,11 +96,23 @@ public:
         return (bits & LBC_CLASSMEMBER_ONVALUE) != 0;
     }
 
-    // Whether the member is on a class's or trait's value and objects can't read it: `static`, `own`, a class method
-    // (`Self`), a function without `self`. Such a member may share its name with one only objects read.
+    // Whether what a class makes or a tag declaration makes reads the member: objects or tags
+    constexpr bool isOnInstances() const
+    {
+        return (bits & (LBC_CLASSMEMBER_OBJECTS | LBC_CLASSMEMBER_TAGS)) != 0;
+    }
+
+    // Whether the member is on a class's or trait's value, and objects and tags can't read it: `static`, `own`, a class
+    // method (`Self`), a function without `self`. Such a member may share its name with one that isn't on the value.
     constexpr bool isValueOnly() const
     {
-        return isOnValue() && !isPlacedOn(PlacementWord::Objects);
+        return isOnValue() && !isOnInstances();
+    }
+
+    // Whether objects or tags read the member and no class or trait value does
+    constexpr bool isInstancesOnly() const
+    {
+        return isOnInstances() && !isOnValue();
     }
 
     // Whether objects read the member and no class or trait value does, like a field without a modifier
@@ -107,10 +121,10 @@ public:
         return isPlacedOn(PlacementWord::Objects) && !isOnValue();
     }
 
-    // Whether implementing classes don't get a trait's member: neither their values nor their objects read it
+    // Whether nothing that implements a trait gets its member: class values, objects and tags don't read it
     constexpr bool isTraitAlone() const
     {
-        return !isPlacedOn(PlacementWord::Classes) && !isPlacedOn(PlacementWord::Objects);
+        return (bits & (LBC_CLASSMEMBER_CLASSES | LBC_CLASSMEMBER_OBJECTS | LBC_CLASSMEMBER_TAGS)) == 0;
     }
 
     // Whether the class or trait value that declares the member reads it
@@ -131,16 +145,27 @@ public:
     }
 
     // The placement as its declaration means it. In a class, `own` and `classes` are one place, and either one gives both.
+    // With `objects` too, every value of the class reads the member, as with `shared`.
     constexpr Placement in(bool inTrait) const
     {
-        return !inTrait && isOnValue() ? Placement(bits | LBC_CLASSMEMBER_ONVALUE, FromBits()) : *this;
+        return inTrait || !isOnValue()
+                   ? *this
+                   : Placement(
+                         bits | LBC_CLASSMEMBER_ONVALUE |
+                             (isPlacedOn(PlacementWord::Objects) ? uint32_t(LBC_CLASSMEMBER_OBJECTS | LBC_CLASSMEMBER_TAGS) : 0u),
+                         FromBits()
+                     );
     }
 
-    // The placement of an implementing class's copy of a trait's member
-    constexpr Placement copiedToClass() const
+    // What a class or tag reads of the placement when it makes `instances`: `Objects` for a class and `Tags` for a tag
+    constexpr Placement forClassOf(PlacementWord instances) const
     {
-        return among(Placement(PlacementWord::Classes) | PlacementWord::Objects).in(/* inTrait= */ false);
+        return without(instances == PlacementWord::Tags ? PlacementWord::Objects : PlacementWord::Tags);
     }
+
+    // The placement of a trait's member once a class that makes `instances` implements the trait. It's `shared` when both
+    // the class and what it makes read the member.
+    Placement copiedToClass(PlacementWord instances) const;
 
     // Where implementing classes have a trait's scoped field with this placement. It's `objects` when each object has a value.
     // When the class has one value, it's `static` or `shared`. It's `own` when they have none.
@@ -182,7 +207,7 @@ constexpr Placement operator|(PlacementWord a, PlacementWord b)
 // The placements the keywords are short for
 constexpr Placement kOwnPlacement = PlacementWord::Own;
 constexpr Placement kStaticPlacement = PlacementWord::Own | PlacementWord::Classes;
-constexpr Placement kSharedPlacement = kStaticPlacement | PlacementWord::Objects;
+constexpr Placement kSharedPlacement = kStaticPlacement | PlacementWord::Objects | PlacementWord::Tags;
 
 // A new word has to be decided on here: `shared` covers every reader except the traits that need the declaring one
 static_assert(

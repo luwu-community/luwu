@@ -5,11 +5,13 @@
 #include "lclass.h"
 #include "ldebug.h"
 #include "ldo.h"
+#include "lfunc.h"
 #include "lgc.h"
 #include "linteger.h"
 #include "lobject.h"
 #include "lstate.h"
 #include "lstring.h"
+#include "ltag.h"
 #include "ltm.h"
 #include "ltable.h"
 #include "lnumutils.h"
@@ -19,12 +21,19 @@
 #include <stdio.h>
 #include <string.h>
 
-// Luwu try expressions: options and results, the builtin classes `Some`, `Ok` and `Err` (luaR_newbuiltinclass) and the
-// `None` global. A full option is a `Some` object and an empty one is the `none` primitive itself, so an empty option
-// allocates nothing; `None` is the same value. `none` gets `get` and `expect` through its type's metatable, whose
-// `__index` only runs when code indexes `none`, which is otherwise an error: nothing else `none` does gets slower. A
-// result is an `Ok` or an `Err` object. Each holds its value in its first field. An `Err` also has where its error was
-// raised, which a `try` expression fills in.
+LUAU_FASTFLAG(DebugLuwuTags)
+
+// Luwu try expressions: options, results, and the globals that make them (`Some`, `None`, `Ok`, and `Err`). `Some`, `Ok`,
+// and `Err` are builtin classes made with luaR_newbuiltinclass.
+//
+// An option is a tag made by `Some`, or `none` when it's empty. The global `None` holds the `none` primitive, and an
+// empty option allocates nothing. Without DebugLuwuTags, `Some` and `Ok` make objects instead of tags.
+//
+// The metatable of the `none` type provides `get` and `expect`. Its `__index` runs only when code indexes `none`. No
+// other operation on `none` is slower because of it.
+//
+// A result is a tag made by `Ok` or an object made by `Err`. Tags and `Err` objects hold their value in their first
+// field. An `Err` object also has fields for the place its error was raised. A `try` expression fills them in.
 
 static Class* builtinclass(lua_State* L, LuwuBuiltinClass kind)
 {
@@ -91,7 +100,7 @@ static int payloadinit(lua_State* L)
     return 0;
 }
 
-Object* luaR_newpayload(lua_State* L, LuwuBuiltinClass kind, const TValue* value)
+void luaR_setpayload(lua_State* L, TValue* out, LuwuBuiltinClass kind, const TValue* value)
 {
     Class* classdef = builtinclass(L, kind);
     if (!classdef)
@@ -100,13 +109,22 @@ Object* luaR_newpayload(lua_State* L, LuwuBuiltinClass kind, const TValue* value
             luaG_errortext(L, "open the result library (luaopen_result) before building an Ok, Err or Some")
         );
 
+    // Luwu Tags (rfcs/tags.md): a `Some` or `Ok` is a tag, which allocates nothing. `value` may be `out`.
+    TValue payload = *value;
+    int id = luaY_builtinid(L->global, kind);
+    if (id >= 0)
+    {
+        luaY_settag(L, out, id, &payload);
+        return;
+    }
+
     // A new object is white, so storing into it needs no barrier
     Object* object = luaR_newobjectuninit(L, classdef);
     TValue* members = luaR_members(object);
-    setobj(L, &members[kPayload], value);
+    setobj(L, &members[kPayload], &payload);
     for (int i = kPayload + 1; i < int(object->numberofmembers); i++)
         setnilvalue(&members[i]);
-    return object;
+    setobjectvalue(L, out, object);
 }
 
 struct ErrorVariant;
@@ -644,8 +662,7 @@ void luaR_wrapresult(lua_State* L, StkId ra, int form)
 {
     if (form == LBC_WRAPRESULT_OK || (form == LBC_WRAPRESULT_ERR && ttisnil(ra + 1)))
     {
-        Object* result = luaR_newpayload(L, form == LBC_WRAPRESULT_ERR ? LUWU_BUILTIN_ERR : LUWU_BUILTIN_OK, ra);
-        setobjectvalue(L, ra, result);
+        luaR_setpayload(L, ra, form == LBC_WRAPRESULT_ERR ? LUWU_BUILTIN_ERR : LUWU_BUILTIN_OK, ra);
         return;
     }
 
@@ -730,15 +747,33 @@ static const luaR_NativeMember kUncatchableMembers[] = {
     {"__traitinit", uncatchableinit, LBC_CLASSMEMBER_OWN},
 };
 
-const TValue* luaR_payload(lua_State* L, const TValue* value)
+bool luaR_getpayload(lua_State* L, const TValue* value, TValue* out)
 {
-    if (!ttisobject(value))
-        return NULL;
+    const global_State* g = L->global;
+    bool holdsPayload = luaY_isbuiltin(g, value, LUWU_BUILTIN_SOME) || luaY_isbuiltin(g, value, LUWU_BUILTIN_OK) ||
+                        luaY_isbuiltin(g, value, LUWU_BUILTIN_ERR);
+    if (!holdsPayload)
+        return false;
 
-    Object* object = objectvalue(value);
-    bool holdsPayload = object->lclass == builtinclass(L, LUWU_BUILTIN_SOME) || object->lclass == builtinclass(L, LUWU_BUILTIN_OK) ||
-                        object->lclass == builtinclass(L, LUWU_BUILTIN_ERR);
-    return holdsPayload ? &luaR_members(object)[kPayload] : NULL;
+    if (ttistag(value))
+        return luaY_getpayload(value, out) != 0;
+
+    *out = luaR_members(objectvalue(value))[kPayload];
+    return true;
+}
+
+// The payload of `self` for a method of `Kind`: a `Some` or `Ok` may be a tag (Luwu Tags, rfcs/tags.md)
+template<LuwuBuiltinClass Kind>
+static TValue selfpayload(lua_State* L, const char* method)
+{
+    TValue payload;
+    if (L->base < L->top && ttistag(L->base) && luaY_isbuiltin(L->global, L->base, Kind))
+    {
+        luaY_getpayload(L->base, &payload);
+        return payload;
+    }
+
+    return luaR_members(checkpayload<Kind>(L, method))[kPayload];
 }
 
 // `get` of a `Some` and `ok` of an `Ok`: the value
@@ -746,16 +781,17 @@ template<LuwuBuiltinClass Kind>
 static int payloadget(lua_State* L)
 {
     const char* method = Kind == LUWU_BUILTIN_SOME ? "get" : "ok";
-    luaA_pushvalue(L, &luaR_members(checkpayload<Kind>(L, method))[kPayload]);
+    TValue payload = selfpayload<Kind>(L, method);
+    luaA_pushvalue(L, &payload);
     return 1;
 }
 
 template<LuwuBuiltinClass Kind>
 static int payloadexpect(lua_State* L)
 {
-    Object* holder = checkpayload<Kind>(L, "expect");
+    TValue payload = selfpayload<Kind>(L, "expect");
     luaL_optstring(L, 2, NULL);
-    luaA_pushvalue(L, &luaR_members(holder)[kPayload]);
+    luaA_pushvalue(L, &payload);
     return 1;
 }
 
@@ -776,17 +812,19 @@ static int payloadeq(lua_State* L)
 template<LuwuBuiltinClass Kind>
 static int payloadtostring(lua_State* L)
 {
-    Object* holder = checkpayload<Kind>(L, "__tostring");
+    TValue payload = selfpayload<Kind>(L, "__tostring");
     luaL_Strbuf b;
     luaL_buffinit(L, &b);
-    luaL_addstring(&b, getstr(holder->lclass->name));
+    luaL_addstring(&b, getstr(builtinclass(L, Kind)->name));
     luaL_addchar(&b, '(');
-    luaA_pushvalue(L, &luaR_members(holder)[kPayload]);
+    luaA_pushvalue(L, &payload);
     luaR_addshowntop(&b);
     luaL_addchar(&b, ')');
 
+    // an `Err` is always an object
     if (Kind == LUWU_BUILTIN_ERR)
     {
+        Object* holder = objectvalue(L->base);
         luaR_writeerrorigin(L, holder);
         const TValue* members = luaR_members(holder);
         if (ttisstring(&members[kErrModule]))
@@ -814,7 +852,7 @@ static int payloadtostring(lua_State* L)
 // `err` of an `Ok`: there's no error
 static int okerr(lua_State* L)
 {
-    checkpayload<LUWU_BUILTIN_OK>(L, "err");
+    selfpayload<LUWU_BUILTIN_OK>(L, "err");
     lua_pushsymnone(L);
     return 1;
 }
@@ -1171,6 +1209,19 @@ static void addoperationmessage(luaL_Strbuf* b, lua_State* L, const VariantField
     luaL_addstring(b, text);
 }
 
+// The message of a member that a tag doesn't have (MissingMember)
+static void addmissingtagmembermessage(luaL_Strbuf* b, const TValue* tag, const TString* name)
+{
+    const char* tagname = getstr(luaY_name(b->L->global, tagid(tag)));
+    char text[LUA_BUFFERSIZE];
+
+    if (ttistagconstructor(tag) && name == luaY_field(b->L->global, tagid(tag)))
+        snprintf(text, sizeof(text), "Can't read '%s' of '%s' itself: call '%s(...)' to make a tag that holds one", getstr(name), tagname, tagname);
+    else
+        snprintf(text, sizeof(text), "Tag '%s' has no field '%s'", tagname, getstr(name));
+    luaL_addstring(b, text);
+}
+
 // The message of a missing member (MissingMember). A record's subkind 1 says the class in `object` stands for one of
 // its objects, which is how an opaque class's private field reads as missing.
 static void addmissingmembermessage(luaL_Strbuf* b, lua_State* L, const VariantFields& fields)
@@ -1198,6 +1249,11 @@ static void addmissingmembermessage(luaL_Strbuf* b, lua_State* L, const VariantF
         classdef = objectvalue(object)->lclass;
         onobject = true;
     }
+    else if (ttistag(object))
+    {
+        addmissingtagmembermessage(b, object, tsvalue(fields.own(1)));
+        return;
+    }
 
     // Luwu Traits (rfcs/classes/traits.md): the class has the member, but only for reads through the class value
     const char* statickind = onobject ? luaR_staticmemberkind(classdef, tsvalue(fields.own(1))) : NULL;
@@ -1222,6 +1278,7 @@ static void addmissingmembermessage(luaL_Strbuf* b, lua_State* L, const VariantF
         snprintf(
             text,
             sizeof(text),
+            // prose: checked
             "class '%s' does not have a member named '%s'; did you mean to access a field of an object of this class instead?",
             getstr(classdef->name),
             name
@@ -1235,7 +1292,15 @@ static void addreadonlymessage(luaL_Strbuf* b, const VariantFields& fields)
 {
     const TValue* target = fields.own(0);
     const TValue* name = fields.own(1);
-    const Class* classdef = ttisobject(target) ? objectvalue(target)->lclass : ttisclass(target) ? classvalue(target) : NULL;
+    const Class* classdef = ttisclass(target) ? classvalue(target) : ttisobject(target) ? objectvalue(target)->lclass : NULL;
+    if (ttistag(target))
+    {
+        luaL_addstring(b, "Can't assign to tag '");
+        luaL_addstring(b, getstr(luaY_name(b->L->global, tagid(target))));
+        luaL_addstring(b, "': tags can't be changed");
+        return;
+    }
+
     if (!classdef || !ttisstring(name))
     {
         luaL_addstring(b, "attempt to modify a readonly table");
@@ -1528,13 +1593,26 @@ static bool showsvalue(lua_State* L, const TValue* value)
         return true;
     if (luaR_bundlesize(value) >= 0 || (ttisobject(value) && (objectvalue(value)->storagekind & LUAR_STORAGE_CONTAINER) != 0))
         return false;
-    if (!(ttistable(value) || ttisobject(value) || ttisuserdata(value)) || luaR_hidesprivatetostring(L, value))
+    bool mayhavetostring = ttistable(value) || ttisuserdata(value) || ttisobject(value) || ttistag(value);
+    if (!mayhavetostring || luaR_hidesprivatetostring(L, value))
         return false;
 
     luaA_pushvalue(L, value);
     bool found = luaL_getmetafield(L, -1, "__tostring") != 0;
     lua_pop(L, found ? 2 : 1);
     return found;
+}
+
+// Luwu Tags (rfcs/tags.md): whether `value` is a tag whose declaration has the name `expected` gives, as in
+// "'Tmp' tag". Two declarations can share a name, and an InvalidType between them would read as one.
+static bool isnamesaketag(lua_State* L, const TValue* value, const TValue* expected)
+{
+    if (!ttistag(value) || !ttisstring(expected))
+        return false;
+
+    char name[128];
+    snprintf(name, sizeof(name), "'%s' tag", getstr(luaY_name(L->global, tagid(value))));
+    return strcmp(name, svalue(expected)) == 0;
 }
 
 // The verb in front of what a variant expected, by the blame of the error
@@ -1603,9 +1681,15 @@ static void addgot(luaL_Strbuf* b, LuwuBuiltinClass kind, const VariantFields& f
     // the placeholder of an opaque value is named by the value's type
     else if (fields.isopaque(LUWU_CONTEXT_VALUE))
         luaR_addarticle(b, fields.type(b->L, LUWU_CONTEXT_VALUE));
+    // two tags that share a name would print the same, so they're described by their declarations
+    else if (isnamesaketag(b->L, value, fields.own(0)))
+    {
+        luaR_addvaluetype(b, value);
+        luaL_addstring(b, " from a different declaration");
+    }
     else if (ttissymnone(value) || showsvalue(b->L, value))
         addvariantstring(b, value);
-    else if (ttisobject(value) || ttisinteger(value) || ttisnil(value))
+    else if (ttisobject(value) || ttistag(value) || ttisinteger(value) || ttisnil(value))
         luaR_addvaluetype(b, value);
     else
         luaR_addarticle(b, luaT_objtypename(b->L, value));
@@ -2083,6 +2167,8 @@ static void addvariantmessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const Varia
             luaL_addstring(b, "table index is NaN");
         else if (ttisvector(second) && luai_vecisnan(vvalue(second)))
             luaL_addstring(b, "table index contains NaN");
+        else if (ttistag(second) && luaY_hasnan(second))
+            luaL_addstring(b, "table index is a tag whose payload is NaN");
         else
             luaL_addstring(b, "invalid table index");
         break;
@@ -2217,9 +2303,9 @@ static void readcontextvalue(lua_State* L, const TValue* option, TValue* out)
     {
         luaR_setnovalue(out);
     }
-    else if (ttisobject(option) && objectvalue(option)->lclass == builtinclass(L, LUWU_BUILTIN_SOME))
+    else if (luaY_isbuiltin(L->global, option, LUWU_BUILTIN_SOME))
     {
-        setobj(L, out, luaR_payload(L, option));
+        luaR_getpayload(L, option, out);
     }
     else
     {
@@ -2238,8 +2324,7 @@ static void writecontextvalue(lua_State* L, Object* context, const TValue* value
     }
     else
     {
-        Object* some = luaR_newpayload(L, LUWU_BUILTIN_SOME, value);
-        setobjectvalue(L, field, some);
+        luaR_setpayload(L, field, LUWU_BUILTIN_SOME, value);
     }
 }
 
@@ -2908,8 +2993,7 @@ static int contextinit(lua_State* L)
         lua_getfield(L, 2, kErrorContextMembers[i].name);
         if (i == LUWU_CONTEXT_VALUE && !ttisnil(L->top - 1))
         {
-            Object* some = luaR_newpayload(L, LUWU_BUILTIN_SOME, L->top - 1);
-            setobjectvalue(L, L->top - 1, some);
+            luaR_setpayload(L, L->top - 1, LUWU_BUILTIN_SOME, L->top - 1);
         }
         if (!ttisnil(L->top - 1))
             setvariantmember(L, object, i, L->top - 1);
@@ -3258,7 +3342,7 @@ static void addclass(
     lua_setglobal(L, name);
 }
 
-// Makes the class or trait on top of the stack the member `name` of `outer`, then pops it
+// Makes the class, trait, or tag on top of the stack the member `name` of `outer`, then pops it
 static void addnested(lua_State* L, Class* outer, const char* name)
 {
     luaR_addclassfield(L, outer, luaS_new(L, name), L->top - 1, LUAR_NEWMEMBER_CLASSVALUE);
@@ -3296,27 +3380,49 @@ static_assert(sizeof(kBlameNames) / sizeof(kBlameNames[0]) == LUWU_BLAME__COUNT,
 static int blametostring(lua_State* L)
 {
     luaL_checkany(L, 1);
-    if (!ttisobject(L->base))
+    // a blame is a tag, or an object without DebugLuwuTags (addblame)
+    const TString* name = NULL;
+    if (ttistag(L->base))
+        name = luaY_name(L->global, tagid(L->base));
+    else if (ttisobject(L->base))
+        name = objectvalue(L->base)->lclass->name;
+    else
         luaL_typeerror(L, 1, "Error.Blame");
-    lua_pushfstring(L, "Error.Blame.%s", getstr(objectvalue(L->base)->lclass->name));
+    lua_pushfstring(L, "Error.Blame.%s", getstr(name));
     return 1;
 }
 
 static const luaR_NativeMember kBlameMembers[] = {
-    {"__tostring", blametostring, 0},
     {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE},
 };
 
-// Builds `Error.Blame`, an enum with a class for each blame. Every error shares one object of each.
+// Builds `Error.Blame`, an enum with a tag for each blame. Without tags, each blame is a class and every error shares one
+// object of it.
 static void addblame(lua_State* L, Class* error, uint32_t nestedflags)
 {
-    luaR_NativeMember members[LUWU_BLAME__COUNT];
+    // a tag prints only its name by default. This `__tostring` gives every blame its full path.
+    luaR_NativeMember members[1 + LUWU_BLAME__COUNT];
+    members[0] = {"__tostring", blametostring, 0};
     for (int i = 0; i < LUWU_BLAME__COUNT; i++)
-        members[i] = {kBlameNames[i], NULL, nestedflags, NULL};
-    Trait* blame = luaR_newbuiltintrait(L, "Blame", members, LUWU_BLAME__COUNT);
+        members[1 + i] = {kBlameNames[i], NULL, nestedflags, NULL};
+    Trait* blame = luaR_newbuiltintrait(L, "Blame", members, 1 + LUWU_BLAME__COUNT);
 
     for (int i = 0; i < LUWU_BLAME__COUNT; i++)
     {
+        // Luwu Tags (rfcs/tags.md)
+        if (FFlag::DebugLuwuTags)
+        {
+            lua_newtag(L, kBlameNames[i]);
+            luaD_checkstack(L, 1);
+            setclassvalue(L, L->top, blame);
+            L->top++;
+            lua_implementtraits(L, -2, 1);
+            luaY_setouterclass(L, tagid(L->top - 1), blame);
+            setobj(L, &L->global->errorblames[i], L->top - 1);
+            addnested(L, blame, kBlameNames[i]);
+            continue;
+        }
+
         const int count = int(sizeof(kBlameMembers) / sizeof(kBlameMembers[0]));
         Class* classdef = luaR_newbuiltinclass(L, kBlameNames[i], kBlameMembers, count, NULL);
         lua_pushfstring(L, "Error.Blame.%s", kBlameNames[i]);
@@ -3391,6 +3497,61 @@ static void addvariant(lua_State* L, Class* enumdef, LuwuBuiltinClass kind, cons
     addnested(L, enumdef, name);
 }
 
+// Luwu Tags (rfcs/tags.md): builds the tag `name` with the field `value` as a global and a variant of `enumdef`. Returns the
+// tag's id. The methods in `members` go in a trait like the one of a `with` body. builtinclasses holds that trait as `kind`.
+// The other `members` only fit a class.
+template<size_t N>
+static int addtagvariant(
+    lua_State* L,
+    Class* enumdef,
+    LuwuBuiltinClass kind,
+    const char* name,
+    const char* typeofname,
+    const luaR_NativeMember (&members)[N]
+)
+{
+    luaR_NativeMember methods[N];
+    int count = 0;
+    for (const luaR_NativeMember& member : members)
+    {
+        // the VM compares tags itself, and prints the tag `Some` by its name
+        bool provided = member.method && strcmp(member.name, "__eq") != 0 && !(member.flags & LBC_CLASSMEMBER_ONVALUE);
+        if (provided)
+            methods[count++] = {member.name, member.method, member.flags};
+    }
+
+    Trait* body = luaR_newbuiltintrait(L, name, methods, count);
+    L->global->builtinclasses[kind] = body;
+    // lets it need the enum, as the body of a variant can
+    body->isvariant = true;
+    body->typeofname = luaS_new(L, typeofname);
+    luaC_objbarrier(L, body, body->typeofname);
+
+    luaD_checkstack(L, 1);
+    setclassvalue(L, L->top, enumdef);
+    L->top++;
+    luaR_setneeds(L, body, 1);
+
+    int id = lua_newtagtype(L, name, "value");
+    TValue tag = *(L->top - 1);
+
+    // an `implements` list: the traits, then how many arguments each takes
+    luaD_checkstack(L, 4);
+    setclassvalue(L, L->top, enumdef);
+    setclassvalue(L, L->top + 1, body);
+    setnvalue(L->top + 2, 0);
+    setnvalue(L->top + 3, 0);
+    L->top += 4;
+    luaR_implementlisted(L, &tag, L->top - 4, 2, LBC_IMPLEMENTS_TAGVARIANT | LBC_IMPLEMENTS_TAGBODY);
+    L->top -= 4;
+    luaY_setouterclass(L, id, enumdef);
+
+    lua_pushvalue(L, -1);
+    lua_setglobal(L, name);
+    addnested(L, enumdef, name);
+    return id;
+}
+
 // Luwu try expressions: `rawpcall(f, ...)` catches what debug.rescue does. It returns `true` and the results, or `false`,
 // the error and its traceback.
 static int rawpcally(lua_State* L)
@@ -3432,18 +3593,30 @@ static int rawpcallcont(lua_State* L, int status)
 
 int luaopen_result(lua_State* L)
 {
-    addclass(L, LUWU_BUILTIN_SOME, "Some", "some", kSomeMembers, payloadinit);
-    addclass(L, LUWU_BUILTIN_OK, "Ok", "ok", kOkMembers, payloadinit);
+    // Luwu Tags (rfcs/tags.md): `Some` and `Ok` hold one value and nothing else, so they're tags and allocate
+    // nothing. `Err` has its position fields too and stays an object.
+    const bool tags = FFlag::DebugLuwuTags;
+    if (!tags)
+    {
+        addclass(L, LUWU_BUILTIN_SOME, "Some", "some", kSomeMembers, payloadinit);
+        addclass(L, LUWU_BUILTIN_OK, "Ok", "ok", kOkMembers, payloadinit);
+    }
     addclass(L, LUWU_BUILTIN_ERR, "Err", "err", kErrMembers, luaR_fieldsinit);
 
     Class* option = addenum(L, LUWU_BUILTIN_OPTION, "Option", kOptionMembers);
-    addvariant(L, option, LUWU_BUILTIN_SOME, "Some");
+    if (tags)
+        L->global->tags.some = addtagvariant(L, option, LUWU_BUILTIN_SOME, "Some", "some", kSomeMembers);
+    else
+        addvariant(L, option, LUWU_BUILTIN_SOME, "Some");
     TValue none;
     setsymnonevalue(&none);
     luaR_addclassfield(L, option, luaS_newliteral(L, "None"), &none, LUAR_NEWMEMBER_CLASSVALUE);
 
     Class* result = addenum(L, LUWU_BUILTIN_RESULT, "Result", kResultMembers);
-    addvariant(L, result, LUWU_BUILTIN_OK, "Ok");
+    if (tags)
+        L->global->tags.ok = addtagvariant(L, result, LUWU_BUILTIN_OK, "Ok", "ok", kOkMembers);
+    else
+        addvariant(L, result, LUWU_BUILTIN_OK, "Ok");
     addvariant(L, result, LUWU_BUILTIN_ERR, "Err");
 
     // `Error` is a trait whose `own const` members are its variants and `Context`
