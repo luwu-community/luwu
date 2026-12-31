@@ -4530,6 +4530,61 @@ TEST_CASE_FIXTURE(ClassesFixture, "trait_expectations_are_checked")
     CHECK_EQ("'A' is missing a function to implement 'T':\n  • 'public function f(self: T): number'", toString(result.errors[5]));
 }
 
+TEST_CASE_FIXTURE(ClassesFixture, "value_metamethods_meet_trait_expectations")
+{
+    ScopedFastFlag traits{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+        trait OwnNegation
+            expect own function __unm(Self): string
+        end
+
+        trait ForwardedConcat
+            expect inherit(traits) function __concat(Self, other: string): string
+        end
+
+        trait Negation needs OwnNegation, ForwardedConcat
+            own function __unm(Self): string return "unm" end
+            own function __concat(Self, other: string): string return other end
+        end
+
+        trait Measures
+            expect inherit(classes) function __len(Self): number
+        end
+
+        class K implements Negation, Measures
+            static function __len(Self): number return 1 end
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "class_value_metamethods_keep_trait_rules")
+{
+    ScopedFastFlag traits{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+        trait Sized
+            static final function __len(Self): number return 1 end
+        end
+
+        trait Negates
+            expect trait to implement inherit(classes) function __unm(Self): number
+        end
+
+        class Box implements Sized, Negates
+            static function __len(Self): number return 2 end
+            static function __unm(Self): number return 3 end
+        end
+    )");
+
+    // each is on the trait in the `implements` list and on the class's own member
+    LUAU_REQUIRE_ERROR_COUNT(4, result);
+    CHECK_EQ("'__len' is final in trait 'Sized' and can't be overridden", toString(result.errors[0]));
+    CHECK_EQ("Class 'Box' can't provide '__unm': only traits that need 'Negates' can", toString(result.errors[2]));
+}
+
 TEST_CASE_FIXTURE(ClassesFixture, "traits_may_expect_the_same_member")
 {
     ScopedFastFlag traits{FFlag::LuwuTraits, true};
