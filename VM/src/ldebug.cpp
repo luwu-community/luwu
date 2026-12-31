@@ -23,6 +23,15 @@ LUAU_FASTFLAG(LuauCIProto)
 
 static const char* getfuncname(Closure* cl);
 
+// inlining at runtime replaces a function's proto, and new calls run the replacement
+static Proto* getlatestproto(Proto* p)
+{
+    while (p->optimized)
+        p = p->optimized;
+
+    return p;
+}
+
 static int currentpc(lua_State* L, CallInfo* ci)
 {
     if (FFlag::LuauCIProto)
@@ -45,6 +54,15 @@ static Proto* getluaproto(CallInfo* ci)
         return cast_to(Proto*, ci->p);
     else
         return (isLua(ci) ? cast_to(Proto*, ci_func(ci)->l.p) : NULL);
+}
+
+// Returns how many functions are nested in p. The list of a proto made by inlining continues with the ones nested in inlined functions.
+static int getownprotocount(Proto* p)
+{
+    while (p->deoptimized)
+        p = p->deoptimized;
+
+    return p->sizep;
 }
 
 // Returns the site whose code is at pc, or -1 when it wasn't inlined.
@@ -351,6 +369,16 @@ static void pushvisiblefunction(lua_State* L, Closure* f)
     incr_top(L);
 }
 
+// Stops runtime inlining of p. Copies that were already inlined stay.
+static void neverinline(Proto* p)
+{
+    while (p->deoptimized)
+        p = p->deoptimized;
+
+    for (; p; p = p->optimized)
+        p->flags &= ~(LPF_INLINABLE | LPF_INLINABLE_WITH_UPVALUES);
+}
+
 void luaG_getframeinfo(lua_State* L, const StackFrame* frame, const char* what, lua_Debug* ar)
 {
     LUAU_ASSERT(ttisfunction(frame->ci->func));
@@ -359,6 +387,10 @@ void luaG_getframeinfo(lua_State* L, const StackFrame* frame, const char* what, 
 
     if (auxgetinfo(L, what, ar, f, frame))
     {
+        // code that asks for the function at a level usually asks again, and gets nil once that function is inlined
+        if (Proto* p = getframeproto(frame))
+            neverinline(p);
+
         // the closure of a shadow frame isn't kept
         if (f)
         {
@@ -1759,7 +1791,8 @@ static void pusherrorat(lua_State* L, CallInfo* ci, const char* msg)
 {
     if (isLua(ci))
     {
-        TString* source = getluaproto(ci)->source;
+        StackFrame frame = getinnermostframe(L, ci);
+        TString* source = getframeproto(&frame)->source;
         char chunkbuf[LUA_IDSIZE]; // add file:line information
         const char* chunkid = luaO_chunkid(chunkbuf, sizeof(chunkbuf), getstr(source), source->len);
         int line = currentline(L, ci);
@@ -1783,53 +1816,95 @@ void luaG_pusherror(lua_State* L, const char* error)
     pusherror(L, error);
 }
 
-void luaG_breakpoint(lua_State* L, Proto* p, int line, bool enable)
+static void setbreakpointat(lua_State* L, Proto* p, int pc, bool enable)
 {
     void (*ondisable)(lua_State*, Proto*) = L->global->ecb.disable;
 
+    // lazy copy of the original opcode array; done when the first breakpoint is set
+    if (!p->debuginsn)
+    {
+        p->debuginsn = luaM_newarray(L, p->sizecode, uint8_t, p->memcat);
+        for (int j = 0; j < p->sizecode; ++j)
+            p->debuginsn[j] = LUAU_INSN_OP(p->code[j]);
+    }
+
+    uint8_t op = enable ? LOP_BREAK : LUAU_INSN_OP(p->debuginsn[pc]);
+
+    // patch just the opcode byte, leave arguments alone
+    p->code[pc] &= ~0xff;
+    p->code[pc] |= op;
+    LUAU_ASSERT(LUAU_INSN_OP(p->code[pc]) == op);
+
+    // currently we don't restore native code when breakpoint is disabled.
+    // this will be addressed in the future.
+    if (enable && p->execdata && ondisable)
+        ondisable(L, p);
+}
+
+// Sets the breakpoint on the first instruction for the line in the code of one inline site. Site -1 is the code that wasn't inlined.
+static void setsitebreakpoint(lua_State* L, Proto* p, int site, int line, bool enable)
+{
     // since native code doesn't support breakpoints, we would need to update all call frames with LUAU_CALLINFO_NATIVE that refer to p
-    if (p->lineinfo && (ondisable || !p->execdata))
+    if (!p->lineinfo || (p->execdata && !L->global->ecb.disable))
+        return;
+
+    for (int i = 0; i < p->sizecode; ++i)
     {
-        for (int i = 0; i < p->sizecode; ++i)
-        {
-            // note: we keep prologue as is, instead opting to break at the first meaningful instruction
-            if (LUAU_INSN_OP(p->code[i]) == LOP_PREPVARARGS)
-                continue;
+        // note: we keep prologue as is, instead opting to break at the first meaningful instruction
+        if (LUAU_INSN_OP(p->code[i]) == LOP_PREPVARARGS)
+            continue;
 
-            if (luaG_getline(p, i) != line)
-                continue;
+        if (luaG_getline(p, i) != line || getinlinesite(p, i) != site)
+            continue;
 
-            // lazy copy of the original opcode array; done when the first breakpoint is set
-            if (!p->debuginsn)
-            {
-                p->debuginsn = luaM_newarray(L, p->sizecode, uint8_t, p->memcat);
-                for (int j = 0; j < p->sizecode; ++j)
-                    p->debuginsn[j] = LUAU_INSN_OP(p->code[j]);
-            }
+        setbreakpointat(L, p, i, enable);
 
-            uint8_t op = enable ? LOP_BREAK : LUAU_INSN_OP(p->debuginsn[i]);
+        // note: this is important!
+        // we only patch the *first* instruction in each proto that's attributed to a given line
+        // this can be changed, but if requires making patching a bit more nuanced so that we don't patch AUX words
+        break;
+    }
+}
 
-            // patch just the opcode byte, leave arguments alone
-            p->code[i] &= ~0xff;
-            p->code[i] |= op;
-            LUAU_ASSERT(LUAU_INSN_OP(p->code[i]) == op);
+typedef struct InlinedBreakpoint
+{
+    lua_State* L;
+    uint32_t funid; // the function that has the breakpoint
+    int line;
+    bool enable;
+} InlinedBreakpoint;
 
-            // currently we don't restore native code when breakpoint is disabled.
-            // this will be addressed in the future.
-            if (enable && p->execdata && ondisable)
-                ondisable(L, p);
+static bool setinlinedbreakpoint(void* context, lua_Page* page, GCObject* gco)
+{
+    InlinedBreakpoint* breakpoint = static_cast<InlinedBreakpoint*>(context);
 
-            // note: this is important!
-            // we only patch the *first* instruction in each proto that's attributed to a given line
-            // this can be changed, but if requires making patching a bit more nuanced so that we don't patch AUX words
-            break;
-        }
+    if (gco->gch.tt != LUA_TPROTO || isdead(breakpoint->L->global, gco))
+        return false;
+
+    Proto* p = gco2p(gco);
+
+    for (int site = 0; site < p->sizeinlinesites; ++site)
+    {
+        if (p->inlinesites[site].p->funid == breakpoint->funid)
+            setsitebreakpoint(breakpoint->L, p, site, breakpoint->line, breakpoint->enable);
     }
 
-    for (int i = 0; i < p->sizep; ++i)
+    return false;
+}
+
+void luaG_breakpoint(lua_State* L, Proto* p, int line, bool enable)
+{
+    setsitebreakpoint(L, p, -1, line, enable);
+
+    if (L->global->hasinlinedcode)
     {
-        luaG_breakpoint(L, p->p[i], line, enable);
+        InlinedBreakpoint breakpoint = {L, p->funid, line, enable};
+        luaM_visitgco(L, &breakpoint, setinlinedbreakpoint);
     }
+
+    int sizep = getownprotocount(p);
+    for (int i = 0; i < sizep; ++i)
+        luaG_breakpoint(L, getlatestproto(p->p[i]), line, enable);
 }
 
 bool luaG_onbreak(lua_State* L)
@@ -1881,6 +1956,21 @@ void lua_singlestep(lua_State* L, int enabled)
     L->singlestep = bool(enabled);
 }
 
+// The line in p itself that an instruction belongs to. For inlined code that's the line of the call.
+static int getownline(Proto* p, int pc)
+{
+    int site = getinlinesite(p, pc);
+
+    if (site == -1)
+        return luaG_getline(p, pc);
+
+    while (p->inlinesites[site].parent != -1)
+        site = p->inlinesites[site].parent;
+
+    return p->inlinesites[site].callline;
+}
+
+// The last line any instruction has, including the lines of inlined functions
 static int getmaxline(Proto* p)
 {
     int result = -1;
@@ -1891,7 +1981,8 @@ static int getmaxline(Proto* p)
         result = result < line ? line : result;
     }
 
-    for (int i = 0; i < p->sizep; ++i)
+    int sizep = getownprotocount(p);
+    for (int i = 0; i < sizep; ++i)
     {
         int psize = getmaxline(p->p[i]);
         result = result < psize ? psize : result;
@@ -1913,7 +2004,7 @@ static int getnextline(Proto* p, int line)
             if (LUAU_INSN_OP(p->code[i]) == LOP_PREPVARARGS)
                 continue;
 
-            int candidate = luaG_getline(p, i);
+            int candidate = getownline(p, i);
 
             if (candidate == line)
                 return line;
@@ -1923,9 +2014,10 @@ static int getnextline(Proto* p, int line)
         }
     }
 
-    for (int i = 0; i < p->sizep; ++i)
+    int sizep = getownprotocount(p);
+    for (int i = 0; i < sizep; ++i)
     {
-        int candidate = getnextline(p->p[i], line);
+        int candidate = getnextline(getlatestproto(p->p[i]), line);
 
         if (candidate == line)
             return line;
@@ -1942,7 +2034,7 @@ int lua_breakpoint(lua_State* L, int funcindex, int line, int enabled)
     const TValue* func = luaA_toobject(L, funcindex);
     api_check(L, ttisfunction(func) && !clvalue(func)->isC);
 
-    Proto* p = clvalue(func)->l.p;
+    Proto* p = getlatestproto(clvalue(func)->l.p);
 
     // set the breakpoint to the next closest line with valid instructions
     int target = getnextline(p, line);
@@ -1980,7 +2072,8 @@ static void getcoverage(Proto* p, int depth, int* buffer, size_t size, void* con
 
     callback(context, debugname, linedefined, depth, buffer, size);
 
-    for (int i = 0; i < p->sizep; ++i)
+    int sizep = getownprotocount(p);
+    for (int i = 0; i < sizep; ++i)
         getcoverage(p->p[i], depth + 1, buffer, size, context, callback);
 }
 
@@ -2030,14 +2123,15 @@ static void getcounters(lua_State* L, Proto* p, void* context, lua_CounterFuncti
                 memcpy(&hits, data + 0, sizeof(hits));
                 data += sizeof(hits);
 
-                int line = pcpos == ~0u ? p->linedefined : luaG_getline(p, pcpos);
+                int line = pcpos == ~0u ? p->linedefined : getownline(p, pcpos);
 
                 countervisit(context, kind, line, hits);
             }
         }
     }
 
-    for (int i = 0; i < p->sizep; ++i)
+    int sizep = getownprotocount(p);
+    for (int i = 0; i < sizep; ++i)
         getcounters(L, p->p[i], context, functionvisit, countervisit);
 }
 
