@@ -589,6 +589,17 @@ static void traverseobject(global_State* g, Object* object)
     for (uint32_t i = 0; i < object->numberofmembers; i++)
         markvalue(g, &luaR_members(object)[i]);
 
+    // Luwu collections: an `OrderedMap`'s entries. An empty slot holds nils.
+    if (LuauMapStorage* map = luaR_mapstorage(object))
+    {
+        for (uint32_t i = 0; i < map->used; i++)
+        {
+            markvalue(g, &map->entries[i].key);
+            markvalue(g, &map->entries[i].value);
+        }
+        return;
+    }
+
     // Luwu collections: a `Vec`'s or `VecDeque`'s entries, in one or two runs of the ring. Numbers hold nothing to mark.
     LuauStorage* storage = luaR_storage(object);
     if (!storage)

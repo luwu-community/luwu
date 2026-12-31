@@ -68,6 +68,17 @@ const char* luwu_ident = "$Luwu: Copyright (C) 2026 Luwu contributors $\n"
 
 #define api_checkvalidindex(L, i) api_check(L, (i) != luaO_nilobject)
 
+// The table at `o`. Raises for any other value because reading an object or a userdata as a table corrupts memory.
+LUAU_FORCEINLINE static LuaTable* checktable(lua_State* L, const TValue* o)
+{
+    if (LUAU_UNLIKELY(!ttistable(o)))
+        luaG_raiseexpected(
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDTYPE, "the value", "table", o,
+            luaG_errortext(L, "expected a table, got %s", luaT_objtypename(L, o))
+        );
+    return hvalue(o);
+}
+
 #define ensure_stack_impl(L, errorL, size) \
     { \
         if (L->top + (size) > L->ci->top && !lua_checkstack(L, (size))) \
@@ -323,14 +334,12 @@ void lua_replace(lua_State* L, int idx)
     {
         api_check(L, L->ci != L->base_ci);
         Closure* func = curr_func(L);
-        api_check(L, ttistable(L->top - 1));
-        func->env = hvalue(L->top - 1);
+        func->env = checktable(L, L->top - 1);
         luaC_barrier(L, func, L->top - 1);
     }
     else if (idx == LUA_GLOBALSINDEX)
     {
-        api_check(L, ttistable(L->top - 1));
-        L->gt = hvalue(L->top - 1);
+        L->gt = checktable(L, L->top - 1);
     }
     else
     {
@@ -931,10 +940,10 @@ int lua_rawgetfield(lua_State* L, int idx, const char* k)
     luaC_threadbarrier(L);
     ensure_stack(L, 1);
     StkId t = index2addr(L, idx);
-    api_check(L, ttistable(t));
+    LuaTable* h = checktable(L, t);
     TValue key;
     setsvalue(L, &key, luaS_new(L, k));
-    setobj2s(L, L->top, luaH_getstr(hvalue(t), tsvalue(&key)));
+    setobj2s(L, L->top, luaH_getstr(h, tsvalue(&key)));
     api_incr_top(L);
     return ttype(L->top - 1);
 }
@@ -943,8 +952,7 @@ int lua_rawget(lua_State* L, int idx)
 {
     luaC_threadbarrier(L);
     StkId t = index2addr(L, idx);
-    api_check(L, ttistable(t));
-    setobj2s(L, L->top - 1, luaH_get(hvalue(t), L->top - 1));
+    setobj2s(L, L->top - 1, luaH_get(checktable(L, t), L->top - 1));
     return ttype(L->top - 1);
 }
 
@@ -953,8 +961,7 @@ int lua_rawgeti(lua_State* L, int idx, int n)
     luaC_threadbarrier(L);
     ensure_stack(L, 1);
     StkId t = index2addr(L, idx);
-    api_check(L, ttistable(t));
-    setobj2s(L, L->top, luaH_getnum(hvalue(t), n));
+    setobj2s(L, L->top, luaH_getnum(checktable(L, t), n));
     api_incr_top(L);
     return ttype(L->top - 1);
 }
@@ -964,8 +971,7 @@ int lua_rawgetptagged(lua_State* L, int idx, void* p, int tag)
     luaC_threadbarrier(L);
     ensure_stack(L, 1);
     StkId t = index2addr(L, idx);
-    api_check(L, ttistable(t));
-    setobj2s(L, L->top, luaH_getp(hvalue(t), p, tag));
+    setobj2s(L, L->top, luaH_getp(checktable(L, t), p, tag));
     api_incr_top(L);
     return ttype(L->top - 1);
 }
@@ -983,8 +989,7 @@ void lua_createtable(lua_State* L, int narray, int nrec)
 void lua_setreadonly(lua_State* L, int objindex, int enabled)
 {
     const TValue* o = index2addr(L, objindex);
-    api_check(L, ttistable(o));
-    LuaTable* t = hvalue(o);
+    LuaTable* t = checktable(L, o);
     api_check(L, t != hvalue(registry(L)));
     t->readonly = bool(enabled);
 }
@@ -992,8 +997,7 @@ void lua_setreadonly(lua_State* L, int objindex, int enabled)
 int lua_getreadonly(lua_State* L, int objindex)
 {
     const TValue* o = index2addr(L, objindex);
-    api_check(L, ttistable(o));
-    LuaTable* t = hvalue(o);
+    LuaTable* t = checktable(L, o);
     int res = t->readonly;
     return res;
 }
@@ -1001,8 +1005,7 @@ int lua_getreadonly(lua_State* L, int objindex)
 void lua_setsafeenv(lua_State* L, int objindex, int enabled)
 {
     const TValue* o = index2addr(L, objindex);
-    api_check(L, ttistable(o));
-    LuaTable* t = hvalue(o);
+    LuaTable* t = checktable(L, o);
     t->safeenv = bool(enabled);
 }
 
@@ -1088,8 +1091,7 @@ void lua_rawsetfield(lua_State* L, int idx, const char* k)
 {
     api_checknelems(L, 1);
     StkId t = index2addr(L, idx);
-    api_check(L, ttistable(t));
-    if (hvalue(t)->readonly)
+    if (checktable(L, t)->readonly)
         luaG_readonlyerror(L);
     setobj2t(L, luaH_setstr(L, hvalue(t), luaS_new(L, k)), L->top - 1);
     luaC_barriert(L, hvalue(t), L->top - 1);
@@ -1100,8 +1102,7 @@ void lua_rawset(lua_State* L, int idx)
 {
     api_checknelems(L, 2);
     StkId t = index2addr(L, idx);
-    api_check(L, ttistable(t));
-    if (hvalue(t)->readonly)
+    if (checktable(L, t)->readonly)
         luaG_readonlyerror(L);
     setobj2t(L, luaH_set(L, hvalue(t), L->top - 2), L->top - 1);
     luaC_barriert(L, hvalue(t), L->top - 1);
@@ -1112,8 +1113,7 @@ void lua_rawseti(lua_State* L, int idx, int n)
 {
     api_checknelems(L, 1);
     StkId o = index2addr(L, idx);
-    api_check(L, ttistable(o));
-    if (hvalue(o)->readonly)
+    if (checktable(L, o)->readonly)
         luaG_readonlyerror(L);
     setobj2t(L, luaH_setnum(L, hvalue(o), n), L->top - 1);
     luaC_barriert(L, hvalue(o), L->top - 1);
@@ -1124,8 +1124,7 @@ void lua_rawsetptagged(lua_State* L, int idx, void* p, int tag)
 {
     api_checknelems(L, 1);
     StkId o = index2addr(L, idx);
-    api_check(L, ttistable(o));
-    if (hvalue(o)->readonly)
+    if (checktable(L, o)->readonly)
         luaG_readonlyerror(L);
     setobj2t(L, luaH_setp(L, hvalue(o), p, tag), L->top - 1);
     luaC_barriert(L, hvalue(o), L->top - 1);
@@ -1140,8 +1139,7 @@ int lua_setmetatable(lua_State* L, int objindex)
     LuaTable* mt = NULL;
     if (!ttisnil(L->top - 1))
     {
-        api_check(L, ttistable(L->top - 1));
-        mt = hvalue(L->top - 1);
+        mt = checktable(L, L->top - 1);
     }
     switch (ttype(obj))
     {
@@ -1188,7 +1186,7 @@ int lua_setfenv(lua_State* L, int idx)
     api_checknelems(L, 1);
     StkId o = index2addr(L, idx);
     api_checkvalidindex(L, o);
-    api_check(L, ttistable(L->top - 1));
+    checktable(L, L->top - 1);
     switch (ttype(o))
     {
     case LUA_TFUNCTION:
@@ -1607,8 +1605,7 @@ int lua_next(lua_State* L, int idx)
     luaC_threadbarrier(L);
     ensure_stack(L, 1);
     StkId t = index2addr(L, idx);
-    api_check(L, ttistable(t));
-    int more = luaH_next(L, hvalue(t), L->top - 1);
+    int more = luaH_next(L, checktable(L, t), L->top - 1);
     if (more)
     {
         api_incr_top(L);
@@ -1623,10 +1620,9 @@ int lua_rawiter(lua_State* L, int idx, int iter)
     luaC_threadbarrier(L);
     ensure_stack(L, 2);
     StkId t = index2addr(L, idx);
-    api_check(L, ttistable(t));
     api_check(L, iter >= 0);
 
-    LuaTable* h = hvalue(t);
+    LuaTable* h = checktable(L, t);
     int sizearray = h->sizearray;
 
     // first we advance iter through the array portion
@@ -3320,8 +3316,7 @@ void lua_setuserdatametatable(lua_State* L, int tag)
     api_checknelems(L, 1);
     api_check(L, unsigned(tag) < LUA_UTAG_LIMIT);
     api_check(L, !L->global->udatamt[tag]); // reassignment not supported
-    api_check(L, ttistable(L->top - 1));
-    L->global->udatamt[tag] = hvalue(L->top - 1);
+    L->global->udatamt[tag] = checktable(L, L->top - 1);
     L->top--;
 }
 
@@ -3435,8 +3430,7 @@ void lua_clonefunction(lua_State* L, int idx)
 void lua_cleartable(lua_State* L, int idx)
 {
     StkId t = index2addr(L, idx);
-    api_check(L, ttistable(t));
-    LuaTable* tt = hvalue(t);
+    LuaTable* tt = checktable(L, t);
     if (tt->readonly)
         luaG_readonlyerror(L);
     luaH_clear(tt);
@@ -3449,9 +3443,7 @@ void lua_clonetable(lua_State* L, int idx)
 
     ensure_stack(L, 1);
     StkId t = index2addr(L, idx);
-    api_check(L, ttistable(t));
-
-    LuaTable* tt = luaH_clone(L, hvalue(t));
+    LuaTable* tt = luaH_clone(L, checktable(L, t));
     sethvalue(L, L->top, tt);
     api_incr_top(L);
 }
