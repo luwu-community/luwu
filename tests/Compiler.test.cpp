@@ -2632,6 +2632,27 @@ end
     }
 }
 
+TEST_CASE("BlockThatLeavesClosesItsLocalsOnce")
+{
+    std::string bytecode = compileFunction(
+        R"(
+while true do
+    do
+        local x = 1
+        x = 2
+        print(function() return x end)
+        break
+    end
+end
+)",
+        1
+    );
+
+    size_t first = bytecode.find("CLOSEUPVALS");
+    REQUIRE(first != std::string::npos);
+    CHECK_EQ(bytecode.find("CLOSEUPVALS", first + 1), std::string::npos);
+}
+
 TEST_CASE("LoopContinueUntilCapture")
 {
     // validate continue upvalue closing behavior: continue must close locals defined in the nested scopes
@@ -7491,7 +7512,6 @@ NEWCLOSURE R2 P1
 CAPTURE REF R3
 CLOSEUPVALS R3
 JUMP L1
-CLOSEUPVALS R3
 L0: LOADNIL R2
 L1: MOVE R3 R2
 MOVE R4 R1
