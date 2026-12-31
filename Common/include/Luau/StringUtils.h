@@ -40,4 +40,7 @@ bool isPrintable(std::string_view s);
 
 std::string_view strip(std::string_view s);
 
+// Adds spaces to `text` until the line that starts at `lineStart` is `column` characters long
+void padToColumn(std::string& text, size_t lineStart, int column);
+
 } // namespace Luau
