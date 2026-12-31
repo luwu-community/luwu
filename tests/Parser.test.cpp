@@ -47,6 +47,7 @@ LUAU_FASTFLAG(DebugLuwuNamelessFields)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
+LUAU_FASTFLAG(DebugLuwuNegationTypes)
 LUAU_FASTFLAG(LuwuExternTypeGenericMethods)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
@@ -17456,6 +17457,115 @@ TEST_CASE_FIXTURE(Fixture, "destructuring_is_an_error_in_a_luau_module")
     ParseResult result = tryParse("local .{x} = t", luau);
     REQUIRE(!result.errors.empty());
     CHECK_EQ(result.errors[0].getMessage(), "attempt to use a Luwu-only feature in a Luau module: destructuring");
+}
+
+// TODO unit tests for various parse errors.
+TEST_CASE_FIXTURE(Fixture, "type_negation_syntax")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuNegationTypes, true};
+
+    AstStatBlock* block = parse("type T = ~number");
+    REQUIRE(block->body.size == 1);
+
+    AstStatTypeAlias* alias = block->body.data[0]->as<AstStatTypeAlias>();
+    REQUIRE(alias);
+    CHECK_EQ(alias->location, Location{{0, 0}, {0, 16}});
+
+    AstTypeNegation* negation = alias->type->as<AstTypeNegation>();
+    REQUIRE(negation);
+    CHECK_EQ(negation->location, Location{{0, 9}, {0, 16}});
+
+    AstTypeReference* inner = negation->inner->as<AstTypeReference>();
+    REQUIRE(inner);
+    CHECK_EQ(inner->name, "number");
+}
+
+TEST_CASE_FIXTURE(Fixture, "type_negation_applies_to_the_next_simple_type")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuNegationTypes, true};
+
+    AstStatBlock* block = parse(R"(
+        type A = ~string | number
+        type B = ~string & ~number
+        type C = ~string?
+        type D = ~(string | number)
+        type E = ~(string) -> number
+    )");
+    REQUIRE(block->body.size == 5);
+
+    auto aliasType = [block](size_t index)
+    {
+        return block->body.data[index]->as<AstStatTypeAlias>()->type;
+    };
+
+    AstTypeUnion* a = aliasType(0)->as<AstTypeUnion>();
+    REQUIRE(a);
+    REQUIRE(a->types.size == 2);
+    CHECK(a->types.data[0]->is<AstTypeNegation>());
+    CHECK(a->types.data[1]->is<AstTypeReference>());
+
+    AstTypeIntersection* b = aliasType(1)->as<AstTypeIntersection>();
+    REQUIRE(b);
+    REQUIRE(b->types.size == 2);
+    CHECK(b->types.data[0]->is<AstTypeNegation>());
+    CHECK(b->types.data[1]->is<AstTypeNegation>());
+
+    AstTypeUnion* c = aliasType(2)->as<AstTypeUnion>();
+    REQUIRE(c);
+    REQUIRE(c->types.size == 2);
+    CHECK(c->types.data[0]->is<AstTypeNegation>());
+    CHECK(c->types.data[1]->is<AstTypeOptional>());
+
+    AstTypeNegation* d = aliasType(3)->as<AstTypeNegation>();
+    REQUIRE(d);
+    CHECK(d->inner->is<AstTypeGroup>());
+
+    AstTypeNegation* e = aliasType(4)->as<AstTypeNegation>();
+    REQUIRE(e);
+    CHECK(e->inner->is<AstTypeFunction>());
+}
+
+TEST_CASE_FIXTURE(Fixture, "type_negation_without_a_type_is_one_error")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuNegationTypes, true};
+
+    for (
+        const char* source : {
+            "type T = ~",
+            "type T = ~\nlocal x = 1",
+            "local x: ~ = 1",
+            "local x: ~= 1",
+            "local function f(x: ~) end",
+            "local function f(x: ~, y: number) end",
+            "local function f(): ~ end",
+            "type T = { x: ~ }",
+            "type T = ~ | string",
+            "type T = ~?",
+        }
+    )
+    {
+        INFO(std::string(source));
+        ParseResult result = tryParse(source);
+        CHECK(result.errors.size() == 1);
+    }
+}
+
+TEST_CASE_FIXTURE(Fixture, "type_negation_nested_too_deep_is_an_error")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuNegationTypes, true};
+
+    ParseResult result = tryParse("type T = " + std::string(5000, '~') + "string");
+    REQUIRE(result.errors.size() == 1);
+    CHECK(result.errors[0].getMessage().find("Exceeded allowed recursion depth") == 0);
+}
+
+TEST_CASE_FIXTURE(Fixture, "type_negation_needs_its_flag")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuNegationTypes, false};
+
+    ParseResult result = tryParse("local x: ~string = 1");
+    REQUIRE(result.errors.size() == 1);
+    CHECK(result.errors[0].getMessage().find("DebugLuwuNegationTypes") != std::string::npos);
 }
 
 TEST_SUITE_END();
