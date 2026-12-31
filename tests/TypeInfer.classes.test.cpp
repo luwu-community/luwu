@@ -8107,6 +8107,20 @@ TEST_CASE_FIXTURE(ClassesFixture, "a_private_ok_field_makes_a_class_usable")
     LUAU_REQUIRE_NO_ERRORS(result);
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a class gives a value to a scoped field of a trait it has only through `needs`
+TEST_CASE_FIXTURE(ClassesFixture, "scoped_fields_of_needed_traits_take_the_class_value")
+{
+    ScopedFastFlag traits{FFlag::LuwuTraits, true};
+
+    const std::string before = "trait P\n"
+                               "    scoped c = 0\n"
+                               "end\n"
+                               "trait Q needs P\n"
+                               "end\n"
+                               "class C implements Q\n";
+    checkTypewriting(*this, before, "    P.c = 1", "\nend\n");
+}
+
 // Luwu Traits (rfcs/classes/traits.md): a trait's scoped fields are read through the trait, and a class gives one its value
 // qualified with the trait's name
 TEST_CASE_FIXTURE(ClassesFixture, "scoped_fields_are_read_through_their_trait")
