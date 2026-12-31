@@ -837,7 +837,7 @@ const AstStat* TypeChecker2::getFallthrough(const AstStat* node)
 
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md)
     if (node->is<AstStatMatch>())
-        return Luau::getFallthrough(node);
+        return Luau::getFallthrough(node, &module->neverReturningCalls, &module->exhaustiveStatements);
 
     if (node->is<AstStatReturn>())
         return nullptr;
@@ -1201,6 +1201,8 @@ enum class FallthroughKind
     IfWithoutElse,
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `match` statement with no `else` or catch-all arm
     MatchWithoutElse,
+    // Luwu try expressions: a `try` statement whose arms don't take every `Ok`
+    TryWithoutOk,
     Loop,
     CodePath,
 };
@@ -1229,6 +1231,9 @@ static FallthroughSite classifyFallthrough(const AstStat* fallthrough)
         return Location{statement.begin, Position{statement.begin.line, statement.begin.column + length}};
     };
 
+    if (const AstStatMatch* match = fallthrough->as<AstStatMatch>(); match && match->subject.tried)
+        return {FallthroughKind::TryWithoutOk, match->subject.tried->tryLocation};
+
     if (fallthrough->is<AstStatMatch>())
         return {FallthroughKind::MatchWithoutElse, keyword(fallthrough->location, matchKeywordLength)};
 
@@ -1255,6 +1260,8 @@ static std::string describeFallthrough(FallthroughKind kind, TypePackId expected
         appendMatchCatchAllHelp(message, helpifier);
         return message;
     }
+    case FallthroughKind::TryWithoutOk:
+        return "Nothing returns " + expected + " when this 'try' succeeds.";
     case FallthroughKind::Loop:
         return "Nothing returns " + expected + " if this loop doesn't run.";
     case FallthroughKind::CodePath:
@@ -5682,10 +5689,11 @@ static std::optional<std::string> readPathName(const AstExpr* expr)
 bool TypeChecker2::checkPositionalElement(AstExprIndexExpr* indexExpr)
 {
     const AstExprConstantNumber* number = indexExpr->index->as<AstExprConstantNumber>();
-    if (!number || number->value < 1)
+    if (!number || number->value < 0)
         return false;
 
-    size_t position = size_t(number->value) - 1;
+    // Luwu Tags (rfcs/tags.md): `.0` reads a tag's field, its first position
+    size_t position = number->value >= 1 ? size_t(number->value) - 1 : 0;
 
     std::vector<TypeId> options;
     TypeId exprType = enumAsUnion(subtyping->arena, lookupType(indexExpr->expr));
@@ -5717,6 +5725,18 @@ bool TypeChecker2::checkPositionalElement(AstExprIndexExpr* indexExpr)
 
     for (TypeId option : options)
     {
+        // Luwu bundles: a bundle has a position for each of its values, and any past them when it has a rest
+        if (std::optional<BundleShape> shape = bundleShapeOf(option))
+        {
+            if (!shape->at(builtinTypes, position))
+            {
+                PositionalDestructuring error{toString(option), position, std::nullopt, /* notObject */ false, inPattern};
+                error.bundleSize = shape->head.size();
+                reportError(std::move(error), indexExpr->location);
+            }
+            continue;
+        }
+
         const ExternType* cls = get<ExternType>(option);
         const ClassFieldUserData* data = getClassFieldUserData(option);
         if (!data)
@@ -5734,6 +5754,19 @@ bool TypeChecker2::checkPositionalElement(AstExprIndexExpr* indexExpr)
             continue;
         }
         LUAU_ASSERT(cls);
+
+        // Luwu Tags (rfcs/tags.md): a tag's field is `.0`, and an object's positions start at `.1`. A pattern's
+        // first element reads either.
+        bool readsZero = number->value == 0;
+        bool onTag = luwuNominalKindOf(option) == LuwuNominalKind::Tag;
+        if (!inPattern && readsZero != onTag && data->positionalFields)
+        {
+            PositionalDestructuring error{cls->name, position, data->positionalFields};
+            error.zeroOnObject = readsZero;
+            error.positionOnTag = onTag;
+            reportError(std::move(error), indexExpr->location);
+            continue;
+        }
 
         bool hasPosition = data->positionalFields && position < data->positionalFields->size();
         if (hasPosition)
@@ -5780,6 +5813,65 @@ bool TypeChecker2::isInsideImplementedTrait(const ExternType* cls, const Locatio
     }
 
     return false;
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the first read of a table pattern's key from `table`.
+// `key` is the key's name when the source spells it out. A key that no table in the type has is reported, unless the
+// type can be a table with unknown keys. The type is the one from before any pattern refined `table`.
+void TypeChecker2::checkTablePatternKey(AstExpr* read, AstExpr* table, const std::optional<std::string>& key)
+{
+    const TypeId* subject = module->astPatternSubjects.find(read);
+    if (!subject || mayHaveAnyKey(*subject))
+        return;
+
+    TypeId subjectTy = follow(*subject);
+    std::vector<TypeId> options{subjectTy};
+    if (const UnionType* union_ = get<UnionType>(subjectTy))
+        options.assign(begin(union_), end(union_));
+
+    std::vector<TypeId> tables;
+    for (TypeId option : options)
+    {
+        if (get<NeverType>(follow(option)))
+            return;
+        if (normalizer.isIntersectionInhabited(option, builtinTypes->tableType) != NormalizationResult::False)
+            tables.push_back(option);
+    }
+
+    if (tables.empty())
+    {
+        reportNeverATable(table, subjectTy, read->location);
+        return;
+    }
+    if (!key)
+        return;
+
+    std::vector<TypeError> lookupErrors;
+    for (TypeId option : tables)
+    {
+        DenseHashSet<TypeId> seen{nullptr};
+        PropertyType found =
+            hasIndexTypeFromType(follow(option), *key, ValueContext::RValue, read->location, seen, builtinTypes->stringType, lookupErrors);
+        if (found.present != NormalizationResult::False)
+            return;
+    }
+
+    TypeId known = tables.size() == 1 ? tables[0] : module->internalTypes->addType(UnionType{std::move(tables)});
+    reportMissingProperty(UnknownProperty{known, *key}, known, *key, /* receiver= */ "", read->location);
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a table pattern on `value`, whose type `valueTy` has no
+// tables. Every key of the pattern gets here, and the first one reports it.
+void TypeChecker2::reportNeverATable(AstExpr* value, TypeId valueTy, const Location& location)
+{
+    ImpossiblePattern error{patternOperandName(bindingName(value), "This value"), "a table", valueTy};
+    const TypeError* last = module->errors.empty() ? nullptr : &module->errors.back();
+    const ImpossiblePattern* reported = last ? get<ImpossiblePattern>(*last) : nullptr;
+    if (!reported || !(*reported == error))
+        reportError(std::move(error), location);
+
+    if (const AstExprLocal* tested = value->as<AstExprLocal>())
+        improperlyUsedLocals.insert(tested->local);
 }
 
 void TypeChecker2::checkPrivatePropertyAccess(TypeId tableTy, const std::string& prop, const Location& location)
@@ -6250,17 +6342,28 @@ void TypeChecker2::visitExprName(
 }
 
 // Luwu: with class compat, the `class` library's definitions have both languages' names (EmbeddedBuiltinDefinitions), and
-// each module sees only its own: upstream's `classof` in a Luau module, Luwu's `of`, `name` and `fields` in a Luwu module.
+// each module sees only its own: upstream's `classof` in a Luau module, and Luwu's `of`, `name`, `fields`, `implements`,
+// `member`, `Member` and `Opaque` in a Luwu module.
 static bool isOtherLanguagesClassMember(Language language, std::string_view member)
 {
     if (language == Language::Luwu)
         return member == "classof";
 
-    return member == "of" || member == "name" || member == "fields";
+    return member == "of" || member == "name" || member == "fields" || member == "implements" || member == "member" || member == "Member" ||
+           member == "Opaque";
 }
 
 void TypeChecker2::visit(AstExprIndexName* indexName, ValueContext context)
 {
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a table pattern's key can be missing
+    if (indexName->patternRead != AstPatternRead::None)
+    {
+        visit(indexName->expr, ValueContext::RValue);
+        if (indexName->patternRead == AstPatternRead::First)
+            checkTablePatternKey(indexName, indexName->expr, indexName->index.value);
+        return;
+    }
+
     // Luwu Traits (rfcs/classes/traits.md): `obj:Trait:name` reads `Trait.name`, or the trait's scoped function `name`, which
     // the trait's value may not have
     if (indexName->qualifiedTrait)
@@ -6339,6 +6442,20 @@ void TypeChecker2::indexExprMetatableHelper(AstExprIndexExpr* indexExpr, const M
 
 void TypeChecker2::visit(AstExprIndexExpr* indexExpr, ValueContext context)
 {
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a table pattern's key can be missing
+    if (indexExpr->patternRead != AstPatternRead::None)
+    {
+        visit(indexExpr->expr, ValueContext::RValue);
+        if (indexExpr->patternRead != AstPatternRead::First)
+            return;
+
+        visit(indexExpr->index, ValueContext::RValue);
+        const AstExprConstantString* name = indexExpr->index->as<AstExprConstantString>();
+        std::optional<std::string> key = name ? std::optional<std::string>{std::string(name->value.data, name->value.size)} : std::nullopt;
+        checkTablePatternKey(indexExpr, indexExpr->expr, key);
+        return;
+    }
+
     // CLI-169235: This should probably all be the same logic as `index`, we
     // do some really weird stuff here.
     if (auto str = indexExpr->index->as<AstExprConstantString>())
@@ -7344,6 +7461,10 @@ void TypeChecker2::checkLuwuNominalTypeComparison(AstExprBinary* expr)
     if (!kind || comparedName == kind)
         return;
 
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): reportNeverATable reports it at the pattern's keys
+    if (expr->fromTablePattern)
+        return;
+
     // Luwu builtin classes: `typeof` names an object or tag of a builtin class after its class ("bundle", "vec",
     // "some"), not "object" or "tag"
     bool builtinClassTypeof =
@@ -7880,7 +8001,8 @@ void TypeChecker2::visit(AstExprTypeAssertion* expr)
 void TypeChecker2::visit(AstExprIfElse* expr)
 {
     InConditionalContext inContext(&typeContext, TypeContext::Default);
-    visitIfCondition(expr->condition, expr->clauses);
+    if (!expr->repeatsCondition())
+        visitIfCondition(expr->condition, expr->clauses);
     visit(expr->trueExpr, ValueContext::RValue);
     visit(expr->falseExpr, ValueContext::RValue);
 }
@@ -9995,6 +10117,12 @@ bool TypeChecker2::testPotentialLiteralIsSubtype(AstExpr* expr, TypeId expectedT
         return passes;
     }
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): each arm's value, like an if-else expression's branches
+    // Luwu ok operators: an ok value skips the arms of `x ? case ...` and is the match's value, so the whole type is
+    // checked
+    else if (auto match = expr->as<AstExprMatch>(); match && match->okPosition)
+    {
+        return testIsSubtype(exprType, expectedType, expr->location);
+    }
     else if (auto match = expr->as<AstExprMatch>())
     {
         bool passes = true;
