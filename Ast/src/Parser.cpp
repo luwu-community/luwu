@@ -3463,6 +3463,7 @@ Parser::Binding Parser::parseBinding(bool isConst, bool allowDefault, bool allow
     if (!name)
         name = Name(nameError, lexer.current().location);
 
+    misplacedTypes.site.name = name->location;
     Position colonPosition = lexer.current().type == ':' ? lexer.current().location.begin : Position::missing();
     AstType* annotation = parseOptionalType();
 
@@ -3500,6 +3501,7 @@ Parser::Binding Parser::parseBinding(bool isConst, bool allowDefault, bool allow
         static Function dummyFunction;
         functionStack.emplace_back(dummyFunction);
 
+        TypeDeclarationSiteGuard site(*this, {});
         defaultValue = parseExpr();
 
         functionStack.pop_back();
@@ -3833,6 +3835,7 @@ Parser::TableIndexerResult Parser::parseTableIndexer(AstTableAccess access, std:
 
     bool indexerCloseFound = expectMatchAndConsume(']', begin);
     Position indexerClosePosition = indexerCloseFound ? lexer.previousLocation().begin : Position::missing();
+    misplacedTypes.site.name = Location(begin.location.begin, lexer.previousLocation().end);
 
     bool colonFound = expectAndConsume(':', "table field");
     Position colonPosition = colonFound ? lexer.previousLocation().begin : Position::missing();
@@ -3881,7 +3884,7 @@ AstStatTypeAlias* Parser::parseTypeEntry()
 
     checkLuwuFeature(Location(start, typeKeywordLocation), kNestedDeclarationsFeature, FFlag::DebugLuwuNestedDeclarations);
 
-    TypeDeclarationSiteGuard site(*this, TypeDeclarationSite::Statement);
+    TypeDeclarationSiteGuard site(*this, {});
     AstStat* stat = parseTypeAlias(start, exported, typeKeywordLocation.begin, typeKeywordLocation);
     AstStatTypeAlias* entry = stat->as<AstStatTypeAlias>();
     // `export type function` reaches here: `function` only rules out the unexported form
@@ -3913,38 +3916,140 @@ bool Parser::misplacedTypeDeclarationFollows(const Location& typeKeywordLocation
 
 AstType* Parser::parseMisplacedTypeDeclaration(const Location& typeKeywordLocation)
 {
-    TypeDeclarationSite site = typeDeclarationSite;
-    TypeDeclarationSiteGuard guard(*this, TypeDeclarationSite::Statement);
-
     size_t errorsBefore = parseErrors.size();
-    AstStat* stat = parseTypeAlias(typeKeywordLocation, /* exported= */ false, typeKeywordLocation.begin, typeKeywordLocation);
-    AstStatTypeAlias* alias = stat->as<AstStatTypeAlias>();
+    AstStatTypeAlias* alias = nullptr;
+    {
+        TypeDeclarationSiteGuard site(*this, {});
+        AstStat* stat = parseTypeAlias(typeKeywordLocation, /* exported= */ false, typeKeywordLocation.begin, typeKeywordLocation);
+        alias = stat->as<AstStatTypeAlias>();
+    }
     LUAU_ASSERT(alias);
-
-    Location where(typeKeywordLocation, alias->nameLocation);
-    const char* name = alias->name.value;
 
     // an error inside the declaration says what's wrong already
     if (parseErrors.size() == errorsBefore)
-    {
-        switch (site)
-        {
-        case TypeDeclarationSite::TableField:
-            report(where, "Declare '%s' as an entry in these braces and write '%s' here: types can't be declared at a property's type", name, name);
-            break;
-        case TypeDeclarationSite::ConstructorParameter:
-            report(
-                where, "Declare '%s' in the class body and write '%s' here: types can't be declared at a parameter's type", name, name
-            );
-            break;
-        case TypeDeclarationSite::Statement:
-            report(where, "Declare '%s' in a 'type' statement and write '%s' here: types can't be declared where a type is expected", name, name);
-            break;
-        }
-    }
+        reportMisplacedTypeDeclaration(alias, typeKeywordLocation);
 
     // the declared type stands where the declaration was, so the rest of the annotation still checks
     return alias->type;
+}
+
+void Parser::reportMisplacedTypeDeclaration(const AstStatTypeAlias* alias, const Location& typeKeywordLocation)
+{
+    using Kind = TypeDeclarationSite::Kind;
+
+    const TypeDeclarationSite& site = misplacedTypes.site;
+    const Location where(typeKeywordLocation, alias->nameLocation);
+    const Location declaration(typeKeywordLocation.begin, lexer.previousLocation().end);
+    const std::string name = alias->name.value;
+    const std::string member = site.name ? sourceAt(*site.name) : "";
+    const std::string specifier = *site.specifier ? std::string(site.specifier) + " " : "";
+
+    // `gold: type Gold = T`, where the declaration is the whole type, and not a part of it like in `gold: (type Gold = T)?`
+    bool isWholeType = false;
+    if (site.name)
+    {
+        std::string between = sourceAt(Location(site.name->end, typeKeywordLocation.begin));
+        between.erase(std::remove_if(between.begin(), between.end(), isSpace), between.end());
+        isWholeType = between == ":";
+    }
+
+    // the uses of a generic type need type arguments, which a fix can't choose
+    const bool fixable = alias->generics.size == 0 && alias->genericPacks.size == 0;
+
+    // writes the declaration in front of the code at `start`, and only the type's name where the declaration was
+    auto addFix = [&](Position start, const std::string& separator, std::string title)
+    {
+        if (!fixable)
+            return;
+
+        std::string indentation = indentationOf(start.line);
+        bool startsLine = start.column == indentation.size();
+        Position before = startsLine ? startWithComments(start) : start;
+
+        std::string moved = specifier + sourceAt(declaration) + separator + (startsLine ? "\n" + indentation : " ");
+        std::string kept = sourceAt(Location(before, declaration.begin));
+        addFixToReported(where, {std::move(title), Location(before, declaration.end), moved + kept + name});
+    };
+
+    if (site.kind == Kind::TableProperty && isWholeType)
+    {
+        report(
+            where,
+            "Did you mean 'type %s = ..., %s: %s'? A type can't be declared after '%s:'",
+            name.c_str(),
+            member.c_str(),
+            name.c_str(),
+            member.c_str()
+        );
+        addFix(site.start, ",", "Declare 'type " + name + "' before '" + member + "'");
+    }
+    else if (site.kind == Kind::ConstructorParameter || site.kind == Kind::ClassField)
+    {
+        std::string suggested = isWholeType ? specifier + member + ": " + name : name;
+        report(
+            where,
+            "Did you mean '%s'? Declare '%stype %s = ...' in the %s body",
+            suggested.c_str(),
+            specifier.c_str(),
+            name.c_str(),
+            site.bodyKind
+        );
+
+        if (site.kind == Kind::ClassField)
+            addFix(site.start, "", "Declare '" + specifier + "type " + name + "' in the " + site.bodyKind + " body");
+        else if (fixable && !skippedReport)
+            misplacedTypes.atParameters.push_back({parseErrors.size() - 1, declaration, name, site.specifier, site.bodyKind});
+    }
+    else
+    {
+        report(where, "Did you mean '%s'? Declare 'type %s = ...' in a separate statement", name.c_str(), name.c_str());
+        addFix(statementStart, "", "Declare 'type " + name + "' in a separate statement");
+    }
+}
+
+// Attaches the fixes that move types declared at constructor parameters to the start of the class body. Called with the
+// class's header parsed and the body's first token as the current one.
+void Parser::addMisplacedParameterTypeFixes()
+{
+    if (misplacedTypes.atParameters.empty())
+        return;
+
+    const Location headerEnd(lexer.previousLocation().end, lexer.previousLocation().end);
+    const Lexeme& first = lexer.current();
+
+    Position insertAt = headerEnd.end;
+    std::string before = " ";
+    std::string after;
+
+    if (first.location.begin.line == insertAt.line)
+    {
+        // `class Player(gold: number)end`
+        if (first.location.begin == insertAt)
+            after = " ";
+    }
+    else
+    {
+        bool emptyBody = first.type == Lexeme::ReservedEnd || first.type == Lexeme::Eof;
+        before = "\n" + (emptyBody ? indentationOf(insertAt.line) + "    " : indentationOf(first.location.begin.line));
+
+        // a comment at the end of the header's line stays there
+        std::string rest = sourceAt(Location(insertAt, Position(insertAt.line + 1, 0)));
+        rest.erase(rest.find_last_not_of("\r\n") + 1);
+        size_t comment = rest.find_first_not_of(" \t");
+        bool lineComment = comment != std::string::npos && rest.compare(comment, 2, "--") == 0 && rest.compare(comment, 3, "--[") != 0;
+        if (lineComment)
+            insertAt.column += unsigned(rest.size());
+    }
+
+    for (const MisplacedParameterType& type : misplacedTypes.atParameters)
+    {
+        std::string specifier = *type.specifier ? std::string(type.specifier) + " " : "";
+        std::string kept = sourceAt(Location(type.declaration.end, insertAt));
+        std::string moved = before + specifier + sourceAt(type.declaration) + after;
+        std::string title = "Declare '" + specifier + "type " + type.name + "' in the " + type.bodyKind + " body";
+        parseErrors[type.errorIndex].addFix({std::move(title), Location(type.declaration.begin, insertAt), type.name + kept + moved});
+    }
+    misplacedTypes.atParameters.clear();
 }
 
 AstType* Parser::parseTableType(bool inDeclarationContext)
@@ -4006,6 +4111,7 @@ AstType* Parser::parseTableType(bool inDeclarationContext)
             continue;
         }
 
+        TypeDeclarationSiteGuard site(*this, {TypeDeclarationSite::Kind::TableProperty, lexer.current().location.begin});
         AstTableAccess access = AstTableAccess::ReadWrite;
         std::optional<Location> accessLocation;
 
@@ -4050,6 +4156,7 @@ AstType* Parser::parseTableType(bool inDeclarationContext)
 
                 bool closingBracketFound = expectMatchAndConsume(']', begin);
                 Position indexerClosePosition = closingBracketFound ? lexer.previousLocation().begin : Position::missing();
+                misplacedTypes.site.name = Location(begin.location.begin, lexer.previousLocation().end);
                 bool colonFound = expectAndConsume(':', "table field");
                 Position colonPosition = colonFound ? lexer.previousLocation().begin : Position::missing();
 
@@ -4138,7 +4245,7 @@ AstType* Parser::parseTableType(bool inDeclarationContext)
             bool colonFound = expectAndConsume(':', "table field");
             Position colonPosition = colonFound ? lexer.previousLocation().begin : Position::missing();
 
-            TypeDeclarationSiteGuard site(*this, TypeDeclarationSite::TableField);
+            misplacedTypes.site.name = name->location;
             AstType* type = parseType(inDeclarationContext);
 
             validateAttributeContexts(attributes, AstAttr::Context::TableTypeField);
@@ -7437,6 +7544,36 @@ void Parser::addEditToReported(const Location& location, const Location& range, 
 std::string Parser::sourceAt(const Location& location) const
 {
     return std::string(lexer.source(lexer.offsetOf(location.begin), lexer.offsetOf(location.end)));
+}
+
+std::string Parser::indentationOf(unsigned int line) const
+{
+    size_t begin = lexer.offsetOf(Position(line, 0));
+    size_t end = begin;
+    while (lexer.source(end, end + 1) == " " || lexer.source(end, end + 1) == "\t")
+        end++;
+    return std::string(lexer.source(begin, end));
+}
+
+Position Parser::startWithComments(Position start) const
+{
+    for (size_t i = commentLocations.size(); i-- > 0;)
+    {
+        const Location& comment = commentLocations[i].location;
+        if (comment.begin >= start)
+            continue;
+
+        bool endsOnLineAbove = comment.end.line + 1 == start.line;
+        bool startsLine = comment.begin.column == indentationOf(comment.begin.line).size();
+        // `--!strict` has to stay above the code
+        size_t offset = lexer.offsetOf(comment.begin);
+        bool isHotComment = lexer.source(offset, offset + 3) == "--!";
+        if (!endsOnLineAbove || !startsLine || isHotComment)
+            break;
+
+        start = comment.begin;
+    }
+    return start;
 }
 
 LUAU_NOINLINE void Parser::reportNameError(const char* context)

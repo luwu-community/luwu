@@ -169,14 +169,24 @@ LUAU_NOINLINE void Parser::skipRestOfClassParameter()
     }
 }
 
+// The access specifier written on a member or a constructor parameter, and an empty string without one
+static const char* specifierText(const std::optional<Location>& specifierLocation, AstClassMemberVisibility visibility)
+{
+    if (!specifierLocation)
+        return "";
+    return visibility == AstClassMemberVisibility::Private ? "private" : "public";
+}
+
 LUAU_NOINLINE AstClassPrimaryConstructor* Parser::parseClassPrimaryConstructor(
     const std::optional<Location>& qualifierLocation,
     AstClassMemberVisibility visibility,
     bool declared,
-    bool isTrait
+    bool isTrait,
+    const char* kind
 )
 {
     LUAU_ASSERT(FFlag::LuwuClasses);
+    misplacedTypes.atParameters.clear();
     // Luwu Traits (rfcs/classes/traits.md): a trait's parameter list is parsed by this function too
     const char* listName = isTrait ? "A trait's parameter list" : "A class's primary constructor";
 
@@ -306,7 +316,11 @@ LUAU_NOINLINE AstClassPrimaryConstructor* Parser::parseClassPrimaryConstructor(
 
             // a primary constructor's parameters are function parameters that happen to belong to a
             // class, so their defaults ride on the same flag function parameter defaults do
-            TypeDeclarationSiteGuard site(*this, TypeDeclarationSite::ConstructorParameter);
+            TypeDeclarationSite parameterSite;
+            parameterSite.kind = TypeDeclarationSite::Kind::ConstructorParameter;
+            parameterSite.bodyKind = kind;
+            parameterSite.specifier = specifierText(qualifiers.qualifierLocation, qualifiers.visibility);
+            TypeDeclarationSiteGuard site(*this, parameterSite);
             Binding binding = declared ? parseDeclaredClassBinding(qualifiers.declaredDefaultLocation)
                                        : parseBinding(/* isConst= */ false, /* allowDefault= */ true, /* allowAttributes= */ true);
 
@@ -1131,7 +1145,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     if (lexer.current().type == '(')
     {
         SelfClassContext::NoClass enclosingNoClass = setNoClass(SelfClassContext::NoClass::TraitParameters);
-        primaryConstructor = parseClassPrimaryConstructor(ctorQualifierLocation, ctorVisibility, declared, isTrait);
+        primaryConstructor = parseClassPrimaryConstructor(ctorQualifierLocation, ctorVisibility, declared, isTrait, kind);
         setNoClass(enclosingNoClass);
     }
 
@@ -1252,6 +1266,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         }
     } restoreClassBody{classBody, classBody};
     classBody = ClassBody{name->name, lexer.previousLocation().end, implements.size > 0 || needs.size > 0};
+    addMisplacedParameterTypeFixes();
 
     // Not pushed as a local: this is what makes hoisted classes work.
     AstLocal* nameLocal =
@@ -1591,6 +1606,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             break;
         }
 
+        const Position memberStart = lexer.current().location.begin;
         std::optional<Location> qualifierLocation;
         AstClassMemberVisibility visibility = AstClassMemberVisibility::Public;
 
@@ -2028,7 +2044,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             if (declaresType)
             {
                 nextLexeme(); // `type`
-                TypeDeclarationSiteGuard site(*this, TypeDeclarationSite::Statement);
+                TypeDeclarationSiteGuard site(*this, {});
                 AstStat* stat = parseTypeAlias(keywordLocation, /* exported= */ false, keywordLocation.begin, keywordLocation);
                 nested.typeAlias = stat->as<AstStatTypeAlias>();
                 LUAU_ASSERT(nested.typeAlias);
@@ -2353,6 +2369,10 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             {
                 typeColonLocation = lexer.current().location;
                 nextLexeme();
+                const char* specifier = specifierText(qualifierLocation, visibility);
+                TypeDeclarationSiteGuard site(
+                    *this, {TypeDeclarationSite::Kind::ClassField, memberStart, kind, specifier, propName->location}
+                );
                 propType = parseType();
             }
 
@@ -3979,6 +3999,7 @@ Parser::Binding Parser::parseDeclaredClassBinding(std::optional<Location>& decla
     if (!name)
         name = Name(nameError, lexer.current().location);
 
+    misplacedTypes.site.name = name->location;
     AstType* annotation = nullptr;
     if (lexer.current().type == ':')
     {

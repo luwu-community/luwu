@@ -290,6 +290,8 @@ private:
     // Called with the `type` keyword parsed; returns the declared type.
     bool misplacedTypeDeclarationFollows(const Location& typeKeywordLocation);
     AstType* parseMisplacedTypeDeclaration(const Location& typeKeywordLocation);
+    void reportMisplacedTypeDeclaration(const AstStatTypeAlias* alias, const Location& typeKeywordLocation);
+    void addMisplacedParameterTypeFixes();
 
     // type Name `=' Type
     AstStat* parseTypeAlias(
@@ -353,7 +355,8 @@ private:
         const std::optional<Location>& qualifierLocation,
         AstClassMemberVisibility visibility,
         bool declared,
-        bool isTrait
+        bool isTrait,
+        const char* kind
     );
 
     // Luwu Classes (rfcs/classes): skips what follows a parameter that didn't end at a `,` or `)`, up to the one after it
@@ -687,6 +690,11 @@ private:
     void addEditToReported(const Location& location, const Location& range, std::string replacement);
     // Luwu: the source code at `location`. It counts lines, so call it only for errors.
     std::string sourceAt(const Location& location) const;
+    // Luwu: the spaces and tabs that `line` starts with
+    std::string indentationOf(unsigned int line) const;
+    // Luwu: `start`, or the start of the comments on the lines right above it, for a fix that inserts code before a declaration.
+    // The parser only knows comments when options.captureComments is set.
+    Position startWithComments(Position start) const;
     void addConfusableFix();
 
     void reportNameError(const char* context);
@@ -903,13 +911,44 @@ private:
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): what the type being parsed is the type of, which says
     // where to move a `type X = T` written there instead (parseMisplacedTypeDeclaration)
-    enum class TypeDeclarationSite
+    struct TypeDeclarationSite
     {
-        Statement,
-        TableField,
-        ConstructorParameter,
+        enum class Kind
+        {
+            Statement,
+            TableProperty,
+            ConstructorParameter,
+            ClassField,
+        };
+        Kind kind = Kind::Statement;
+        // where the table property or class field starts, with its attributes and modifiers
+        Position start = Position::missing();
+        // "class", "trait" or "enum", for a parameter or a field
+        const char* bodyKind = "";
+        // the access specifier written on the parameter or field, or nothing
+        const char* specifier = "";
+        // what the type's `:` follows: the name of the property, parameter or field, or a table indexer's brackets
+        std::optional<Location> name = std::nullopt;
     };
-    TypeDeclarationSite typeDeclarationSite = TypeDeclarationSite::Statement;
+
+    // A type declared at a constructor parameter's type. Its error is reported before the class body starts, and gets its fix
+    // once the parser knows where the body is (addMisplacedParameterTypeFixes).
+    struct MisplacedParameterType
+    {
+        size_t errorIndex;
+        // from the `type` keyword to the end of the declared type
+        Location declaration;
+        std::string name;
+        const char* specifier;
+        const char* bodyKind;
+    };
+
+    struct MisplacedTypes
+    {
+        TypeDeclarationSite site;
+        std::vector<MisplacedParameterType> atParameters;
+    };
+    MisplacedTypes misplacedTypes;
 
     struct TypeDeclarationSiteGuard
     {
@@ -918,14 +957,14 @@ private:
 
         TypeDeclarationSiteGuard(Parser& parser, TypeDeclarationSite site)
             : parser(parser)
-            , enclosing(parser.typeDeclarationSite)
+            , enclosing(parser.misplacedTypes.site)
         {
-            parser.typeDeclarationSite = site;
+            parser.misplacedTypes.site = site;
         }
 
         ~TypeDeclarationSiteGuard()
         {
-            parser.typeDeclarationSite = enclosing;
+            parser.misplacedTypes.site = enclosing;
         }
     };
 
