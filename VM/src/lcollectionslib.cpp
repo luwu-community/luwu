@@ -946,8 +946,10 @@ static const uint32_t kPrivateField = LBC_CLASSMEMBER_PRIVATE;
 // The first entry makes a block with this many slots
 static const uint32_t kInitialMapSlots = 2;
 
-// A map holds at most this many entries, as many as a table's array part
-static const uint32_t kMaxMapEntries = 1u << 26;
+// A map holds at most this many entries, as many as a table's array part. A slot takes less than 20 bytes besides the entry,
+// and the limit is lower where the size of a block that large doesn't fit in a size_t.
+static const uint32_t kMaxMapEntries = uint64_t(1u << 26) * (sizeof(LuauMapEntry) + 20) <= SIZE_MAX ? 1u << 26 : 1u << 25;
+static_assert(uint64_t(kMaxMapEntries) * (sizeof(LuauMapEntry) + 20) <= SIZE_MAX, "the size of the largest block must fit in a size_t");
 
 // The key and value of entry `id`
 static LuauMapEntry* omentry(LuauMapStorage* storage, uint32_t id)

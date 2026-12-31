@@ -4257,14 +4257,16 @@ static const int kKeyByValueDepth = 32;
 // a few small ones can unfold to billions of values, and comparing two equal copies would visit all of them.
 static const uint32_t kBundleWeightLimit = 1 << 16;
 
-// Mixes `value` into the hash `h`
+// Mixes `value` into the hash `h`. The shift brings the high bits down because the multiplication only moves bits up, and
+// small whole numbers differ only in the high bits. Many pairs in a large grid would share a hash without it.
 static unsigned int mixkeyhash(unsigned int h, unsigned int value)
 {
-    return (h ^ value) * 0x01000193u;
+    h = (h ^ value) * 0x01000193u;
+    return h ^ (h >> 15);
 }
 
-// A value's hash. Values that are raw equal hash the same: the sign of a zero is dropped, and a vector hashes to nothing
-// rather than reproduce its comparison. A nested bundle gives the hash it was built with.
+// A value's hash. Values that are raw equal hash the same: the sign of a zero is dropped. A nested bundle gives the hash it
+// was built with.
 static unsigned int keyvaluehash(const TValue* value)
 {
     switch (ttype(value))
@@ -4293,7 +4295,7 @@ static unsigned int keyvaluehash(const TValue* value)
             return luaR_bundlekey(objectvalue(value))->hash;
         return unsigned(uintptr_t(gcvalue(value)));
     case LUA_TVECTOR:
-        return 0;
+        return luaH_hashkey(value);
     default:
         return iscollectable(value) ? unsigned(uintptr_t(gcvalue(value))) : unsigned(ttype(value));
     }

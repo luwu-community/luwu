@@ -184,6 +184,10 @@ static LUAU_MAYBE_UNUSED unsigned int vechash(const double* v)
 // allow(similar-code): luaO_rawequalObj and the others compare two keys, and this hashes one
 LUAU_FORCEINLINE static unsigned int keyhash(const TValue* key)
 {
+    // The default case hashes a pointer to a GC object. A new type needs a case here and in keyvaluehash
+    // (lclass.cpp) when the TValue holds the whole value or when two GC objects can be the same key.
+    static_assert(LUA_T_COUNT == 15, "add the new type to keyhash and keyvaluehash");
+
     switch (ttype(key))
     {
     case LUA_TNUMBER:
@@ -206,6 +210,7 @@ LUAU_FORCEINLINE static unsigned int keyhash(const TValue* key)
             return luaR_keyhash(objectvalue(key));
         return pointerhash(gcvalue(key));
     default:
+        LUAU_ASSERT(iscollectable(key));
         return pointerhash(gcvalue(key));
     }
 }
