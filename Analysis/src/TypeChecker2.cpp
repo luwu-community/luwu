@@ -2481,7 +2481,7 @@ static bool traitDefinesOwnMember(const ExternType* classType, const ExternType*
             continue;
 
         const ExternType* traitValue = declaringValueOf(traitType);
-        if (traitValue && traitValue->props().count(name))
+        if (traitValue && findNominalMember(traitValue, name))
             return true;
     }
 
@@ -2650,7 +2650,7 @@ void TypeChecker2::checkForwardedExpectations(AstStatClass* stat, const ExternTy
         {
             const Name& name = member.name;
             bool expectedOfTraits = member.hasModifiers(ExternType::Member::Expected) && member.isPlacedOn(PlacementWord::Traits);
-            if (!expectedOfTraits || listedValue->props().count(name))
+            if (!expectedOfTraits || findNominalMember(listedValue, name))
                 continue;
 
             reportError(
