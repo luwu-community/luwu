@@ -37,6 +37,7 @@ LUAU_FASTFLAG(LuauIntegerFastcalls)
 LUAU_FASTFLAG(LuauIntegerBufferFastcalls)
 LUAU_FASTFLAG(LuauCompileStringInterpTargetTop)
 LUAU_FASTFLAG(LuwuDeclareStatements)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuwuExportedClassIsNilWorkaround)
 LUAU_FASTFLAG(LuwuNoinlineAttribute)
@@ -16009,6 +16010,49 @@ RETURN R1 1
 L0: LOADB R1 1
 RETURN R1 1
 )");
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): an enum without trait fields adds nothing to the construction of a
+// variant
+TEST_CASE("EnumVariantConstructionHasNoTraitLoop")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag luwuTraits{FFlag::LuwuTraits, true};
+    ScopedFastFlag luwuNestedDeclarations{FFlag::DebugLuwuNestedDeclarations, true};
+
+    BytecodeBuilder bcb;
+    bcb.setDumpFlags(BytecodeBuilder::Dump_Code);
+    compileOrThrow(bcb, R"(
+enum Shape
+    class Circle(radius: number) end
+end
+return Shape.Circle(1)
+)");
+
+    std::string all = bcb.dumpEverything();
+    INFO(all);
+    CHECK(all.find("Circle") != std::string::npos);
+    CHECK(all.find("INITTRAITS") == std::string::npos);
+}
+
+TEST_CASE("DeclaredEnumsCompileToNothing")
+{
+    ScopedFastFlag luwuDeclareStatements{FFlag::LuwuDeclareStatements, true};
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag luwuTraits{FFlag::LuwuTraits, true};
+    ScopedFastFlag luwuNestedDeclarations{FFlag::DebugLuwuNestedDeclarations, true};
+
+    CHECK_EQ("\n" + compileFunction0Coverage(R"(
+declare enum Shape
+    class Circle(radius: number) end
+end
+print(Shape.Circle)
+)", 2), "\n" + compileFunction0Coverage(R"(
+
+
+
+print(Shape.Circle)
+)", 2));
 }
 
 TEST_CASE("ConstantFoldVectorCompare")
