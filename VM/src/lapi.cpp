@@ -70,9 +70,11 @@ const char* luwu_ident = "$Luwu: Copyright (C) 2026 Luwu contributors $\n"
 // The table at `o`. Raises for any other value because reading an object or a userdata as a table corrupts memory.
 LUAU_FORCEINLINE static LuaTable* checktable(lua_State* L, const TValue* o)
 {
-    // TODO: replace with Error.InvalidType in try-expressions
     if (LUAU_UNLIKELY(!ttistable(o)))
-        luaG_runerror(L, "expected a table, got %s", luaT_objtypename(L, o));
+        luaG_raiseexpected(
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDTYPE, "the value", "table", o,
+            luaG_errortext(L, "expected a table, got %s", luaT_objtypename(L, o))
+        );
     return hvalue(o);
 }
 
