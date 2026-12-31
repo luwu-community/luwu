@@ -57,4 +57,8 @@ std::vector<AstStatReturn*> findOwnReturns(const AstExprFunction* fn);
 // Luwu: whether `expr` is a cast to `any` (`x :: any`), parentheses included
 bool isAnyCast(AstExpr* expr);
 
+// Luwu: whether two expressions are written alike. Two such expressions read the same value when nothing changes that
+// value between the reads.
+bool similar(AstExpr* lhs, AstExpr* rhs);
+
 } // namespace Luau
