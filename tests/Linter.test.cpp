@@ -2241,16 +2241,27 @@ export volume: number = 1
 
 @deprecated
 export function play() end
+
+local stop
+const function stop_all() stop() end
+stop_all()
+@deprecated
+export function stop() end
 )";
     fileResolver.source["game/uses"] = R"(
 const sounds = require(game.sounds)
 print(sounds.puppy_sound, sounds.dog_sound)
 print(sounds.volume)
 sounds.play()
+
+const stop = sounds.stop
+stop()
 )";
 
     LintResult result = lintModule("game/uses");
-    REQUIRE_EQ(result.warnings.size(), 3);
+    REQUIRE_EQ(result.warnings.size(), 4);
+    CHECK_EQ(result.warnings[3].location.begin, Position(6, 13));
+    CHECK(lintModule("game/sounds").warnings.empty());
     CHECK_EQ(result.warnings[0].text, "Member 'puppy_sound' is deprecated, use 'dog_sound' instead");
     CHECK_EQ(result.warnings[0].fixes.size(), 1);
     CHECK_EQ(result.warnings[1].location.begin, Position(3, 6));

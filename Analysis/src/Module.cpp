@@ -477,6 +477,7 @@ void synthesizeExportReturn(NotNull<BuiltinTypes> builtinTypes, NotNull<Module> 
             {
                 props[exprLocal->local->name.value] = Property::readonly(lookupExprType(funcStat->func));
                 props[exprLocal->local->name.value].location = exprLocal->local->location;
+                applyDeprecatedAttribute(props[exprLocal->local->name.value], funcStat->func->attributes);
             }
         }
         else if (FFlag::LuwuClasses)
