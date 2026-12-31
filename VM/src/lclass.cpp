@@ -105,7 +105,6 @@ Class* luaR_newclass(
     classdef->constantoverridecount = 0;
     classdef->overriddendefaults = NULL;
     classdef->compiledcopies = NULL;
-    classdef->lengthfield = LUAR_NO_LENGTH_FIELD;
     classdef->fastmethods = NULL;
     classdef->versionsbytrait = NULL;
     classdef->typeofname = NULL;
@@ -554,6 +553,17 @@ void luaR_checkprivatemember(lua_State* L, const TValue* key, const Class* class
     
     // A builtin doesn't count as native code here: Luwu code reaching a member through one (pcall, xpcall, coroutine lib fns)
     // is still checked (see luaR_callinglua).
+    //
+    // Luwu builtin classes: no code but the VM's may use a builtin class's private fields. They hold pointers and sizes that
+    // the VM trusts, like the storage block of a container. Luwu code can also get here without a Lua frame: a coroutine
+    // that starts in `pcall` has none.
+    if (classdef->madeby == MadeBy::Builtin && offset < classdef->fieldcount)
+    {
+        if (classdef->isopaque && ttisstring(key))
+            luaG_classmembererror(L, classdef, /* isobject= */ true, tsvalue(key));
+        luaG_privateaccesserror(L, key, classdef);
+    }
+
     if (!cl || cl->isC)
         return;
 
@@ -1779,6 +1789,9 @@ void luaR_freeobject(lua_State* L, Object* object, lua_Page* page)
         else
             luaM_free_(L, storage, luaR_storagesize(storage->capacity, storage->slotshift), object->memcat);
     }
+
+    if (LuauMapStorage* storage = luaR_mapstorage(object))
+        luaM_free_(L, storage, luaR_mapstoragesize(storage->capacity), object->memcat);
 
     // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): like a userdata's destructor, this runs during the sweep, so it must
     // not run Luwu code or allocate GC objects
@@ -5204,15 +5217,16 @@ static const int kKeyByValueDepth = 32;
 // a few small ones can unfold to billions of values, and comparing two equal copies would visit all of them.
 static const uint32_t kBundleWeightLimit = 1 << 16;
 
-// Mixes `value` into the hash `h`
+// Mixes `value` into the hash `h`. The shift brings the high bits down because the multiplication only moves bits up, and
+// small whole numbers differ only in the high bits. Many pairs in a large grid would share a hash without it.
 static unsigned int mixkeyhash(unsigned int h, unsigned int value)
 {
-    return (h ^ value) * 0x01000193u;
+    h = (h ^ value) * 0x01000193u;
+    return h ^ (h >> 15);
 }
 
-// A value's hash. Values that are raw equal hash the same: the sign of a zero is dropped, and a vector hashes to nothing
-// rather than reproduce its comparison. A nested bundle gives the hash it was built with, and a tag hashes its
-// declaration and payload.
+// A value's hash. Values that are raw equal hash the same: the sign of a zero is dropped. A nested bundle gives the hash it
+// was built with, and a tag hashes its declaration and payload.
 unsigned int luaR_valuehash(const TValue* value)
 {
     switch (ttype(value))
@@ -5247,7 +5261,7 @@ unsigned int luaR_valuehash(const TValue* value)
             return luaR_bundlekey(objectvalue(value))->hash;
         return unsigned(uintptr_t(gcvalue(value)));
     case LUA_TVECTOR:
-        return 0;
+        return luaH_hashkey(value);
     default:
         return iscollectable(value) ? unsigned(uintptr_t(gcvalue(value))) : unsigned(ttype(value));
     }

@@ -776,7 +776,8 @@ enum class IrCmd : uint8_t
     // B: unsigned int (member offset)
     OBJECT_MEMBER_ADDR,
 
-    // Luwu collections: guard against an object not being a `Vec` or `VecDeque` with a storage block (LuauStorage)
+    // Luwu collections: guard against an object not being a builtin container of a kind with a storage block. An
+    // `OrderedMap` passes without a block too.
     // A: pointer (Object)
     // B: int (LuwuStorageKind, or LUAR_STORAGE_CONTAINER for either)
     // C: block/vmexit/undef
