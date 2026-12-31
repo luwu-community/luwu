@@ -857,10 +857,6 @@ typedef struct Class
     // functions, then drops the table: only the class statement reads it. Marked in traverseclass.
     struct LuaTable* compiledcopies;
 
-    // Luwu collections: the number field `#` reads for a builtin container (vec, vecdeque, orderedmap) instead of
-    // calling its `__len`, which returns the same number. LUAR_NO_LENGTH_FIELD for every other class.
-    uint32_t lengthfield;
-
     // Luwu collections: a builtin class's fast methods by member offset, with NULL for the members that have none. NULL
     // for every other class. Owned by this class.
     luaR_FastMethod* fastmethods;
@@ -930,7 +926,6 @@ typedef struct Class
 
 } Class;
 
-#define LUAR_NO_LENGTH_FIELD UINT32_MAX
 
 /**
  * Luwu Traits (rfcs/classes/traits.md): what a trait has beyond the fields of a class. luaR_astrait gives the Trait of a
@@ -1022,9 +1017,11 @@ enum LuwuStorageKind
     // Luwu try expressions: no storage block. An `Err` whose saved frames aren't text yet (luaR_writeerrorigin). The mark is
     // on the object because opening the result library again replaces the `Err` class.
     LUAR_STORAGE_SAVEDFRAMES = 16,
+    // `OrderedMap`: a LuauMapStorage
+    LUAR_STORAGE_MAP = 64,
 };
 
-// Luwu collections: the kinds that own a storage block
+// Luwu collections: the kinds that own a LuauStorage
 #define LUAR_STORAGE_CONTAINER (LUAR_STORAGE_VEC | LUAR_STORAGE_RING)
 
 // Luwu bundles: what a bundle's key compares by, computed once when the bundle is built. Its values can't change, and
@@ -1081,6 +1078,42 @@ typedef struct LuauStorage
 
 // Luwu try expressions: LuauStorage::elementtag for a builtin enum, which no value's tag matches
 #define LUAR_STORAGE_ENUM 0xff
+
+// Luwu collections: one entry of an `OrderedMap`
+typedef struct LuauMapEntry
+{
+    // nil in a slot no entry has
+    TValue key;
+    TValue value;
+} LuauMapEntry;
+
+// Luwu collections: the entries of an `OrderedMap`. The map has no block before the first entry. The block is allocated
+// and freed like a LuauStorage. An entry's id is one more than the entry's index in `entries` and never changes.
+typedef struct LuauMapStorage
+{
+    uint32_t count;
+    // The number of slots in `entries`
+    uint32_t capacity;
+    // The number of slots that have held an entry. traverseobject marks these.
+    uint32_t used;
+    // The id of the slot `remove` emptied last, or 0. New keys take these slots first.
+    uint32_t free : 31;
+    // Whether the order is cut into chunks. It is one run of ids otherwise.
+    uint32_t chunked : 1;
+    // `capacity` entries. The uint32 arrays after them are the index that finds a key's id (luaR_mapindexcells), the
+    // ids in order (luaR_maporderslots), and the slot each id has in that order (`capacity`). A block with more than
+    // LUAR_MAP_CHUNK slots also has the number of chunks in use and four arrays with an item for each chunk
+    // (luaR_mapchunks).
+    LuauMapEntry entries[1];
+} LuauMapStorage;
+
+// Luwu collections: an `OrderedMap` with at most this many slots has no index because comparing a few keys is as fast as a
+// hash lookup.
+#define LUAR_MAP_SCANNED 8
+
+// Luwu collections: the number of ids in one chunk of an `OrderedMap`'s order. The order stays in one run while the map
+// has at most this many slots.
+#define LUAR_MAP_CHUNK 128
 
 // Luwu collections: LuauStorage::slotshift when every slot is a TValue
 #define LUAR_SLOT_TVALUE 4
