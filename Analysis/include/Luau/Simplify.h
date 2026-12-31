@@ -31,11 +31,15 @@ SimplifyResult simplifyUnion(NotNull<BuiltinTypes> builtinTypes, NotNull<TypeAre
 SimplifyResult simplifyIntersectWithTruthy(NotNull<BuiltinTypes> builtinTypes, NotNull<TypeArena> arena, TypeId target);
 SimplifyResult simplifyIntersectWithFalsy(NotNull<BuiltinTypes> builtinTypes, NotNull<TypeArena> arena, TypeId target);
 
+// Luwu: a caller that narrows one type by many discriminants in a row passes the same `copiedTables` to each call. The
+// first call to narrow a table copies it and adds the copy to the set. Later calls narrow that copy in place.
+// The caller has to clear the set before it uses a result anywhere other than as the next call's `target`.
 std::optional<TypeId> intersectWithSimpleDiscriminant(
     NotNull<BuiltinTypes> builtinTypes,
     NotNull<TypeArena> arena,
     TypeId target,
-    TypeId discriminant
+    TypeId discriminant,
+    DenseHashSet<TypeId>* copiedTables = nullptr
 );
 
 enum class Relation
