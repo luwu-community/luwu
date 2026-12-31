@@ -14,6 +14,7 @@ LUAU_FASTFLAG(LuwuDestructuring)
 LUAU_FASTFLAG(LuwuTableComprehensions)
 LUAU_FASTFLAG(DebugLuwuMatchExpressions)
 LUAU_FASTFLAG(DebugLuwuPoperators)
+LUAU_FASTFLAG(DebugLuwuTryExpressions)
 
 namespace Luau
 {
@@ -233,6 +234,8 @@ void BytecodeBuilder::clearState()
     tableShapes.clear();
 
     debugLocals.clear();
+
+    tryRanges.clear();
     debugUpvals.clear();
 
     typedLocals.clear();
@@ -698,6 +701,10 @@ void BytecodeBuilder::stubFunction(uint32_t fid)
     writeByte(ss, 0); // debug info
 
     writeVarInt(ss, 0); // feedback slots
+
+    // Luwu try expressions: WIP bytecode has a count of protected ranges after the feedback slots
+    if (getVersion() == LWBC_VERSION_WIP)
+        writeVarInt(ss, 0);
     if (getVersion() == LWBC_VERSION_WIP)
         writeVarInt(ss, 0); // inline sites
 }
@@ -772,6 +779,35 @@ void BytecodeBuilder::pushDebugLocal(StringRef name, uint8_t reg, uint32_t start
     local.endpc = endpc;
 
     debugLocals.push_back(local);
+}
+
+void BytecodeBuilder::pushTryRange(uint32_t startpc, uint32_t endpc, uint32_t handlerpc, uint8_t target, uint8_t flags)
+{
+    LUAU_ASSERT(startpc < endpc && endpc <= handlerpc);
+
+    TryRange range;
+    range.startpc = startpc;
+    range.endpc = endpc;
+    range.handlerpc = handlerpc;
+    range.target = target;
+    range.flags = flags;
+
+    tryRanges.push_back(range);
+}
+
+void BytecodeBuilder::requireTryErr(uint8_t target)
+{
+    for (size_t i = tryRanges.size(); i > 0; --i)
+    {
+        TryRange& range = tryRanges[i - 1];
+        if (range.target == target)
+        {
+            range.flags |= LBC_TRYRANGE_NEEDSERR;
+            return;
+        }
+    }
+
+    LUAU_ASSERT(!"no try range has this target");
 }
 
 void BytecodeBuilder::pushDebugUpval(StringRef name)
@@ -1159,6 +1195,25 @@ void BytecodeBuilder::writeFunction(std::string& ss, uint32_t id, uint8_t flags,
 
     if ((flags & LPF_INLINABLE) != 0)
         writeVarInt(ss, cost);
+
+    // Luwu try expressions: only WIP bytecode has protected ranges
+    if (getVersion() == LWBC_VERSION_WIP)
+    {
+        writeVarInt(ss, uint32_t(tryRanges.size()));
+
+        for (const TryRange& range : tryRanges)
+        {
+            writeVarInt(ss, range.startpc);
+            writeVarInt(ss, range.endpc);
+            writeVarInt(ss, range.handlerpc);
+            writeByte(ss, range.target);
+            writeByte(ss, range.flags);
+        }
+    }
+    else
+    {
+        LUAU_ASSERT(tryRanges.empty());
+    }
 
     writeInlineSites(ss);
 }
@@ -1626,6 +1681,14 @@ std::vector<uint32_t> BytecodeBuilder::expandJumps(bool& hasLongJumpError)
     for (std::pair<uint32_t, uint32_t>& change : inlinedDumpScopeChanges)
         change.first = change.first < remap.size() ? remap[change.first] : uint32_t(insns.size());
 
+    for (TryRange& range : tryRanges)
+    {
+        // endpc is exclusive, and a range is never empty
+        range.endpc = remap[range.endpc - 1] + 1;
+        range.startpc = remap[range.startpc];
+        range.handlerpc = remap[range.handlerpc];
+    }
+
     return remap;
 }
 
@@ -1645,8 +1708,8 @@ uint8_t BytecodeBuilder::getVersion() const
     if (listsInlineSites)
         return LWBC_VERSION_WIP;
 
-    // Luwu Classes (rfcs/classes): class bytecode is still a work-in-progress format
-    if (FFlag::LuwuClasses)
+    // Luwu Classes (rfcs/classes) and Luwu try expressions: work-in-progress formats
+    if (FFlag::LuwuClasses || FFlag::DebugLuwuTryExpressions)
         return LWBC_VERSION_WIP;
 
     // Luwu Destructuring (rfcs/destructuring.md): LOP_GETPOSITIONAL and LOP_GLOBDESTRUCTURE are WIP bytecode too
@@ -1745,6 +1808,8 @@ void BytecodeBuilder::validateInstructions() const
         {
         case LOP_LOADNIL:
             VREG(LUAU_INSN_A(insn));
+            if (int name = getFoldedName(insn).constant; name >= 0)
+                VCONST(name, String);
             break;
 
         case LOP_LOADB:
@@ -2225,6 +2290,18 @@ void BytecodeBuilder::validateInstructions() const
                 VREG(LUAU_INSN_B(insn) + 2);
             break;
 
+        case LOP_WRAPRESULT:
+            // every form but OK uses the register after A
+            LUAU_ASSERT(LUAU_INSN_B(insn) <= LBC_WRAPRESULT_RERAISE);
+            VREG(LUAU_INSN_A(insn) + (LUAU_INSN_B(insn) == LBC_WRAPRESULT_OK ? 0 : 1));
+            break;
+
+        case LOP_RESULTGET:
+            LUAU_ASSERT(LUAU_INSN_C(insn) <= LBC_RESULTGET_ERR);
+            VREG(LUAU_INSN_A(insn));
+            VREG(LUAU_INSN_B(insn) + LBC_TRYRESULT_OKFLAG);
+            break;
+
         case LOP_GETQUALIFIED:
         case LOP_SETQUALIFIED:
             VREG(LUAU_INSN_A(insn));
@@ -2594,7 +2671,14 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
     switch (LUAU_INSN_OP(insn))
     {
     case LOP_LOADNIL:
-        formatAppend(result, "LOADNIL R%d\n", LUAU_INSN_A(insn));
+        formatAppend(result, "LOADNIL R%d", LUAU_INSN_A(insn));
+        if (int name = getFoldedName(insn).constant; name >= 0)
+        {
+            formatAppend(result, " [");
+            dumpConstant(result, name, false);
+            result.append("]");
+        }
+        result.append("\n");
         break;
 
     case LOP_LOADB:
@@ -3162,6 +3246,20 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
         break;
     }
 
+    case LOP_WRAPRESULT:
+    {
+        static const char* const kForms[] = {"OK", "ERR", "TAKEFAILURE", "TAKETESTED", "TAKENAMED", "RERAISE"};
+        LUAU_ASSERT(LUAU_INSN_B(insn) <= LBC_WRAPRESULT_RERAISE);
+        formatAppend(result, "WRAPRESULT R%d %s\n", LUAU_INSN_A(insn), kForms[LUAU_INSN_B(insn)]);
+        break;
+    }
+
+    case LOP_RESULTGET:
+        formatAppend(
+            result, "RESULTGET R%d R%d %s\n", LUAU_INSN_A(insn), LUAU_INSN_B(insn), LUAU_INSN_C(insn) == LBC_RESULTGET_ERR ? "ERR" : "OK"
+        );
+        break;
+
     case LOP_GETTABLEBUNDLE:
     case LOP_SETTABLEBUNDLE:
     {
@@ -3287,6 +3385,22 @@ std::string BytecodeBuilder::dumpCurrentFunction(std::vector<int>& dumpinstoffs)
             appendDumpIndent(result, 0);
             formatAppend(result, "R%d: %s%s from %d to %d\n", l.reg, name, optional, l.startpc, l.endpc);
         }
+    }
+
+    // Luwu try expressions: the protected ranges, with pcs as the code below numbers them
+    if (dumpFlags & Dump_Code)
+    {
+        for (const TryRange& range : tryRanges)
+            formatAppend(
+                result,
+                "try: pc %d to %d, handler pc %d, R%d%s%s\n",
+                range.startpc,
+                range.endpc - 1,
+                range.handlerpc,
+                range.target,
+                range.flags & LBC_TRYRANGE_NEEDSERR ? ", needs Err" : "",
+                range.flags & LBC_TRYRANGE_FAILURESONLY ? ", failures only" : ""
+            );
     }
 
     if (dumpFlags & Dump_Constants)

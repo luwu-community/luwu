@@ -1,0 +1,189 @@
+--!nocheck
+-- Luwu try expressions: `debug.rescue` catches failures and bugs, and gives an `Err` with the error's object and traceback
+print("testing debug.rescue")
+
+--- The `Err` that rescuing `f` gives.
+const function rescued(f: (...unknown) -> ...unknown, ...: unknown): Err<unknown>
+    const result = debug.rescue(f, ...)
+    assert(class.isinstance(result, Err), tostring(result))
+    return result
+end
+
+const function mentions(text: string?, part: string): boolean
+    return text ~= nil and string.find(text, part, 1, true) ~= nil
+end
+
+const function index_nil(...: unknown)
+    const missing = nil
+    return missing.port
+end
+const index_line = debug.info(index_nil, "l") + 2
+
+-- a function that returns gives an `Ok` with its first result
+do
+    assert(debug.rescue(function(a, b)
+        return a + b
+    end, 1, 2) == Ok(3))
+    assert(debug.rescue(function()
+        return "first", "second"
+    end) == Ok("first"))
+    assert(debug.rescue(function() end) == Ok(nil))
+    assert(debug.rescue(math.max, 4, 9) == Ok(9))
+    assert(not pcall(debug.rescue))
+end
+
+-- bugs keep their objects and have a traceback
+do
+    const found = rescued(index_nil)
+    assert(class.isinstance(found.error, Error.NotIndexable), tostring(found.error))
+    assert(found.line == index_line, tostring(found.line))
+    assert(mentions(found.module, "debug_rescue"))
+    assert(mentions(found.traceback, `:{index_line}`), found.traceback)
+    assert(mentions(found.traceback, "index_nil"), found.traceback)
+
+    -- `pcall` still gives the message
+    const _, message = pcall(index_nil)
+    assert(type(message) == "string" and mentions(message, "attempt to index nil"))
+
+    assert(class.isinstance(rescued(function()
+        assert(false, "nope")
+    end).error, Error.AssertionFailed))
+    assert(class.isinstance(rescued(function()
+        unreachable("no way")
+    end).error, Error.Unreachable))
+    assert(class.implements(rescued(string.rep, nil, 1).error, Error))
+    assert(class.isinstance(rescued(nil).error, Error.NotCallable))
+end
+
+-- failures, and values that aren't an `Error`
+do
+    const missing = Error.NotFound("a")
+    assert(rescued(error, missing).error == missing)
+    assert(mentions(rescued(error, "text", 0).error, "text"))
+    assert(rescued(error, nil).error == nil)
+    assert(rescued(error, true).error == true)
+
+    -- an `Err` that is raised is the error, not the result
+    const inner = Err("inner")
+    assert(rescued(error, inner).error == inner)
+end
+
+-- running out of stack
+do
+    const function forever(): number
+        return 1 + forever()
+    end
+    for _ = 1, 3 do
+        const overflow = rescued(forever)
+        assert(mentions(tostring(overflow.error), "stack overflow"), tostring(overflow.error))
+    end
+    const function nested(): string
+        return (string.gsub("a", "a", nested))
+    end
+    assert(mentions(tostring(rescued(nested).error), "stack overflow"))
+end
+
+-- a `try` that a bug passes doesn't change what's rescued, and a `try` around a rescue sees no error
+do
+    const found = rescued(function()
+        const result = try index_nil()
+        return result
+    end)
+    assert(class.isinstance(found.error, Error.NotIndexable))
+    assert(found.line == index_line)
+
+    const outer = try debug.rescue(index_nil)
+    assert(class.isinstance(outer, Ok) and class.isinstance(outer.value, Err))
+
+    -- the inner of two rescues catches it
+    const both = debug.rescue(debug.rescue, index_nil)
+    assert(class.isinstance(both, Ok) and class.isinstance(both.value, Err))
+end
+
+-- `pcall` inside a rescue still gives strings
+do
+    const result = debug.rescue(function()
+        const _, message = pcall(index_nil)
+        return message
+    end)
+    assert(type(result.value) == "string")
+end
+
+-- the rescued error can be raised again and keeps where it was first raised
+do
+    const first = rescued(index_nil)
+    const second = rescued(function()
+        first:raise()
+    end)
+    assert(second.error == first.error and second.line == index_line)
+end
+
+-- a function that yields
+do
+    const co = coroutine.wrap(function()
+        return debug.rescue(function(a)
+            const b = coroutine.yield(a)
+            return a + b
+        end, 1)
+    end)
+    assert(co() == 1)
+    assert(co(2) == Ok(3))
+
+    const failing = coroutine.wrap(function()
+        const result = debug.rescue(function()
+            coroutine.yield()
+            index_nil()
+        end)
+        coroutine.yield(result)
+        return "finished"
+    end)
+    failing()
+    const found = failing()
+    assert(class.isinstance(found, Err) and class.isinstance(found.error, Error.NotIndexable))
+    assert(found.line == index_line and mentions(found.traceback, "index_nil"), found.traceback)
+    assert(failing() == "finished")
+
+    -- a handler below the rescue isn't reached
+    const layered = coroutine.wrap(function()
+        return pcall(debug.rescue, function()
+            coroutine.yield()
+            error("late", 0)
+        end)
+    end)
+    layered()
+    const ok, late = layered()
+    assert(ok and class.isinstance(late, Err) and mentions(late.error, "late"))
+end
+
+-- an error the host raises into a suspended coroutine
+do
+    local result = nil
+    const co = coroutine.create(function()
+        result = debug.rescue(function()
+            coroutine.yield()
+        end)
+    end)
+    coroutine.resume(co)
+    if resumeerror then
+        resumeerror(co, "from the host")
+        assert(class.isinstance(result, Err) and result.error == "from the host", tostring(result))
+    end
+end
+
+-- an error that leaves a coroutine
+do
+    assert(class.isinstance(rescued(coroutine.wrap(index_nil)).error, Error.NotIndexable))
+end
+
+-- a loop with collections in between
+do
+    for i = 1, 200 do
+        const found = rescued(if i % 2 == 0 then index_nil else error, i)
+        if i % 20 == 0 then
+            collectgarbage("collect")
+        end
+        assert(#found.traceback > 0)
+    end
+end
+
+return "OK"
