@@ -1078,83 +1078,45 @@ static const luaL_Reg kBundleFunctions[] = {
 
 static const uint32_t kPrivateField = LBC_CLASSMEMBER_PRIVATE;
 
-// OrderedMap: a map in an order the user decides. Every entry has an id that stays the same while it exists, the
-// index of its key and value. Lookups go key, id, value. The order is an array of ids and each id's position is kept
-// current, so `index` and `at` take constant time and rearranging moves only 4-byte ids.
+// OrderedMap: a map in an order the user decides. An entry's id is the number of the slot with the entry's key and
+// value and stays the same while the entry exists. The map stores the order as an array of ids and also stores where
+// each id is in that array. Rearranging the map moves only 4-byte ids. The first change far from the end of a larger
+// map cuts the array into chunks (MapChunks), and from then on a change moves ids in one chunk only. `index` and `at`
+// take constant time while the array is whole and logarithmic time after it's cut. All of it is in one block
+// (LuauMapStorage) that the first entry makes. A small map finds a key by comparing it with every key. A larger one has
+// an index.
 
-enum OrderedMapField
+// The first entry makes a block with this many slots
+static const uint32_t kInitialMapSlots = 2;
+
+// A map holds at most this many entries, as many as a table's array part. A slot takes less than 20 bytes besides the entry,
+// and the limit is lower where the size of a block that large doesn't fit in a size_t.
+static const uint32_t kMaxMapEntries = uint64_t(1u << 26) * (sizeof(LuauMapEntry) + 20) <= SIZE_MAX ? 1u << 26 : 1u << 25;
+static_assert(uint64_t(kMaxMapEntries) * (sizeof(LuauMapEntry) + 20) <= SIZE_MAX, "the size of the largest block must fit in a size_t");
+
+// The key and value of entry `id`
+static LuauMapEntry* omentry(LuauMapStorage* storage, uint32_t id)
 {
-    OM_KEYS,      // table: entry id -> key
-    OM_VALUES,    // table: entry id -> value
-    OM_IDS,       // table: key -> entry id
-    OM_ORDER,     // buffer of uint32: position - 1 -> entry id
-    OM_POSITIONS, // buffer of uint32: entry id - 1 -> position
-    OM_FREE,      // buffer of uint32: entry ids `remove` freed, for new keys to reuse
-    OM_COUNT,     // number of entries
-    OM_FREECOUNT, // number of ids in OM_FREE
-    OM_NEXTID,    // the id a new key gets when none is free
-};
-
-// The order and position buffers start with room for this many ids
-static const uint32_t kInitialIds = 8;
-
-static LuaTable* omtable(Object* map, OrderedMapField field)
-{
-    return hvalue(&luaR_members(map)[field]);
+    LUAU_ASSERT(id > 0 && id <= storage->used);
+    return &storage->entries[id - 1];
 }
 
-static uint32_t* omids(Object* map, OrderedMapField field)
+// The array from slot to entry id. The order starts out as one run in the first `count` slots.
+static uint32_t* omorder(LuauMapStorage* storage)
 {
-    return reinterpret_cast<uint32_t*>(bufvalue(&luaR_members(map)[field])->data);
+    return reinterpret_cast<uint32_t*>(storage->entries + storage->capacity) + luaR_mapindexcells(storage->capacity);
 }
 
-static uint32_t omnumber(Object* map, OrderedMapField field)
+// The array from entry id - 1 to the entry's slot in omorder. A freed id has the next freed id there instead, or 0.
+static uint32_t* omslots(LuauMapStorage* storage)
 {
-    return uint32_t(nvalue(&luaR_members(map)[field]));
+    return omorder(storage) + luaR_maporderslots(storage->capacity);
 }
 
-static void omsetnumber(Object* map, OrderedMapField field, uint32_t value)
+static uint32_t omcount(const Object* map)
 {
-    setnvalue(&luaR_members(map)[field], double(value));
-}
-
-static void omsettable(lua_State* L, Object* map, OrderedMapField field)
-{
-    TValue table;
-    sethvalue(L, &table, luaH_new(L, 0, 0));
-    setfield(L, map, field, &table);
-}
-
-static void omsetbuffer(lua_State* L, Object* map, OrderedMapField field, uint32_t ids)
-{
-    TValue buffer;
-    setbufvalue(L, &buffer, luaB_newbuffer(L, ids * sizeof(uint32_t)));
-    setfield(L, map, field, &buffer);
-}
-
-// The id buffer `field`, grown to hold at least `ids` ids
-static uint32_t* omreserve(lua_State* L, Object* map, OrderedMapField field, uint32_t ids)
-{
-    Buffer* buffer = bufvalue(&luaR_members(map)[field]);
-    uint32_t capacity = buffer->len / sizeof(uint32_t);
-    if (ids <= capacity)
-        return reinterpret_cast<uint32_t*>(buffer->data);
-
-    uint32_t grown = capacity * 2 > ids ? capacity * 2 : ids;
-    if (size_t(grown) * sizeof(uint32_t) > MAX_BUFFER_SIZE)
-    {
-        char functionname[96];
-        runningfunction(L, functionname, sizeof(functionname));
-        raiseoutofrange(L, functionname, "count", double(ids), NAN, double(MAX_BUFFER_SIZE / sizeof(uint32_t)));
-    }
-
-    Buffer* replacement = luaB_newbuffer(L, grown * sizeof(uint32_t));
-    memcpy(replacement->data, buffer->data, buffer->len);
-
-    TValue value;
-    setbufvalue(L, &value, replacement);
-    setfield(L, map, field, &value);
-    return reinterpret_cast<uint32_t*>(replacement->data);
+    const LuauMapStorage* storage = luaR_mapstorage(map);
+    return storage ? storage->count : 0;
 }
 
 static Object* checkmap(lua_State* L, const char* method)
@@ -1162,11 +1124,173 @@ static Object* checkmap(lua_State* L, const char* method)
     return luaR_checknativeself(L, builtinclass(L, LUWU_BUILTIN_ORDEREDMAP), method);
 }
 
+// Whether `a` and `b` are the same table key
+static bool omsamekey(const TValue* a, const TValue* b)
+{
+    if (luaO_rawequalObj(a, b))
+        return true;
+    // Luwu bundles: equal bundles are the same key
+    return ttisobject(a) && ttisobject(b) && luaR_keyequal(objectvalue(a), objectvalue(b));
+}
+
+// omidof for a block without an index
+static uint32_t omscan(const LuauMapStorage* storage, const TValue* key)
+{
+    const LuauMapEntry* entries = storage->entries;
+    uint32_t used = storage->used;
+    switch (ttype(key))
+    {
+    case LUA_TNIL:
+        // a freed slot's key is nil
+        return 0;
+    case LUA_TSTRING:
+    {
+        // The payload is compared before the tag because one comparison then rules out most other keys
+        const GCObject* string = key->value.gc;
+        for (uint32_t i = 0; i < used; i++)
+        {
+            if (entries[i].key.value.gc == string && ttisstring(&entries[i].key))
+                return i + 1;
+        }
+        return 0;
+    }
+    case LUA_TNUMBER:
+    {
+        double number = nvalue(key);
+        for (uint32_t i = 0; i < used; i++)
+        {
+            if (entries[i].key.value.n == number && ttisnumber(&entries[i].key))
+                return i + 1;
+        }
+        return 0;
+    }
+    default:
+        for (uint32_t i = 0; i < used; i++)
+        {
+            if (omsamekey(&entries[i].key, key))
+                return i + 1;
+        }
+        return 0;
+    }
+}
+
+// The index of a map with more than LUAR_MAP_SCANNED slots finds the id of a key. It's an array with a power of two of
+// cells, twice as many as the map has slots, right after the entries. A cell is 0 when it's empty. Otherwise it's an id
+// times kIndexTags plus a tag, which is a few bits of the key's hash. A key's search starts at the cell its hash picks and
+// goes on to the next cell until it finds the key or an empty cell. The tag rules out most other keys without reading an
+// entry.
+static const uint32_t kIndexTags = 32;
+static_assert(uint64_t(kMaxMapEntries) * kIndexTags + kIndexTags <= uint64_t(UINT32_MAX) + 1, "an id and a tag must fit in a cell");
+
+static uint32_t* omindex(const LuauMapStorage* storage)
+{
+    return reinterpret_cast<uint32_t*>(const_cast<LuauMapEntry*>(storage->entries) + storage->capacity);
+}
+
+// Spreads a key's hash over 32 bits, because some keys' hashes differ only in the low bits. The high bits pick the first
+// cell and the low bits are the tag.
+static uint32_t ommixhash(uint32_t hash)
+{
+    return hash * 0x9e3779b1u;
+}
+
+static uint32_t omfirstcell(const LuauMapStorage* storage, uint32_t mixed)
+{
+    return uint32_t((uint64_t(mixed) * luaR_mapindexcells(storage->capacity)) >> 32);
+}
+
+// omidof for a block with an index. `same` tells whether an entry's key is the one with the hash.
+template<typename Same>
+LUAU_FORCEINLINE static uint32_t omsearch(const LuauMapStorage* storage, uint32_t hash, Same same)
+{
+    const uint32_t* index = omindex(storage);
+    uint32_t mask = luaR_mapindexcells(storage->capacity) - 1;
+    uint32_t mixed = ommixhash(hash);
+    // at least half of the cells are empty, and the loop ends at the first one
+    for (uint32_t i = omfirstcell(storage, mixed);; i = (i + 1) & mask)
+    {
+        uint32_t cell = index[i];
+        if (cell == 0)
+            return 0;
+        if (cell % kIndexTags == mixed % kIndexTags && same(&storage->entries[cell / kIndexTags - 1].key))
+            return cell / kIndexTags;
+    }
+}
+
+// omlookup for a key that isn't a string. It's a separate function because string keys are the common case.
+LUAU_NOINLINE static uint32_t omlookupany(const LuauMapStorage* storage, const TValue* key)
+{
+    if (ttisnil(key))
+        return 0;
+
+    return omsearch(
+        storage,
+        luaH_hashkey(key),
+        [key](const TValue* other)
+        {
+            return omsamekey(other, key);
+        }
+    );
+}
+
+static uint32_t omlookup(const LuauMapStorage* storage, const TValue* key)
+{
+    if (!ttisstring(key))
+        return omlookupany(storage, key);
+
+    const TString* string = tsvalue(key);
+    return omsearch(
+        storage,
+        string->hash,
+        [string](const TValue* other)
+        {
+            return ttisstring(other) && tsvalue(other) == string;
+        }
+    );
+}
+
+// Adds the new entry `id` to the index. The entry already has its key.
+static void omindexid(LuauMapStorage* storage, uint32_t id)
+{
+    uint32_t* index = omindex(storage);
+    uint32_t mask = luaR_mapindexcells(storage->capacity) - 1;
+    uint32_t mixed = ommixhash(luaH_hashkey(&omentry(storage, id)->key));
+    uint32_t i = omfirstcell(storage, mixed);
+    while (index[i] != 0)
+        i = (i + 1) & mask;
+    index[i] = id * kIndexTags + mixed % kIndexTags;
+}
+
+// Empties the cell of entry `id` while the entry still has its key. Later cells move back into the gap. A search can then
+// stop at the first empty cell, however many entries were removed before.
+static void omunindexid(LuauMapStorage* storage, uint32_t id)
+{
+    uint32_t* index = omindex(storage);
+    uint32_t mask = luaR_mapindexcells(storage->capacity) - 1;
+    uint32_t gap = omfirstcell(storage, ommixhash(luaH_hashkey(&omentry(storage, id)->key)));
+    while (index[gap] / kIndexTags != id)
+        gap = (gap + 1) & mask;
+
+    for (uint32_t i = (gap + 1) & mask; index[i] != 0; i = (i + 1) & mask)
+    {
+        // A cell can move back to the gap unless its key's search starts after the gap
+        uint32_t first = omfirstcell(storage, ommixhash(luaH_hashkey(&omentry(storage, index[i] / kIndexTags)->key)));
+        if (((i - first) & mask) >= ((i - gap) & mask))
+        {
+            index[gap] = index[i];
+            gap = i;
+        }
+    }
+    index[gap] = 0;
+}
+
 // The id of `key`, or 0 when the map doesn't have it
 static uint32_t omidof(Object* map, const TValue* key)
 {
-    const TValue* id = luaH_get(omtable(map, OM_IDS), key);
-    return ttisnumber(id) ? uint32_t(nvalue(id)) : 0;
+    LuauMapStorage* storage = luaR_mapstorage(map);
+    if (!storage)
+        return 0;
+    return storage->capacity <= LUAR_MAP_SCANNED ? omscan(storage, key) : omlookup(storage, key);
 }
 
 // The id of the key at stack `idx`; raises when the map doesn't have it
@@ -1182,17 +1306,365 @@ static uint32_t omcheckid(lua_State* L, Object* map, int idx)
     return id;
 }
 
-// Rewrites the positions of the entries at positions `first` to `last`
-static void omrenumber(Object* map, uint32_t first, uint32_t last)
+// The chunks of an order. A change to an order in one run shifts every later id. The first change with more than
+// LUAR_MAP_CHUNK ids after it cuts the run into chunks of LUAR_MAP_CHUNK slots. The free slots of a chunk come after
+// the chunk's ids. A chunk's number is its first slot divided by LUAR_MAP_CHUNK. A chunk's place is the number of
+// chunks before it. Both count from 0.
+struct MapChunks
 {
-    uint32_t* order = omids(map, OM_ORDER);
-    uint32_t* positions = omids(map, OM_POSITIONS);
-    for (uint32_t position = first; position <= last; position++)
-        positions[order[position - 1] - 1] = position;
+    // How many chunks are in use. They have the lowest numbers.
+    uint32_t* used;
+    // The number of the chunk at each place
+    uint32_t* numbers;
+    // The place of each chunk
+    uint32_t* places;
+    // How many ids each chunk has. A chunk can be empty.
+    uint32_t* counts;
+    // A Fenwick tree of the counts by place: item i - 1 is the sum for the last (i & -i) of the first i places. It takes
+    // a logarithmic number of steps to change a count, to add up the counts before a place and to find a position's chunk.
+    uint32_t* tree;
+};
+
+static MapChunks omchunks(LuauMapStorage* storage)
+{
+    LUAU_ASSERT(storage->capacity > LUAR_MAP_CHUNK);
+    uint32_t most = luaR_mapchunks(storage->capacity);
+    uint32_t* used = omslots(storage) + storage->capacity;
+    uint32_t* numbers = used + 1;
+    return {used, numbers, numbers + most, numbers + 2 * size_t(most), numbers + 3 * size_t(most)};
 }
 
-// What's wrong with `key` as a map key, or NULL when it can be one. These are the keys luaH_newkey refuses, whose error
-// would hand the map's private OM_IDS table to the script.
+// The number of ids in the first `places` places
+static uint32_t omcountbefore(const MapChunks& chunks, uint32_t places)
+{
+    uint32_t sum = 0;
+    for (uint32_t i = places; i > 0; i &= i - 1)
+        sum += chunks.tree[i - 1];
+    return sum;
+}
+
+// Adds `change` to the count of the chunk at `place`. Only one item of the tree includes the last place.
+static void omchangecount(const MapChunks& chunks, uint32_t place, int change)
+{
+    chunks.counts[chunks.numbers[place]] += uint32_t(change);
+    for (uint32_t i = place + 1; i <= *chunks.used; i += i & (0 - i))
+        chunks.tree[i - 1] += uint32_t(change);
+}
+
+// Makes the tree again from the counts
+static void ombuildtree(const MapChunks& chunks)
+{
+    uint32_t used = *chunks.used;
+    for (uint32_t place = 0; place < used; place++)
+        chunks.tree[place] = chunks.counts[chunks.numbers[place]];
+    for (uint32_t i = 1; i <= used; i++)
+    {
+        uint32_t parent = i + (i & (0 - i));
+        if (parent <= used)
+            chunks.tree[parent - 1] += chunks.tree[i - 1];
+    }
+}
+
+// The slot of the entry at `position`, from 1 to the map's count
+static uint32_t omslotat(LuauMapStorage* storage, uint32_t position)
+{
+    LUAU_ASSERT(position >= 1 && position <= storage->count);
+    if (!storage->chunked)
+        return position - 1;
+
+    MapChunks chunks = omchunks(storage);
+    uint32_t place = 0;
+    uint32_t left = position;
+    // the highest power of two that is a possible number of chunks
+    for (uint32_t step = storage->capacity / LUAR_MAP_CHUNK; step > 0; step /= 2)
+    {
+        if (place + step <= *chunks.used && chunks.tree[place + step - 1] < left)
+        {
+            place += step;
+            left -= chunks.tree[place - 1];
+        }
+    }
+    return chunks.numbers[place] * LUAR_MAP_CHUNK + left - 1;
+}
+
+// The position, from 1, of the entry in `slot`
+static uint32_t ompositionof(LuauMapStorage* storage, uint32_t slot)
+{
+    if (!storage->chunked)
+        return slot + 1;
+
+    MapChunks chunks = omchunks(storage);
+    return omcountbefore(chunks, chunks.places[slot / LUAR_MAP_CHUNK]) + slot % LUAR_MAP_CHUNK + 1;
+}
+
+// Whether `slot` has an entry's id
+static bool omslotused(LuauMapStorage* storage, uint32_t slot)
+{
+    if (!storage->chunked)
+        return slot < storage->count;
+
+    MapChunks chunks = omchunks(storage);
+    uint32_t number = slot / LUAR_MAP_CHUNK;
+    return number < *chunks.used && slot % LUAR_MAP_CHUNK < chunks.counts[number];
+}
+
+// What omslotafter returns after the last entry
+static const uint32_t kNoSlot = ~0u;
+
+// The slot of the entry after the one in `slot`, or kNoSlot
+static uint32_t omslotafter(LuauMapStorage* storage, uint32_t slot)
+{
+    if (!storage->chunked)
+        return slot + 1 < storage->count ? slot + 1 : kNoSlot;
+
+    MapChunks chunks = omchunks(storage);
+    uint32_t number = slot / LUAR_MAP_CHUNK;
+    if (slot % LUAR_MAP_CHUNK + 1 < chunks.counts[number])
+        return slot + 1;
+
+    uint32_t next = chunks.places[number] + 1;
+    if (next < *chunks.used && chunks.counts[chunks.numbers[next]] > 0)
+        return chunks.numbers[next] * LUAR_MAP_CHUNK;
+
+    // The tree skips a row of empty chunks without visiting each one
+    uint32_t position = ompositionof(storage, slot) + 1;
+    return position <= storage->count ? omslotat(storage, position) : kNoSlot;
+}
+
+// Writes the slots of the ids in slots `first` to `last` - 1
+static void omrenumber(LuauMapStorage* storage, uint32_t first, uint32_t last)
+{
+    uint32_t* order = omorder(storage);
+    uint32_t* slots = omslots(storage);
+    for (uint32_t slot = first; slot < last; slot++)
+        slots[order[slot] - 1] = slot;
+}
+
+// Takes the id out of `slot` in a run of ids that ends before slot `end`
+static void omclosegap(LuauMapStorage* storage, uint32_t slot, uint32_t end)
+{
+    uint32_t* order = omorder(storage);
+    memmove(order + slot, order + slot + 1, (end - slot - 1) * sizeof(uint32_t));
+    omrenumber(storage, slot, end - 1);
+}
+
+// Puts `id` in `slot` in a run of ids that ends before slot `end`, which is free
+static void omopengap(
+    LuauMapStorage* storage,
+    uint32_t slot,
+    uint32_t end,
+    uint32_t id
+)
+{
+    uint32_t* order = omorder(storage);
+    memmove(order + slot + 1, order + slot, (end - slot) * sizeof(uint32_t));
+    order[slot] = id;
+    omrenumber(storage, slot, end + 1);
+}
+
+// Cuts an order in one run into chunks. No id moves to another slot.
+static void omcutorder(LuauMapStorage* storage)
+{
+    LUAU_ASSERT(!storage->chunked);
+    MapChunks chunks = omchunks(storage);
+    uint32_t count = storage->count;
+    uint32_t used = (count + LUAR_MAP_CHUNK - 1) / LUAR_MAP_CHUNK;
+    *chunks.used = used;
+    for (uint32_t number = 0; number < used; number++)
+    {
+        uint32_t left = count - number * LUAR_MAP_CHUNK;
+        chunks.numbers[number] = number;
+        chunks.places[number] = number;
+        chunks.counts[number] = left < LUAR_MAP_CHUNK ? left : LUAR_MAP_CHUNK;
+    }
+    ombuildtree(chunks);
+    storage->chunked = 1;
+}
+
+// Puts an order cut into chunks back in one run. It allocates nothing.
+static void omjoinorder(LuauMapStorage* storage)
+{
+    if (!storage->chunked)
+        return;
+
+    MapChunks chunks = omchunks(storage);
+    uint32_t* order = omorder(storage);
+    uint32_t* slots = omslots(storage);
+    uint32_t count = storage->count;
+    // the ids of a short order, which are quicker to copy than to look for in every entry
+    uint32_t ids[LUAR_MAP_CHUNK];
+    bool fits = count <= LUAR_MAP_CHUNK;
+    uint32_t joined = 0;
+    for (uint32_t place = 0; place < *chunks.used; place++)
+    {
+        uint32_t number = chunks.numbers[place];
+        const uint32_t* chunk = order + size_t(number) * LUAR_MAP_CHUNK;
+        for (uint32_t i = 0; i < chunks.counts[number]; i++)
+        {
+            if (fits)
+                ids[joined] = chunk[i];
+            slots[chunk[i] - 1] = joined++;
+        }
+    }
+    LUAU_ASSERT(joined == count);
+
+    storage->chunked = 0;
+    if (fits)
+    {
+        memcpy(order, ids, count * sizeof(uint32_t));
+        return;
+    }
+
+    // `slots` has the whole new order by now, and the old one can be overwritten
+    for (uint32_t id = 1; id <= storage->used; id++)
+    {
+        if (!ttisnil(&omentry(storage, id)->key))
+            order[slots[id - 1]] = id;
+    }
+}
+
+// Whether a change at `slot` cuts the order into chunks: it has too many ids after it to shift them all
+static bool omneedschunks(const LuauMapStorage* storage, uint32_t slot)
+{
+    return !storage->chunked && storage->capacity > LUAR_MAP_CHUNK && storage->count > slot + LUAR_MAP_CHUNK;
+}
+
+// Closes the gap that entry `id` leaves when the map loses or moves the entry. It allocates nothing.
+static void omtakeid(LuauMapStorage* storage, uint32_t id)
+{
+    uint32_t slot = omslots(storage)[id - 1];
+    if (omneedschunks(storage, slot))
+        omcutorder(storage);
+    if (!storage->chunked)
+    {
+        omclosegap(storage, slot, storage->count);
+        storage->count--;
+        return;
+    }
+
+    MapChunks chunks = omchunks(storage);
+    uint32_t number = slot / LUAR_MAP_CHUNK;
+    omclosegap(storage, slot, number * LUAR_MAP_CHUNK + chunks.counts[number]);
+    omchangecount(chunks, chunks.places[number], -1);
+    storage->count--;
+    if (storage->count <= LUAR_MAP_CHUNK)
+        omjoinorder(storage);
+}
+
+// Adds an empty chunk after the last place
+static void omaddchunk(const MapChunks& chunks)
+{
+    uint32_t number = (*chunks.used)++;
+    uint32_t i = number + 1;
+    chunks.numbers[number] = number;
+    chunks.places[number] = number;
+    chunks.counts[number] = 0;
+    chunks.tree[number] = omcountbefore(chunks, number) - omcountbefore(chunks, i & (i - 1));
+}
+
+// Moves the second half of the full chunk at `place` to a new chunk after it
+static void omsplitchunk(LuauMapStorage* storage, const MapChunks& chunks, uint32_t place)
+{
+    const uint32_t half = LUAR_MAP_CHUNK / 2;
+    uint32_t number = chunks.numbers[place];
+    uint32_t added = (*chunks.used)++;
+    memmove(chunks.numbers + place + 2, chunks.numbers + place + 1, (added - place - 1) * sizeof(uint32_t));
+    chunks.numbers[place + 1] = added;
+    for (uint32_t later = place + 1; later <= added; later++)
+        chunks.places[chunks.numbers[later]] = later;
+
+    uint32_t* order = omorder(storage);
+    uint32_t first = added * LUAR_MAP_CHUNK;
+    memcpy(order + first, order + number * LUAR_MAP_CHUNK + half, half * sizeof(uint32_t));
+    omrenumber(storage, first, first + half);
+    chunks.counts[number] = half;
+    chunks.counts[added] = half;
+    ombuildtree(chunks);
+}
+
+// Whether an id at `position` needs one more chunk than the order can have. A new last position goes in the last chunk.
+static bool omoutofchunks(LuauMapStorage* storage, uint32_t position)
+{
+    if (!storage->chunked)
+        return false;
+
+    MapChunks chunks = omchunks(storage);
+    if (*chunks.used < luaR_mapchunks(storage->capacity))
+        return false;
+
+    bool last = position > storage->count;
+    uint32_t number = last ? chunks.numbers[*chunks.used - 1] : omslotat(storage, position) / LUAR_MAP_CHUNK;
+    return chunks.counts[number] == LUAR_MAP_CHUNK;
+}
+
+// Puts entry `id` at `position` after omtakeid or for a new entry. The entries from there on move back by one.
+static void omputid(LuauMapStorage* storage, uint32_t id, uint32_t position)
+{
+    uint32_t count = storage->count;
+    LUAU_ASSERT(count < storage->capacity && position >= 1 && position <= count + 1);
+    if (!storage->chunked && position > count)
+    {
+        // `set` adds most entries here, after every other one
+        omorder(storage)[count] = id;
+        omslots(storage)[id - 1] = count;
+        storage->count = count + 1;
+        return;
+    }
+
+    if (omoutofchunks(storage, position))
+    {
+        // After the join at least a third of the chunks are free. Those chunks take many changes before the next join.
+        // omjoinorder writes the slot of every entry that has a key. This one gets the free slot after the run.
+        omslots(storage)[id - 1] = count;
+        omjoinorder(storage);
+    }
+    if (omneedschunks(storage, position - 1))
+        omcutorder(storage);
+    if (!storage->chunked)
+    {
+        omopengap(storage, position - 1, count, id);
+        storage->count = count + 1;
+        return;
+    }
+
+    MapChunks chunks = omchunks(storage);
+    bool last = position > count;
+    uint32_t place = *chunks.used - 1;
+    uint32_t offset = chunks.counts[chunks.numbers[place]];
+    if (!last)
+    {
+        uint32_t slot = omslotat(storage, position);
+        place = chunks.places[slot / LUAR_MAP_CHUNK];
+        offset = slot % LUAR_MAP_CHUNK;
+    }
+
+    if (chunks.counts[chunks.numbers[place]] == LUAR_MAP_CHUNK)
+    {
+        if (last)
+        {
+            omaddchunk(chunks);
+            place++;
+            offset = 0;
+        }
+        else
+        {
+            omsplitchunk(storage, chunks, place);
+            if (offset > LUAR_MAP_CHUNK / 2)
+            {
+                place++;
+                offset -= LUAR_MAP_CHUNK / 2;
+            }
+        }
+    }
+
+    uint32_t number = chunks.numbers[place];
+    uint32_t first = number * LUAR_MAP_CHUNK;
+    omopengap(storage, first + offset, first + chunks.counts[number], id);
+    omchangecount(chunks, place, 1);
+    storage->count = count + 1;
+}
+
+// What's wrong with `key` as a map key, or NULL when it can be one. A table refuses the same keys.
 static const char* omkeyproblem(const TValue* key)
 {
     if (ttisnil(key))
@@ -1206,70 +1678,109 @@ static const char* omkeyproblem(const TValue* key)
     return NULL;
 }
 
-// Adds the key at stack `idx` with the value after it at `position`, moving the entries from there on back by one. The
-// key gets a freed id when there is one. Every allocation happens before the map changes: running out of memory
-// halfway would leave a key with an id but no position, which `remove` then reads.
-static void omaddentry(lua_State* L, Object* map, int idx, uint32_t position)
+// Gives the map a block with room for one more entry. Running out of memory partway leaves the map as it was.
+static LuauMapStorage* omgrow(lua_State* L, Object* map)
 {
-    const TValue* key = L->base + idx - 1;
-    const TValue* value = L->base + idx;
-    if (const char* problem = omkeyproblem(key))
-        luaL_argerror(L, idx, problem);
+    LuauMapStorage* storage = luaR_mapstorage(map);
+    uint32_t old = storage ? storage->capacity : 0;
+    uint32_t capacity = storage ? old * 2 : kInitialMapSlots;
+    if (capacity > kMaxMapEntries)
+    {
+        char functionname[96];
+        runningfunction(L, functionname, sizeof(functionname));
+        raiseoutofrange(L, functionname, "count", double(old) + 1, NAN, double(kMaxMapEntries));
+    }
 
-    uint32_t freecount = omnumber(map, OM_FREECOUNT);
-    uint32_t id = freecount > 0 ? omids(map, OM_FREE)[freecount - 1] : omnumber(map, OM_NEXTID);
-    uint32_t count = omnumber(map, OM_COUNT);
-    omreserve(L, map, OM_POSITIONS, id);
-    omreserve(L, map, OM_ORDER, count + 1);
+    LuauMapStorage* grown = static_cast<LuauMapStorage*>(luaM_new_(L, luaR_mapstoragesize(capacity), map->memcat));
+    grown->count = storage ? storage->count : 0;
+    grown->capacity = capacity;
+    grown->used = storage ? storage->used : 0;
+    grown->free = storage ? storage->free : 0;
+    grown->chunked = 0;
+    memset(omindex(grown), 0, luaR_mapindexcells(capacity) * sizeof(uint32_t));
+    if (storage)
+    {
+        omjoinorder(storage);
+        memcpy(grown->entries, storage->entries, old * sizeof(LuauMapEntry));
+        memcpy(omorder(grown), omorder(storage), old * sizeof(uint32_t));
+        memcpy(omslots(grown), omslots(storage), old * sizeof(uint32_t));
+        luaM_free_(L, storage, luaR_mapstoragesize(old), map->memcat);
+    }
+    // no slot is free in a map that has to grow
+    LUAU_ASSERT(grown->free == 0);
+    for (uint32_t id = 1; capacity > LUAR_MAP_SCANNED && id <= grown->used; id++)
+        omindexid(grown, id);
 
-    LuaTable* keys = omtable(map, OM_KEYS);
-    LuaTable* values = omtable(map, OM_VALUES);
-    TValue* keyslot = luaH_setnum(L, keys, int(id));
-    TValue* valueslot = luaH_setnum(L, values, int(id));
-    TValue* idslot = luaH_set(L, omtable(map, OM_IDS), key);
+    setpvalue(&luaR_members(map)[LUAR_STORAGE_MEMBER], grown, 0);
+    return grown;
+}
 
-    if (freecount > 0)
-        omsetnumber(map, OM_FREECOUNT, freecount - 1);
+// Adds an entry at `position` for a key that the map doesn't have and omkeyproblem accepts. The entries from there on
+// move back by one. The key gets a freed id when there is one. Every allocation happens before the map changes, because
+// `remove` would read a missing slot if running out of memory left a key with an id and nothing else.
+static void omaddentry(lua_State* L, Object* map, const TValue* key, const TValue* value, uint32_t position)
+{
+    LuauMapStorage* storage = luaR_mapstorage(map);
+    bool full = !storage || (storage->free == 0 && storage->used == storage->capacity);
+    if (full)
+        storage = omgrow(L, map);
+
+    uint32_t id = storage->free;
+    if (id != 0)
+        storage->free = omslots(storage)[id - 1];
     else
-        omsetnumber(map, OM_NEXTID, id + 1);
+        id = ++storage->used;
 
-    setobj2t(L, keyslot, key);
-    luaC_barriert(L, keys, key);
-    setobj2t(L, valueslot, value);
-    luaC_barriert(L, values, value);
-    setnvalue(idslot, double(id));
+    LuauMapEntry* entry = omentry(storage, id);
+    setobj(L, &entry->key, key);
+    luaC_barrier(L, map, key);
+    setobj(L, &entry->value, value);
+    luaC_barrier(L, map, value);
+    if (storage->capacity > LUAR_MAP_SCANNED)
+        omindexid(storage, id);
 
-    uint32_t* order = omids(map, OM_ORDER);
-    memmove(order + position, order + position - 1, (count - position + 1) * sizeof(uint32_t));
-    order[position - 1] = id;
-    omsetnumber(map, OM_COUNT, count + 1);
-    omrenumber(map, position, count + 1);
+    omputid(storage, id, position);
+}
+
+// omaddentry for the key at stack `idx` and the value after it; raises when the key can't be one
+static void omaddargument(lua_State* L, Object* map, int idx, uint32_t position)
+{
+    if (const char* problem = omkeyproblem(L->base + idx - 1))
+        luaL_argerror(L, idx, problem);
+    omaddentry(L, map, L->base + idx - 1, L->base + idx, position);
 }
 
 // Moves entry `id` to `position`; the entries in between shift by one
 static void ommove(Object* map, uint32_t id, uint32_t position)
 {
-    uint32_t* order = omids(map, OM_ORDER);
-    uint32_t from = omids(map, OM_POSITIONS)[id - 1];
-    if (from < position)
+    LuauMapStorage* storage = luaR_mapstorage(map);
+    uint32_t from = omslots(storage)[id - 1];
+    uint32_t to = position - 1;
+    uint32_t distance = from < to ? to - from : from - to;
+    if (storage->chunked || distance > LUAR_MAP_CHUNK)
     {
-        memmove(order + from - 1, order + from, (position - from) * sizeof(uint32_t));
-        order[position - 1] = id;
-        omrenumber(map, from, position);
+        if (ompositionof(storage, from) == position)
+            return;
+
+        omtakeid(storage, id);
+        omputid(storage, id, position);
+        return;
     }
-    else if (from > position)
-    {
-        memmove(order + position, order + position - 1, (from - position) * sizeof(uint32_t));
-        order[position - 1] = id;
-        omrenumber(map, position, from);
-    }
+
+    // A short distance in one run shifts only the ids in between
+    uint32_t* order = omorder(storage);
+    if (from < to)
+        memmove(order + from, order + from + 1, distance * sizeof(uint32_t));
+    else
+        memmove(order + to + 1, order + to, distance * sizeof(uint32_t));
+    order[to] = id;
+    omrenumber(storage, from < to ? from : to, (from < to ? to : from) + 1);
 }
 
 static void omsetvalue(lua_State* L, Object* map, uint32_t id, const TValue* value)
 {
-    LuaTable* values = omtable(map, OM_VALUES);
-    setobj2t(L, luaH_setnum(L, values, int(id)), value);
-    luaC_barriert(L, values, value);
+    setobj(L, &omentry(luaR_mapstorage(map), id)->value, value);
+    luaC_barrier(L, map, value);
 }
 
 // Sets the key at stack `idx` to the value after it. A new key goes at the end.
@@ -1277,9 +1788,24 @@ static void omset(lua_State* L, Object* map, int idx)
 {
     uint32_t id = omidof(map, L->base + idx - 1);
     if (id == 0)
-        omaddentry(L, map, idx, omnumber(map, OM_COUNT) + 1);
+        omaddargument(L, map, idx, omcount(map) + 1);
     else
         omsetvalue(L, map, id, L->base + idx);
+}
+
+// Removes entry `id` and frees the id for a new key. It allocates nothing.
+static void omremoveentry(Object* map, uint32_t id)
+{
+    LuauMapStorage* storage = luaR_mapstorage(map);
+    if (storage->capacity > LUAR_MAP_SCANNED)
+        omunindexid(storage, id);
+
+    omtakeid(storage, id);
+    LuauMapEntry* entry = omentry(storage, id);
+    setnilvalue(&entry->key);
+    setnilvalue(&entry->value);
+    omslots(storage)[id - 1] = storage->free;
+    storage->free = id;
 }
 
 // Sets the entry the `.(key, value)` bundle `entry` holds, as `set` does. `describe` and `n` name where the bundle came
@@ -1305,15 +1831,8 @@ static void omsetbundle(lua_State* L, Object* map, const TValue* entry, const ch
 static int orderedmapinit(lua_State* L)
 {
     Object* map = objectvalue(L->base);
-    omsettable(L, map, OM_KEYS);
-    omsettable(L, map, OM_VALUES);
-    omsettable(L, map, OM_IDS);
-    omsetbuffer(L, map, OM_ORDER, kInitialIds);
-    omsetbuffer(L, map, OM_POSITIONS, kInitialIds);
-    omsetbuffer(L, map, OM_FREE, 0);
-    omsetnumber(map, OM_COUNT, 0);
-    omsetnumber(map, OM_FREECOUNT, 0);
-    omsetnumber(map, OM_NEXTID, 1);
+    setnilvalue(&luaR_members(map)[LUAR_STORAGE_MEMBER]);
+    map->storagekind = LUAR_STORAGE_MAP;
 
     int top = lua_gettop(L);
     if (top == 2 && lua_istable(L, 2))
@@ -1336,7 +1855,7 @@ static int orderedmapget(lua_State* L)
     if (id == 0)
         lua_pushnil(L);
     else
-        luaA_pushvalue(L, luaH_getnum(omtable(map, OM_VALUES), int(id)));
+        luaA_pushvalue(L, &omentry(luaR_mapstorage(map), id)->value);
     return 1;
 }
 
@@ -1365,26 +1884,8 @@ static int orderedmapremove(lua_State* L)
         return 1;
     }
 
-    // the free list grows before anything changes, so running out of memory leaves the entry in place
-    uint32_t freecount = omnumber(map, OM_FREECOUNT);
-    omreserve(L, map, OM_FREE, freecount + 1);
-
-    LuaTable* values = omtable(map, OM_VALUES);
-    luaA_pushvalue(L, luaH_getnum(values, int(id)));
-
-    uint32_t count = omnumber(map, OM_COUNT);
-    uint32_t position = omids(map, OM_POSITIONS)[id - 1];
-    uint32_t* order = omids(map, OM_ORDER);
-    memmove(order + position - 1, order + position, (count - position) * sizeof(uint32_t));
-    omsetnumber(map, OM_COUNT, count - 1);
-    omrenumber(map, position, count - 1);
-
-    setnilvalue(luaH_setnum(L, omtable(map, OM_KEYS), int(id)));
-    setnilvalue(luaH_setnum(L, values, int(id)));
-    setnilvalue(luaH_set(L, omtable(map, OM_IDS), L->base + 1));
-
-    omids(map, OM_FREE)[freecount] = id;
-    omsetnumber(map, OM_FREECOUNT, freecount + 1);
+    luaA_pushvalue(L, &omentry(luaR_mapstorage(map), id)->value);
+    omremoveentry(map, id);
     return 1;
 }
 
@@ -1395,11 +1896,11 @@ static int orderedmapinsert(lua_State* L)
     uint32_t id = omidof(map, L->base + 2);
     if (id == 0)
     {
-        omaddentry(L, map, 3, checkposition(L, 2, omnumber(map, OM_COUNT) + 1));
+        omaddargument(L, map, 3, checkposition(L, 2, omcount(map) + 1));
         return 0;
     }
 
-    ommove(map, id, checkposition(L, 2, omnumber(map, OM_COUNT)));
+    ommove(map, id, checkposition(L, 2, omcount(map)));
     omsetvalue(L, map, id, L->base + 3);
     return 0;
 }
@@ -1408,7 +1909,7 @@ static int orderedmapmove(lua_State* L)
 {
     Object* map = checkmap(L, "move");
     uint32_t id = omcheckid(L, map, 2);
-    ommove(map, id, checkposition(L, 3, omnumber(map, OM_COUNT)));
+    ommove(map, id, checkposition(L, 3, omcount(map)));
     return 0;
 }
 
@@ -1417,9 +1918,9 @@ static int ommovenext(lua_State* L, const char* method, bool after)
 {
     Object* map = checkmap(L, method);
     uint32_t id = omcheckid(L, map, 2);
-    uint32_t* positions = omids(map, OM_POSITIONS);
-    uint32_t from = positions[id - 1];
-    uint32_t target = positions[omcheckid(L, map, 3) - 1];
+    LuauMapStorage* storage = luaR_mapstorage(map);
+    uint32_t from = ompositionof(storage, omslots(storage)[id - 1]);
+    uint32_t target = ompositionof(storage, omslots(storage)[omcheckid(L, map, 3) - 1]);
 
     if (after && from > target)
         target++;
@@ -1445,24 +1946,24 @@ static int orderedmapswap(lua_State* L)
     Object* map = checkmap(L, "swap");
     uint32_t a = omcheckid(L, map, 2);
     uint32_t b = omcheckid(L, map, 3);
-    uint32_t* positions = omids(map, OM_POSITIONS);
-    uint32_t* order = omids(map, OM_ORDER);
-    uint32_t apos = positions[a - 1];
-    uint32_t bpos = positions[b - 1];
-    order[apos - 1] = b;
-    order[bpos - 1] = a;
-    positions[a - 1] = bpos;
-    positions[b - 1] = apos;
+    uint32_t* slots = omslots(luaR_mapstorage(map));
+    uint32_t* order = omorder(luaR_mapstorage(map));
+    uint32_t aslot = slots[a - 1];
+    uint32_t bslot = slots[b - 1];
+    order[aslot] = b;
+    order[bslot] = a;
+    slots[a - 1] = bslot;
+    slots[b - 1] = aslot;
     return 0;
 }
 
 // Calls the comparator at stack 2 with the keys of entries `a` and `b`
 static bool omcomesbefore(lua_State* L, Object* map, uint32_t a, uint32_t b)
 {
-    LuaTable* keys = omtable(map, OM_KEYS);
+    LuauMapStorage* storage = luaR_mapstorage(map);
     lua_pushvalue(L, 2);
-    luaA_pushvalue(L, luaH_getnum(keys, int(a)));
-    luaA_pushvalue(L, luaH_getnum(keys, int(b)));
+    luaA_pushvalue(L, &omentry(storage, a)->key);
+    luaA_pushvalue(L, &omentry(storage, b)->key);
     lua_call(L, 2, 1);
     bool result = lua_toboolean(L, -1) != 0;
     lua_pop(L, 1);
@@ -1497,7 +1998,9 @@ static int orderedmapsort(lua_State* L)
 {
     Object* map = checkmap(L, "sort");
     luaL_checktype(L, 2, LUA_TFUNCTION);
-    uint32_t count = omnumber(map, OM_COUNT);
+    uint32_t count = omcount(map);
+    if (count < 2)
+        return 0;
 
     // The comparator can change the map, so the ids are sorted in a copy the stack keeps alive, next to the order they
     // started in
@@ -1508,13 +2011,16 @@ static int orderedmapsort(lua_State* L)
 
     uint32_t* ids = reinterpret_cast<uint32_t*>(work->data);
     uint32_t* original = ids + 2 * size_t(count);
-    memcpy(ids, omids(map, OM_ORDER), count * sizeof(uint32_t));
+    omjoinorder(luaR_mapstorage(map));
+    memcpy(ids, omorder(luaR_mapstorage(map)), count * sizeof(uint32_t));
     memcpy(original, ids, count * sizeof(uint32_t));
     omsortids(L, map, ids, ids + count, count);
 
     // Writing back a permutation of ids the map no longer holds would leave stale positions behind. A comparator that
     // adds one key and removes another keeps the count the same, so the order itself is compared.
-    bool unchanged = omnumber(map, OM_COUNT) == count && memcmp(omids(map, OM_ORDER), original, count * sizeof(uint32_t)) == 0;
+    LuauMapStorage* storage = luaR_mapstorage(map);
+    omjoinorder(storage);
+    bool unchanged = storage->count == count && memcmp(omorder(storage), original, count * sizeof(uint32_t)) == 0;
     if (!unchanged)
     {
         char functionname[96];
@@ -1522,8 +2028,8 @@ static int orderedmapsort(lua_State* L)
         raiseinvalidstate(L, functionname, "the comparator changed the container");
     }
 
-    memcpy(omids(map, OM_ORDER), ids, count * sizeof(uint32_t));
-    omrenumber(map, 1, count);
+    memcpy(omorder(storage), ids, count * sizeof(uint32_t));
+    omrenumber(storage, 0, count);
     return 0;
 }
 
@@ -1534,17 +2040,21 @@ static int orderedmapindex(lua_State* L)
     if (id == 0)
         lua_pushnil(L);
     else
-        lua_pushnumber(L, omids(map, OM_POSITIONS)[id - 1]);
+        lua_pushnumber(L, ompositionof(luaR_mapstorage(map), omslots(luaR_mapstorage(map))[id - 1]));
     return 1;
 }
 
-// Pushes the key and value at `position`, or two nils when there's no entry there
 // The id of the entry at `position`, or 0 when there's none
 static uint32_t omidat(Object* map, double position)
 {
-    return isposition(position, omnumber(map, OM_COUNT)) ? omids(map, OM_ORDER)[uint32_t(position) - 1] : 0;
+    if (!isposition(position, omcount(map)))
+        return 0;
+
+    LuauMapStorage* storage = luaR_mapstorage(map);
+    return omorder(storage)[omslotat(storage, uint32_t(position))];
 }
 
+// Pushes the key and value at `position`, or two nils when there's no entry there
 static int ompushentry(lua_State* L, Object* map, double position)
 {
     uint32_t id = omidat(map, position);
@@ -1555,8 +2065,9 @@ static int ompushentry(lua_State* L, Object* map, double position)
         return 2;
     }
 
-    luaA_pushvalue(L, luaH_getnum(omtable(map, OM_KEYS), int(id)));
-    luaA_pushvalue(L, luaH_getnum(omtable(map, OM_VALUES), int(id)));
+    const LuauMapEntry* entry = omentry(luaR_mapstorage(map), id);
+    luaA_pushvalue(L, &entry->key);
+    luaA_pushvalue(L, &entry->value);
     return 2;
 }
 
@@ -1569,7 +2080,7 @@ static int orderedmapat(lua_State* L)
 static int orderedmaplen(lua_State* L)
 {
     Object* map = checkmap(L, "__len");
-    lua_pushnumber(L, omnumber(map, OM_COUNT));
+    lua_pushnumber(L, omcount(map));
     return 1;
 }
 
@@ -1583,7 +2094,7 @@ static uint32_t omnextposition(lua_State* L, Object* map, int idx)
         runningfunction(L, functionname, sizeof(functionname));
         raisenotfound(L, functionname, L->base + idx - 1, "the loop's last key was removed from the OrderedMap");
     }
-    return omids(map, OM_POSITIONS)[id - 1] + 1;
+    return ompositionof(luaR_mapstorage(map), omslots(luaR_mapstorage(map))[id - 1]) + 1;
 }
 
 // The iterator `__iter` returns: given the previous key, the next key and value in order. A generic for loop doesn't
@@ -1604,7 +2115,7 @@ static int orderedmapiter(lua_State* L)
     return 3;
 }
 
-// OrderedMap's fast methods (luaR_FastMethod). `set` leaves a new key to the C method, which may grow the map.
+// OrderedMap's fast methods (luaR_FastMethod)
 
 static int orderedmapgetfast(lua_State* L, Object* map, StkId res, StkId args, int nargs)
 {
@@ -1615,7 +2126,7 @@ static int orderedmapgetfast(lua_State* L, Object* map, StkId res, StkId args, i
     if (id == 0)
         setnilvalue(res);
     else
-        setobj2s(L, res, luaH_getnum(omtable(map, OM_VALUES), int(id)));
+        setobj2s(L, res, &omentry(luaR_mapstorage(map), id)->value);
     return 1;
 }
 
@@ -1628,45 +2139,144 @@ static int orderedmaphasfast(lua_State* L, Object* map, StkId res, StkId args, i
     return 1;
 }
 
+static int orderedmapindexfast(
+    lua_State* L,
+    Object* map,
+    StkId res,
+    StkId args,
+    int nargs
+)
+{
+    if (nargs < 1)
+        return -1;
+
+    uint32_t id = omidof(map, args);
+    if (id == 0)
+        setnilvalue(res);
+    else
+        setnvalue(res, double(ompositionof(luaR_mapstorage(map), omslots(luaR_mapstorage(map))[id - 1])));
+    return 1;
+}
+
+static int orderedmapatfast(
+    lua_State* L,
+    Object* map,
+    StkId res,
+    StkId args,
+    int nargs
+)
+{
+    if (nargs < 1 || !ttisnumber(args))
+        return -1;
+
+    uint32_t id = omidat(map, nvalue(args));
+    if (id == 0)
+    {
+        setnilvalue(res);
+        setnilvalue(res + 1);
+        return 2;
+    }
+
+    const LuauMapEntry* entry = omentry(luaR_mapstorage(map), id);
+    setobj2s(L, res, &entry->key);
+    setobj2s(L, res + 1, &entry->value);
+    return 2;
+}
+
+// Leaves a new key to the C method, which may grow the map
 static int orderedmapsetfast(lua_State* L, Object* map, StkId res, StkId args, int nargs)
 {
     uint32_t id = nargs >= 2 ? omidof(map, args) : 0;
     if (id == 0)
         return -1;
 
-    // The key's value slot can only be written in place when the values table already has it
-    LuaTable* values = omtable(map, OM_VALUES);
-    const TValue* slot = luaH_getnum(values, int(id));
-    if (slot == luaO_nilobject)
-        return -1;
-
-    setobj2t(L, const_cast<TValue*>(slot), args + 1);
-    luaC_barriert(L, values, args + 1);
+    omsetvalue(L, map, id, args + 1);
     return 0;
 }
 
+static int orderedmapremovefast(
+    lua_State* L,
+    Object* map,
+    StkId res,
+    StkId args,
+    int nargs
+)
+{
+    if (nargs < 1)
+        return -1;
+
+    uint32_t id = omidof(map, args);
+    if (id == 0)
+    {
+        setnilvalue(res);
+        return 1;
+    }
+
+    TValue value;
+    setobj(L, &value, &omentry(luaR_mapstorage(map), id)->value);
+    omremoveentry(map, id);
+    setobj2s(L, res, &value);
+    return 1;
+}
+
+// Runs `get`, `set`, or `at` for luaR_collectionfastcall. `set` adds a new key here too because a builtin may allocate.
+// An invalid key and a full map go to the C method because its errors name the method.
+static int orderedmapfastcall(
+    lua_State* L,
+    int bfid,
+    Object* map,
+    StkId res,
+    StkId args,
+    int nresults,
+    int nargs
+)
+{
+    switch (bfid)
+    {
+    case LBF_COLLECTION_GET:
+        return nresults <= 1 ? orderedmapgetfast(L, map, res, args, nargs) : -1;
+    case LBF_COLLECTION_AT:
+        if (nresults == 1 && nargs >= 1 && ttisnumber(args))
+        {
+            // the call may not write the register after the only result
+            uint32_t id = omidat(map, nvalue(args));
+            if (id == 0)
+                setnilvalue(res);
+            else
+                setobj2s(L, res, &omentry(luaR_mapstorage(map), id)->key);
+            return 1;
+        }
+        return nresults == 2 || nresults == LUA_MULTRET ? orderedmapatfast(L, map, res, args, nargs) : -1;
+    case LBF_COLLECTION_SET:
+    {
+        if (nresults > 0 || nargs < 2)
+            return -1;
+        if (orderedmapsetfast(L, map, res, args, nargs) == 0)
+            return 0;
+        if (omkeyproblem(args) || omcount(map) == kMaxMapEntries)
+            return -1;
+        omaddentry(L, map, args, args + 1, omcount(map) + 1);
+        return 0;
+    }
+    default:
+        return -1;
+    }
+}
+
 static const luaR_NativeMember kOrderedMapMembers[] = {
-    {"keys", NULL, kPrivateField},
-    {"values", NULL, kPrivateField},
-    {"ids", NULL, kPrivateField},
-    {"order", NULL, kPrivateField},
-    {"positions", NULL, kPrivateField},
-    {"free", NULL, kPrivateField},
-    {"count", NULL, kPrivateField},
-    {"freecount", NULL, kPrivateField},
-    {"nextid", NULL, kPrivateField},
+    {"storage", NULL, kPrivateField},
     {"get", orderedmapget, 0, orderedmapgetfast},
     {"set", orderedmapset, 0, orderedmapsetfast},
     {"has", orderedmaphas, 0, orderedmaphasfast},
-    {"remove", orderedmapremove, 0},
+    {"remove", orderedmapremove, 0, orderedmapremovefast},
     {"insert", orderedmapinsert, 0},
     {"move", orderedmapmove, 0},
     {"movebefore", orderedmapmovebefore, 0},
     {"moveafter", orderedmapmoveafter, 0},
     {"swap", orderedmapswap, 0},
     {"sort", orderedmapsort, 0},
-    {"index", orderedmapindex, 0},
-    {"at", orderedmapat, 0},
+    {"index", orderedmapindex, 0, orderedmapindexfast},
+    {"at", orderedmapat, 0, orderedmapatfast},
     {"__len", orderedmaplen, 0},
     {"__iter", orderedmapiter, 0},
     {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE},
@@ -5160,6 +5770,9 @@ int luaR_collectionfastcall(lua_State* L, int bfid, StkId res, TValue* arg0, int
     if (bfid == LBF_VEC_PUSH && ttisobject(arg0) && objectvalue(arg0)->storagekind == LUAR_STORAGE_TEXT)
         return nresults <= 1 ? textpushfast(L, objectvalue(arg0), res, args, nparams - 1) : -1;
 
+    if (ttisobject(arg0) && objectvalue(arg0)->storagekind == LUAR_STORAGE_MAP)
+        return orderedmapfastcall(L, bfid, objectvalue(arg0), res, args, nresults, nparams - 1);
+
     luaR_FastMethod method = NULL;
     uint8_t kind = LUAR_STORAGE_CONTAINER;
     int results = 1;
@@ -5333,31 +5946,37 @@ bool luaR_collectionnext(lua_State* L, StkId ra, int aux)
     Object* map = objectvalue(ra + 1);
     LUAU_ASSERT(map->lclass == builtinclass(L, LUWU_BUILTIN_ORDEREDMAP));
 
-    // The previous key's position, which the last step kept in the loop marker's extra field. When the entry there is
-    // still that key, nothing moved it and the hash lookup isn't needed.
-    uint32_t previous = 0;
-    if (!ttisnil(ra + 2))
+    LuauMapStorage* storage = luaR_mapstorage(map);
+    uint32_t slot = kNoSlot;
+    if (ttisnil(ra + 2))
     {
-        previous = uint32_t(ra->extra[0]);
-        uint32_t id = omidat(map, double(previous));
-        if (id == 0 || !luaO_rawequalObj(luaH_getnum(omtable(map, OM_KEYS), int(id)), ra + 2))
+        if (omcount(map) > 0)
+            slot = omslotat(storage, 1);
+    }
+    else
+    {
+        // The last step kept the slot of the previous key in the loop marker's extra field. When the entry there is
+        // still that key, nothing moved it and the hash lookup isn't needed.
+        uint32_t previous = uint32_t(ra->extra[0]);
+        bool moved = !storage || !omslotused(storage, previous) ||
+                     !luaO_rawequalObj(&omentry(storage, omorder(storage)[previous])->key, ra + 2);
+        if (moved)
         {
-            id = omidof(map, ra + 2);
+            uint32_t id = omidof(map, ra + 2);
             if (id == 0)
                 omlostkey(L, ra);
-            previous = omids(map, OM_POSITIONS)[id - 1];
+            previous = omslots(storage)[id - 1];
         }
+        slot = omslotafter(storage, previous);
     }
-
-    uint32_t position = previous + 1;
-    uint32_t id = omidat(map, double(position));
-    if (id == 0)
+    if (slot == kNoSlot)
         return false;
 
-    setobj2s(L, ra + 3, luaH_getnum(omtable(map, OM_KEYS), int(id)));
-    setobj2s(L, ra + 4, luaH_getnum(omtable(map, OM_VALUES), int(id)));
+    const LuauMapEntry* entry = omentry(storage, omorder(storage)[slot]);
+    setobj2s(L, ra + 3, &entry->key);
+    setobj2s(L, ra + 4, &entry->value);
     setobj2s(L, ra + 2, ra + 3);
-    ra->extra[0] = int(position);
+    ra->extra[0] = int(slot);
     for (int i = 2; i < aux; ++i)
         setnilvalue(ra + 3 + i);
     return true;
@@ -7215,8 +7834,7 @@ static const luaR_NativeMember kTextMembers[] = {
     {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE},
 };
 
-// Builds a class, records it as builtin `kind` and stores it in the library table on top of the stack. An `OrderedMap`
-// passes the field holding its length as `lengthfield`, for `#` to read; `Vec` and `VecDeque` read their storage.
+// Builds a class, records it as builtin `kind`, and stores it in the library table on top of the stack.
 // `typeofname` is what `typeof` gives an object of the class
 template<size_t N>
 static void addclass(
@@ -7225,12 +7843,10 @@ static void addclass(
     const char* name,
     const char* typeofname,
     const luaR_NativeMember (&members)[N],
-    lua_CFunction init,
-    uint32_t lengthfield = LUAR_NO_LENGTH_FIELD
+    lua_CFunction init
 )
 {
     Class* classdef = luaR_newbuiltinclass(L, name, members, int(N), init);
-    classdef->lengthfield = lengthfield;
     classdef->typeofname = luaS_new(L, typeofname);
     L->global->builtinclasses[kind] = classdef;
     lua_setfield(L, -2, name);
@@ -7338,7 +7954,7 @@ int luaopen_collections(lua_State* L)
     LuaOpeningBuiltins opening(L);
 
     lua_createtable(L, 0, 3);
-    addclass(L, LUWU_BUILTIN_ORDEREDMAP, "OrderedMap", "orderedmap", kOrderedMapMembers, orderedmapinit, OM_COUNT);
+    addclass(L, LUWU_BUILTIN_ORDEREDMAP, "OrderedMap", "orderedmap", kOrderedMapMembers, orderedmapinit);
     addclass(L, LUWU_BUILTIN_VEC, "Vec", "vec", kVecMembers, vecinit);
     addclass(L, LUWU_BUILTIN_VECDEQUE, "VecDeque", "vecdeque", kVecDequeMembers, vecdequeinit);
     addinternalclass(L, LUWU_BUILTIN_GROUPS, "Groups", kGroupsMembers, groupsinit);

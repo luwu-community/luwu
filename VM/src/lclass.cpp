@@ -116,7 +116,6 @@ Class* luaR_newclass(
     classdef->constantoverridecount = 0;
     classdef->overriddendefaults = NULL;
     classdef->compiledcopies = NULL;
-    classdef->lengthfield = LUAR_NO_LENGTH_FIELD;
     classdef->fastmethods = NULL;
     classdef->versionsbytrait = NULL;
     classdef->reflectioncache = NULL;
@@ -893,6 +892,17 @@ void luaR_checkprivatemember(lua_State* L, const TValue* key, const Class* class
     
     // A builtin doesn't count as native code here: Luwu code reaching a member through one (pcall, string.gsub, a coroutine
     // whose body is a builtin) is still checked (see luaR_accessor).
+    //
+    // Luwu builtin classes: no code but the VM's may use a builtin class's private fields. They hold pointers and sizes that
+    // the VM trusts, like the storage block of a container. Luwu code can also get here without a Lua frame: a coroutine
+    // that starts in `pcall` has none.
+    if (classdef->madeby == MadeBy::Builtin && offset < classdef->fieldcount)
+    {
+        if (classdef->isopaque && ttisstring(key))
+            luaG_classmembererror(L, classdef, /* isobject= */ true, tsvalue(key));
+        luaG_privateaccesserror(L, key, classdef, /* accessor= */ NULL);
+    }
+
     if (luaR_isnativeaccessor(cl))
         return;
 
@@ -1588,7 +1598,7 @@ void luaR_addvaluemetamethod(lua_State* L, Class* classdef, TString* name, const
     invalidateTMcache(classdef->classmetatable);
 }
 
-static void luaR_giveclassfield(lua_State* L, const Class* outer, Class* trait, TString* name, const TValue* value);
+static void luaR_giveclassfield(lua_State* L, const Class* outer, Class* trait, uint32_t offset, const TValue* value);
 
 void luaR_addclassfield(lua_State* L, Class* classdef, TString* name, const TValue* value, LuauNewMemberLookup lookup)
 {
@@ -1602,8 +1612,8 @@ void luaR_addclassfield(lua_State* L, Class* classdef, TString* name, const TVal
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the member holds a class or trait declared in this one's body
     if (!(classdef->members[offsetint].flags & LBC_CLASSMEMBER_NESTED))
     {
-        if (classdef->istrait && lookup == LUAR_NEWMEMBER_CLASSVALUE)
-            luaR_giveclassfield(L, classdef, classdef, name, value);
+        if (classdef->istrait && lookup != LUAR_NEWMEMBER_SCOPED)
+            luaR_giveclassfield(L, classdef, classdef, offsetint, value);
         return;
     }
 
@@ -1646,14 +1656,13 @@ static bool luaR_overridesclassfield(const Class* inner, const Class* trait, TSt
 static LuaTable* luaR_tagvalues(const LuaTable* traits, const Class* trait);
 
 // Luwu Tags (rfcs/tags.md): luaR_giveclassfield for a tag. `traits` is its LuwuTagInfo::traits and may be NULL.
-static void luaR_givetagfield(lua_State* L, const LuaTable* traits, Class* trait, TString* name, const TValue* value)
+static void luaR_givetagfield(lua_State* L, const LuaTable* traits, Class* trait, uint32_t offset, const TValue* value)
 {
     if (!traits)
         return;
 
     LuaTable* values = luaR_tagvalues(traits, trait);
-    uint32_t offset = luaR_classvalueoffset(trait, name);
-    if (!values || offset == LUAR_NOMEMBER)
+    if (!values)
         return;
 
     int slot = int(offset) + 1;
@@ -1666,9 +1675,13 @@ static void luaR_givetagfield(lua_State* L, const LuaTable* traits, Class* trait
 
 // Luwu Nested Declarations (rfcs/nested-declarations.md): a class starts with the value a trait's field has when the class
 // implements the trait, and a class nested in the trait does that before the fields below it have values. This gives
-// `value` to the classes declared in `outer` that are still missing it.
-static void luaR_giveclassfield(lua_State* L, const Class* outer, Class* trait, TString* name, const TValue* value)
+// `value` to the classes declared in `outer` that are still missing it. `offset` is the field's in `trait`.
+static void luaR_giveclassfield(lua_State* L, const Class* outer, Class* trait, uint32_t offset, const TValue* value)
 {
+    TString* name = trait->members[offset].name;
+    // Luwu Tags (rfcs/tags.md): a class can have a different member with the name of a field for tags
+    bool readbyclasses = luaR_placement(trait->members[offset].flags) != PlacementWord::Tags;
+
     for (uint32_t off = outer->fieldcount; off < outer->membercount; off++)
     {
         const TValue* member = &outer->slots[off - outer->fieldcount];
@@ -1678,7 +1691,7 @@ static void luaR_giveclassfield(lua_State* L, const Class* outer, Class* trait, 
         // Luwu Tags (rfcs/tags.md): a tag has no declarations in it
         if (ttistag(member))
         {
-            luaR_givetagfield(L, luaY_traitsof(L->global, member), trait, name, value);
+            luaR_givetagfield(L, luaY_traitsof(L->global, member), trait, offset, value);
             continue;
         }
 
@@ -1687,7 +1700,9 @@ static void luaR_giveclassfield(lua_State* L, const Class* outer, Class* trait, 
             continue;
 
         Class* nested = classvalue(member);
-        luaR_giveclassfield(L, nested, trait, name, value);
+        luaR_giveclassfield(L, nested, trait, offset, value);
+        if (!readbyclasses)
+            continue;
 
         bool implements = false;
         bool overridden = false;
@@ -2165,6 +2180,9 @@ void luaR_freeobject(lua_State* L, Object* object, lua_Page* page)
         else
             luaM_free_(L, storage, luaR_storagesize(storage->capacity, storage->slotshift), object->memcat);
     }
+
+    if (LuauMapStorage* storage = luaR_mapstorage(object))
+        luaM_free_(L, storage, luaR_mapstoragesize(storage->capacity), object->memcat);
 
     // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): like a userdata's destructor, this runs during the sweep, so it must
     // not run Luwu code or allocate GC objects
@@ -5794,15 +5812,16 @@ static const int kKeyByValueDepth = 32;
 // a few small ones can unfold to billions of values, and comparing two equal copies would visit all of them.
 static const uint32_t kBundleWeightLimit = 1 << 16;
 
-// Mixes `value` into the hash `h`
+// Mixes `value` into the hash `h`. The shift brings the high bits down because the multiplication only moves bits up, and
+// small whole numbers differ only in the high bits. Many pairs in a large grid would share a hash without it.
 static unsigned int mixkeyhash(unsigned int h, unsigned int value)
 {
-    return (h ^ value) * 0x01000193u;
+    h = (h ^ value) * 0x01000193u;
+    return h ^ (h >> 15);
 }
 
-// A value's hash. Values that are raw equal hash the same: the sign of a zero is dropped, and a vector hashes to nothing
-// rather than reproduce its comparison. A nested bundle gives the hash it was built with, and a tag hashes its
-// declaration and payload.
+// A value's hash. Values that are raw equal hash the same: the sign of a zero is dropped. A nested bundle gives the hash it
+// was built with, and a tag hashes its declaration and payload.
 unsigned int luaR_valuehash(const TValue* value)
 {
     switch (ttype(value))
@@ -5837,7 +5856,7 @@ unsigned int luaR_valuehash(const TValue* value)
             return luaR_bundlekey(objectvalue(value))->hash;
         return unsigned(uintptr_t(gcvalue(value)));
     case LUA_TVECTOR:
-        return 0;
+        return luaH_hashkey(value);
     default:
         return iscollectable(value) ? unsigned(uintptr_t(gcvalue(value))) : unsigned(ttype(value));
     }

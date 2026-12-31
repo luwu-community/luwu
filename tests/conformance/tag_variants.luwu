@@ -754,4 +754,27 @@ do
     end
 end
 
+--- A trait's field for tags can share its name with a member for classes
+trait SharesName
+    inherit(tags) const read: any = 1234567
+    static function read(Self) return "function" end
+    static const written = "class"
+    inherit(tags) const written = "tag"
+end
+class ClassSharesName implements SharesName
+end
+tag TagSharesName implements SharesName
+assert(ClassSharesName:read() == "function" and ClassSharesName.written == "class")
+assert(TagSharesName.read == 1234567 and TagSharesName.written == "tag")
+
+--- Tags and classes declared in a trait's body get the trait's fields, also the ones written below them
+trait GivesFields
+    tag Inside implements GivesFields
+    class In implements GivesFields end
+    inherit(tags) const only_tags = 5
+    inherit(tags) const both = "tag"
+    static const both = "class"
+end
+assert(GivesFields.Inside.only_tags == 5 and GivesFields.Inside.both == "tag" and GivesFields.In.both == "class")
+
 return "OK"

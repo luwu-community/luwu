@@ -1,13 +1,14 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #pragma once
 
+#include "Luau/IrData.h"
+
 namespace Luau
 {
 namespace CodeGen
 {
 
 struct IrBuilder;
-struct IrOp;
 
 enum class BuiltinImplType
 {
@@ -20,6 +21,9 @@ struct BuiltinImplResult
 {
     BuiltinImplType type;
     int actualResultCount;
+    // Luwu collections: a fallback block for a receiver whose method isn't translated to IR. translateFastCallN fills it
+    // with a call of the builtin's C function. It's None when there's no such receiver.
+    IrOp callBlock = {};
 };
 
 BuiltinImplResult translateBuiltin(

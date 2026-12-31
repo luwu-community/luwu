@@ -4911,6 +4911,34 @@ L1: RETURN R0 3
 )");
 }
 
+TEST_CASE("DebugLocalsDefaultArgumentsWithManyLocals")
+{
+    ScopedFastFlag defaults{FFlag::LuwuDefaultArguments, true};
+    ScopedFastFlag doExpr{FFlag::LuwuDoExpr, true};
+
+    // enough locals in the default to grow the compiler's table of locals while the parameter waits for its debug range
+    std::string source = "local function f(a = do\n";
+    for (int i = 1; i <= 100; ++i)
+        source += "local x" + std::to_string(i) + " = 1\n";
+    source += "give x1)\nreturn a\nend\n";
+
+    Luau::BytecodeBuilder bcb;
+    bcb.setDumpFlags(Luau::BytecodeBuilder::Dump_Code | Luau::BytecodeBuilder::Dump_Locals);
+    bcb.setDumpSource(source);
+
+    Luau::CompileOptions options;
+    options.optimizationLevel = 0;
+    options.debugLevel = 2;
+
+    Luau::compileOrThrow(bcb, source, options);
+
+    std::string dump = bcb.dumpFunction(0);
+
+    // the parameter is the last local to close, and its range starts after the two instructions that test for nil,
+    // the 100 loads and the move of the result
+    CHECK(dump.find("local 100: reg 0, start pc 103 ") != std::string::npos);
+}
+
 TEST_CASE("DebugRemarks")
 {
     Luau::BytecodeBuilder bcb;

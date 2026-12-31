@@ -312,6 +312,13 @@ assert(math.noise(0.5, 0.5) == -0.25)
 assert(math.noise(0.5, 0.5, -0.5) == 0.125)
 assert(math.noise(455.7204209769105, 340.80410508750134, 121.80087666537628) == 0.5010709762573242)
 
+-- coordinates that don't fit an int
+assert(math.noise(1e10, 0.5) == math.noise(0, 0.5))
+assert(math.noise(-1e10, 0.5) == math.noise(0, 0.5))
+assert(math.noise(0.5, 2^63, 0.5) == math.noise(0.5, 0, 0.5))
+assert(math.noise(0.5, 0.5, -2^63) == math.noise(0.5, 0.5, 0))
+assert(math.noise(1/0) ~= math.noise(1/0))
+
 assert(math.noise(noinline(0.5)) == 0)
 assert(math.noise(noinline(0.5), 0.5) == -0.25)
 assert(math.noise(noinline(0.5), 0.5, -0.5) == 0.125)

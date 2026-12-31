@@ -2994,8 +2994,12 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
             build.cmp(byte[object + offsetof(Object, storagekind)], uint8_t(kind));
             jumpOrAbortOnUndefNoFinalize(ConditionX64::NotEqual, OP_C(inst), index, next, fresh);
         }
-        build.cmp(dword[object + kStorageMemberOffset + offsetof(TValue, tt)], LUA_TLIGHTUSERDATA);
-        jumpOrAbortOnUndefNoFinalize(ConditionX64::NotEqual, OP_C(inst), index, next, fresh);
+        // The C function that runs an `OrderedMap`'s methods accepts a map without a block
+        if (kind != LUAR_STORAGE_MAP)
+        {
+            build.cmp(dword[object + kStorageMemberOffset + offsetof(TValue, tt)], LUA_TLIGHTUSERDATA);
+            jumpOrAbortOnUndefNoFinalize(ConditionX64::NotEqual, OP_C(inst), index, next, fresh);
+        }
         finalizeTargetLabel(OP_C(inst), index, fresh);
         break;
     }

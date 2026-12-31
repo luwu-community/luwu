@@ -61,7 +61,7 @@ for size = 1, 70 do
     end
 end
 
--- a removal that can't grow the free list leaves the entry in place
+-- a removal takes the whole entry out, or leaves it in place when it raises
 for size = 1, 40 do
     for failing = 0, 3 do
         const map = filled(size)
@@ -74,6 +74,60 @@ for size = 1, 40 do
             check(map)
         end
     end
+end
+
+-- `sort` and the constructor allocate too, and an order cut into chunks joins when its map grows
+--- Sorts the keys by their text, from last to first
+local function sort(map)
+    map:sort(function(a, b)
+        return tostring(a) > tostring(b)
+    end)
+end
+
+--- Adds a new key in the middle of the order
+local function insertmiddle(map)
+    map:insert(#map // 2 + 1, {}, "middle")
+end
+
+--- Inserts into a map of `size` entries and sorts it, each time failing allocation number `failing`
+local function insertandsort(size: number, failing: number)
+    const map = filled(size)
+    map:move(size, 1)
+    failallocationsafter(failing)
+    const added = pcall(insertmiddle, map)
+    failallocationsafter(-1)
+    assert(#map == size + (if added then 1 else 0) and map:at(1) == size)
+    check(map)
+
+    failallocationsafter(failing)
+    pcall(sort, map)
+    failallocationsafter(-1)
+    check(map)
+end
+
+for _, size in { 2, 9, 129, 255, 256, 257, 512 } do
+    for failing = 0, 8 do
+        insertandsort(size, failing)
+    end
+end
+
+do
+    -- allow(comprehension): this branch doesn't have table comprehensions
+    const entries = {}
+    for i = 1, 40 do
+        entries[i] = bundle.pack(i, { i })
+    end
+    for failing = 0, 12 do
+        failallocationsafter(failing)
+        const made, map = pcall(collections.OrderedMap, entries)
+        failallocationsafter(-1)
+        if made then
+            assert(#map == 40)
+            check(map)
+        end
+    end
+    -- the half-built maps are garbage by now
+    collectgarbage("collect")
 end
 
 return "OK"
