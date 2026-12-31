@@ -4911,8 +4911,8 @@ local function j() end
     REQUIRE_EQ(inLuau.size(), 5);
     CHECK_EQ(inLuau[0].location, Location({1, 0}, {1, 9}));
     CHECK_EQ(inLuau[0].text, "'@noinline' isn't supported in Luau files. To use this Luwu attribute, rename the file to '.luwu'");
-    CHECK_EQ(inLuau[1].text, "Write the Luwu-only attribute '@nodiscard' as the comment '--@[nodiscard]' in a Luau file");
-    CHECK_EQ(inLuau[2].text, "Write the Luwu-only attribute '@nolint' as the comment '--@[nolint(...)]' in a Luau file");
+    CHECK_EQ(inLuau[1].text, "Prefix with a comment: '--@[nodiscard]' to write this Luwu-only attribute in Luau");
+    CHECK_EQ(inLuau[2].text, "Prefix with a comment: '--@[nolint(..)]' to write this Luwu-only attribute in Luau");
     CHECK_EQ(inLuau[3].location, Location({12, 4}, {12, 12}));
     CHECK_EQ(inLuau[4].location, Location({14, 16}, {14, 22}));
 

@@ -7955,10 +7955,10 @@ private:
                 *context,
                 LintWarning::Code_LuwuOnlyAttribute,
                 location,
-                "Write the Luwu-only attribute '@%s' as the comment '--@[%s%s]' in a %s file",
+                // prose: user's wording
+                "Prefix with a comment: '--@[%s%s]' to write this Luwu-only attribute in %s",
                 info.name,
-                info.name,
-                hasArguments ? "(...)" : "",
+                hasArguments ? "(..)" : "",
                 language
             );
     }
