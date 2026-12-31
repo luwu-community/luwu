@@ -1019,17 +1019,12 @@ AstStat* Parser::parseStat()
             }
             else if (current.type == Lexeme::Name && AstName(current.name) == "type")
             {
-                validateAttributeContexts(commentAttributes, AstAttr::Context::TypeAlias);
-
-                Position typeKeywordPosition = current.location.begin;
-                Location typeKeywordLocation = current.location;
-                nextLexeme();
-                return parseTypeAlias(expr->location, /* exported= */ true, typeKeywordPosition, typeKeywordLocation, commentAttributes);
+                return parseExportedType(expr->location, expr->location, commentAttributes);
             }
             // Luwu: `export value = y` is `export const value = y`
             else if (current.type == Lexeme::Name)
             {
-                return parseExportValue(expr->location, expr->location, AstArray<AstAttr*>({nullptr, 0}));
+                return parseExportValue(expr->location, expr->location, commentAttributes);
             }
         }
         // TODO: remove with LuauExportValueSyntax
@@ -2122,6 +2117,11 @@ AstStat* Parser::parseAttributeStat()
         {
             Location keywordLoc = lexer.current().location;
             nextLexeme();
+
+            const bool exportsType = lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "type";
+            if (FFlag::LuwuAttributesEverywhere && exportsType)
+                return parseExportedType(attributeStart, keywordLoc, attributes);
+
             return parseExportValue(attributeStart, keywordLoc, attributes, FFlag::LuauCstAttr ? &cstAttrLists : nullptr);
         }
 
@@ -2402,6 +2402,25 @@ AstStat* Parser::parseReturn()
     }
 
     return node;
+}
+
+AstStat* Parser::parseExportedType(const Location& start, const Location& exportLocation, const AstArray<AstAttr*>& attributes)
+{
+    const Location typeKeywordLocation = lexer.current().location;
+    nextLexeme();
+
+    const bool isTypeFunction = lexer.current().type == Lexeme::ReservedFunction;
+    if (!isTypeFunction)
+        validateAttributeContexts(attributes, AstAttr::Context::TypeAlias);
+    else if (attributes.size != 0 && !attributes.data[0]->comment)
+        report(Location(start, typeKeywordLocation), "Attributes cannot be applied to a type function");
+    else
+        reportStatementAttributes(attributes);
+
+    AstStat* stat = parseTypeAlias(start, /* exported= */ true, typeKeywordLocation.begin, typeKeywordLocation, attributes);
+    if (AstStatTypeAlias* alias = stat->as<AstStatTypeAlias>())
+        alias->exportLocation = exportLocation;
+    return stat;
 }
 
 // type Name [`<' varlist `>'] `=' Type
@@ -3042,12 +3061,23 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             bool isConst = false;
             // As with the access specifiers above, `const` is only the modifier when a field name
             // follows it; `const = 1` declares a field named `const`.
+            const Lexeme::Type afterConst = lexer.lookahead().type;
+            const bool attributeAfterConst =
+                FFlag::LuwuAttributesEverywhere && (afterConst == Lexeme::Attribute || afterConst == Lexeme::AttributeOpen);
             if (lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "const" &&
-                lexer.lookahead().type == Lexeme::Name)
+                (afterConst == Lexeme::Name || attributeAfterConst))
             {
                 constLocation = lexer.current().location;
                 isConst = true;
                 nextLexeme();
+            }
+
+            // The attributes are kept, and the field behaves as if they were written before `const`.
+            if (isConst && attributeAfterConst)
+            {
+                report(lexer.current().location, "Attributes on a class field must be written before 'const'");
+                AstArray<AstAttr*> after = parseAttributes(AstAttr::Context::ClassMember, FFlag::LuauCstAttr ? &cstAttrLists : nullptr);
+                attributes = concatAttributes(attributes, after);
             }
 
             std::optional<Name> propName = parseNameOpt("class field name");
@@ -4427,11 +4457,13 @@ AstStat* Parser::parseExportValue(
         return true;
     };
 
+    const Location exportLocation = keywordLocation;
     auto exportLocalStat = [&](AstStat* stat, const Location& keywordLocation) -> AstStat*
     {
         if (AstStatLocal* localStat = stat->as<AstStatLocal>())
         {
             localStat->isExported = true;
+            localStat->exportLocation = exportLocation;
 
             for (AstLocal* local : localStat->vars)
             {
@@ -4525,7 +4557,9 @@ AstStat* Parser::parseExportValue(
         return func;
     };
 
-    if (attributes.size != 0 && lexer.current().type != Lexeme::ReservedFunction)
+    const bool exportsClass = lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "class";
+    // With the feature on, parseLocal and the class branch check which attributes the export can have.
+    if (attributes.size != 0 && lexer.current().type != Lexeme::ReservedFunction && !FFlag::LuwuAttributesEverywhere)
     {
         report(
             lexer.current().location,
@@ -4533,6 +4567,9 @@ AstStat* Parser::parseExportValue(
             lexer.current().toString().c_str()
         );
     }
+
+    // Without the feature, the error above is the only one, and parseLocal must still return a declaration.
+    const AstArray<AstAttr*> bindingAttributes = FFlag::LuwuAttributesEverywhere ? attributes : AstArray<AstAttr*>{nullptr, 0};
 
     if (lexer.current().type == Lexeme::ReservedLocal)
     {
@@ -4554,7 +4591,7 @@ AstStat* Parser::parseExportValue(
         // declaration is still parsed as a const export.
         size_t errorsBeforeDeclaration = parseErrors.size();
         parsingExport = true;
-        AstStat* stat = exportLocalStat(parseLocal(start, start, {nullptr, 0}, true), localKeywordLocation);
+        AstStat* stat = exportLocalStat(parseLocal(start, start, bindingAttributes, true), localKeywordLocation);
         parsingExport = false;
         if (AstStatLocal* localStat = stat->as<AstStatLocal>())
         {
@@ -4582,22 +4619,27 @@ AstStat* Parser::parseExportValue(
 
         size_t errorsBeforeDeclaration = parseErrors.size();
         parsingExport = true;
-        AstStat* stat = exportLocalStat(parseLocal(start, start, {nullptr, 0}, true), constKeywordLocation);
+        AstStat* stat = exportLocalStat(parseLocal(start, start, bindingAttributes, true), constKeywordLocation);
         parsingExport = false;
         if (AstStatLocal* localStat = stat->as<AstStatLocal>())
             reportRedundantExportKeyword(constKeywordLocation, "const", localStat, errorsBeforeDeclaration);
         return stat;
     }
-    else if (lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "class")
+    else if (exportsClass)
     {
         if (!FFlag::LuwuClasses)
             return reportLuwuFeatureStat(start, {}, kClassesFeature);
 
+        if (FFlag::LuwuAttributesEverywhere)
+            validateAttributeContexts(attributes, AstAttr::Context::Class);
+
         Location classKeywordLocation = lexer.current().location;
         nextLexeme();
-        auto stat = parseClassStat(start, /*exported*/ true, classKeywordLocation);
+        auto stat = parseClassStat(start, /*exported*/ true, classKeywordLocation, attributes);
         if (auto classStat = stat->as<AstStatClass>())
         {
+            classStat->exportLocation = keywordLocation;
+
             if (!checkDuplicateExport(classStat->name->name, classStat->name->location))
                 report(classStat->name->location, "Duplicate exported class '%s'", classStat->name->name.value);
 
@@ -4609,7 +4651,7 @@ AstStat* Parser::parseExportValue(
     {
         // Luwu: `export value = y` is `export const value = y`. It has no `const` keyword to point at.
         parsingExport = true;
-        AstStat* stat = exportLocalStat(parseLocal(start, start, {nullptr, 0}, true), start);
+        AstStat* stat = exportLocalStat(parseLocal(start, start, bindingAttributes, true), start);
         parsingExport = false;
         if (AstStatLocal* localStat = stat->as<AstStatLocal>())
             localStat->keywordLocation = std::nullopt;

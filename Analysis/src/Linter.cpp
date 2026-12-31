@@ -2662,6 +2662,8 @@ public:
             context.root->visit(&collector);
         }
 
+        pass.anyDeprecatedImport = importsDeprecatedType(context.module);
+
         context.root->visit(&pass);
     }
 
@@ -2699,6 +2701,8 @@ private:
     std::vector<TypeName> typeNames;
     // No type name is tracked at all unless the file deprecates one.
     bool anyDeprecatedTypeName = false;
+    // Whether a module this one requires exports a deprecated type. References to imported types are only looked up then.
+    bool anyDeprecatedImport = false;
     // The node whose children visitWithTypeNames is currently visiting; see there.
     AstNode* expandingNode = nullptr;
 
@@ -2747,6 +2751,49 @@ private:
             return true;
         }
     };
+
+    static bool importsDeprecatedType(const Module* module)
+    {
+        if (!module)
+            return false;
+
+        for (const auto& [_, scope] : module->scopes)
+        {
+            for (const auto& [_, types] : scope->importedTypeBindings)
+            {
+                for (const auto& [_, type] : types)
+                {
+                    if (type.deprecatedInfo)
+                        return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    // Reports `module.Type` when the module that declares the type deprecates it.
+    void checkImportedType(AstTypeReference* node)
+    {
+        if (!anyDeprecatedImport)
+            return;
+
+        NotNull<Scope> scope = context->module->getModuleScope()->findNarrowestScopeContaining(node->location);
+        std::optional<TypeFun> type = scope->lookupImportedType(node->prefix->value, node->name.value);
+        if (!type || !type->deprecatedInfo)
+            return;
+
+        // An alias of a class has the class's type and the location of the alias
+        const ExternType* cls = get<ExternType>(follow(type->type));
+        const bool namesClass = cls && cls->definitionLocation == type->definitionLocation;
+
+        // The replacement goes after the same prefix. It's only offered when that module exports it.
+        const std::optional<std::string>& use = type->deprecatedInfo->use;
+        const bool offersReplacement = use && scope->lookupImportedType(node->prefix->value, *use);
+
+        const char* noun = namesClass ? "Class" : "Type";
+        reportAttributeDeprecation(node->nameLocation, noun, node->name.value, *type->deprecatedInfo, offersReplacement);
+    }
 
     static std::optional<AttributeDeprecation> declaredDeprecation(const AstArray<AstAttr*>& attributes, const char* noun)
     {
@@ -2921,12 +2968,10 @@ private:
 
     bool visit(AstTypeReference* node) override
     {
-        // A prefixed reference names another module's type; the attribute there is that module's.
-        if (!node->prefix)
-        {
-            if (const AttributeDeprecation* deprecation = lookupTypeName(node->name); deprecation && !inClassScopeNamed(node->name.value))
-                reportAttributeDeprecation(node->location, deprecation->noun, node->name.value, deprecation->info);
-        }
+        if (node->prefix)
+            checkImportedType(node);
+        else if (const AttributeDeprecation* deprecation = lookupTypeName(node->name); deprecation && !inClassScopeNamed(node->name.value))
+            reportAttributeDeprecation(node->location, deprecation->noun, node->name.value, deprecation->info);
 
         return true;
     }
@@ -3264,7 +3309,13 @@ private:
         emitWarning(*context, LintWarning::Code_DeprecatedApi, location, "Function '%s' is deprecated", functionName);
     }
 
-    void reportAttributeDeprecation(const Location& location, const char* noun, const char* name, const AstAttr::DeprecatedInfo& info)
+    void reportAttributeDeprecation(
+        const Location& location,
+        const char* noun,
+        const char* name,
+        const AstAttr::DeprecatedInfo& info,
+        bool offersReplacement = true
+    )
     {
         std::string usePart = info.use ? format(", use '%s' instead", info.use->c_str()) : "";
         std::string reasonPart = info.reason ? format(". %s", info.reason->c_str()) : "";
@@ -3272,7 +3323,7 @@ private:
             *context, LintWarning::Code_DeprecatedApi, location, "%s '%s' is deprecated%s%s", noun, name, usePart.c_str(), reasonPart.c_str()
         );
         // the location of a generic type's reference goes past its name
-        if (info.use && isNamePath(*info.use))
+        if (offersReplacement && info.use && isNamePath(*info.use))
             suggestReplacing(warning, startOf(location, strlen(name)), name, *info.use);
     }
 

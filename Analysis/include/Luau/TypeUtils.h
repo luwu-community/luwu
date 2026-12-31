@@ -483,4 +483,7 @@ void applyDeprecatedAttribute(Property& prop, const AstArray<AstAttr*>& attribut
  */
 std::optional<TypeId> genericClassValueType(const Scope& scope, const AstType* argument);
 
+// The same for a type or class. Modules that import it read the attribute from the TypeFun.
+void applyDeprecatedAttribute(TypeFun& typeFun, const AstArray<AstAttr*>& attributes);
+
 } // namespace Luau

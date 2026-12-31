@@ -4353,6 +4353,31 @@ TEST_CASE_FIXTURE(Fixture, "class_method_attributes_cannot_straddle_access_speci
     CHECK(method->function->attributes.size == 2);
 }
 
+TEST_CASE_FIXTURE(Fixture, "class_field_attributes_go_before_const")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuAttributesEverywhere, true}};
+
+    ParseResult result = tryParse(R"(
+        class Foo
+            private const @deprecated x: string = "a"
+            private const @[deprecated { use = "x" }] y: string = "b"
+        end
+    )");
+
+    REQUIRE_EQ(result.errors.size(), 2);
+    CHECK_EQ(result.errors[0].getMessage(), "Attributes on a class field must be written before 'const'");
+    CHECK_EQ(result.errors[0].getLocation().begin, Position(2, 26));
+
+    REQUIRE_EQ(result.root->body.size, 1);
+    const AstStatClass* cls = result.root->body.data[0]->as<AstStatClass>();
+    REQUIRE(cls);
+    REQUIRE_EQ(cls->members.size, 2);
+    const AstClassProperty* field = cls->members.data[0].get_if<AstClassProperty>();
+    REQUIRE(field);
+    CHECK_EQ(field->name, "x");
+    CHECK_EQ(field->attributes.size, 1);
+}
+
 TEST_CASE_FIXTURE(Fixture, "class_recovery_invalid_body_token")
 {
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
@@ -7296,12 +7321,17 @@ local x = 10
 @checked
 export local x = 10
 )");
-    checkFirstErrorForAttributes(
-        pr7.errors,
-        1,
-        Location(Position(2, 7), Position(2, 12)),
-        "Expected 'function' after export declaration with attribute, but got 'local' instead"
-    );
+    if (FFlag::LuwuAttributesEverywhere)
+        checkFirstErrorForAttributes(
+            pr7.errors, 1, Location(Position(1, 0), Position(1, 8)), "Attribute '@checked' can only be applied to functions"
+        );
+    else
+        checkFirstErrorForAttributes(
+            pr7.errors,
+            1,
+            Location(Position(2, 7), Position(2, 12)),
+            "Expected 'function' after export declaration with attribute, but got 'local' instead"
+        );
 
     ParseResult pr8 = tryParse(R"(
 local i = 1
@@ -7682,6 +7712,101 @@ local t = {
     const AstExprFunction* keyedFunction = keyed.value->as<AstExprFunction>();
     REQUIRE(keyedFunction);
     CHECK_EQ(keyedFunction->attributes.size, 0);
+}
+
+TEST_CASE_FIXTURE(Fixture, "attributes_on_exported_types_and_classes")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuauExportValueSyntax, true},
+    };
+
+    AstStatBlock* root = parse(R"(
+@[deprecated { use = "Dog" }]
+export type Puppy = string
+
+@deprecated export class Kitten end
+
+--@[deprecated]
+export type Chick = string
+
+--@[deprecated]
+export class Duckling end
+)");
+    REQUIRE_EQ(root->body.size, 4);
+
+    AstStatTypeAlias* puppy = root->body.data[0]->as<AstStatTypeAlias>();
+    REQUIRE(puppy);
+    CHECK(puppy->exported);
+    CHECK(findDeprecatedInfo(puppy->attributes));
+    CHECK_EQ(puppy->location.begin.line, 1);
+    REQUIRE(puppy->exportLocation);
+    CHECK_EQ(puppy->exportLocation->begin, Position(2, 0));
+
+    AstStatClass* kitten = root->body.data[1]->as<AstStatClass>();
+    REQUIRE(kitten);
+    CHECK(kitten->exported);
+    CHECK(kitten->name->isExported);
+    CHECK(findDeprecatedInfo(kitten->attributes));
+    REQUIRE(kitten->exportLocation);
+    CHECK_EQ(kitten->exportLocation->begin, Position(4, 12));
+
+    AstStatTypeAlias* chick = root->body.data[2]->as<AstStatTypeAlias>();
+    REQUIRE(chick);
+    CHECK(findDeprecatedInfo(chick->attributes));
+
+    AstStatClass* duckling = root->body.data[3]->as<AstStatClass>();
+    REQUIRE(duckling);
+    CHECK(findDeprecatedInfo(duckling->attributes));
+}
+
+TEST_CASE_FIXTURE(Fixture, "attributes_an_exported_type_or_class_cannot_take")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuauExportValueSyntax, true},
+    };
+
+    ParseResult result = tryParse(R"(
+@native export type Puppy = string
+@native export class Kitten end
+@deprecated export type function f(t) return t end
+)");
+
+    REQUIRE_EQ(result.errors.size(), 3);
+    CHECK_EQ(result.errors[0].getLocation(), Location(Position(1, 0), Position(1, 7)));
+    CHECK_EQ(result.errors[1].getLocation(), Location(Position(2, 0), Position(2, 7)));
+    CHECK_EQ(result.errors[2].getLocation().begin, Position(3, 0));
+
+    ParseOptions luau;
+    luau.language = Language::Luau;
+    result = tryParse("@deprecated export type Puppy = string", luau);
+    REQUIRE_EQ(result.errors.size(), 1);
+    CHECK(result.errors[0].getMessage().find("--@[deprecated]") != std::string::npos);
+
+    result = tryParse("--@[deprecated]\nexport type Puppy = string", luau);
+    CHECK(result.errors.empty());
+
+    ParseOptions analysis;
+    analysis.analysisErrors = true;
+    result = tryParse("--@[deprecated]\nexport type function f(t) return t end", analysis);
+    CHECK_EQ(result.errors.size(), 1);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "typing_attributes_on_exports_has_no_cascades")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuauExportValueSyntax, true},
+    };
+
+    checkTypewriting(*this, "", "@deprecated export type Puppy = string", "\nlocal _x = 1\n");
+    checkTypewriting(*this, "", "@deprecated ", "export type Puppy = string\nlocal _x = 1\n");
+    checkTypewriting(*this, "", "@deprecated export puppy = 1", "\nlocal _x = 1\n");
+    checkTypewriting(*this, "", "@deprecated", "\nexport puppy = 1\nlocal _x = 1\n");
 }
 
 TEST_CASE_FIXTURE(Fixture, "attributes_on_a_type_function_are_an_error")
@@ -8489,6 +8614,49 @@ TEST_CASE("export_const_fix_removes_the_const")
 
     checkParseFix("Remove 'const'", "export const x = 1", "export x = 1");
     checkParseFix("Remove 'local'", "export local function f() end", "export function f() end");
+
+    ScopedFastFlag luwuAttributesEverywhere{FFlag::LuwuAttributesEverywhere, true};
+    checkParseFix("Remove 'const'", "@deprecated export const x = 1", "@deprecated export x = 1");
+}
+
+TEST_CASE_FIXTURE(Fixture, "attributes_on_exported_values")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuauExportValueSyntax, true}, {FFlag::LuwuAttributesEverywhere, true}};
+
+    ParseResult result = tryParse(R"(
+@deprecated export x = 1
+
+--@[deprecated]
+export y, z = 2, 3
+)");
+    CHECK(result.errors.empty());
+    REQUIRE_EQ(result.root->body.size, 2);
+
+    for (AstStat* stat : result.root->body)
+    {
+        AstStatLocal* exported = stat->as<AstStatLocal>();
+        REQUIRE(exported);
+        CHECK(exported->isExported);
+        CHECK(findDeprecatedInfo(exported->attributes));
+        CHECK_FALSE(exported->keywordLocation);
+    }
+
+    AstStatLocal* x = result.root->body.data[0]->as<AstStatLocal>();
+    REQUIRE(x->exportLocation);
+    CHECK_EQ(x->exportLocation->begin, Position(1, 12));
+
+    // the redundant `const` is the only error, and the declaration keeps the attribute
+    result = tryParse("@deprecated export const x = 1");
+    REQUIRE_EQ(result.errors.size(), 1);
+    CHECK_EQ(result.errors[0].getLocation(), Location(Position(0, 19), Position(0, 24)));
+    REQUIRE_EQ(result.root->body.size, 1);
+    AstStatLocal* redundant = result.root->body.data[0]->as<AstStatLocal>();
+    REQUIRE(redundant);
+    CHECK(findDeprecatedInfo(redundant->attributes));
+
+    result = tryParse("@native export x = 1");
+    REQUIRE_EQ(result.errors.size(), 1);
+    CHECK_EQ(result.errors[0].getLocation(), Location(Position(0, 0), Position(0, 7)));
 }
 
 TEST_CASE_FIXTURE(Fixture, "extern_read_write_attributes")

@@ -999,6 +999,10 @@ struct TypeFun
     // so copies in other modules keep it. Unset, it's the module whose scope holds this TypeFun.
     std::optional<ModuleName> definitionModuleName;
 
+    // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): the `@deprecated` on the type or class
+    // this names, null without one. Modules that import the type read it from here.
+    std::shared_ptr<const AstAttr::DeprecatedInfo> deprecatedInfo;
+
     TypeFun() = default;
 
     explicit TypeFun(TypeId ty)

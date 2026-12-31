@@ -1491,14 +1491,15 @@ void ConstraintGenerator::prototypeClass(
         emplaceType<BoundType>(asMutable(theTy), externTy);
     }
 
+    TypeFun classTypeFun{classTypeParams, classTypePackParams, classInstanceTy, classDecl->location};
+    applyDeprecatedAttribute(classTypeFun, classDecl->attributes);
+
     // A class in a definition file is a global type, like everything else declared there.
     bool exported = classDecl->exported || (declared && !declaresFileGlobals());
     if (exported)
-        scope->exportedTypeBindings[classDecl->name->name.value] =
-            TypeFun{classTypeParams, classTypePackParams, classInstanceTy, classDecl->location};
+        scope->exportedTypeBindings[classDecl->name->name.value] = std::move(classTypeFun);
     else
-        scope->privateTypeBindings[classDecl->name->name.value] =
-            TypeFun{classTypeParams, classTypePackParams, classInstanceTy, classDecl->location};
+        scope->privateTypeBindings[classDecl->name->name.value] = std::move(classTypeFun);
 
     classDeclRecords[classDecl->name] = std::make_unique<ClassDeclRecord>(
         ClassDeclRecord{
@@ -1582,6 +1583,7 @@ void ConstraintGenerator::prototypeTypeDefinitions(const ScopePtr& scope, AstSta
                 initialFun.typePackParams.push_back(genPack);
             }
             initialFun.definitionLocation = alias->location;
+            applyDeprecatedAttribute(initialFun, alias->attributes);
 
             if (alias->exported)
                 scope->exportedTypeBindings[alias->name.value] = std::move(initialFun);

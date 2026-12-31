@@ -258,6 +258,9 @@ private:
     // return [explist]
     AstStat* parseReturn();
 
+    // Parses `export type ...` from `type` on. `start` is where the statement or its first attribute begins.
+    AstStat* parseExportedType(const Location& start, const Location& exportLocation, const AstArray<AstAttr*>& attributes);
+
     // type Name `=' Type
     AstStat* parseTypeAlias(
         const Location& start,

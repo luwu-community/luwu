@@ -1374,4 +1374,10 @@ std::optional<TypeId> genericClassValueType(const Scope& scope, const AstType* a
     return klass->ty;
 }
 
+void applyDeprecatedAttribute(TypeFun& typeFun, const AstArray<AstAttr*>& attributes)
+{
+    if (std::optional<AstAttr::DeprecatedInfo> info = findDeprecatedInfo(attributes))
+        typeFun.deprecatedInfo = std::make_shared<const AstAttr::DeprecatedInfo>(std::move(*info));
+}
+
 } // namespace Luau

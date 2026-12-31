@@ -12,6 +12,8 @@ LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(DebugLuwuCompilerTrustsTypeAnnotations)
 LUAU_FASTFLAG(LuwuAttributesEverywhere)
 LUAU_FASTFLAG(LuauCstAttr)
+LUAU_FASTFLAG(LuauExportValueSyntax)
+LUAU_FASTFLAG(LuauExportValueTypecheck)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuauSolverV2)
@@ -2096,6 +2098,118 @@ print(p.sound)
     REQUIRE_EQ(2, result.warnings.size());
     checkDeprecatedWarning(result.warnings[0], Position(11, 10), Position(11, 15), "Class 'Puppy' is deprecated, use 'Dog' instead");
     checkDeprecatedWarning(result.warnings[1], Position(12, 6), Position(12, 13), "Member 'Puppy.sound' is deprecated, use 'bark' instead");
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "DeprecatedAttributeOnExportsReachesOtherModules")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuauExportValueTypecheck, true},
+    };
+
+    fileResolver.source["game/pets"] = R"(
+@[deprecated { use = "Dog" }]
+export type Puppy = string
+export type Dog = string
+
+@[deprecated { reason = "Kittens grow up" }]
+export type Box<T> = { value: T }
+
+@[deprecated { use = "Missing" }]
+export class Kitten end
+
+export type Cat = Kitten
+)";
+    fileResolver.source["game/uses"] = R"(
+const pets = require(game.pets)
+local a: pets.Puppy = "whimper"
+local b: { pets.Box<number> } = {}
+local c: pets.Kitten? = nil
+local d: pets.Dog = "woof"
+print(pets.Kitten, a, b, c, d)
+)";
+
+    LintResult result = lintModule("game/uses");
+
+    REQUIRE_EQ(result.warnings.size(), 4);
+    CHECK_EQ(result.warnings[0].text, "Type 'Puppy' is deprecated, use 'Dog' instead");
+    CHECK_EQ(result.warnings[0].location, Location(Position(2, 14), Position(2, 19)));
+    CHECK_EQ(result.warnings[0].fixes.size(), 1);
+    CHECK_EQ(result.warnings[1].text, "Type 'Box' is deprecated. Kittens grow up");
+    CHECK_EQ(result.warnings[2].text, "Class 'Kitten' is deprecated, use 'Missing' instead");
+    // the module exports no 'Missing' to replace it with
+    CHECK(result.warnings[2].fixes.empty());
+    CHECK_EQ(result.warnings[3].text, "Member 'Kitten' is deprecated, use 'Missing' instead");
+    CHECK_EQ(result.warnings[3].location.begin, Position(6, 6));
+
+    // uses inside the declaring module are reported there
+    LintResult declaring = lintModule("game/pets");
+    REQUIRE_EQ(declaring.warnings.size(), 1);
+    CHECK_EQ(declaring.warnings[0].location.begin.line, 11);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "DeprecatedAttributeOnExportedValuesReachesOtherModules")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuauExportValueTypecheck, true},
+    };
+
+    fileResolver.source["game/sounds"] = R"(
+@[deprecated { use = "dog_sound" }]
+export puppy_sound = "whimper"
+export dog_sound = "woof"
+
+--@[deprecated]
+export volume: number = 1
+
+@deprecated
+export function play() end
+)";
+    fileResolver.source["game/uses"] = R"(
+const sounds = require(game.sounds)
+print(sounds.puppy_sound, sounds.dog_sound)
+print(sounds.volume)
+sounds.play()
+)";
+
+    LintResult result = lintModule("game/uses");
+    REQUIRE_EQ(result.warnings.size(), 3);
+    CHECK_EQ(result.warnings[0].text, "Member 'puppy_sound' is deprecated, use 'dog_sound' instead");
+    CHECK_EQ(result.warnings[0].fixes.size(), 1);
+    CHECK_EQ(result.warnings[1].location.begin, Position(3, 6));
+    CHECK_EQ(result.warnings[2].location.begin.line, 4);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "DeprecatedAttributeOnForwardedTypes")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuauExportValueSyntax, true},
+    };
+    configResolver.defaultConfig.language = Language::Luau;
+
+    fileResolver.source["game/pets"] = R"(
+--@[deprecated]
+export type Puppy = string
+return {}
+)";
+    fileResolver.source["game/forwards"] = "return require(game.pets)";
+    fileResolver.source["game/uses"] = R"(
+local pets = require(game.forwards)
+local a: pets.Puppy = "whimper"
+print(a)
+)";
+
+    LintResult result = lintModule("game/uses");
+    REQUIRE_EQ(result.warnings.size(), 1);
+    CHECK_EQ(result.warnings[0].location.begin, Position(2, 14));
 }
 
 TEST_CASE_FIXTURE(Fixture, "DeprecatedAttributeInsideTypeDefinitions")

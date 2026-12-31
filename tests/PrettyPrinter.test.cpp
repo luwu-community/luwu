@@ -2665,6 +2665,36 @@ TEST_CASE("pretty_print_explicit_type_instantiations")
     CHECK_EQ(code, prettyPrint(code, {}, true).code);
 }
 
+TEST_CASE("attributes_on_exported_types_and_classes")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauCstAttr, true},
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuauExportValueSyntax, true},
+    };
+
+    std::string code = R"(
+@[deprecated { use = "Dog" }]
+export type Puppy = string
+
+@deprecated   export   type Pup = string
+
+@deprecated
+export class Kitten
+end
+
+@deprecated   export   class Kit
+end
+
+@deprecated
+export sound = "woof"
+
+@deprecated   export   volume: number = 1
+    )";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+}
+
 // Luwu Export Values (rfcs/export-values.md): exports are always const, so upstream's `export local` and `export const`
 // cases are plain exports here
 TEST_CASE("export")

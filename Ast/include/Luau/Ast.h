@@ -1022,6 +1022,8 @@ public:
     // Location of the leading `const` or `local` keyword token only.
     // Luwu: none on an exported local without one, `export value = y`, which is const.
     std::optional<Location> keywordLocation;
+    // The `export` keyword of an exported local. Attributes go before it.
+    std::optional<Location> exportLocation;
     std::optional<Location> equalsSignLocation;
 
     // Attributes written above this declaration, e.g. `@deprecated`. Empty when there are none.
@@ -1196,6 +1198,8 @@ public:
     AstArray<AstGenericTypePack*> genericPacks;
     AstType* type;
     bool exported;
+    // The `export` keyword, when the parser recorded where it's written. Attributes go before it.
+    std::optional<Location> exportLocation;
 
     // Location of the leading 'type' keyword token only.
     Location typeLocation;
@@ -1418,6 +1422,8 @@ public:
     AstLocal* name;
     AstArray<AstClassMember> members;
     bool exported;
+    // The `export` keyword, when the parser recorded where it's written. Attributes go before it.
+    std::optional<Location> exportLocation;
     AstArray<AstGenericType*> generics;
     AstArray<AstGenericTypePack*> genericPacks;
     // Null when the class has no primary constructor, i.e. it uses the default table constructor.
