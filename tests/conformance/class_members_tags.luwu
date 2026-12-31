@@ -1,0 +1,83 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+
+-- Luwu class reflection (rfcs/classes): the placement of a trait's members with tags, which `shared` members also reach
+print("testing the placements of trait members with tags")
+
+trait Health
+    shared maximum: number = 100
+    current: number = 1
+    function heal(self) end
+    inherit(objects) function wave(self) end
+    inherit(tags) function spin(self) end
+    inherit(own & tags) function flip(self) end
+end
+
+class Player implements Health
+end
+
+const function member(of: trait | class, name: string)
+    return (assert(class.member(of, name)))
+end
+
+for _, name in { "maximum", "heal" } do
+    const found = member(Health, name)
+    assert(found.placement == "shared", found.placement)
+    assert(found:is("shared") and found:is("inherit(own & classes & objects)"))
+    assert(found:is("inherit(own & classes & objects & tags)"))
+    assert(member(Player, name).placement == "shared")
+end
+
+assert(member(Health, "current").placement == "inherit(objects)")
+assert(member(Health, "wave").placement == "inherit(objects)" and member(Health, "wave"):is("inherit(objects)"))
+
+-- a member that only tags read, and no object, names them
+assert(member(Health, "spin").placement == "inherit(tags)", member(Health, "spin").placement)
+assert(member(Health, "spin"):is("inherit(tags)") and not member(Health, "spin"):is("inherit(objects)"))
+assert(member(Health, "flip").placement == "inherit(own & tags)", member(Health, "flip").placement)
+assert(member(Health, "flip"):is("inherit(own & tags)") and not member(Health, "flip"):is("own"))
+
+-- class.traits lists what a tag, a constructor, and the values they make implement
+trait Listed
+    function hello(self) end
+end
+
+tag Unmarked
+tag Marked implements Listed
+tag Carried(value: number) implements Listed
+tag Counted(value: number) implements Listed with
+end
+
+assert(#class.traits(Unmarked) == 0)
+
+for _, value in { Marked, Carried, Carried(1), Counted, Counted(1) } :: { class | tag } do
+    const found = class.traits(value)
+    assert(#found == 1 and found[1] == Listed)
+    assert(table.isfrozen(found))
+end
+
+--- Tags declared in an enum and in an open trait, as variants and as associated declarations
+enum Light
+    variant tag Off
+    variant tag Dim(level: number)
+    variant tag On(level: number)
+    associated tag Unit
+    associated tag Known implements Listed
+    associated class Style
+    end
+end
+
+trait Signal
+    variant tag Stop
+    associated tag Unit
+end
+
+for _, found in class.members(Light) do
+    const isvariant = found.name == "Off" or found.name == "Dim" or found.name == "On"
+    assert(found:is("nested") and found:is("variant") == isvariant, found.name)
+    assert(found:is("associated") == not isvariant, found.name)
+end
+
+assert(member(Signal, "Stop"):is("variant") and not member(Signal, "Stop"):is("associated"))
+assert(member(Signal, "Unit"):is("associated") and not member(Signal, "Unit"):is("variant"))
+
+return "OK"

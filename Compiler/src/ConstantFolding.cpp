@@ -634,11 +634,13 @@ struct TableEscapeFacts
         AstStatComprehensionItem,
         AstExprTry,
         AstExprGlobDestructure,
-        AstStatOkAssign>;
+        AstStatOkAssign,
+        AstStatPush>;
     using Ignores = Concat<
         NodeKinds<AstStatTypeFunction, AstExprGlobal>,
         Without<
             OrdinaryNodeKinds,
+            AstStatPush,
             AstStatGive,
             AstStatComprehensionItem,
             AstExprTry,
@@ -807,6 +809,14 @@ struct TableEscapeFacts
         // Table indexed in a self call escapes through 'self'
         if (node->self)
             markEscapedTableIndex(node->func);
+    }
+
+    // Luwu Push and Pop Operators (rfcs/push-pop-operators.md): `target <+ values` changes the target and stores the values in it
+    void enter(AstStatPush* node, WalkContext& context)
+    {
+        markEscaped(node->target);
+        for (AstExpr* value : node->values)
+            markEscaped(value);
     }
 
     // Luwu Try Expressions: code can take `t` back out of the Ok that `try t` gives (`(try t).value`) and change it
@@ -1254,14 +1264,14 @@ struct ConstantFolder
         else if (AstExprCompareChain* expr = node->as<AstExprCompareChain>())
         {
             // Every operand is analyzed, so its own constant is recorded
-            Constant la = analyze(expr->operands.data[0]);
+            Constant la = analyze(index, children.take(expr->operands.data[0]));
 
             bool known = true;
             bool value = true;
 
             for (size_t i = 0; i < expr->ops.size; ++i)
             {
-                Constant ra = analyze(expr->operands.data[i + 1]);
+                Constant ra = analyze(index, children.take(expr->operands.data[i + 1]));
 
                 // Once a comparison is known to be false, the chain is false: the operands after it are never evaluated
                 if (known && value)
@@ -1300,7 +1310,11 @@ struct ConstantFolder
         }
         else if (AstExprIfElse* expr = node->as<AstExprIfElse>())
         {
-            Constant cond = analyze(index, children.take(expr->condition));
+            // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a repeated condition was walked with its owner,
+            // so it isn't folded again
+            Constant cond;
+            if (!expr->repeatsCondition())
+                cond = analyze(index, children.take(expr->condition));
             Constant trueExpr = analyze(index, children.take(expr->trueExpr));
             Constant falseExpr = analyze(index, children.take(expr->falseExpr));
 
@@ -1356,19 +1370,6 @@ struct ConstantFolder
                 analyze(index, children.take(arm.value));
             }
         }
-        else if (AstExprMatchPattern* expr = node->as<AstExprMatchPattern>())
-        {
-            // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the value and the operands are folded, so a
-            // literal operand is a constant to compare with, and the pattern itself is never a constant
-            if (expr->value)
-                analyze(index, children.take(expr->value));
-
-            for (const AstPatternAlternative& alternative : expr->alternatives)
-            {
-                if (alternative.operand)
-                    analyze(index, children.take(alternative.operand));
-            }
-        }
         else if (AstExprGlobDestructure* expr = node->as<AstExprGlobDestructure>())
         {
             analyze(index, children.take(expr->value));
@@ -1376,7 +1377,7 @@ struct ConstantFolder
         else if (AstExprPop* expr = node->as<AstExprPop>())
         {
             // Luwu Push and Pop Operators (rfcs/push-pop-operators.md): a pop mutates its container, so it's never a constant
-            analyze(expr->expr);
+            analyze(index, children.take(expr->expr));
         }
         else if (AstExprTry* expr = node->as<AstExprTry>())
         {

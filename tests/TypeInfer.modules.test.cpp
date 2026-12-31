@@ -21,6 +21,9 @@ LUAU_FASTFLAG(LuauExportValueTypecheck)
 LUAU_FASTINT(LuauSolverConstraintLimit)
 LUAU_FASTFLAG(LuauRemovePrimitiveTypeConstraintAndSubtypingUnifier)
 LUAU_FASTFLAG(LuwuDestructuring)
+LUAU_FASTFLAG(LuwuTraits)
+LUAU_FASTFLAG(LuwuGenericNominals)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 
 using namespace Luau;
 
@@ -1812,6 +1815,160 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "fields_of_a_builtin_library_bring_its_types"
 
     LUAU_REQUIRE_ERROR_COUNT(1, result);
     CHECK_EQ(result.errors[0].location.begin.line, 5);
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): a local bound to a nested class brings the type of that class
+TEST_CASE_FIXTURE(BuiltinsFixture, "locals_bound_to_a_nested_class_bring_its_type")
+{
+    ScopedFastFlag sff[] = {
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuauExportValueTypecheck, true},
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    const std::string declarations = R"(
+        enum Entry
+            class Class
+                documentation: string
+            end
+        end
+        trait Status
+            class Done(code: number) end
+        end
+        class List
+            head: number
+            class Node
+                value: number
+                class Deep
+                    x: number
+                end
+            end
+        end
+    )";
+
+    // The `wrong` lines are errors because each type is the class's and not `any`
+    const std::string uses = R"(
+        local a: Class = Class { documentation = "a" }
+        local b: Done = Done(1)
+        local c: Node = Node { value = 1 }
+        local d: Deep = Deep { x = 1 }
+        local e: L.Node.Deep = L.Node.Deep { x = 1 }
+        local f: Node.Deep = d
+        local wrong1: Class = 1
+        local wrong2: Done = 1
+        local wrong3: Node = 1
+        local wrong4: Deep = 1
+        local wrong5: L.Node.Deep = 1
+    )";
+
+    auto checkUses = [&](const std::string& source)
+    {
+        fileResolver.source["game/Uses"] = "--!strict\n" + source + uses;
+        getFrontend().markDirty("game/Uses");
+        CheckResult result = getFrontend().check("game/Uses");
+        LUAU_REQUIRE_ERROR_COUNT(5, result);
+        for (const TypeError& error : result.errors)
+            CHECK_MESSAGE(get<TypeMismatch>(error), toString(error));
+    };
+
+    const std::string destructured = R"(
+        const .{ Class } = Entry
+        const .{ Done } = Status
+        const .{ Node } = List
+        const Deep = List.Node.Deep
+        const L = List
+    )";
+    checkUses(declarations + destructured);
+
+    std::string exported = declarations;
+    for (const char* keyword : {"enum Entry", "trait Status", "class List"})
+        exported.insert(exported.find(keyword), "export ");
+
+    fileResolver.source["game/Keyword"] = exported;
+    fileResolver.source["game/Table"] = declarations + "return { Entry = Entry, Status = Status, List = List }";
+    fileResolver.source["game/Hub"] = "export .{ Entry, Status, List } = require(game.Keyword)";
+
+    for (const char* exporter : {"Keyword", "Table", "Hub"})
+    {
+        INFO(std::string(exporter));
+        const std::string require = format("require(game.%s)", exporter);
+
+        checkUses("const .{ Entry, Status, List } = " + require + destructured);
+        checkUses("const lib = " + require + R"(
+            const .{ Class } = lib.Entry
+            const .{ Done } = lib.Status
+            const L = lib.List
+            const Node = L.Node
+            const .{ Deep } = Node
+        )");
+        checkUses(
+            "const Class = " + require + ".Entry.Class\n" + "const .{ Done } = " + require + ".Status\n" + "const .{ Node } = " + require +
+            ".List\n" + "const L = " + require + ".List\nconst Deep = L.Node.Deep\n"
+        );
+    }
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): a hub module exports a module whose class has nested types
+TEST_CASE_FIXTURE(BuiltinsFixture, "nested_types_come_through_exported_modules_and_keep_declared_types")
+{
+    ScopedFastFlag sff[] = {
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuauExportValueTypecheck, true},
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    fileResolver.source["game/Lib"] = R"(
+        export class Box<T>
+            public value: T
+            public class Lid
+                size: number
+            end
+            private class Hinge
+                size: number
+            end
+        end
+    )";
+    fileResolver.source["game/Hub"] = "export lib = require(game.Lib)";
+    fileResolver.source["game/Uses"] = R"(
+        --!strict
+        const hub = require(game.Hub)
+        const .{ Lid } = hub.lib.Box
+        const alias = hub.lib
+        const Other = alias.Box.Lid
+        local a: hub.lib.Box.Lid<number> = 1
+        local b: Lid<number> = 1
+        local c: Other<number> = 1
+        local d: alias.Box.Lid<number> = 1
+    )";
+
+    CheckResult result = getFrontend().check("game/Uses");
+    LUAU_REQUIRE_ERROR_COUNT(4, result);
+    for (const TypeError& error : result.errors)
+        CHECK_MESSAGE(get<TypeMismatch>(error), toString(error));
+
+    // `Lid` is the type declared in this scope. The type of a private class can't be named outside the class around it.
+    fileResolver.source["game/Kept"] = R"(
+        --!strict
+        type Lid = number
+        const .{ Box } = require(game.Lib)
+        const .{ Lid } = Box
+        local kept: Lid = 1
+        local hidden: Box.Hinge<number> = 1
+    )";
+    result = getFrontend().check("game/Kept");
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 6);
+    CHECK(get<UnknownSymbol>(result.errors[0]));
 }
 
 // A class's type comes with its value however the module exports it and however it's imported
