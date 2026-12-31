@@ -111,4 +111,25 @@ assert(table.find(alike, Second) == 1)
 assert(table.discard(alike, Second, 1) == 1)
 assert(#alike == 2 and alike[1] == "other" and rawequal(alike[2], Second))
 
+-- a class that reaches a trait only through another trait's `needs` may leave the trait's expected scoped fields without a
+-- value. Such a field reads as nil until a write gives it one.
+trait ShelfLabel
+    expect public scoped static label: any
+    expect public scoped shared badge: any
+end
+trait ShelfItem needs ShelfLabel
+end
+class ShelfJar implements ShelfItem
+end
+class ShelfCrate implements ShelfItem
+end
+do
+    assert(ShelfJar:ShelfLabel.label == nil and ShelfJar:ShelfLabel.badge == nil)
+    ShelfJar:ShelfLabel.label = { "jam" }
+    ShelfCrate:ShelfLabel.badge = "wood"
+    collectgarbage()
+    assert(ShelfJar:ShelfLabel.label[1] == "jam" and ShelfJar:ShelfLabel.badge == nil)
+    assert(ShelfCrate:ShelfLabel.badge == "wood" and ShelfCrate():ShelfLabel.badge == "wood" and ShelfCrate:ShelfLabel.label == nil)
+end
+
 return 'OK'
