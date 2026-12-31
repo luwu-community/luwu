@@ -28,11 +28,6 @@ namespace Luau
 static_assert(LWBC_VERSION_TARGET >= LWBC_VERSION_MIN && LWBC_VERSION_TARGET <= LWBC_VERSION_MAX, "Invalid bytecode version setup");
 static_assert(LWBC_VERSION_WIP > LWBC_VERSION_MAX && LWBC_VERSION_WIP < LWBC_MAGIC, "Invalid bytecode version setup");
 
-static const uint32_t kMaxConstantCount = 1 << 23;
-static const uint32_t kMaxClosureCount = 1 << 15;
-
-static const int kMaxJumpDistance = 1 << 23;
-
 static int log2(int v)
 {
     LUAU_ASSERT(v);
@@ -498,10 +493,9 @@ int32_t BytecodeBuilder::addConstantClosure(uint32_t fid)
     return addConstant(k, c);
 }
 
-uint32_t BytecodeBuilder::addFbSlot(LuauFeedbackType t)
+uint32_t BytecodeBuilder::addCallTargetSlot(uint32_t pc)
 {
-    LUAU_ASSERT(t == LuauFeedbackType::LFT_CALLTARGET);
-    fbSlots.push_back(uint32_t(getInstructionCount()));
+    fbSlots.push_back(pc);
     return uint32_t(fbSlots.size() - 1);
 }
 
@@ -1975,7 +1969,10 @@ void BytecodeBuilder::validateInstructions() const
             VREG(LUAU_INSN_A(insn));
             VREG(LUAU_INSN_B(insn));
             VCONST(insns[i + 1], String);
-            LUAU_ASSERT(LUAU_INSN_OP(insns[i + 2]) == LOP_CALLFB || LUAU_INSN_OP(insns[i + 2]) == LOP_CALL || LUAU_INSN_OP(insns[i + 2]) == LOP_TAILCALL);
+            LUAU_ASSERT(
+                LUAU_INSN_OP(insns[i + 2]) == LOP_CALLFB || LUAU_INSN_OP(insns[i + 2]) == LOP_CALL || LUAU_INSN_OP(insns[i + 2]) == LOP_TAILCALL ||
+                LUAU_INSN_OP(insns[i + 2]) == LOP_CMPPROTO
+            );
             break;
 
         case LOP_CALL:
@@ -2323,6 +2320,7 @@ void BytecodeBuilder::validateInstructions() const
             LUAU_ASSERT((insns[i + 1] & ~(0xffu | 0x80000000u)) == 0);
             break;
 
+        case LOP_GETCLOSUREUPVAL:
         case LOP_GETOBJECTMEMBER:
         case LOP_SETOBJECTMEMBER:
             VREG(LUAU_INSN_A(insn));
@@ -2575,8 +2573,8 @@ void BytecodeBuilder::validateVariadic() const
             // variadic sequence since they are never executed if FASTCALL does anything, so it's okay to skip their validation until CALL
             // (we can't simply start a variadic sequence here because that would trigger assertions during linked CALL validation)
         }
-        else if (op == LOP_CLOSEUPVALS || op == LOP_NAMECALL || op == LOP_GETIMPORT || op == LOP_MOVE || op == LOP_GETUPVAL || op == LOP_GETGLOBAL ||
-                 op == LOP_GETTABLEKS || op == LOP_COVERAGE || op == LOP_GETQUALIFIED)
+        else if (op == LOP_CLOSEUPVALS || op == LOP_NAMECALL || op == LOP_GETIMPORT || op == LOP_MOVE || op == LOP_GETUPVAL || op == LOP_GETCLOSUREUPVAL ||
+                 op == LOP_GETGLOBAL || op == LOP_GETTABLEKS || op == LOP_COVERAGE || op == LOP_GETQUALIFIED)
         {
             // instructions inside a variadic sequence must be neutral (can't change L->top)
             // while there are many neutral instructions like this, here we check that the instruction is one of the few
@@ -3534,6 +3532,10 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
             (*code & LBC_JUMPXISA_JUMPIFINSTANCE) ? "" : " NOT",
             (*code & LBC_JUMPXISA_CHECKCLASS) ? " CHECKCLASS" : ""
         );
+        break;
+
+    case LOP_GETCLOSUREUPVAL:
+        formatAppend(result, "GETCLOSUREUPVAL R%d R%d %d\n", LUAU_INSN_A(insn), LUAU_INSN_B(insn), LUAU_INSN_C(insn));
         break;
 
     case LOP_GETOBJECTMEMBER:
