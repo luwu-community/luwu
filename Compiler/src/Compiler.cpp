@@ -15118,13 +15118,9 @@ struct Compiler
             if (FFlag::LuauExportValueSyntax)
                 blockDepth++;
 
-<<<<<<< /tmp/traits-exp.nHa5/res.cpp
             preallocateHoistedBindings(stat);
 
-||||||| /tmp/traits-exp.nHa5/base.cpp
-=======
             bool terminatesEarly = false;
->>>>>>> /tmp/traits-exp.nHa5/ours.cpp
             std::vector<AssertProof> assertProofs;
 
             for (size_t i = 0; i < stat->body.size; ++i)
