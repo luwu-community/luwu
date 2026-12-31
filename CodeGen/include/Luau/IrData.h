@@ -479,8 +479,8 @@ enum class IrCmd : uint8_t
     // Luwu Classes (rfcs/classes): compute class.isinstance(value, class) as an int 0/1 --
     // true iff the value is an object whose class is exactly the given class.
     // A: tag (of the value)
-    // B: pointer (the value's gc pointer, LuauObject; only dereferenced when A == LUA_TOBJECT)
-    // C: pointer (the expected LuauClass)
+    // B: pointer (the value's gc pointer, Object; only dereferenced when A == LUA_TOBJECT)
+    // C: pointer (the expected Class)
     CLASS_ISINSTANCE,
 
     // Allocate new table
@@ -710,8 +710,8 @@ enum class IrCmd : uint8_t
     CHECK_NODE_VALUE,
 
     // Guard against a Luwu Classes object not being an instance of a specific class (see rfcs/classes)
-    // A: pointer (LuauObject)
-    // B: pointer (LuauClass, the expected class)
+    // A: pointer (Object)
+    // B: pointer (Class, the expected class)
     // C: block/vmexit/undef
     // When undef is specified instead of a block, execution is aborted on check failure
     CHECK_OBJECT_CLASS,
@@ -721,7 +721,7 @@ enum class IrCmd : uint8_t
     // instance members, or doesn't name the expected member) -- see rfcs/classes. Also jumps if
     // the member is private/const and this access isn't authorized from inside the owning class's
     // own methods (see emitClassMemberAuthX64); the interpreter fallback then raises the error.
-    // A: pointer (LuauObject)
+    // A: pointer (Object)
     // B: unsigned int (pcpos, used to read the live cached slot from bytecode)
     // C: Kn (expected member name)
     // D: block/undef
@@ -736,7 +736,7 @@ enum class IrCmd : uint8_t
     // Nothing is re-checked here -- no slot cache, no name compare, no private/const authorization, and
     // no bounds check either: the offset is inside the instance for any bytecode the compiler produced,
     // and invalid bytecode is the embedder's contract to keep. Not a guard, so it never branches.
-    // A: pointer (LuauObject)
+    // A: pointer (Object)
     // B: unsigned int (member offset)
     OBJECT_MEMBER_ADDR,
 
@@ -748,20 +748,33 @@ enum class IrCmd : uint8_t
     //    (luaR_checkprivateconstructor's rule).
     // Jumps if either check fails. For a private constructor used from outside the class, the fallback
     // then raises the error.
-    // A: pointer (LuauClass)
+    // A: pointer (Class)
     // B: block/vmexit/undef
     // When undef is specified instead of a block, execution is aborted on check failure
     CHECK_CLASS_FIELDS_CONSTRUCTIBLE,
 
     // Luwu Classes (rfcs/classes): allocate an object of a class with its members uninitialized
     // (luaR_newobjectuninit). Every member must be stored before anything can collect or observe it.
-    // A: pointer (LuauClass)
+    // A: pointer (Class)
     NEW_OBJECT,
+
+    // Luwu Traits (rfcs/classes/traits.md): guard that NEWOBJECT's ALLOC form can construct this class natively. The
+    // private constructor rule is CHECK_CLASS_FIELDS_CONSTRUCTIBLE's. Constant defaults are fine, since
+    // NEW_OBJECT_DEFAULTS copies them, but the class's statement has to have implemented its traits
+    // (ClassStage::AwaitingTraits). Jumps if a check fails; the fallback then raises the error.
+    // A: pointer (Class)
+    // B: block/vmexit/undef
+    CHECK_CLASS_ALLOCATABLE,
+
+    // Luwu Traits (rfcs/classes/traits.md): allocate an object of a class with its members set to their constant
+    // defaults (luaR_newobject), for NEWOBJECT's ALLOC form.
+    // A: pointer (Class)
+    NEW_OBJECT_DEFAULTS,
 
     // Try to get the address of a static member on a Luwu Classes class object using the cached
     // member slot at the given bytecode position, or jump if the slot is stale (out of range for
     // static members, or doesn't name the expected member) -- see rfcs/classes
-    // A: pointer (LuauClass)
+    // A: pointer (Class)
     // B: unsigned int (pcpos, used to read the live cached slot from bytecode)
     // C: Kn (expected member name)
     // D: block/undef
@@ -771,7 +784,7 @@ enum class IrCmd : uint8_t
     // Try to get the address of any member (instance field or static method) on a Luwu Classes
     // object using the cached member slot at the given bytecode position, or jump if the slot is
     // stale -- used for method resolution on NAMECALL, see rfcs/classes
-    // A: pointer (LuauObject)
+    // A: pointer (Object)
     // B: unsigned int (pcpos, used to read the live cached slot from bytecode)
     // C: Kn (expected member name)
     // D: block/undef
@@ -988,7 +1001,33 @@ enum class IrCmd : uint8_t
     // A: unsigned int (bytecode instruction index)
     // B: Rn (class)
     // C: Rn (member value)
+    // D: int (registers read from C on: 1, or twice the entry count of Luwu Traits' IMPLEMENTS form, see
+    //    LBC_NEWCLASSMEMBER_IMPLEMENTS)
     FALLBACK_NEWCLASSMEMBER,
+
+    // Luwu Traits (rfcs/classes/traits.md): LOP_INITTRAITS: lays out the next trait initializer's call frame at C, or
+    // writes nil there once every initializer has run (a jump on C's tag follows). Runs no Luau code.
+    // A: unsigned int (bytecode instruction index)
+    // B: Rn (how many initializers have run, read and written; the object and the arguments follow it)
+    // C: Rn (the call frame, written)
+    // D: int (how many `implements` arguments there are)
+    FALLBACK_INITTRAITS,
+
+    // Luwu Traits (rfcs/classes/traits.md): LOP_GETQUALIFIED, the class's version of a trait's member. Runs no Luau code,
+    // but raises when the class doesn't implement the trait.
+    // A: unsigned int (bytecode instruction index)
+    // B: Rn (target, written)
+    // C: Rn (object or class)
+    // D: Rn (trait)
+    FALLBACK_GETQUALIFIED,
+
+    // Luwu Traits (rfcs/classes/traits.md): LOP_SETQUALIFIED, a write to a trait's scoped field. Runs no Luau code, but
+    // raises when the field can't be written there.
+    // A: unsigned int (bytecode instruction index)
+    // B: Rn (value)
+    // C: Rn (object or class)
+    // D: Rn (trait)
+    FALLBACK_SETQUALIFIED,
 
     // Instruction that passes value through, it is produced by constant folding and users substitute it with the value
     // A: operand of any type
@@ -1073,6 +1112,8 @@ enum class IrCmd : uint8_t
 
     // Returns the string name of a type based on tag, alternative for type(x)
     // A: tag
+    // B: Rn (optional; Luwu Traits (rfcs/classes/traits.md): the value itself, read only when A is the class tag, since a trait is a class
+    //    value whose type is "trait")
     GET_TYPE,
 
     // Returns the string name of a type either from a __type metatable field or just based on the tag, alternative for typeof(x)
