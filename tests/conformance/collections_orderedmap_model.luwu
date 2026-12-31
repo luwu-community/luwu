@@ -13,7 +13,7 @@ const SEEDS = tonumber(seeds) or 12
 const STEPS = tonumber(steps) or 700
 const MOST_KEYS = tonumber(most_keys) or 420
 
---- Lets the collector take a few of its steps, which allocations pay for
+--- Allocates garbage until the collector has run a few steps
 local function nudge(amount)
     for i = 1, amount * 20 do
         const _ = { i, {} }
@@ -27,7 +27,7 @@ class Thing(id: number)
     end
 end
 
---- Whether two keys are the same key, written without asking a table or a map
+--- Whether a map should treat `a` and `b` as one key. It compares them without a table lookup.
 local function same(a, b)
     if typeof(a) == "bundle" and typeof(b) == "bundle" then
         if rawequal(a, b) then
@@ -172,7 +172,7 @@ local function run(seed)
     fillidentities(size + 16)
     const map = collections.OrderedMap()
     const model = Model()
-    -- how likely keys are added over removed changes, so that the size crosses each boundary many times
+    -- how many of 20 changes set a key. It changes during the run to make the size cross each boundary many times.
     local growing = 7
 
     local function value(step)
