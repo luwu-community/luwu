@@ -1305,4 +1305,10 @@ void applyDeprecatedAttribute(Property& prop, const AstArray<AstAttr*>& attribut
         prop.deprecatedSuggestion = *info->use;
 }
 
+void applyDeprecatedAttribute(TypeFun& typeFun, const AstArray<AstAttr*>& attributes)
+{
+    if (std::optional<AstAttr::DeprecatedInfo> info = findDeprecatedInfo(attributes))
+        typeFun.deprecatedInfo = std::make_shared<const AstAttr::DeprecatedInfo>(std::move(*info));
+}
+
 } // namespace Luau

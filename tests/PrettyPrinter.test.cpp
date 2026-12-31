@@ -2622,6 +2622,31 @@ TEST_CASE("pretty_print_explicit_type_instantiations")
     CHECK_EQ(code, prettyPrint(code, {}, true).code);
 }
 
+TEST_CASE("attributes_on_exported_types_and_classes")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauCstAttr, true},
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuauExportValueSyntax, true},
+    };
+
+    std::string code = R"(
+@[deprecated { use = "Dog" }]
+export type Puppy = string
+
+@deprecated   export   type Pup = string
+
+@deprecated
+export class Kitten
+end
+
+@deprecated   export   class Kit
+end
+    )";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+}
+
 TEST_CASE("export")
 {
     ScopedFastFlag sffs[] = {{FFlag::LuauExportValueSyntax, true}};

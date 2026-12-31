@@ -7675,6 +7675,99 @@ local t = {
     CHECK_EQ(keyedFunction->attributes.size, 0);
 }
 
+TEST_CASE_FIXTURE(Fixture, "attributes_on_exported_types_and_classes")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuauExportValueSyntax, true},
+    };
+
+    AstStatBlock* root = parse(R"(
+@[deprecated { use = "Dog" }]
+export type Puppy = string
+
+@deprecated export class Kitten end
+
+--@[deprecated]
+export type Chick = string
+
+--@[deprecated]
+export class Duckling end
+)");
+    REQUIRE_EQ(root->body.size, 4);
+
+    AstStatTypeAlias* puppy = root->body.data[0]->as<AstStatTypeAlias>();
+    REQUIRE(puppy);
+    CHECK(puppy->exported);
+    CHECK(findDeprecatedInfo(puppy->attributes));
+    CHECK_EQ(puppy->location.begin.line, 1);
+    REQUIRE(puppy->exportLocation);
+    CHECK_EQ(puppy->exportLocation->begin, Position(2, 0));
+
+    AstStatClass* kitten = root->body.data[1]->as<AstStatClass>();
+    REQUIRE(kitten);
+    CHECK(kitten->exported);
+    CHECK(kitten->name->isExported);
+    CHECK(findDeprecatedInfo(kitten->attributes));
+    REQUIRE(kitten->exportLocation);
+    CHECK_EQ(kitten->exportLocation->begin, Position(4, 12));
+
+    AstStatTypeAlias* chick = root->body.data[2]->as<AstStatTypeAlias>();
+    REQUIRE(chick);
+    CHECK(findDeprecatedInfo(chick->attributes));
+
+    AstStatClass* duckling = root->body.data[3]->as<AstStatClass>();
+    REQUIRE(duckling);
+    CHECK(findDeprecatedInfo(duckling->attributes));
+}
+
+TEST_CASE_FIXTURE(Fixture, "attributes_an_exported_type_or_class_cannot_take")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuauExportValueSyntax, true},
+    };
+
+    ParseResult result = tryParse(R"(
+@native export type Puppy = string
+@native export class Kitten end
+@deprecated export type function f(t) return t end
+)");
+
+    REQUIRE_EQ(result.errors.size(), 3);
+    CHECK_EQ(result.errors[0].getLocation(), Location(Position(1, 0), Position(1, 7)));
+    CHECK_EQ(result.errors[1].getLocation(), Location(Position(2, 0), Position(2, 7)));
+    CHECK_EQ(result.errors[2].getLocation().begin, Position(3, 0));
+
+    ParseOptions luau;
+    luau.language = Language::Luau;
+    result = tryParse("@deprecated export type Puppy = string", luau);
+    REQUIRE_EQ(result.errors.size(), 1);
+    CHECK(result.errors[0].getMessage().find("--@[deprecated]") != std::string::npos);
+
+    result = tryParse("--@[deprecated]\nexport type Puppy = string", luau);
+    CHECK(result.errors.empty());
+
+    ParseOptions analysis;
+    analysis.analysisErrors = true;
+    result = tryParse("--@[deprecated]\nexport type function f(t) return t end", analysis);
+    CHECK_EQ(result.errors.size(), 1);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "typing_attributes_on_exports_has_no_cascades")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuauExportValueSyntax, true},
+    };
+
+    checkTypewriting(*this, "", "@deprecated export type Puppy = string", "\nlocal _x = 1\n");
+    checkTypewriting(*this, "", "@deprecated ", "export type Puppy = string\nlocal _x = 1\n");
+}
+
 TEST_CASE_FIXTURE(Fixture, "attributes_on_a_type_function_are_an_error")
 {
     ScopedFastFlag betterAttributes{FFlag::LuwuAttributesEverywhere, true};

@@ -873,12 +873,7 @@ AstStat* Parser::parseStat()
             }
             else if (current.type == Lexeme::Name && AstName(current.name) == "type")
             {
-                validateAttributeContexts(commentAttributes, AstAttr::Context::TypeAlias);
-
-                Position typeKeywordPosition = current.location.begin;
-                Location typeKeywordLocation = current.location;
-                nextLexeme();
-                return parseTypeAlias(expr->location, /* exported= */ true, typeKeywordPosition, typeKeywordLocation, commentAttributes);
+                return parseExportedType(expr->location, expr->location, commentAttributes);
             }
         }
         // TODO: remove with LuauExportValueSyntax
@@ -1971,6 +1966,11 @@ AstStat* Parser::parseAttributeStat()
         {
             Location keywordLoc = lexer.current().location;
             nextLexeme();
+
+            const bool exportsType = lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "type";
+            if (FFlag::LuwuAttributesEverywhere && exportsType)
+                return parseExportedType(attributeStart, keywordLoc, attributes);
+
             return parseExportValue(attributeStart, keywordLoc, attributes, FFlag::LuauCstAttr ? &cstAttrLists : nullptr);
         }
 
@@ -2243,6 +2243,25 @@ AstStat* Parser::parseReturn()
     }
 
     return node;
+}
+
+AstStat* Parser::parseExportedType(const Location& start, const Location& exportLocation, const AstArray<AstAttr*>& attributes)
+{
+    const Location typeKeywordLocation = lexer.current().location;
+    nextLexeme();
+
+    const bool isTypeFunction = lexer.current().type == Lexeme::ReservedFunction;
+    if (!isTypeFunction)
+        validateAttributeContexts(attributes, AstAttr::Context::TypeAlias);
+    else if (attributes.size != 0 && !attributes.data[0]->comment)
+        report(Location(start, typeKeywordLocation), "Attributes cannot be applied to a type function");
+    else
+        reportStatementAttributes(attributes);
+
+    AstStat* stat = parseTypeAlias(start, /* exported= */ true, typeKeywordLocation.begin, typeKeywordLocation, attributes);
+    if (AstStatTypeAlias* alias = stat->as<AstStatTypeAlias>())
+        alias->exportLocation = exportLocation;
+    return stat;
 }
 
 // type Name [`<' varlist `>'] `=' Type
@@ -3722,7 +3741,20 @@ AstStat* Parser::parseExportValue(
         return stat;
     };
 
-    if (attributes.size != 0 && lexer.current().type != Lexeme::ReservedFunction)
+    const bool exportsClass = lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "class";
+    const bool takesAttributes = lexer.current().type == Lexeme::ReservedFunction || (FFlag::LuwuAttributesEverywhere && exportsClass);
+
+    // One error for a half-typed `@deprecated export typ`. The word is skipped because parsing it as a statement reports a second one.
+    const bool halfTyped = lexer.current().type == Lexeme::Name && !exportsClass && AstName(lexer.current().name) != "const";
+    if (FFlag::LuwuAttributesEverywhere && attributes.size != 0 && halfTyped)
+    {
+        const std::string found = lexer.current().toString();
+        const Location location = lexer.current().location;
+        nextLexeme();
+        return reportStatError(location, {}, {}, "Expected 'function' after export declaration with attribute, but got %s instead", found.c_str());
+    }
+
+    if (attributes.size != 0 && !takesAttributes)
     {
         report(
             lexer.current().location,
@@ -3775,16 +3807,21 @@ AstStat* Parser::parseExportValue(
 
         return exportLocalStat(parseLocal(start, constKeywordLocation, {nullptr, 0}, true), constKeywordLocation);
     }
-    else if (lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "class")
+    else if (exportsClass)
     {
         if (!FFlag::LuwuClasses)
             return reportLuwuFeatureStat(start, {}, kClassesFeature);
 
+        if (FFlag::LuwuAttributesEverywhere)
+            validateAttributeContexts(attributes, AstAttr::Context::Class);
+
         Location classKeywordLocation = lexer.current().location;
         nextLexeme();
-        auto stat = parseClassStat(start, /*exported*/ true, classKeywordLocation);
+        auto stat = parseClassStat(start, /*exported*/ true, classKeywordLocation, attributes);
         if (auto classStat = stat->as<AstStatClass>())
         {
+            classStat->exportLocation = keywordLocation;
+
             if (!checkDuplicateExport(classStat->name->name, classStat->name->location))
                 report(classStat->name->location, "Duplicate exported class '%s'", classStat->name->name.value);
 

@@ -470,4 +470,7 @@ bool isInsideClassDeclaration(const ExternType* cls, const ModuleName& moduleNam
  */
 void applyDeprecatedAttribute(Property& prop, const AstArray<AstAttr*>& attributes);
 
+// The same for a type or class. Modules that import it read the attribute from the TypeFun.
+void applyDeprecatedAttribute(TypeFun& typeFun, const AstArray<AstAttr*>& attributes);
+
 } // namespace Luau

@@ -1278,8 +1278,7 @@ struct Printer
 
                 visualizeAttributesOf(a->attributes, nullptr);
 
-                if (a->exported)
-                    writer.keyword("export");
+                visualizeExportKeyword(a->exported, a->exportLocation);
 
                 if (cstNode)
                     advance(cstNode->typeKeywordPosition);
@@ -1406,8 +1405,7 @@ struct Printer
         {
             visualizeAttributesOf(c->attributes, nullptr);
 
-            if (c->exported)
-                writer.keyword("export");
+            visualizeExportKeyword(c->exported, c->exportLocation);
 
             // With attributes the statement starts at them rather than at `class`, so advance to the
             // keyword instead of assuming we are already sitting on it.
@@ -1854,6 +1852,17 @@ struct Printer
                 visualize(*elseif.falseExpr);
             }
         }
+    }
+
+    // Prints the `export` of a type or class. Attributes can put it on a later line than the statement's start.
+    void visualizeExportKeyword(bool exported, const std::optional<Location>& exportLocation)
+    {
+        if (!exported)
+            return;
+
+        if (exportLocation)
+            advance(exportLocation->begin);
+        writer.keyword("export");
     }
 
     void visualizeAttribute(AstAttr& attribute)
