@@ -25,6 +25,7 @@
 #include <vector>
 
 LUAU_FASTFLAG(LuauExportValueSyntax)
+LUAU_FASTFLAG(DebugLuwuFinalBindings)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuauCyclicRequireShortCircuit)
 
@@ -1253,8 +1254,18 @@ TEST_CASE_FIXTURE(ReplWithPathFixture, "RequireExportMixed")
 
 TEST_CASE_FIXTURE(ReplWithPathFixture, "RequireExportMutualRecursion")
 {
+    // Final bindings make some lines of the module errors
+    ScopedFastFlag noFinalBindings{FFlag::DebugLuwuFinalBindings, false};
     ScopedFastFlag sffs[] = {{FFlag::LuauExportValueSyntax, true}};
     std::string path = getLuauDirectory(PathType::Relative) + "/tests/require/without_config/export_keyword/require_export_mutual_recursion";
+    runProtectedRequire(path);
+    assertOutputContainsAll({"true"});
+}
+
+TEST_CASE_FIXTURE(ReplWithPathFixture, "RequireExportFinal")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuauExportValueSyntax, true}, {FFlag::DebugLuwuFinalBindings, true}};
+    std::string path = getLuauDirectory(PathType::Relative) + "/tests/require/without_config/export_keyword/require_export_final";
     runProtectedRequire(path);
     assertOutputContainsAll({"true"});
 }
@@ -1277,6 +1288,8 @@ TEST_CASE_FIXTURE(ReplWithPathFixture, "RequireExportMutatedTable")
 
 TEST_CASE_FIXTURE(ReplWithPathFixture, "RequireExportShadowing")
 {
+    // Final bindings make some lines of the module errors
+    ScopedFastFlag noFinalBindings{FFlag::DebugLuwuFinalBindings, false};
     ScopedFastFlag sffs[] = {{FFlag::LuauExportValueSyntax, true}};
     std::string path = getLuauDirectory(PathType::Relative) + "/tests/require/without_config/export_keyword/require_export_shadowing";
     runProtectedRequire(path);
@@ -1293,6 +1306,8 @@ TEST_CASE_FIXTURE(ReplWithPathFixture, "RequireExportTypeWithReturn")
 
 TEST_CASE_FIXTURE(ReplWithPathFixture, "RequireExportConstError")
 {
+    // Final bindings make some lines of the module errors
+    ScopedFastFlag noFinalBindings{FFlag::DebugLuwuFinalBindings, false};
     ScopedFastFlag sffs[] = {{FFlag::LuauExportValueSyntax, true}};
     std::string path = getLuauDirectory(PathType::Relative) + "/tests/require/without_config/export_keyword/export_const_error";
     runProtectedRequire(path);

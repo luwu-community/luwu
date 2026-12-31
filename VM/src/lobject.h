@@ -757,6 +757,18 @@ typedef struct LuaTable
 // every error still comes from the C method.
 typedef int (*luaR_FastMethod)(lua_State* L, struct Object* self, StkId res, StkId args, int nargs);
 
+// Luwu Classes (rfcs/classes): the class statement a class comes from
+typedef struct ClassOrigin
+{
+    // The class constant the class was copied from, when its statement can run more than once (luaR_newclassfor).
+    // Proto::ownerclass of its functions is that constant because every run has the same protos.
+    struct Class* declaration;
+    TString* source; // NULL for a class made in C
+    int line;
+    bool isinloop; // LBC_CLASSSHAPE_INLOOP
+    bool istagbody; // LBC_CLASSSHAPE_TAGBODY
+} ClassOrigin;
+
 // No member has this offset
 #define LUAR_NOMEMBER UINT32_MAX
 
@@ -1025,6 +1037,7 @@ typedef struct Class
     // with `outerclass`.
     TString* nameinouter;
 
+    ClassOrigin origin;
 } Class;
 
 

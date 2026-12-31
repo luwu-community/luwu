@@ -27,4 +27,18 @@ std::string toString(const Symbol& name)
     return name.global.value;
 }
 
+Symbol symbolOf(const AstStatClass& declaration)
+{
+    return declaration.bindsLocal() ? Symbol{declaration.name} : Symbol{declaration.name->name};
+}
+
+Symbol symbolRead(const AstExpr* expr)
+{
+    if (const AstExprLocal* local = expr->as<AstExprLocal>())
+        return local->local;
+    if (const AstExprGlobal* global = expr->as<AstExprGlobal>())
+        return global->name;
+    return {};
+}
+
 } // namespace Luau
