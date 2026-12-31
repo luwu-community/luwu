@@ -5002,10 +5002,11 @@ void luaR_setqualified(lua_State* L, const TValue* receiver, const TValue* trait
             luaG_errortext(L, "%s:%s.%s is shared between all objects of its class and cannot be mutated through this object; mutate it through class '%s' instead", getstr(cls->name), getstr(trait->name), getstr(name), getstr(cls->name))
         );
 
-    // the class implements the trait, so luaR_implementqualified gave every scoped field an entry
-    LuaTable* names = luaR_qualifiedtable(L, cls, trait, false);
-    LUAU_ASSERT(names);
+    // A class that reaches the trait only through `needs` may have no value for an expected `scoped shared` or `scoped
+    // static` field (luaR_implementqualified), and no table for the trait either
+    LuaTable* names = luaR_qualifiedtable(L, cls, trait, true);
     TValue* entry = luaH_setstr(L, names, name);
+    LUAU_ASSERT(!objectfield || ttisnumber(entry));
 
     if (objectfield)
     {
