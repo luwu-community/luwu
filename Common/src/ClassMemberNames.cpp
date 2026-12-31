@@ -60,6 +60,10 @@ const ClassMemberName kNames[] = {
 
     {"__call", ClassMemberNameKind::Metamethod, kBoth, kSharedPlacement, kNoPlacement, false, "(self, ...)", ClassMemberNameReturn::Anything, false, ClassMemberNameAccess::Public},
     {"__iter", ClassMemberNameKind::Metamethod, kBoth, kSharedPlacement, kAnyPlacement, false, "(self)", ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
+    // Luwu Push and Pop Operators (rfcs/push-pop-operators.md): `<+` and `<-` call these. Completion leaves them out while
+    // the operators are behind a Debug flag.
+    {"__push", ClassMemberNameKind::Metamethod, kBoth, kSharedPlacement, kAnyPlacement, false, nullptr, ClassMemberNameReturn::Anything, true, ClassMemberNameAccess::Public},
+    {"__pop", ClassMemberNameKind::Metamethod, kBoth, kSharedPlacement, kAnyPlacement, false, nullptr, ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
     // Luwu Integers (rfcs/integers.md): `integer.cast` and calling a mode convert a value through it, so it isn't a tag method
     {"__tointeger", ClassMemberNameKind::Metamethod, kBoth, kSharedPlacement, kAnyPlacement, false, "(self): integer", ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
 
