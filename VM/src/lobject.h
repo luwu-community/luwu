@@ -717,6 +717,12 @@ typedef struct Member
     // read, or 0. A static member may share its name with a member only objects read: `offsetsbyname` has the objects'
     // member, and reads through the class value continue to this one (luaR_classvalueoffset).
     uint16_t nextnamesake;
+    // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the member's position,
+    // from 1, or 0 for none. The member's placement says which values read it.
+    // Objects read the positions of their fields and of members with LBC_CLASSMEMBER_OBJECTS. A class or trait value reads
+    // the positions of the members it can read.
+    // luaR_buildpositions makes `objectpositions` and `valuepositions` from it.
+    uint8_t position;
     // Luwu Traits (rfcs/classes/traits.md): who may provide a trait's expected member, a LuauClassExpectTarget, or 0 when
     // anyone may
     uint8_t expectedfrom;
@@ -915,11 +921,26 @@ typedef struct Class
     struct LuaTable* reflectioncache;
 
     // Luwu Destructuring (rfcs/destructuring.md): what a positional pattern `.(a, b)` reads from an object of this class.
-    // `objectpositions[i]` is the offset of the member at position i: a primary constructor's parameters, in order.
-    // `objectpositioncount` is -1 for a class whose objects can't be destructured positionally (no primary constructor),
-    // and `objectpositions` is NULL while it's 0 or less. Owned by this class object; freed in luaR_freeclass.
+    // `objectpositions[i]` is the offset of the member at position i: a primary constructor's parameters in order,
+    // unless the class gives positions itself (rfcs/classes/positional-fields-pattern-matching-destructuring.md).
+    // `objectpositioncount` is -1 for a class whose objects can't be destructured positionally (no primary constructor
+    // and no positions), and `objectpositions` is NULL while it's 0 or less. A trait's positions are the ones it expects
+    // of its classes, which may skip: a skipped one is UINT32_MAX. Owned by this class object; freed in luaR_freeclass.
     uint32_t* objectpositions;
     int objectpositioncount;
+
+    // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): what `Cls.1` and `.(a) = Cls`
+    // read from the class or trait value, like `objectpositions` for objects: the offset of the member at each
+    // position. -1 without any, and NULL while 0 or less.
+    uint32_t* valuepositions;
+    int valuepositioncount;
+
+    // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the offset of the field
+    // each primary constructor parameter fills, in parameter order, which a class's positions needn't follow.
+    // `parametercount` is -1 for a class without a primary constructor, and `parameterfields` is NULL while it's 0
+    // or less. Owned by this class object; freed in luaR_freeclass.
+    uint32_t* parameterfields;
+    int parametercount;
 
     // Luwu builtin classes: what `typeof` gives an object of this builtin class ("bundle", "vec", ...), or NULL for
     // "object". Marked in traverseclass.

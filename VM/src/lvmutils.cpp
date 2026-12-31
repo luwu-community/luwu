@@ -205,25 +205,32 @@ void luaV_gettablefor(lua_State* L, const TValue* t, TValue* key, StkId val, con
     luaG_raiseabout(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_OVERFLOW, t, luaG_errortext(L, "'__index' chain too long; possible loop"));
 }
 
-void luaV_getpositional(lua_State* L, const TValue* t, int position, StkId val)
+// Writes the member at `offsetnum` of the object `t`. `key` is the member's name.
+static LUAU_FORCEINLINE void setobjectmember(lua_State* L, const TValue* t, const TValue* key, uint32_t offsetnum, StkId val)
 {
-    if (LUAU_UNLIKELY(FFlag::LuwuClasses && ttisobject(t)))
+    Object* inst = objectvalue(t);
+    LUAU_ASSERT(offsetnum < inst->lclass->membercount);
+    if (offsetnum >= inst->lclass->fieldcount && (inst->lclass->members[offsetnum].flags & LBC_CLASSMEMBER_FIELD))
+        luaR_sharedfieldwriteerror(L, inst, key);
+    if (offsetnum >= inst->lclass->fieldcount)
+        luaG_indexerror(L, t, key);
+    if (LUAU_UNLIKELY((inst->lclass->hasprivatemembers || inst->lclass->hasconstmembers)))
     {
-        Object* inst = objectvalue(t);
-        Class* lco = inst->lclass;
-
-        // a class without a primary constructor has -1 positions
-        if (position >= lco->objectpositioncount)
-            luaG_positionalerror(L, lco, position);
-
-        uint32_t offset = lco->objectpositions[position];
-        if (LUAU_UNLIKELY(luaR_needsaccesscheck(lco, offset)))
-            luaR_checkprivateaccessat(L, lco, offset);
-        setobj2s(L, val, luaR_lookupmemberatoffset(inst, offset));
-        return;
+        Closure* cl = nullptr;
+        if (isLua(L->ci))
+            cl = clvalue(L->ci->func);
+        if (inst->lclass->hasprivatemembers)
+            luaR_checkprivateaccessfast(L, key, inst->lclass, cl, offsetnum);
+        if (inst->lclass->hasconstmembers)
+            luaR_checkconstassignfast(L, key, inst, cl, offsetnum);
     }
+    setobj2class(L, &luaR_members(inst)[offsetnum], val);
+    luaC_barrier(L, inst, val);
+}
 
-    // only objects have positions: a table's numbers are keys
+// Luwu Destructuring (rfcs/destructuring.md): raises that `t` isn't a kind of value that has positions
+static l_noret nopositions(lua_State* L, const TValue* t, int position)
+{
     TString* message = luaG_errortext(
         L,
         "value of type %s does not have a constant positional member at offset %d; did you mean to use runtime indexing syntax [%d] instead?",
@@ -238,6 +245,96 @@ void luaV_getpositional(lua_State* L, const TValue* t, int position, StkId val)
     setobj(L, &fields[2], t);
     setnvalue(&fields[3], position + 1);
     luaG_raisewithvalues(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_NOTINDEXABLE, LUWU_NAME_NONE, fields, 4, message);
+}
+
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): reads the member at `offset` of a
+// trait value by its name. A trait can have two members with one name. The lookup by name picks the right one.
+static LUAU_NOINLINE void gettraitpositional(lua_State* L, const TValue* t, uint32_t offset, StkId val)
+{
+    TValue key;
+    setsvalue(L, &key, classvalue(t)->members[offset].name);
+    luaV_gettable(L, t, &key, val);
+}
+
+void luaV_getpositional(lua_State* L, const TValue* t, int position, StkId val)
+{
+    // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): reading a position of a
+    // class or trait value runs the same access checks as reading that member by name
+    if (LUAU_UNLIKELY(FFlag::LuwuClasses && ttisclass(t)))
+    {
+        Class* lco = classvalue(t);
+        // a gap the class's traits fill once it implements them
+        bool missing = position >= lco->valuepositioncount || lco->valuepositions[position] == UINT32_MAX;
+        if (missing)
+            luaG_positionalerror(L, lco, position, /* onvalue= */ true);
+
+        uint32_t offset = lco->valuepositions[position];
+        if (lco->istrait)
+        {
+            gettraitpositional(L, t, offset, val);
+            return;
+        }
+
+        // the class value reads every member in `valuepositions`. Only private access is left to check.
+        LUAU_ASSERT(luaR_classvalueoffset(lco, lco->members[offset].name) == offset);
+        if (LUAU_UNLIKELY(luaR_needsaccesscheck(lco, offset)))
+            luaR_checkprivateaccessat(L, lco, offset);
+        setobj2s(L, val, &lco->slots[offset - lco->fieldcount]);
+        return;
+    }
+
+    if (LUAU_UNLIKELY(FFlag::LuwuClasses && ttisobject(t)))
+    {
+        Object* inst = objectvalue(t);
+        Class* lco = inst->lclass;
+
+        // a class without a primary constructor or positions has -1
+        if (position >= lco->objectpositioncount)
+            luaG_positionalerror(L, lco, position, /* onvalue= */ false);
+
+        // every object's class has implemented its traits, which fill the gaps a class's positions can have before then
+        uint32_t offset = lco->objectpositions[position];
+        LUAU_ASSERT(offset != UINT32_MAX);
+        if (LUAU_UNLIKELY(luaR_needsaccesscheck(lco, offset)))
+            luaR_checkprivateaccessat(L, lco, offset);
+        setobj2s(L, val, luaR_lookupmemberatoffset(inst, offset));
+        return;
+    }
+
+    // only objects have positions: a table's numbers are keys
+    nopositions(L, t, position);
+}
+
+void luaV_setpositional(lua_State* L, const TValue* t, int position, StkId val)
+{
+    bool onvalue = ttisclass(t);
+    if (LUAU_UNLIKELY(FFlag::LuwuClasses && (onvalue || ttisobject(t))))
+    {
+        Class* lco = onvalue ? classvalue(t) : objectvalue(t)->lclass;
+        int count = onvalue ? lco->valuepositioncount : lco->objectpositioncount;
+        uint32_t offset = position < count ? (onvalue ? lco->valuepositions[position] : lco->objectpositions[position]) : UINT32_MAX;
+        if (offset == UINT32_MAX)
+            luaG_positionalerror(L, lco, position, onvalue);
+
+        // the class holds the name, so it stays alive
+        TValue key;
+        setsvalue(L, &key, lco->members[offset].name);
+        // a trait can have two members with one name. The lookup by name picks the right one.
+        if (lco->istrait)
+        {
+            luaV_settable(L, t, &key, val);
+            return;
+        }
+
+        LUAU_ASSERT((onvalue ? luaR_classvalueoffset(lco, &key) : luaR_memberoffset(lco, &key)) == offset);
+        if (onvalue)
+            luaR_setclassfield(L, lco, &key, isLua(L->ci) ? clvalue(L->ci->func) : nullptr, offset, val);
+        else
+            setobjectmember(L, t, &key, offset, val);
+        return;
+    }
+
+    nopositions(L, t, position);
 }
 
 // Luwu bundles: whether `.(...)` can build a bundle; when it can't, building one raises
@@ -410,23 +507,7 @@ void luaV_settable(lua_State* L, const TValue* t, TValue* key, StkId val)
             if (ttisnil(offset) || uint32_t(nvalue(offset)) >= inst->lclass->objectmembercount)
                 luaG_missingmembererror(L, t, key);
             const uint32_t offsetnum = uint32_t(nvalue(offset));
-            LUAU_ASSERT(offsetnum < inst->lclass->membercount);
-            if (offsetnum >= inst->lclass->fieldcount && (inst->lclass->members[offsetnum].flags & LBC_CLASSMEMBER_FIELD))
-                luaR_sharedfieldwriteerror(L, inst, key);
-            if (offsetnum >= inst->lclass->fieldcount)
-                luaG_indexerror(L, t, key);
-            if (LUAU_UNLIKELY((inst->lclass->hasprivatemembers || inst->lclass->hasconstmembers)))
-            {
-                Closure* cl = nullptr;
-                if (isLua(L->ci))
-                    cl = clvalue(L->ci->func);
-                if (inst->lclass->hasprivatemembers)
-                    luaR_checkprivateaccessfast(L, key, inst->lclass, cl, offsetnum);
-                if (inst->lclass->hasconstmembers)
-                    luaR_checkconstassignfast(L, key, inst, cl, offsetnum);
-            }
-            setobj2class(L, &luaR_members(inst)[offsetnum], val);
-            luaC_barrier(L, inst, val);
+            setobjectmember(L, t, key, offsetnum, val);
             return;
         }
         else if (LUAU_UNLIKELY(FFlag::LuwuClasses && ttisclass(t)))
