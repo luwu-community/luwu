@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace Luau
 {
@@ -39,9 +40,61 @@ std::unique_ptr<ErasedFact> makePrivateNestedReadsFact(
     DenseHashMap<AstExprIndexName*, AstLocal*>& reads
 );
 
+// Luwu Classes (rfcs/classes): records the declaration that each class, trait, enum, and tag statement binds to a local. Two
+// declarations of one name in different scopes have different locals.
+std::unique_ptr<ErasedFact> makeDeclarationsFact(DenseHashMap<AstLocal*, AstStatClass*>& declarations);
+
 // Luwu Classes (rfcs/classes): collects every type name a scope can declare (type aliases, type functions and generic
 // parameters) for classFromType, which has no scopes and must not resolve a name one of these may shadow.
 std::unique_ptr<ErasedFact> makeShadowingTypeNamesFact(DenseHashSet<AstName>& typeNames);
+
+// Luwu Tags (rfcs/tags.md): what the compiler has to know about the module's `tag Name(value: T)` declarations to compile
+// their calls in place
+struct ValueTags
+{
+    struct Declaration
+    {
+        AstStatClass* decl;
+        // the function whose body has the statement, or nullptr outside functions
+        AstExprFunction* enclosing;
+    };
+
+    struct Call
+    {
+        AstExprCall* call;
+        AstLocal* local;
+        AstName global;
+        // the call is in some tag's default
+        bool inDefault;
+    };
+
+    // Filled by the module walk
+    std::vector<Declaration> declarations;
+    std::vector<Call> calls;
+    DenseHashSet<AstLocal*> localsRead{nullptr};
+    DenseHashSet<AstName> globalsRead{AstName()};
+
+    // The declaration a name reads: a local in a function or block, and a global at the top level of the module
+    DenseHashMap<AstLocal*, AstStatClass*> byLocal{nullptr};
+    DenseHashMap<AstName, AstStatClass*> byName{AstName()};
+    // The calls that make a tag in place. Each has the default's expression compiled into it.
+    DenseHashSet<AstExprCall*> direct{nullptr};
+    // The calls of a known tag whose `with` body has a `__wrap`. The tag holds what `__wrap` returns.
+    DenseHashMap<AstExprCall*, AstStatClass*> wrapped{nullptr};
+    // The tags that keep their default as a function because some other call can reach the tag
+    DenseHashSet<AstStatClass*> storesDefault{nullptr};
+
+    // Computes the fields above from what the walk found
+    void resolve();
+
+    static AstExpr* defaultOf(const AstStatClass* decl)
+    {
+        const AstArray<AstExpr*>& defaults = decl->primaryConstructor->argsDefaults;
+        return defaults.size > 0 ? defaults.data[0] : nullptr;
+    }
+};
+
+std::unique_ptr<ErasedFact> makeValueTagsFact(ValueTags& tags);
 
 } // namespace Compile
 } // namespace Luau

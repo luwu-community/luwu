@@ -26,6 +26,7 @@ LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
+LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuauExportValueTypecheck)
 
@@ -540,6 +541,85 @@ print(parent, children)
     )");
 
     LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+// Luwu Tags (rfcs/tags.md): a bodyless tag has a parent and a name, like a class
+TEST_CASE_FIXTURE(BuiltinsFixture, "class_parent_and_name_take_tags")
+{
+    ScopedFastFlag flags[]{
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuTags, true},
+    };
+
+    CheckResult result = check(R"(
+enum Status
+    tag Working
+end
+local parent: (class | trait)? = class.parent(Status.Working)
+local name: string = class.name(Status.Working)
+local children: { class | trait | tag } = class.children(Status)
+print(parent, name, children)
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+// Luwu Tags (rfcs/tags.md)
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "tags_are_named_by_scope")
+{
+    ScopedFastFlag tags{FFlag::DebugLuwuTags, true};
+
+    LUAU_REQUIRE_NO_ERRORS(check(R"(
+trait Status
+    associated enum Markers
+        trait Blocked end
+        trait Complete end
+    end
+    variant enum WaitingOn needs Markers.Blocked
+        associated tag Manager, Director
+        type Whom = Manager | Director
+        variant tag Approval(who: Whom)
+    end
+    variant tag Finished, WasAlreadyDone implements Markers.Complete
+
+    function next(self): WaitingOn
+        return WaitingOn.Approval(WaitingOn.Director)
+    end
+end
+const complete: Status.Markers.Complete = Status.Finished
+const alsoComplete: Status.Markers.Complete = Status.WasAlreadyDone
+const blocked: Status.Markers.Blocked = Status.Finished:next()
+    )"));
+}
+
+// Luwu Tags (rfcs/tags.md): one error per trait whose fields a tag without a class would need, given or expected
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "a_tag_cannot_implement_a_trait_with_fields")
+{
+    ScopedFastFlag tags{FFlag::DebugLuwuTags, true};
+
+    CheckResult result = check(R"(
+trait Correspondence
+    expect id: string
+    expect sender: string
+end
+trait Counted
+    count = 0
+end
+trait Named
+    shared label = "name"
+end
+tag InstantMessage implements Correspondence
+tag One implements Counted
+tag Two implements Named
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 11);
+    CHECK_EQ(result.errors[1].location.begin.line, 12);
+    CHECK(toString(result.errors[0]).find("it cannot have fields") != std::string::npos);
 }
 
 // Luwu Nested Declarations (rfcs/nested-declarations.md): a declared trait in a definition file holds nested classes, which
@@ -1214,6 +1294,96 @@ trait Reshaped needs Shape end
     REQUIRE(reshaped);
     CHECK(reshaped->userIsTrait);
     CHECK_EQ(result.errors[2].location.begin.line, 15);
+}
+
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "a_variants_tag_singleton_and_associated_tags_are_not_the_enum")
+{
+    ScopedFastFlag tags{FFlag::DebugLuwuTags, true};
+
+    CheckResult result = check(R"(
+enum Job
+    variant tag Idle
+    variant tag Running(name: string)
+    associated tag Note
+    associated tag Memo(text: string)
+end
+
+local function show(job: Job) return job end
+
+show(Job.Idle)
+show(Job.Running("x"))
+
+show(Job.Running)
+show(Job.Note)
+show(Job.Memo("x"))
+show(Job.Memo)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(4, result);
+    for (size_t i = 0; i < 4; ++i)
+        CHECK_EQ(result.errors[i].location.begin.line, 13 + i);
+    CHECK(toString(result.errors[0]).find("Call 'Running(...)'") != std::string::npos);
+}
+
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "trait_of_an_enum_refuses_its_tags")
+{
+    ScopedFastFlag tags{FFlag::DebugLuwuTags, true};
+
+    CheckResult result = check(R"(
+enum Job
+    variant tag Idle
+    variant tag Running(name: string)
+end
+
+local function pick(which: trait<Job>): trait<Job> return which end
+
+local itself: trait<Job> = Job
+local idle: Job = pick(Job).Idle
+
+pick(Job.Idle)
+pick(Job.Running("x"))
+pick(Job.Running)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    for (size_t i = 0; i < 3; ++i)
+        CHECK_EQ(result.errors[i].location.begin.line, 11 + i);
+}
+
+// Luwu Tags (rfcs/tags.md): a tag as a default gives its enum too, and a comma list's tags all get its traits
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "a_default_that_is_a_tag_gives_its_enum")
+{
+    ScopedFastFlag tags{FFlag::DebugLuwuTags, true};
+
+    CheckResult result = check(R"(
+enum Status
+    associated trait Complete end
+    variant tag Todo
+    variant tag Finished, Dropped implements Status.Complete
+
+    function describe(self): string
+        return "status"
+    end
+end
+
+class Task(name: string, status = Status.Todo)
+    function describe(self): string
+        return self.status:describe()
+    end
+end
+
+tag Boxed(status = Status.Todo)
+local function update(status = Status.Todo)
+    return status
+end
+
+local complete: { Status.Complete } = { Status.Finished, Status.Dropped }
+local status = update(Status.Dropped)
+print(complete, Task("a", Status.Finished), Boxed(Status.Dropped))
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("Status", toString(requireType("status")));
 }
 
 // Luwu Nested Declarations (rfcs/nested-declarations.md): a private nested class is for all code in the body it's declared

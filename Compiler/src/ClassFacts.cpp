@@ -108,6 +108,144 @@ struct ClassLexicalOwners
 
 LUWU_REGISTER_FACT(ClassLexicalOwners);
 
+// Finds the `tag Name(value: T)` declarations, the calls on names, and the names read any other way
+struct ValueTagsFact
+{
+    static constexpr const char* kName = "ValueTags";
+
+    using Handles = NodeKinds<AstStatClass, AstExprFunction, AstExprCall, AstExprLocal, AstExprGlobal>;
+    using Ignores = Concat<
+        NodeKinds<AstStatTypeAlias, AstStatTypeFunction>,
+        Without<Without<Without<ClassFactIgnores, AstExprCall>, AstExprLocal>, AstExprGlobal>>;
+
+    ValueTags& tags;
+    std::vector<AstExprFunction*> functions;
+    DenseHashSet<AstExpr*> callees{nullptr};
+    // How many `tag Name(value: T)` statements the walk is inside, whose only expression is the default
+    size_t defaults = 0;
+
+    explicit ValueTagsFact(ValueTags& tags)
+        : tags(tags)
+    {
+    }
+
+    void enter(AstStatClass* node, WalkContext& context)
+    {
+        if (node->tagKind != AstTagKind::OneValue)
+            return;
+
+        defaults++;
+        tags.declarations.push_back({node, functions.empty() ? nullptr : functions.back()});
+    }
+
+    void exit(AstStatClass* node, WalkContext& context)
+    {
+        if (node->tagKind == AstTagKind::OneValue)
+            defaults--;
+    }
+
+    void enter(AstExprFunction* node, WalkContext& context)
+    {
+        functions.push_back(node);
+    }
+
+    void exit(AstExprFunction* node, WalkContext& context)
+    {
+        functions.pop_back();
+    }
+
+    void enter(AstExprCall* node, WalkContext& context)
+    {
+        AstExpr* callee = node->func;
+        while (AstExprGroup* group = callee->as<AstExprGroup>())
+            callee = group->expr;
+
+        AstExprLocal* local = callee->as<AstExprLocal>();
+        AstExprGlobal* global = callee->as<AstExprGlobal>();
+        if (node->self || (!local && !global))
+            return;
+
+        callees.insert(callee);
+        tags.calls.push_back({node, local ? local->local : nullptr, global ? global->name : AstName(), defaults > 0});
+    }
+
+    void enter(AstExprLocal* node, WalkContext& context)
+    {
+        if (!callees.contains(node))
+            tags.localsRead.insert(node->local);
+    }
+
+    void enter(AstExprGlobal* node, WalkContext& context)
+    {
+        if (!callees.contains(node))
+            tags.globalsRead.insert(node->name);
+    }
+
+    // Names and calls in an unknown node are recorded like any other
+    void fallback(AstNode* node, WalkContext& context, bool entering) {}
+};
+
+LUWU_REGISTER_FACT(ValueTagsFact);
+
+void ValueTags::resolve()
+{
+    for (const Declaration& declaration : declarations)
+    {
+        AstStatClass* decl = declaration.decl;
+        // a nested tag is read by its path (`Outer.Some`), and code that isn't in this module can reach an exported one. A
+        // trait's functions reach the tag through `Self`.
+        bool reachedElsewhere = decl->exported || decl->outerClass || decl->implements.size > 0;
+        bool read = false;
+
+        if (decl->tagStatement.isLocal)
+        {
+            byLocal[decl->name] = decl;
+            read = localsRead.contains(decl->name);
+        }
+        else if (!decl->outerClass)
+        {
+            byName[decl->name->name] = decl;
+            read = globalsRead.contains(decl->name->name);
+        }
+
+        if (defaultOf(decl) && (reachedElsewhere || read))
+            storesDefault.insert(decl);
+    }
+
+    for (const Call& call : calls)
+    {
+        AstStatClass** found = call.local ? byLocal.find(call.local) : byName.find(call.global);
+        if (!found)
+            continue;
+
+        // Code above a top-level declaration can run before it, when the tag is still nil. A default compiled into itself
+        // wouldn't end, and tags whose defaults use each other would grow with every level.
+        AstStatClass* decl = *found;
+        bool above = !decl->tagStatement.isLocal && call.call->location.begin < decl->location.begin;
+        bool expands = call.inDefault && defaultOf(decl);
+
+        // the constructor checks who may call it
+        bool checksCaller = decl->hasPrivateTagConstructor();
+        bool wraps = decl->tagWrap() != nullptr;
+
+        if (!above && !expands && !checksCaller && !wraps)
+        {
+            direct.insert(call.call);
+            continue;
+        }
+
+        if (!above && !expands && !checksCaller)
+            wrapped[call.call] = decl;
+        if (defaultOf(decl))
+            storesDefault.insert(decl);
+    }
+}
+
+std::unique_ptr<ErasedFact> makeValueTagsFact(ValueTags& tags)
+{
+    return std::make_unique<ErasedFactOf<ValueTagsFact>>(tags);
+}
+
 struct PrivateNestedReads
 {
     static constexpr const char* kName = "PrivateNestedReads";
@@ -166,6 +304,36 @@ struct PrivateNestedReads
 
 LUWU_REGISTER_FACT(PrivateNestedReads);
 
+struct Declarations
+{
+    static constexpr const char* kName = "Declarations";
+
+    using Handles = NodeKinds<AstStatClass>;
+    using Ignores = Concat<NodeKinds<AstStatTypeAlias, AstStatTypeFunction, AstExprFunction>, ClassFactIgnores>;
+
+    DenseHashMap<AstLocal*, AstStatClass*>& declarations;
+
+    explicit Declarations(DenseHashMap<AstLocal*, AstStatClass*>& declarations)
+        : declarations(declarations)
+    {
+    }
+
+    void enter(AstStatClass* node, WalkContext& context)
+    {
+        declarations[node->name] = node;
+    }
+
+    // Every declaration is an AstStatClass
+    void fallback(AstNode* node, WalkContext& context, bool entering) {}
+};
+
+LUWU_REGISTER_FACT(Declarations);
+
+std::unique_ptr<ErasedFact> makeDeclarationsFact(DenseHashMap<AstLocal*, AstStatClass*>& declarations)
+{
+    return std::make_unique<ErasedFactOf<Declarations>>(declarations);
+}
+
 // Every name a type alias, type function or generic parameter declares. Generic parameters of function types count
 // wherever the function type is written.
 struct ShadowingTypeNames
@@ -217,6 +385,9 @@ struct ShadowingTypeNames
 
     void enter(AstStatClass* node, WalkContext& context)
     {
+        // Luwu Tags (rfcs/tags.md): a tag declared in a function or block can share its name with a top-level class
+        if (node->tagStatement.isLocal)
+            typeNames.insert(node->name->name);
         addGenerics(node->generics);
     }
 
