@@ -9784,6 +9784,259 @@ TEST_CASE("CollectionsHostCApi")
     }
 }
 
+// Calls `call` on a stack holding only the global `value` and expects an error containing `message`
+static void checkHostCallRaises(lua_State* L, lua_CFunction call, const char* message)
+{
+    int top = lua_gettop(L);
+    lua_pushcfunction(L, call, "call");
+    lua_getglobal(L, "value");
+    REQUIRE(lua_pcall(L, 1, 0, 0) == LUA_ERRRUN);
+    CAPTURE(lua_tostring(L, -1));
+    CHECK(strstr(lua_tostring(L, -1), message) != nullptr);
+    lua_settop(L, top);
+}
+
+// Luwu collections: a host can't reach a container's storage block or have an `OrderedMap` read as a table
+TEST_CASE("CollectionsHostCannotCorruptStorage")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    const char* source = R"(
+        value = collections.OrderedMap()
+        for i = 1, 300 do value:set(`k{i}`, i) end
+        value:remove("k7")
+        class Copy storage = 0 end
+        Copier = Copy
+        function verify()
+            assert(#value == 299 and value:at(7) == "k8" and value:get("k300") == 300 and value:index("k300") == 299)
+            local count = 0
+            for key, entry in value do
+                count += 1
+                assert(key == `k{entry}`)
+            end
+            assert(count == 299)
+        end
+    )";
+    REQUIRE(runNativeClassSource(L, source, 0) == LUA_OK);
+
+    SUBCASE("the storage field can't be read, written, or copied")
+    {
+        for (const char* made : {"value = value", "value = collections.Vec(1, 2)", "value = collections.VecDeque(1, 2)"})
+        {
+            REQUIRE(runNativeClassSource(L, made, 0) == LUA_OK);
+            const char* message = "'storage' is a private member";
+            checkHostCallRaises(L, [](lua_State* L) { return lua_getfield(L, 1, "storage"), 0; }, message);
+            checkHostCallRaises(
+                L,
+                [](lua_State* L)
+                {
+                    lua_pushstring(L, "storage");
+                    return lua_gettable(L, 1), 0;
+                },
+                message
+            );
+            checkHostCallRaises(
+                L,
+                [](lua_State* L)
+                {
+                    lua_pushnil(L);
+                    return lua_setfield(L, 1, "storage"), 0;
+                },
+                message
+            );
+            checkHostCallRaises(
+                L,
+                [](lua_State* L)
+                {
+                    lua_pushstring(L, "storage");
+                    lua_pushlightuserdata(L, L);
+                    return lua_settable(L, 1), 0;
+                },
+                message
+            );
+            checkHostCallRaises(
+                L,
+                [](lua_State* L)
+                {
+                    lua_getglobal(L, "Copier");
+                    lua_pushvalue(L, 1);
+                    return lua_newobject(L, -2), 0;
+                },
+                message
+            );
+        }
+    }
+
+    SUBCASE("a function for tables raises")
+    {
+        const lua_CFunction calls[] = {
+            [](lua_State* L)
+            {
+                lua_pushnil(L);
+                return lua_next(L, 1), 0;
+            },
+            [](lua_State* L) { return lua_rawiter(L, 1, 0), 0; },
+            [](lua_State* L)
+            {
+                lua_pushstring(L, "k1");
+                return lua_rawget(L, 1), 0;
+            },
+            [](lua_State* L) { return lua_rawgeti(L, 1, 1), 0; },
+            [](lua_State* L) { return lua_rawgetfield(L, 1, "k1"), 0; },
+            [](lua_State* L) { return lua_rawgetptagged(L, 1, L, 0), 0; },
+            [](lua_State* L)
+            {
+                lua_pushstring(L, "k1");
+                lua_pushnumber(L, 1);
+                return lua_rawset(L, 1), 0;
+            },
+            [](lua_State* L)
+            {
+                lua_pushnumber(L, 1);
+                return lua_rawseti(L, 1, 1), 0;
+            },
+            [](lua_State* L)
+            {
+                lua_pushnumber(L, 1);
+                return lua_rawsetfield(L, 1, "k1"), 0;
+            },
+            [](lua_State* L)
+            {
+                lua_pushnumber(L, 1);
+                return lua_rawsetptagged(L, 1, L, 0), 0;
+            },
+            [](lua_State* L) { return lua_setreadonly(L, 1, true), 0; },
+            [](lua_State* L) { return lua_getreadonly(L, 1), 0; },
+            [](lua_State* L) { return lua_setsafeenv(L, 1, true), 0; },
+            [](lua_State* L) { return lua_cleartable(L, 1), 0; },
+            [](lua_State* L) { return lua_clonetable(L, 1), 0; },
+            [](lua_State* L)
+            {
+                lua_newtable(L);
+                lua_pushvalue(L, 1);
+                return lua_setmetatable(L, -2), 0;
+            },
+            [](lua_State* L)
+            {
+                lua_pushcfunction(L, [](lua_State*) { return 0; }, "f");
+                lua_pushvalue(L, 1);
+                return lua_setfenv(L, -2), 0;
+            },
+            [](lua_State* L) { return lua_replace(L, LUA_GLOBALSINDEX), 0; },
+        };
+        for (lua_CFunction call : calls)
+            checkHostCallRaises(L, call, "expected a table, got orderedmap");
+
+        checkHostCallRaises(
+            L,
+            [](lua_State* L)
+            {
+                lua_newtable(L);
+                return lua_setmetatable(L, 1), 0;
+            },
+            "cannot set the metatable"
+        );
+        checkHostCallRaises(L, [](lua_State* L) { return luaL_checktype(L, 1, LUA_TTABLE), 0; }, "table expected, got orderedmap");
+        checkHostCallRaises(L, [](lua_State* L) { return luaL_checkudata(L, 1, "Handle"), 0; }, "Handle expected, got orderedmap");
+        checkHostCallRaises(L, [](lua_State* L) { return luaL_checkbuffer(L, 1, nullptr), 0; }, "buffer expected, got orderedmap");
+        checkHostCallRaises(L, [](lua_State* L) { return lua_getfieldcount(L, 1), 0; }, "is a builtin class");
+        checkHostCallRaises(L, [](lua_State* L) { return lua_getfieldslot(L, 1, 1), 0; }, "is a builtin class");
+        checkHostCallRaises(
+            L,
+            [](lua_State* L)
+            {
+                lua_pushnil(L);
+                return lua_setfieldslot(L, 1, 1), 0;
+            },
+            "is a builtin class"
+        );
+
+        lua_getglobal(L, "value");
+        int count = 0;
+        lua_VecView view;
+        CHECK(lua_touserdata(L, -1) == nullptr);
+        CHECK(lua_tolightuserdata(L, -1) == nullptr);
+        CHECK(lua_tonativeobject(L, -1) == nullptr);
+        CHECK(lua_tobuffer(L, -1, nullptr) == nullptr);
+        CHECK(lua_unpackbundle(L, -1) == -1);
+        CHECK(lua_vecdata(L, -1, LUA_VECNUMBER, 4, &count) == nullptr);
+        CHECK(!lua_vecview(L, -1, LUA_VECNUMBER, &view));
+        CHECK(!lua_getmetatable(L, -1));
+        lua_pop(L, 1);
+        REQUIRE(runNativeClassSource(L, "verify()", 0) == LUA_OK);
+    }
+
+    SUBCASE("lua_newobject runs the constructor")
+    {
+        lua_getglobal(L, "collections");
+        lua_getfield(L, -1, "OrderedMap");
+        lua_pushstring(L, "key");
+        lua_pushnumber(L, 5);
+        lua_packbundle(L, 2);
+        lua_newobject(L, -2);
+        lua_setglobal(L, "made");
+        REQUIRE(runNativeClassSource(L, "made:set(1, 2) assert(made:get('key') == 5 and #made == 2)", 0) == LUA_OK);
+    }
+
+    SUBCASE("light userdata keys with different tags are different keys, as in a table")
+    {
+        static char bytes[64];
+        for (int i = 0; i < 64; i++)
+        {
+            for (int tag = 0; tag < 3; tag++)
+            {
+                lua_getglobal(L, "value");
+                lua_getfield(L, -1, "set");
+                lua_insert(L, -2);
+                lua_pushlightuserdatatagged(L, bytes + i, tag);
+                lua_pushnumber(L, i * 3 + tag);
+                REQUIRE(lua_pcall(L, 3, 0, 0) == LUA_OK);
+            }
+        }
+        for (int i = 0; i < 64; i++)
+        {
+            for (int tag = 0; tag < 4; tag++)
+            {
+                lua_getglobal(L, "value");
+                lua_getfield(L, -1, "get");
+                lua_insert(L, -2);
+                lua_pushlightuserdatatagged(L, bytes + i, tag);
+                REQUIRE(lua_pcall(L, 2, 1, 0) == LUA_OK);
+                CHECK(lua_isnil(L, -1) == (tag == 3));
+                CHECK((tag == 3 || lua_tonumber(L, -1) == i * 3 + tag));
+                lua_pop(L, 1);
+            }
+        }
+    }
+
+    SUBCASE("opening the library again leaves the old maps usable or raises")
+    {
+        REQUIRE(runNativeClassSource(L, "old = value oldset = value.set", 0) == LUA_OK);
+        lua_pushcfunction(L, luaopen_collections, "open");
+        REQUIRE(lua_pcall(L, 0, 0, 0) == LUA_OK);
+        lua_gc(L, LUA_GCCOLLECT, 0);
+        const char* source = R"(
+            for i = 1, 40 do pcall(oldset, old, i, i) pcall(function() old:set(i, i) old:remove(i) for _ in old do end end) end
+            local map = collections.OrderedMap()
+            map:set(old, map)
+            assert(map:get(old) == map)
+        )";
+        REQUIRE(runNativeClassSource(L, source, 0) == LUA_OK);
+    }
+
+    // a full collection validates the heap in a build with HARDMEMTESTS
+    lua_gc(L, LUA_GCCOLLECT, 0);
+}
+
 // Luwu Native Classes: lua_implementtraits has nothing that finishes the class after an `__implemented` hook yields
 TEST_CASE("ImplementedHookCannotYieldOutOfImplementTraits")
 {
