@@ -2463,6 +2463,12 @@ AstName getIdentifier(AstExpr* node)
     return AstName();
 }
 
+bool isTypeNamed(const AstType* type, const char* name)
+{
+    const AstTypeReference* reference = type ? type->as<AstTypeReference>() : nullptr;
+    return reference && !reference->prefix && !reference->hasParameterList && reference->name == name;
+}
+
 // allow(copied-code): this is the shared version. A branch with a copy deletes the copy when it merges this one.
 AstExpr* unwrapGroup(AstExpr* expr)
 {
