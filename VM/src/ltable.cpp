@@ -300,6 +300,86 @@ int luaH_next(lua_State* L, LuaTable* t, StkId key)
     return 0; // no more elements
 }
 
+// Searches the array part from `startpos` up to the first nil for an element of type `valuetag` that `equals` accepts.
+template<typename Equals>
+static LUAU_FORCEINLINE int rawfindarray(
+    const LuaTable* t,
+    int startpos,
+    int valuetag,
+    Equals equals
+)
+{
+    for (int i = startpos - 1; i < t->sizearray; ++i)
+    {
+        const TValue* e = &t->array[i];
+
+        if (ttisnil(e))
+            break;
+
+        if (ttype(e) == valuetag && equals(e))
+            return i + 1;
+    }
+
+    return 0;
+}
+
+static LUAU_NOINLINE int rawfindnode(LuaTable* t, int startpos, const TValue* value)
+{
+    // cast to unsigned to avoid a signed integer overflow
+    for (unsigned i = unsigned(startpos); int(i) > 0; ++i)
+    {
+        const TValue* e = luaH_getnum(t, int(i));
+
+        if (ttisnil(e))
+            break;
+
+        if (luaO_rawequalObj(e, value))
+            return int(i);
+    }
+
+    return 0;
+}
+
+/*
+** returns the first index from `startpos' on whose element is raw-equal to
+** `value', or 0 when a nil element comes first.
+*/
+int luaH_rawfind(LuaTable* t, int startpos, const TValue* value)
+{
+    LUAU_ASSERT(startpos >= 1);
+
+    // Only a search that starts past the array part has to look at the hash part. When the array part is full, the table
+    // never stores the next index in the hash part (the boundary invariant), and a search inside the array part ends there.
+    if (startpos > t->sizearray)
+        return t->node == dummynode ? 0 : rawfindnode(t, startpos, value);
+
+    switch (ttype(value))
+    {
+    case LUA_TNIL:
+        return 0;
+    case LUA_TBOOLEAN:
+    {
+        int b = bvalue(value);
+        return rawfindarray(t, startpos, LUA_TBOOLEAN, [b](const TValue* e) { return bvalue(e) == b; });
+    }
+    case LUA_TNUMBER:
+    {
+        double n = nvalue(value);
+        return rawfindarray(t, startpos, LUA_TNUMBER, [n](const TValue* e) { return luai_numeq(nvalue(e), n); });
+    }
+    case LUA_TSTRING:
+    case LUA_TTABLE:
+    case LUA_TFUNCTION:
+    case LUA_TUSERDATA:
+    {
+        const GCObject* o = gcvalue(value);
+        return rawfindarray(t, startpos, ttype(value), [o](const TValue* e) { return gcvalue(e) == o; });
+    }
+    default:
+        return rawfindarray(t, startpos, ttype(value), [value](const TValue* e) { return luaO_rawequalObj(e, value) != 0; });
+    }
+}
+
 /*
 ** {=============================================================
 ** Rehash

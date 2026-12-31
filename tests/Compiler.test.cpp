@@ -523,12 +523,33 @@ RETURN R3 1
 
     CHECK_EQ("\n" + compileFunction0("local a, b, c = ...; return (a .. b) .. c"), R"(
 GETVARARGS R0 3
-MOVE R6 R0
-MOVE R7 R1
-CONCAT R4 R6 R7
+MOVE R5 R0
+MOVE R6 R1
+CONCAT R4 R5 R6
 MOVE R5 R2
 CONCAT R3 R4 R5
 RETURN R3 1
+)");
+}
+
+TEST_CASE("ConcatTopRegisterUse")
+{
+    // a call that is an operand runs in the operand's register without extra moves
+    CHECK_EQ("\n" + compileFunction0("local a, b = ...; return '{a=' .. tostring(a) .. ' b=' .. tostring(b) .. '}'"), R"(
+GETVARARGS R0 2
+LOADK R3 K0 ['{a=']
+FASTCALL1 63 R0 L0
+MOVE R5 R0
+GETIMPORT R4 2 [tostring]
+CALL R4 1 1
+L0: LOADK R5 K3 [' b=']
+FASTCALL1 63 R1 L1
+MOVE R7 R1
+GETIMPORT R6 2 [tostring]
+CALL R6 1 1
+L1: LOADK R7 K4 ['}']
+CONCAT R2 R3 R7
+RETURN R2 1
 )");
 }
 
@@ -3348,6 +3369,27 @@ until x ~= nil
             std::string(e.what()), "Local x used in the repeat..until condition is undefined because continue statement on line 6 jumps over it"
         );
     }
+}
+
+TEST_CASE("BlockThatLeavesClosesItsLocalsOnce")
+{
+    std::string bytecode = compileFunction(
+        R"(
+while true do
+    do
+        local x = 1
+        x = 2
+        print(function() return x end)
+        break
+    end
+end
+)",
+        1
+    );
+
+    size_t first = bytecode.find("CLOSEUPVALS");
+    REQUIRE(first != std::string::npos);
+    CHECK_EQ(bytecode.find("CLOSEUPVALS", first + 1), std::string::npos);
 }
 
 TEST_CASE("LoopContinueUntilCapture")
@@ -7437,6 +7479,58 @@ L3: RETURN R0 1
     );
 }
 
+TEST_CASE("LoopUnrollEmpty")
+{
+    // the cost model counts a loop that never runs as free, even when its body stops it from being unrolled
+    CHECK_EQ(
+        "\n" + compileFunction(
+                   R"(
+local t = {}
+
+for i=1,24 do
+    for j=1,0 do
+        j = ...
+        for k=1,8 do
+            t[k] = i * j * k
+        end
+    end
+end
+
+return t
+)",
+                   0,
+                   2
+               ),
+        R"(
+NEWTABLE R0 0 8
+RETURN R0 1
+)"
+    );
+
+    CHECK_EQ(
+        compileWithRemarks(R"(
+local t = {}
+
+for i=1,0 do
+    t[i] = ...
+end
+
+return t
+)"),
+        R"(
+-- remark: allocation: table hash 0
+local t = {}
+
+-- remark: loop unroll succeeded: empty loop
+for i=1,0 do
+    t[i] = ...
+end
+
+return t
+)"
+    );
+}
+
 TEST_CASE("LoopUnrollMutable")
 {
     // can't unroll loops that mutate iteration variable
@@ -8295,7 +8389,6 @@ NEWCLOSURE R2 P1
 CAPTURE REF R3
 CLOSEUPVALS R3
 JUMP L1
-CLOSEUPVALS R3
 L0: LOADNIL R2
 L1: MOVE R3 R2
 MOVE R4 R1
