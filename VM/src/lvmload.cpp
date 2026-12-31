@@ -817,6 +817,10 @@ static int loadsafe(
                 Class* lco = luaR_newclass(L, tsvalue(classname), numProperties, numStaticWithInit, hasConstDefaults, isTrait);
                 if (shapeFlags & LBC_CLASSSHAPE_IMPLEMENTS)
                     lco->stage = ClassStage::AwaitingTraits;
+                // Luwu Enums (rfcs/nested-declarations.md): read by luaR_collecttraits
+                if (isTrait)
+                    luaR_astrait(lco)->isenum = (shapeFlags & LBC_CLASSSHAPE_ENUM) != 0;
+                lco->isvariant = (shapeFlags & LBC_CLASSSHAPE_VARIANT) != 0;
 
                 // Luwu Destructuring (rfcs/destructuring.md): only a primary constructor's parameters have positions
                 LUAU_ASSERT(hasPrimaryInit || numPositional == 0);

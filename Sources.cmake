@@ -635,6 +635,7 @@ if(TARGET Luwu.UnitTest)
         tests/TypeInfer.cfa.test.cpp
         tests/Placement.test.cpp
         tests/TypeInfer.classes.test.cpp
+        tests/TypeInfer.nestedDeclarations.test.cpp
         tests/TypeInfer.const.test.cpp
         tests/TypeInfer.definitions.test.cpp
         tests/TypeInfer.typeInstantiations.test.cpp
