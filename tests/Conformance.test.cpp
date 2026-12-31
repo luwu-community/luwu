@@ -4007,6 +4007,296 @@ TEST_CASE("Interrupt")
     }
 }
 
+TEST_CASE("InterruptErrorsPassNestedProtectedCalls")
+{
+    // Every interrupt past the first 300 raises an error, like a host stopping a script at its time limit. Each script makes
+    // several protected calls per level. If the innermost call could catch every error, the script would run for 2^100 steps
+    // or more. After `kGiveUp` interrupts, the interrupt sets `state.stop` instead and the test fails.
+    static const int kGiveUp = 20000;
+    static int hits;
+
+    const char* scripts[] = {
+        // pcall
+        R"(
+            local x = setmetatable({}, { __add = pcall, __call = function(a, b)
+                if state.stop then return end
+                local _ = a + b
+                local _ = a + b
+            end })
+            while not state.stop do local _ = x + x end
+        )",
+        // pcall reached through __index, whose instruction has a second word
+        R"(
+            local x
+            x = setmetatable({}, { __index = pcall, __call = function(a, b)
+                if state.stop then return end
+                local _ = a.key
+                local _ = a.key
+            end })
+            while not state.stop do local _ = x.key end
+        )",
+        // xpcall with a handler that runs protected calls too
+        R"(
+            local x, y
+            local function body()
+                if state.stop then return end
+                local _ = x + y
+                local _ = x + y
+            end
+            local mt = { __add = xpcall, __call = body }
+            x = setmetatable({}, mt)
+            y = body
+            while not state.stop do local _ = x + y end
+        )",
+        // a coroutine that starts with xpcall, whose handler branches too
+        R"(
+            local wrap = setmetatable({}, { __add = coroutine.wrap })
+            local t = {}
+            local mt = {}
+            local function body()
+                if state.stop then return end
+                mt.__call = xpcall + wrap
+                t[body_ref.f] = 1
+                mt.__call = xpcall + wrap
+                t[body_ref.f] = 1
+            end
+            body_ref.f = body
+            mt.__newindex = pcall
+            local first = setmetatable({}, { __call = body })
+            setmetatable(t, mt)
+            while not state.stop do local _ = first + setmetatable({}, { __add = pcall }) end
+        )",
+        // xpcall with pcall as the handler
+        R"(
+            local x
+            x = setmetatable({}, { __add = xpcall, __call = function()
+                if state.stop then return end
+                local _ = x + pcall
+                local _ = x + pcall
+            end })
+            while not state.stop do local _ = x + pcall end
+        )",
+        // coroutine.resume on coroutines that a metamethod created
+        R"(
+            local create = setmetatable({}, { __add = coroutine.create })
+            local resume = setmetatable({}, { __add = coroutine.resume })
+            local function body()
+                if state.stop then return end
+                local _ = (body_ref.f + create) + resume
+                local _ = (body_ref.f + create) + resume
+            end
+            body_ref.f = body
+            while not state.stop do local _ = (body + create) + resume end
+        )",
+        // a coroutine whose body is pcall catches the raise and finishes normally
+        R"(
+            local create = setmetatable({}, { __add = coroutine.create })
+            local resume
+            resume = setmetatable({}, { __add = coroutine.resume, __call = function()
+                if state.stop then return end
+                local _ = (pcall + create) + resume
+                local _ = (pcall + create) + resume
+            end })
+            while not state.stop do local _ = (pcall + create) + resume end
+        )",
+        // the same through coroutine.wrap
+        R"(
+            local wrap = setmetatable({}, { __add = coroutine.wrap })
+            local call
+            call = setmetatable({}, { __add = pcall, __call = function()
+                if state.stop then return end
+                local _ = (pcall + wrap) + call
+                local _ = (pcall + wrap) + call
+            end })
+            while not state.stop do local _ = (pcall + wrap) + call end
+        )",
+        // protected calls made from a table.foreach callback inside a metamethod
+        R"(
+            local x
+            local list = {}
+            x = setmetatable({}, { __add = pcall, __call = function()
+                if state.stop then return end
+                local _ = x + x
+                table.foreach(list, pcall)
+                local _ = x + x
+            end })
+            list[x] = 1
+            while not state.stop do local _ = x + x end
+        )",
+        // ordinary calls
+        R"(
+            local function f()
+                if state.stop then return end
+                pcall(f)
+                pcall(f)
+                coroutine.resume(coroutine.create(f))
+                pcall(f)
+            end
+            while not state.stop do pcall(f) end
+        )",
+    };
+
+    for (const char* source : scripts)
+    {
+        for (bool inThread : {false, true})
+        {
+            CAPTURE(std::string(source));
+            CAPTURE(inThread);
+
+            StateRef globalState(luaL_newstate(), lua_close);
+            lua_State* GL = globalState.get();
+
+            if (codegen && luau_codegen_supported())
+                luau_codegen_create(GL);
+
+            luaL_openlibs(GL);
+            lua_newtable(GL);
+            lua_setglobal(GL, "state");
+            lua_newtable(GL);
+            lua_setglobal(GL, "body_ref");
+
+            hits = 0;
+            lua_callbacks(GL)->interrupt = [](lua_State* L, int gc)
+            {
+                if (gc >= 0)
+                    return;
+
+                hits++;
+
+                if (hits > kGiveUp)
+                {
+                    lua_rawcheckstack(L, 2);
+                    lua_getglobal(L, "state");
+                    lua_pushboolean(L, true);
+                    lua_setfield(L, -2, "stop");
+                    lua_pop(L, 1);
+                }
+                else if (hits > 300)
+                {
+                    luaL_error(L, "time limit");
+                }
+            };
+
+            lua_State* L = inThread ? lua_newthread(GL) : GL;
+
+            size_t bytecodeSize = 0;
+            char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
+            int result = luau_load(L, "=InterruptErrors", bytecode, bytecodeSize, 0);
+            free(bytecode);
+            REQUIRE(result == LUA_OK);
+
+            if (codegen && luau_codegen_supported())
+                luau_codegen_compile(L, -1);
+
+            int status = inThread ? lua_resume(L, nullptr, 0) : lua_pcall(L, 0, 0, 0);
+            CHECK(status != LUA_OK);
+            CHECK(hits < kGiveUp);
+
+            // the state still works once the host stops raising
+            lua_callbacks(GL)->interrupt = nullptr;
+            lua_settop(GL, 0);
+            lua_getglobal(GL, "tostring");
+            lua_pushinteger(GL, 1);
+            CHECK(lua_pcall(GL, 1, 1, 0) == LUA_OK);
+        }
+    }
+}
+
+// The extra interrupt after pcall catches an error can't yield. It must not run for a pcall that a CALL instruction started,
+// or a host that yields from its interrupt without checking lua_isyieldable would break.
+TEST_CASE("InterruptYieldsAroundPcall")
+{
+    const char* source = R"(
+        local caught = 0
+        for i = 1, 50 do
+            if not pcall(error, "x") then caught += 1 end
+            if not pcall(function() error("y") end) then caught += 1 end
+        end
+        return caught
+    )";
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* GL = globalState.get();
+    luaL_openlibs(GL);
+
+    // yields every other time because resuming runs the interrupt again for the same instruction
+    static bool yield;
+    yield = false;
+    lua_callbacks(GL)->interrupt = [](lua_State* L, int gc)
+    {
+        if (gc >= 0)
+            return;
+
+        yield = !yield;
+        if (yield)
+            lua_yield(L, 0);
+    };
+
+    lua_State* L = lua_newthread(GL);
+    size_t bytecodeSize = 0;
+    char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
+    int result = luau_load(L, "=InterruptYields", bytecode, bytecodeSize, 0);
+    free(bytecode);
+    REQUIRE(result == LUA_OK);
+
+    int yields = 0;
+    int status = LUA_YIELD;
+    while (status == LUA_YIELD)
+    {
+        status = lua_resume(L, nullptr, 0);
+        yields++;
+    }
+
+    REQUIRE(status == LUA_OK);
+    CHECK(yields > 100);
+    CHECK(lua_tointeger(L, -1) == 100);
+}
+
+// The calls double at each level because both keys of a table lead to the next level. Only table.foreach can run the
+// interrupt here: the script calls no Luwu function after start().
+TEST_CASE("InterruptStopsNestedForeach")
+{
+    const char* source = R"(
+        local t = {}
+        for i = 1, 18 do
+            t = { [t] = table.foreach, [table.clone(t)] = table.foreach }
+        end
+        start()
+        table.foreach(t, table.foreach)
+    )";
+
+    static int hits;
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    lua_pushcfunction(
+        L,
+        [](lua_State* L) -> int
+        {
+            hits = 0;
+            lua_callbacks(L)->interrupt = [](lua_State* L, int gc)
+            {
+                if (gc < 0 && ++hits > 100)
+                    luaL_error(L, "time limit");
+            };
+            return 0;
+        },
+        "start"
+    );
+    lua_setglobal(L, "start");
+
+    size_t bytecodeSize = 0;
+    char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
+    int result = luau_load(L, "=InterruptForeach", bytecode, bytecodeSize, 0);
+    free(bytecode);
+    REQUIRE(result == LUA_OK);
+
+    CHECK(lua_pcall(L, 0, 0, 0) == LUA_ERRRUN);
+    CHECK(hits == 101);
+}
+
 TEST_CASE("UserdataApi")
 {
     static int dtorhits = 0;
