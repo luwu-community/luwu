@@ -80,6 +80,9 @@ public:
         // Luwu Enums (rfcs/nested-declarations.md): LBC_CLASSSHAPE_ENUM and LBC_CLASSSHAPE_VARIANT
         bool isEnum = false;
         bool isVariant = false;
+        bool isInLoop = false; // LBC_CLASSSHAPE_INLOOP
+        bool isTagBody = false; // LBC_CLASSSHAPE_TAGBODY
+        int line = 0;          // where the class's name is declared
         // Luwu Traits (rfcs/classes/traits.md): the trait's expected members that name who may provide them
         // (LBC_CLASSSHAPE_EXPECTTARGETS), as a member index (properties, then methods) and a LuauClassExpectTarget
         std::vector<std::pair<uint32_t, uint8_t>> expectTargets;

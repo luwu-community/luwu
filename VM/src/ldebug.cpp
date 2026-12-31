@@ -1514,6 +1514,67 @@ l_noret luaG_readonlyerror(lua_State* L, const TValue* target)
     luaG_raiseerror(L, LUWU_BUILTIN_ERR_READONLY, 0, LUWU_ERRORAT_RUNNING, NULL, fields, 1);
 }
 
+// Where the statement of `origin` is, as seen from a class in module `from`
+static void describeorigin(
+    char* result,
+    size_t size,
+    const ClassOrigin& origin,
+    const TString* from
+)
+{
+    if (origin.source == from)
+    {
+        snprintf(result, size, "on line %d", origin.line);
+        return;
+    }
+
+    char chunkbuf[LUA_IDSIZE];
+    snprintf(result, size, "in module %s:%d", luaO_chunkid(chunkbuf, sizeof(chunkbuf), getstr(origin.source), origin.source->len), origin.line);
+}
+
+// Luwu Classes (rfcs/classes): describes `other` when its name alone can't tell it apart from `expected`: another run of the
+// same statement made it, or a different statement declares the same name. Returns false when the names differ. `kind` is
+// "tag" for the traits of two `with` bodies, and otherwise NULL.
+static bool describesamename(
+    char* result,
+    size_t size,
+    const Class* other,
+    const Class* expected,
+    const char* kind = NULL
+)
+{
+    const ClassOrigin& origin = other->origin;
+    if (other == expected || other->name != expected->name || !origin.source || !expected->origin.source)
+        return false;
+
+    const char* kinds = kind ? "tags" : "classes";
+    kind = kind ? kind : luaR_kindname(other);
+    const char* name = getstr(other->name);
+    if (luaR_isfromanotherrun(other, expected))
+    {
+        const char* article = strcmp(kind, "enum") == 0 ? "an" : "a";
+        const char* place = origin.isinloop ? "iteration of its enclosing loop" : "call to its enclosing function";
+        snprintf(result, size, "%s %s '%s' from a different %s", article, kind, name, place);
+        return true;
+    }
+
+    char otherplace[LUA_IDSIZE + 32];
+    char expectedplace[LUA_IDSIZE + 32];
+    describeorigin(otherplace, sizeof(otherplace), origin, expected->origin.source);
+    describeorigin(expectedplace, sizeof(expectedplace), expected->origin, origin.source);
+    snprintf(
+        result,
+        size,
+        "the %s '%s' defined %s, not the one defined %s (different %s with the same name)",
+        kind,
+        name,
+        otherplace,
+        expectedplace,
+        kinds
+    );
+    return true;
+}
+
 // Raises a PermissionDenied for the private member `key` of `owner`, a class, trait, enum, or tag. `kind` says which.
 static l_noret privateaccesserror(
     lua_State* L,
@@ -1530,15 +1591,39 @@ static l_noret privateaccesserror(
     luaG_raiseabout(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_PERMISSIONDENIED, owner, message);
 }
 
-l_noret luaG_privateaccesserror(lua_State* L, const TValue* p2, const Class* classdef)
+l_noret luaG_privateaccesserror(lua_State* L, const TValue* p2, const Class* classdef, const Class* accessor)
 {
     TValue owner;
     setclassvalue(L, &owner, const_cast<Class*>(classdef));
+
+    char described[LUA_IDSIZE * 3];
+    if (accessor && describesamename(described, sizeof(described), classdef, accessor))
+    {
+        TString* message = luaG_errortext(L, "'%s' is private to %s", getstr(tsvalue(p2)), described); // prose: user's wording
+        luaG_raiseabout(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_PERMISSIONDENIED, &owner, message);
+    }
+
     privateaccesserror(L, p2, &owner, classdef->name, luaR_kindname(classdef));
 }
 
-l_noret luaG_privatetagaccesserror(lua_State* L, const TValue* p2, const TValue* tag)
+l_noret luaG_privatetagaccesserror(
+    lua_State* L,
+    const TValue* p2,
+    const TValue* tag,
+    const Closure* accessor
+)
 {
+    const LuaTable* traits = luaY_traitsof(L->global, tag);
+    const Class* body = traits ? luaR_tagbody(traits) : NULL;
+    const Class* owner = luaR_ownerof(accessor);
+
+    char described[LUA_IDSIZE * 3];
+    if (body && owner && describesamename(described, sizeof(described), body, owner, "tag"))
+    {
+        TString* message = luaG_errortext(L, "'%s' is private to %s", getstr(tsvalue(p2)), described); // prose: user's wording
+        luaG_raiseabout(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_PERMISSIONDENIED, tag, message);
+    }
+
     privateaccesserror(L, p2, tag, luaY_name(L->global, tagid(tag)), "tag");
 }
 
@@ -1664,11 +1749,21 @@ l_noret luaG_indexerroratlua(lua_State* L, const TValue* p1, const TValue* p2)
 }
 // Luwu Classes (rfcs/classes): raised by construction, which may be running in the class's C
 // constructor (`pcall(C)`), so the location is the Lua code constructing rather than the running frame.
-l_noret luaG_privateconstructorerror(lua_State* L, const TValue* owner, const TString* name)
+l_noret luaG_privateconstructorerror(
+    lua_State* L,
+    const TValue* owner,
+    const TString* name,
+    const Class* accessor
+)
 {
     const char* t1 = getstr(name);
-    TString* message =
-        luaG_errortext(L, "the constructor of '%s' is private; '%s' can only be constructed inside %s's class scope", t1, t1, t1);
+    const LuaTable* tagtraits = ttistag(owner) ? luaY_traitsof(L->global, owner) : NULL;
+    const Class* ownerclass = tagtraits ? luaR_tagbody(tagtraits) : ttisclass(owner) ? classvalue(owner) : NULL;
+
+    char described[LUA_IDSIZE * 3];
+    TString* message = accessor && ownerclass && describesamename(described, sizeof(described), ownerclass, accessor, tagtraits ? "tag" : NULL)
+        ? luaG_errortext(L, "the constructor is private to %s", described) // prose: user's wording
+        : luaG_errortext(L, "the constructor of '%s' is private; '%s' can only be constructed inside %s's class scope", t1, t1, t1);
     luaG_raiseabout(L, LUWU_ERRORAT_NEARESTLUA, LUWU_BUILTIN_ERR_PERMISSIONDENIED, owner, message);
 }
 
@@ -1687,8 +1782,10 @@ l_noret luaG_classmethoderror(lua_State* L, const TValue* self, const Class* exp
     TString* message = NULL;
     if (ttisclass(self))
     {
-        const char* actualName = getstr(classvalue(self)->name);
-        message = luaG_errortext(L, "attempt to call class method '%s.%s' with 'Self' of class '%s'", expectedName, method, actualName);
+        char actual[LUA_IDSIZE * 3];
+        if (!describesamename(actual, sizeof(actual), classvalue(self), expected))
+            snprintf(actual, sizeof(actual), "class '%s'", getstr(classvalue(self)->name));
+        message = luaG_errortext(L, "attempt to call class method '%s.%s' with 'Self' of %s", expectedName, method, actual);
     }
     // Luwu Tags (rfcs/tags.md): only the tag itself can be `Self`. A value of the tag can't.
     else if (ttistag(self))
@@ -1728,6 +1825,7 @@ l_noret luaG_selfclasserror(lua_State* L, const TValue* self, const Class* expec
     const char* expectedName = getstr(expected->name);
     const char* method = getstr(methodName);
     char result[LUA_BUFFERSIZE];
+    char described[LUA_IDSIZE * 3];
 
     int specificIndexingSyntax = selfCall ? ':' : '.';
 
@@ -1735,7 +1833,13 @@ l_noret luaG_selfclasserror(lua_State* L, const TValue* self, const Class* expec
     if (ttistag(self))
     {
         const char* tagName = getstr(luaY_name(L->global, tagid(self)));
-        if (ttistagconstructor(self) && luaY_implements(L->global, self, expected))
+        const LuaTable* traits = luaY_traitsof(L->global, self);
+        const Class* body = traits ? luaR_tagbody(traits) : NULL;
+        if (body && describesamename(described, sizeof(described), body, expected, "tag"))
+            snprintf(
+                result, sizeof(result), "attempt to call method '%s%c%s' with 'self' of %s", expectedName, specificIndexingSyntax, method, described
+            );
+        else if (ttistagconstructor(self) && luaY_implements(L->global, self, expected))
             snprintf(
                 result,
                 sizeof(result),
@@ -1762,6 +1866,10 @@ l_noret luaG_selfclasserror(lua_State* L, const TValue* self, const Class* expec
             method,
             luaT_objtypename(L, self)
         );
+    }
+    else if (describesamename(described, sizeof(described), objectvalue(self)->lclass, expected))
+    {
+        snprintf(result, sizeof(result), "attempt to call method '%s.%s' with 'self' of %s", expectedName, method, described);
     }
     else if (selfCall)
     {
