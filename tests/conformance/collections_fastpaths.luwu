@@ -838,6 +838,50 @@ do
     end
 end
 
+-- the result of a fast method can go in the register its receiver or argument came from, and every other local stays
+do
+    local function chase(m, a, b, c)
+        const before, after = `{a} {b}`, `{c} {#m}`
+        local key, value = a, b
+        key, value = m:at(key)
+        value, key = key, m:get(key)
+        key = m:get(value)
+        value = m:get(m:at(c))
+        const copy = m
+        m = m:get(m)
+        b = copy:get(b)
+        a, b, c = b, copy:at(a)
+        assert(m == copy and before == "2 k3" and after == "1 5")
+        return key, value, a, b, c, before
+    end
+
+    local function sums(m, first, second, third)
+        local total, key, value = 0, nil, nil
+        for i = 1, 40 do
+            key, value = m:at(i % 5 + 1)
+            m:set(`new{i}`, i)
+            if type(value) == "number" then
+                total += value
+            end
+            assert(first == 1 and second == "two" and third == 3 and m:get(`new{i}`) == i)
+        end
+        return total, key
+    end
+
+    -- the calls repeat because native code takes over after the first ones
+    for _ = 1, 20 do
+        const map = collections.OrderedMap()
+        for i = 1, 4 do
+            map:set(`k{i}`, i)
+        end
+        map:set(map, map)
+        const key, value, a, b, c, before = chase(map, 2, "k3", 1)
+        assert(key == 2 and value == 1 and a == 3 and b == "k2" and c == 2 and before == "2 k3")
+        const total, last = sums(map, 1, "two", 3)
+        assert(total == 8 * (1 + 2 + 3 + 4) and last == "k1")
+    end
+end
+
 --- Its constructor reads `storage` from the object it's given
 class Copy
     storage = 0

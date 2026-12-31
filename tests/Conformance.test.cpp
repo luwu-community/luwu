@@ -5326,6 +5326,20 @@ TEST_CASE("CollectionsOrderedMap")
     runConformance("collections_orderedmap.luwu");
 }
 
+// The default seeds run here. The CLI can pass other ones to the script.
+TEST_CASE("CollectionsOrderedMapModel")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::LuwuNonePrimitive, true},
+    };
+
+    runConformance("collections_orderedmap_model.luwu");
+}
+
 // Growing allocations left before one fails, or -1 when none fail
 static long collectionsAllocationsLeft = -1;
 
@@ -10035,6 +10049,151 @@ TEST_CASE("CollectionsHostCannotCorruptStorage")
 
     // a full collection validates the heap in a build with HARDMEMTESTS
     lua_gc(L, LUA_GCCOLLECT, 0);
+}
+
+// Luwu collections: the collector frees the block of an `OrderedMap` and removed keys and values, and nothing a map still holds
+TEST_CASE("CollectionsOrderedMapMemory")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+    };
+
+    static int alive;
+    alive = 0;
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+    lua_pushcfunction(
+        L,
+        [](lua_State* L)
+        {
+            alive++;
+            lua_newuserdatadtor(L, 16, [](lua_State*, void*) { alive--; });
+            return 1;
+        },
+        "tracked"
+    );
+    lua_setglobal(L, "tracked");
+    lua_pushcfunction(
+        L,
+        [](lua_State* L)
+        {
+            lua_pushnumber(L, alive);
+            return 1;
+        },
+        "alive"
+    );
+    lua_setglobal(L, "alive");
+    lua_pushcfunction(
+        L,
+        [](lua_State* L)
+        {
+            lua_gc(L, luaL_optboolean(L, 1, false) ? LUA_GCCOLLECT : LUA_GCSTEP, 0);
+            return 0;
+        },
+        "collect"
+    );
+    lua_setglobal(L, "collect");
+
+    SUBCASE("memory returns to where it was, in the category the map was made in")
+    {
+        const char* make = R"(
+            for round = 1, 3 do
+                for _, size in { 0, 1, 3, 8, 9, 16, 17, 129, 300, 1100 } do
+                    local map = collections.OrderedMap()
+                    for i = 1, size do map:set(if i % 2 == 0 then i else {}, map) end
+                    for i = 2, size, 4 do map:remove(i) end
+                    for i = 4, size, 4 do map:move(i, 1) end
+                    map:set(map, bundle.pack(map))
+                end
+            end
+        )";
+        // the first run interns the strings and grows what stays
+        REQUIRE(runNativeClassSource(L, make, 0) == LUA_OK);
+        lua_gc(L, LUA_GCCOLLECT, 0);
+        lua_gc(L, LUA_GCCOLLECT, 0);
+        size_t before = lua_totalbytes(L, -1);
+        for (int i = 0; i < 5; i++)
+        {
+            lua_setmemcat(L, 5 + i);
+            REQUIRE(runNativeClassSource(L, make, 0) == LUA_OK);
+            CHECK(lua_totalbytes(L, 5 + i) > 0);
+            lua_setmemcat(L, 0);
+            lua_gc(L, LUA_GCCOLLECT, 0);
+            lua_gc(L, LUA_GCCOLLECT, 0);
+            CHECK(lua_totalbytes(L, 5 + i) == 0);
+        }
+        CHECK(lua_totalbytes(L, -1) <= before);
+    }
+
+    SUBCASE("a map made in one category grows in it while another one is active")
+    {
+        lua_setmemcat(L, 9);
+        REQUIRE(runNativeClassSource(L, "map = collections.OrderedMap() map:set(1, 1)", 0) == LUA_OK);
+        lua_setmemcat(L, 0);
+        size_t small = lua_totalbytes(L, 9);
+        REQUIRE(runNativeClassSource(L, "for i = 1, 1000 do map:set(i, i) end", 0) == LUA_OK);
+        CHECK(lua_totalbytes(L, 9) > small + 32000);
+        REQUIRE(runNativeClassSource(L, "map = nil", 0) == LUA_OK);
+        lua_gc(L, LUA_GCCOLLECT, 0);
+        lua_gc(L, LUA_GCCOLLECT, 0);
+        CHECK(lua_totalbytes(L, 9) == 0);
+    }
+
+    SUBCASE("keys and values live exactly as long as their entries, whatever the collector is doing")
+    {
+        // each write path gets a value nothing else holds between two steps of a collection
+        const char* source = R"(
+            local function run(size)
+                local map = collections.OrderedMap()
+                collect(true)
+                local base = alive()
+                for i = 1, size do
+                    collect()
+                    map:set(tracked(), tracked())
+                    collect()
+                    map:set(i, 0)
+                    map:set(i, tracked())
+                    collect()
+                    map.set(map, i, tracked())
+                    map:insert(math.random(#map), bundle.pack(tracked()), tracked())
+                    collect()
+                    map:insert(1, i, tracked())
+                    if i % 5 == 0 then
+                        map:move(i, #map)
+                        map:swap(i, i - 1)
+                    end
+                end
+                collect(true)
+                assert(#map == size * 3 and alive() - base == size * 5, `{alive() - base} alive of {size * 5}`)
+                for key, value in map do
+                    assert(type(value) == "userdata")
+                    assert(type(key) == "number" or type(key) == "userdata" or type(key[1]) == "userdata")
+                end
+                for i = 1, size do
+                    assert(type(map:remove(i)) == "userdata")
+                end
+                collect(true)
+                assert(alive() - base == size * 4, "removed values stay alive")
+                while #map > 0 do
+                    local key = map:at(math.random(#map))
+                    assert(type(map:remove(key)) == "userdata")
+                    key = nil
+                end
+                collect(true)
+                assert(alive() == base, "removed keys stay alive")
+            end
+            for _, size in { 1, 3, 9, 45, 130, 400 } do run(size) end
+        )";
+        int status = runNativeClassSource(L, source, 0);
+        if (status != LUA_OK)
+            MESSAGE(lua_tostring(L, -1));
+        REQUIRE(status == LUA_OK);
+    }
 }
 
 // Luwu Native Classes: lua_implementtraits has nothing that finishes the class after an `__implemented` hook yields

@@ -76,4 +76,50 @@ for size = 1, 40 do
     end
 end
 
+-- `sort` and the constructor allocate too, and an order cut into chunks joins when its map grows
+local function sort(map)
+    map:sort(function(a, b)
+        return tostring(a) > tostring(b)
+    end)
+end
+
+local function insertmiddle(map)
+    map:insert(#map // 2 + 1, {}, "middle")
+end
+
+for _, size in { 2, 9, 129, 255, 256, 257, 512 } do
+    for failing = 0, 8 do
+        const map = filled(size)
+        map:move(size, 1)
+        failallocationsafter(failing)
+        const added = pcall(insertmiddle, map)
+        failallocationsafter(-1)
+        assert(#map == size + (if added then 1 else 0) and map:at(1) == size)
+        check(map)
+
+        failallocationsafter(failing)
+        pcall(sort, map)
+        failallocationsafter(-1)
+        check(map)
+    end
+end
+
+do
+    const entries = {}
+    for i = 1, 40 do
+        entries[i] = bundle.pack(i, { i })
+    end
+    for failing = 0, 12 do
+        failallocationsafter(failing)
+        const made, map = pcall(collections.OrderedMap, entries)
+        failallocationsafter(-1)
+        if made then
+            assert(#map == 40)
+            check(map)
+        end
+    end
+    -- the half-built maps are garbage by now
+    collectgarbage("collect")
+end
+
 return "OK"
