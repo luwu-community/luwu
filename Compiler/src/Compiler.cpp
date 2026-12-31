@@ -740,18 +740,22 @@ struct Compiler
                 continue;
 
             // Guaranteed to have been allocated by the caller.
-            Local* l = locals.find(func->args.data[i]);
+            AstLocal* param = func->args.data[i];
+            const Local* l = locals.find(param);
             LUAU_ASSERT(l && l->allocated);
+
+            // compiling the default can add locals, which moves every record in `locals` and leaves `l` dangling
+            const uint8_t reg = l->reg;
 
             size_t jumpLabel = bytecode.emitLabel();
             // Compare our register to nil.
-            bytecode.emitAD(LOP_JUMPXEQKNIL, l->reg, 0);
+            bytecode.emitAD(LOP_JUMPXEQKNIL, reg, 0);
             // Invert condition.
             bytecode.emitAux(0 | 0x80000000);
 
             { // Make a new scope to save on registers.
                 RegScope rs_expr(this);
-                compileExpr(defaultValue, l->reg, true);
+                compileExpr(defaultValue, reg, true);
             }
 
             patchJump(defaultValue, jumpLabel, bytecode.emitLabel());
@@ -759,7 +763,7 @@ struct Compiler
             // Luwu Function Default Arguments (rfcs/function-default-arguments.md): the default is computed in the
             // parameter's register, and the parameter's debug range starts after that code. Error messages and
             // debuggers then never show a half-computed value under the parameter's name.
-            l->debugpc = bytecode.getDebugPC();
+            locals[param].debugpc = bytecode.getDebugPC();
         }
     }
 
