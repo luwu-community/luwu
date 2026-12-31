@@ -4319,6 +4319,31 @@ TEST_CASE_FIXTURE(Fixture, "class_method_attributes_cannot_straddle_access_speci
     CHECK(method->function->attributes.size == 2);
 }
 
+TEST_CASE_FIXTURE(Fixture, "class_field_attributes_go_before_const")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuAttributesEverywhere, true}};
+
+    ParseResult result = tryParse(R"(
+        class Foo
+            private const @deprecated x: string = "a"
+            private const @[deprecated { use = "x" }] y: string = "b"
+        end
+    )");
+
+    REQUIRE_EQ(result.errors.size(), 2);
+    CHECK_EQ(result.errors[0].getMessage(), "Attributes on a class field must be written before 'const'");
+    CHECK_EQ(result.errors[0].getLocation().begin, Position(2, 26));
+
+    REQUIRE_EQ(result.root->body.size, 1);
+    const AstStatClass* cls = result.root->body.data[0]->as<AstStatClass>();
+    REQUIRE(cls);
+    REQUIRE_EQ(cls->members.size, 2);
+    const AstClassProperty* field = cls->members.data[0].get_if<AstClassProperty>();
+    REQUIRE(field);
+    CHECK_EQ(field->name, "x");
+    CHECK_EQ(field->attributes.size, 1);
+}
+
 TEST_CASE_FIXTURE(Fixture, "class_recovery_invalid_body_token")
 {
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};

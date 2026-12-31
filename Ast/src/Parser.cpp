@@ -2876,12 +2876,23 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             bool isConst = false;
             // As with the access specifiers above, `const` is only the modifier when a field name
             // follows it; `const = 1` declares a field named `const`.
+            const Lexeme::Type afterConst = lexer.lookahead().type;
+            const bool attributeAfterConst =
+                FFlag::LuwuAttributesEverywhere && (afterConst == Lexeme::Attribute || afterConst == Lexeme::AttributeOpen);
             if (lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "const" &&
-                lexer.lookahead().type == Lexeme::Name)
+                (afterConst == Lexeme::Name || attributeAfterConst))
             {
                 constLocation = lexer.current().location;
                 isConst = true;
                 nextLexeme();
+            }
+
+            // The attributes are kept, and the field behaves as if they were written before `const`.
+            if (isConst && attributeAfterConst)
+            {
+                report(lexer.current().location, "Attributes on a class field must be written before 'const'");
+                AstArray<AstAttr*> after = parseAttributes(AstAttr::Context::ClassMember, FFlag::LuauCstAttr ? &cstAttrLists : nullptr);
+                attributes = concatAttributes(attributes, after);
             }
 
             std::optional<Name> propName = parseNameOpt("class field name");
