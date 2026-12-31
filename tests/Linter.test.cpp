@@ -4916,8 +4916,54 @@ local function j() end
     CHECK_EQ(inLuau[3].location, Location({12, 4}, {12, 12}));
     CHECK_EQ(inLuau[4].location, Location({14, 16}, {14, 22}));
 
+    CHECK(inLuau[0].fixes.empty());
+
     CHECK_EQ(luwuOnly("game/b", Language::Lua).size(), 5);
     CHECK(luwuOnly("game/c", Language::Luwu).empty());
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyAttributeOffersTheCommentForm")
+{
+    ScopedFastFlag attributesEverywhere{FFlag::LuwuAttributesEverywhere, true};
+
+    auto luwuOnly = [&](const std::string& source)
+    {
+        fileResolver.source["game/a"] = source;
+        configResolver.configFiles["game/a"].language = Language::Luau;
+        getFrontend().markDirty("game/a");
+        LintResult found;
+        for (const LintWarning& warning : lintModule("game/a").warnings)
+        {
+            if (warning.code == LintWarning::Code_LuwuOnlyAttribute)
+                found.warnings.push_back(warning);
+        }
+        return found;
+    };
+
+    auto checkFix = [&](const std::string& source, const std::string& expected)
+    {
+        INFO("source:\n", source);
+        LintResult found = luwuOnly(source);
+        REQUIRE_EQ(found.warnings.size(), 1);
+        CHECK_EQ(applyLintFix(source, found).value_or("no fix"), expected);
+        CHECK(luwuOnly(expected).warnings.empty());
+    };
+
+    checkFix("@nodiscard\nlocal function f() return 1 end", "--@[nodiscard]\nlocal function f() return 1 end");
+    checkFix("@nodiscard local function f() return 1 end", "--@[nodiscard]\nlocal function f() return 1 end");
+    checkFix("do\n    @[nolint(LocalUnused)] local function f() end\nend", "do\n    --@[nolint(LocalUnused)]\n    local function f() end\nend");
+    checkFix("@[lint(LocalUnused)]\nlocal function f() end", "--@[lint(LocalUnused)]\nlocal function f() end");
+    checkFix("@[nodiscard(\"use it\")]\nlocal function f() return 1 end", "--@[nodiscard(\"use it\")]\nlocal function f() return 1 end");
+
+    // Neither a comment before other code on its line nor one for arguments on several lines would work.
+    for (const char* source :
+         {"local f = @nodiscard function() return 1 end", "@[nolint(\nLocalUnused\n)]\nlocal function f() end"})
+    {
+        INFO("source:\n", source);
+        LintResult found = luwuOnly(source);
+        REQUIRE_EQ(found.warnings.size(), 1);
+        CHECK(found.warnings[0].fixes.empty());
+    }
 }
 
 // Luwu: `--@[nolint(...)]` is the attribute as a comment, for Luau and Lua files, which upstream couldn't parse with

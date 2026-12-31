@@ -334,6 +334,16 @@ public:
     bool comment = false;
     // Written as `@name` instead of in a `@[...]` list. Only the list form takes arguments.
     bool bare = false;
+
+    // An edit that writes the attribute as a `--@[...]` comment, for a lint to offer as a quick fix.
+    struct CommentFix
+    {
+        AstArray<char> title;
+        Location range;
+        AstArray<char> replacement;
+    };
+    // Null in a Luwu file, and where the attribute can't become a comment by itself.
+    CommentFix* commentFix = nullptr;
 };
 
 // The `@deprecated` attribute's payload, or nullopt when the array has no `@deprecated`.

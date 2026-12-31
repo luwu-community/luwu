@@ -1905,6 +1905,15 @@ AstArray<AstAttr*> Parser::parseAttributes(AstAttr::Context context, TempVector<
             parseAttribute_DEPRECATED(attributes, context);
     }
 
+    if (options.language != Language::Luwu)
+    {
+        for (size_t i = commentAttributes.size; i < attributes.size(); ++i)
+        {
+            if (std::optional<ParseError::Fix> fix = commentAttributeFix(attributes[i]->location))
+                attributes[i]->commentFix = allocator.alloc<AstAttr::CommentFix>(AstAttr::CommentFix{copy(fix->title), fix->range, copy(fix->replacement)});
+        }
+    }
+
     return copy(attributes);
 }
 
@@ -2047,16 +2056,17 @@ void Parser::checkAttributeLanguage(const Location& location, const char* attrib
         attributeName,
         hasArguments ? " ..." : ""
     );
-    addCommentAttributeFix(location);
+    if (std::optional<ParseError::Fix> fix = commentAttributeFix(location))
+        addFixToReported(location, std::move(*fix));
 }
 
 // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): the fix that writes the attribute just reported
 // at `location` as a comment. It needs an attribute that starts its line, alone in its brackets.
-void Parser::addCommentAttributeFix(const Location& location)
+std::optional<ParseError::Fix> Parser::commentAttributeFix(const Location& location) const
 {
     // A `--@[...]` comment ends with its line.
     if (location.begin.line != location.end.line)
-        return;
+        return std::nullopt;
 
     size_t begin = lexer.offsetOf(location.begin);
     size_t end = lexer.offsetOf(location.end);
@@ -2071,7 +2081,7 @@ void Parser::addCommentAttributeFix(const Location& location)
     {
         bool aloneInBrackets = location.begin.column >= 2 && lexer.source(begin - 2, begin) == "@[" && lexer.source(end, end + 1) == "]";
         if (!aloneInBrackets)
-            return;
+            return std::nullopt;
         written.begin.column -= 2;
         written.end.column += 1;
         end++;
@@ -2079,7 +2089,7 @@ void Parser::addCommentAttributeFix(const Location& location)
 
     std::string indent = sourceAt(Location(Position(written.begin.line, 0), written.begin));
     if (indent.find_first_not_of(" \t") != std::string::npos)
-        return;
+        return std::nullopt;
 
     std::string comment = "--@[" + attribute + "]";
     std::string title = "Replace '" + sourceAt(written) + "' with '" + comment + "'";
@@ -2091,7 +2101,7 @@ void Parser::addCommentAttributeFix(const Location& location)
 
     std::string_view next = lexer.source(end, end + 1);
     bool codeFollows = next != "\n" && next != "\r";
-    addFixToReported(location, {std::move(title), written, codeFollows ? comment + "\n" + indent : comment});
+    return ParseError::Fix{std::move(title), written, codeFollows ? comment + "\n" + indent : comment};
 }
 
 Location Parser::getAttributeStartLocation(

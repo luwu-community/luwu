@@ -7937,30 +7937,44 @@ private:
         return nullptr;
     }
 
-    void report(const Location& location, const AttributeInfo& info, bool hasArguments)
+    const char* languageName() const
     {
-        const char* language = context->module->language == Language::Lua ? "Lua" : "Luau";
+        return context->module->language == Language::Lua ? "Lua" : "Luau";
+    }
 
-        if (info.changesCompilation)
-            emitWarning(
-                *context,
-                LintWarning::Code_LuwuOnlyAttribute,
-                location,
-                "'@%s' isn't supported in %s files. To use this Luwu attribute, rename the file to '.luwu'",
-                info.name,
-                language
-            );
-        else
-            emitWarning(
-                *context,
-                LintWarning::Code_LuwuOnlyAttribute,
-                location,
-                // prose: user's wording
-                "Prefix with a comment: '--@[%s%s]' to write this Luwu-only attribute in %s",
-                info.name,
-                hasArguments ? "(..)" : "",
-                language
-            );
+    void reportUnsupported(const Location& location, const AttributeInfo& info)
+    {
+        emitWarning(
+            *context,
+            LintWarning::Code_LuwuOnlyAttribute,
+            location,
+            "'@%s' isn't supported in %s files. To use this Luwu attribute, rename the file to '.luwu'",
+            info.name,
+            languageName()
+        );
+    }
+
+    // Reports an attribute that works in this file when it's written as a comment.
+    void reportNeedsComment(const AstAttr* attribute)
+    {
+        LintWarning* warning = emitWarning(
+            *context,
+            LintWarning::Code_LuwuOnlyAttribute,
+            attribute->location,
+            // prose: user's wording
+            "Prefix with a comment: '--@[%s%s]' to write this Luwu-only attribute in %s",
+            attribute->name.value,
+            attribute->args.size != 0 ? "(..)" : "",
+            languageName()
+        );
+
+        const AstAttr::CommentFix* fix = attribute->commentFix;
+        if (warning && fix)
+        {
+            const std::string title(fix->title.data, fix->title.size);
+            const std::string replacement(fix->replacement.data, fix->replacement.size);
+            warning->fixes.push_back({title, {{fix->range, replacement}}});
+        }
     }
 
     // Reports the attributes in a comment like `--@[deprecated, noinline]`.
@@ -7991,7 +8005,7 @@ private:
                 // Another word after the name makes it prose: `--@[inline this later]`.
                 const AttributeInfo* info = findLuwuOnly(token.name);
                 if (info && info->changesCompilation && lexer.lookahead().type != Lexeme::Name)
-                    report(token.location, *info, /* hasArguments= */ false);
+                    reportUnsupported(token.location, *info);
             }
 
             if (token.type == '(' || token.type == '{' || token.type == '[')
@@ -8008,8 +8022,13 @@ private:
         for (const AstAttr* attribute : node->attributes)
         {
             const AttributeInfo* info = attribute->comment ? nullptr : findLuwuOnly(attribute->name.value);
-            if (info)
-                report(attribute->location, *info, attribute->args.size != 0);
+            if (!info)
+                continue;
+
+            if (info->changesCompilation)
+                reportUnsupported(attribute->location, *info);
+            else
+                reportNeedsComment(attribute);
         }
         return true;
     }
