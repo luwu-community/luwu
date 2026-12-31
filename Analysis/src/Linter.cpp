@@ -1204,6 +1204,143 @@ private:
     }
 };
 
+// Luwu Nested Declarations (rfcs/nested-declarations.md): a declaration nested in a class or trait is named by scope in the
+// body, where it hides a declaration of the module or of an enclosing body with the same name.
+class LintNestedShadow
+{
+public:
+    LUAU_NOINLINE static void process(LintContext& context)
+    {
+        AstStatBlock* root = context.root->as<AstStatBlock>();
+        if (!root)
+            return;
+
+        LintNestedShadow pass{context};
+        for (AstStat* stat : root->body)
+            pass.declare(stat);
+
+        for (AstStat* stat : root->body)
+        {
+            if (AstStatClass* cls = stat->as<AstStatClass>())
+                pass.checkBody(cls);
+        }
+    }
+
+private:
+    struct Declaration
+    {
+        const char* kind;
+        Location location;
+        // a member type hides types only
+        bool isType;
+        // The path a local's value is read from: `List.Node` for `const Node = List.Node`. The local and that class are
+        // the same thing.
+        std::string valuePath;
+    };
+    using Declarations = std::unordered_map<std::string, Declaration>;
+
+    explicit LintNestedShadow(LintContext& context)
+        : context(context)
+    {
+    }
+
+    LintContext& context;
+    // the module's declarations and those of the bodies around the declaration being checked, innermost last
+    std::vector<Declarations> visible{Declarations{}};
+    // the valuePath of each local declared by the module
+    std::unordered_map<const AstLocal*, std::string> localPaths;
+
+    // The path `expr` reads from a global: `List.Node`. Empty for any other expression.
+    std::string valuePath(const AstExpr* expr) const
+    {
+        if (const AstExprGlobal* global = expr->as<AstExprGlobal>())
+            return global->name.value;
+
+        if (const AstExprLocal* local = expr->as<AstExprLocal>())
+        {
+            auto path = localPaths.find(local->local);
+            return path == localPaths.end() ? std::string{} : path->second;
+        }
+
+        const AstExprIndexName* index = expr->as<AstExprIndexName>();
+        const std::string outer = index ? valuePath(index->expr) : std::string{};
+        return outer.empty() ? outer : outer + "." + index->index.value;
+    }
+
+    void declare(AstStat* stat)
+    {
+        Declarations& module = visible.front();
+        if (AstStatClass* cls = stat->as<AstStatClass>())
+            module[cls->name->name.value] = {cls->kindName(), cls->name->location, /* isType= */ true};
+        else if (AstStatTypeAlias* alias = stat->as<AstStatTypeAlias>(); alias && alias->qualifiers.size == 0)
+            module.emplace(alias->name.value, Declaration{"type", alias->nameLocation, /* isType= */ true});
+        else if (AstStatLocalFunction* function = stat->as<AstStatLocalFunction>())
+            module.emplace(function->name->name.value, Declaration{"variable", function->name->location, /* isType= */ false});
+        else if (AstStatLocal* locals = stat->as<AstStatLocal>())
+        {
+            for (size_t i = 0; i < locals->vars.size; ++i)
+            {
+                AstLocal* local = locals->vars.data[i];
+                std::string path = i < locals->values.size ? valuePath(locals->values.data[i]) : std::string{};
+                localPaths[local] = path;
+                module.emplace(local->name.value, Declaration{"variable", local->location, /* isType= */ false, std::move(path)});
+            }
+        }
+    }
+
+    void checkBody(AstStatClass* cls)
+    {
+        Declarations body;
+        for (const AstClassNestedDeclaration& nested : cls->nestedDeclarations)
+        {
+            if (AstStatClass* inner = nested.classDecl)
+                body[inner->memberName()] = {inner->kindName(), inner->memberNameLocation.value_or(inner->name->location), /* isType= */ true};
+            else if (AstStatTypeAlias* alias = nested.typeAlias)
+                body.emplace(alias->name.value, Declaration{"type", alias->nameLocation, /* isType= */ true});
+        }
+
+        for (const AstClassNestedDeclaration& nested : cls->nestedDeclarations)
+        {
+            const char* name = nested.classDecl ? nested.classDecl->memberName() : nested.typeAlias ? nested.typeAlias->name.value : nullptr;
+            if (!name)
+                continue;
+
+            const Declaration& declaration = body.at(name);
+            for (auto outer = visible.rbegin(); outer != visible.rend(); ++outer)
+            {
+                auto hidden = outer->find(name);
+                if (hidden == outer->end() || (!nested.classDecl && !hidden->second.isType))
+                    continue;
+
+                bool holdsNested = nested.classDecl && hidden->second.valuePath == nested.classDecl->name->name.value;
+                if (holdsNested)
+                    continue;
+
+                emitWarning(
+                    context,
+                    LintWarning::Code_NestedShadow,
+                    declaration.location,
+                    "In '%s', the nested %s '%s' shadows the %s declared at line %d",
+                    cls->declaredName(),
+                    declaration.kind,
+                    name,
+                    hidden->second.kind,
+                    hidden->second.location.begin.line + 1
+                );
+                break;
+            }
+        }
+
+        visible.push_back(std::move(body));
+        for (const AstClassNestedDeclaration& nested : cls->nestedDeclarations)
+        {
+            if (nested.classDecl)
+                checkBody(nested.classDecl);
+        }
+        visible.pop_back();
+    }
+};
+
 class LintLocalHygiene : AstVisitor
 {
 public:
@@ -13309,6 +13446,9 @@ std::vector<LintWarning> lint(
     {
         LintLocalHygiene::process(context);
     }
+
+    if (context.warningEnabled(LintWarning::Code_NestedShadow))
+        LintNestedShadow::process(context);
 
     if (context.warningEnabled(LintWarning::Code_FunctionUnused))
         LintUnusedFunction::process(context);
