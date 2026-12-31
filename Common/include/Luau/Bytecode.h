@@ -74,12 +74,12 @@
 //   Luwu Traits (rfcs/classes/traits.md): the shape flags varint in LBC_CONSTANT_CLASS_SHAPE (LBC_CLASSSHAPE_TRAIT,
 //   LBC_CLASSSHAPE_IMPLEMENTS, LBC_CLASSSHAPE_EXPECTTARGETS), the placement, EXPECTED, OPTIONAL, and FINAL member
 //   flags, NEWCLASSMEMBER's IMPLEMENTS form, and LBF_CLASS_OF.
-//   Luwu Destructuring: GETPOSITIONAL, GLOBDESTRUCTURE, and LBC_CLASSMEMBER_POSITIONAL with its position in LBC_CONSTANT_CLASS_SHAPE.
 //   Luwu try expressions: LBF_OPTION_SOME to LBF_RESULT_ERR.
 //   Luwu try expressions: WRAPRESULT, RESULTGET, and each function's protected ranges after its inlining cost. The ranges are
 //   a varint count, then for each range the varints start pc, end pc (exclusive), and handler pc, a byte for the target
 //   register, and a byte of LuauTryRangeFlags.
 //   Luwu bundles: LBF_BUNDLE_PACK and LBF_BUNDLE_UNPACK.
+//   Luwu Destructuring: GETPOSITIONAL, GLOBDESTRUCTURE, and LBC_CLASSMEMBER_POSITIONAL with its position in LBC_CONSTANT_CLASS_SHAPE.
 //   Luwu collections: LBF_VEC_PUSH to LBF_COLLECTION_BACK are the method builtins of `Vec` and `VecDeque`.
 //   Luwu Nested Declarations (rfcs/nested-declarations.md): the NESTED member flag.
 //   Luwu Enums (rfcs/nested-declarations.md): the ENUM and VARIANT shape flags.
@@ -701,7 +701,7 @@ enum LuauOpcode
     LOP_SETQUALIFIED,
 
     // GETPOSITIONAL: Luwu Destructuring (rfcs/destructuring.md): the element at position C + 1 of a positional pattern
-    // `.(a, b)`. For an object, the member at that position of its class (LuauClass::positionalmembers), read with the
+    // `.(a, b)`. For an object, the member at that position of its class (Class::objectpositions), read with the
     // same private-access check as reading it by name; a class without a primary constructor, or a position past its
     // last parameter, raises. For any other value, B[C + 1], like GETTABLEN.
     // A: target register
