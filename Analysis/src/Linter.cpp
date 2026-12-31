@@ -3,6 +3,7 @@
 
 #include "Luau/AstQuery.h"
 #include "Luau/Helpifier.h"
+#include "Luau/Lexer.h"
 #include "Luau/LinterConfig.h"
 #include "Luau/LuwuOnlyApi.h"
 #include "Luau/Module.h"
@@ -10,12 +11,12 @@
 #include "Luau/ParseResult.h"
 #include "Luau/PrettyPrinter.h"
 #include "Luau/Scope.h"
+#include "Luau/ToString.h"
 #include "Luau/TypeInfer.h"
 #include "Luau/TypePack.h"
 #include "Luau/TypeUtils.h"
 #include "Luau/UnknownVariable.h"
 #include "Luau/StringUtils.h"
-#include "Luau/ToString.h"
 #include "Luau/Common.h"
 
 #include <algorithm>
@@ -86,6 +87,20 @@ struct LintContext
                 return true;
         }
         return false;
+    }
+
+    // The type of the function that `call` calls. Null when it isn't known.
+    const FunctionType* getCalledFunction(AstExprCall* call)
+    {
+        if (std::optional<TypeId> ty = getType(call->func))
+        {
+            if (const FunctionType* function = get<FunctionType>(follow(*ty)))
+                return function;
+        }
+
+        // For an overloaded function or a value with `__call`, the solver records the function it chose.
+        const TypeId* chosen = module ? module->astOverloadResolvedTypes.find(call) : nullptr;
+        return chosen ? get<FunctionType>(follow(*chosen)) : nullptr;
     }
 
     std::optional<TypeId> getType(AstExpr* expr)
@@ -901,7 +916,12 @@ private:
         {
             AstStat* stmt = node->body.data[i];
 
-            Statement s = {stmt->location, stmt->location.begin.line, false};
+            // Attributes on the line above an assignment aren't part of its layout.
+            Location start = stmt->location;
+            if (AstStatAssign* assign = stmt->as<AstStatAssign>(); assign && assign->attributes.size > 0)
+                start = assign->vars.data[0]->location;
+
+            Statement s = {start, start.begin.line, false};
             stack.push_back(s);
 
             stmt->visit(this);
@@ -2706,6 +2726,15 @@ private:
     // Locals holding a deprecated export, as in `local bark = sounds.bark`. The declaration gets the warning in an importing
     // module, and later uses of the local get none.
     DenseHashSet<AstLocal*> localsHoldingExports{nullptr};
+
+    // A property that an assignment such as `@deprecated module.dog = "woof"` deprecates. Uses above `start` don't warn.
+    struct DeprecatedAssignment
+    {
+        const TableType* table;
+        AstName property;
+        Position start;
+    };
+    std::vector<DeprecatedAssignment> deprecatedAssignments;
     // The node whose children visitWithTypeNames is currently visiting; see there.
     AstNode* expandingNode = nullptr;
 
@@ -2733,7 +2762,31 @@ private:
             return true;
         }
 
+        bool visit(AstStatAssign* node) override
+        {
+            if (!findDeprecatedInfo(node->attributes))
+                return true;
+
+            for (AstExpr* var : node->vars)
+            {
+                AstExprIndexName* index = var->as<AstExprIndexName>();
+                const TableType* table = index ? outer->tableTypeOf(index->expr) : nullptr;
+                if (table)
+                    outer->deprecatedAssignments.push_back(DeprecatedAssignment{table, index->index, node->location.begin});
+            }
+
+            return true;
+        }
+
         bool visit(AstStatTypeAlias* node) override
+        {
+            if (!node->exported && findDeprecatedInfo(node->attributes))
+                outer->anyDeprecatedTypeName = true;
+
+            return true;
+        }
+
+        bool visit(AstStatTypeFunction* node) override
         {
             if (!node->exported && findDeprecatedInfo(node->attributes))
                 outer->anyDeprecatedTypeName = true;
@@ -2863,7 +2916,7 @@ private:
             if (AstStatTypeAlias* alias = stat->as<AstStatTypeAlias>())
                 typeNames.push_back(TypeName{alias->name, declaredDeprecation(alias->attributes, "Type", alias->exported)});
             else if (AstStatTypeFunction* function = stat->as<AstStatTypeFunction>())
-                typeNames.push_back(TypeName{function->name, std::nullopt});
+                typeNames.push_back(TypeName{function->name, declaredDeprecation(function->attributes, "Type function", function->exported)});
             else if (AstStatClass* cls = stat->as<AstStatClass>())
                 typeNames.push_back(TypeName{cls->name->name, declaredDeprecation(cls->attributes, "Class", cls->exported)});
         }
@@ -2929,14 +2982,49 @@ private:
         return false;
     }
 
+    const TableType* tableTypeOf(AstExpr* value)
+    {
+        std::optional<TypeId> type = context->getType(value);
+        return type ? getTableType(*type) : nullptr;
+    }
+
+    // Whether the property is only deprecated by an assignment below `use`.
+    bool isDeprecatedLater(const TableType* table, AstName property, Position use) const
+    {
+        for (const DeprecatedAssignment& assignment : deprecatedAssignments)
+        {
+            if (assignment.table == table && assignment.property == property)
+                return use < assignment.start;
+        }
+
+        return false;
+    }
+
+    // The assignment with the attribute doesn't warn about the property it deprecates.
+    bool visit(AstStatAssign* node) override
+    {
+        if (!findDeprecatedInfo(node->attributes))
+            return true;
+
+        for (AstExpr* var : node->vars)
+        {
+            AstExprIndexName* index = var->as<AstExprIndexName>();
+            AstExpr* visited = index ? index->expr : var;
+            visited->visit(this);
+        }
+        for (AstExpr* value : node->values)
+            value->visit(this);
+
+        return false;
+    }
+
     bool holdsDeprecatedExport(AstExpr* value)
     {
         if (AstExprLocal* local = value->as<AstExprLocal>())
             return local->local->isExported || localsHoldingExports.contains(local->local);
 
         AstExprIndexName* index = value->as<AstExprIndexName>();
-        std::optional<TypeId> receiver = index ? context->getType(index->expr) : std::nullopt;
-        const TableType* table = receiver ? get<TableType>(follow(*receiver)) : nullptr;
+        const TableType* table = index ? tableTypeOf(index->expr) : nullptr;
         if (!table)
             return false;
 
@@ -3123,8 +3211,52 @@ private:
         return false;
     }
 
+    // Reports a read or assignment that goes through a deprecated indexer.
+    void checkIndexer(AstExpr* node, AstExpr* receiver, std::string_view property)
+    {
+        const TableType* table = tableTypeOf(receiver);
+        if (!table || !table->indexer || !table->indexer->deprecatedInfo || table->props.count(std::string(property)))
+            return;
+
+        const std::string name = "[" + toString(table->indexer->indexType) + "]";
+        reportAttributeDeprecation(node->location, "Indexer", name.c_str(), *table->indexer->deprecatedInfo, /* offersReplacement */ false);
+    }
+
+    // Reports the arguments passed for deprecated parameters. A `nil` argument only skips the parameter.
+    void checkArguments(AstExprCall* node)
+    {
+        const FunctionType* function = context->getCalledFunction(node);
+        if (!function)
+            return;
+
+        // The value before `:` is the first argument, and so is a called value with `__call`, such as a class.
+        std::optional<TypeId> called = context->getType(node->func);
+        const bool callsValue = called && !get<FunctionType>(follow(*called)) && !get<IntersectionType>(follow(*called));
+        const size_t firstParameter = size_t(node->self) + size_t(callsValue);
+
+        for (size_t i = 0; i < node->args.size && firstParameter + i < function->argNames.size(); ++i)
+        {
+            const std::optional<FunctionArgument>& parameter = function->argNames[firstParameter + i];
+            AstExpr* argument = node->args.data[i];
+            if (parameter && parameter->deprecatedInfo && !argument->is<AstExprConstantNil>())
+                reportAttributeDeprecation(
+                    argument->location, "Parameter", parameter->name.c_str(), *parameter->deprecatedInfo, /* offersReplacement */ false
+                );
+        }
+    }
+
+    bool visit(AstExprIndexExpr* node) override
+    {
+        AstExprConstantString* key = node->index->as<AstExprConstantString>();
+        checkIndexer(node, node->expr, key ? std::string_view(key->value.data, key->value.size) : std::string_view());
+
+        return true;
+    }
+
     bool visit(AstExprIndexName* node) override
     {
+        checkIndexer(node, node->expr, node->index.value);
+
         if (std::optional<TypeId> ty = context->getType(node->expr))
             check(node, follow(*ty));
         else if (AstExprGlobal* global = node->expr->as<AstExprGlobal>())
@@ -3135,6 +3267,8 @@ private:
 
     bool visit(AstExprCall* node) override
     {
+        checkArguments(node);
+
         // getfenv/setfenv are deprecated, however they are still used in some test frameworks and don't have a great general replacement
         // for now we warn about the deprecation only when they are used with a numeric first argument; this produces fewer warnings and makes use
         // of getfenv/setfenv a little more localized
@@ -3227,6 +3361,9 @@ private:
             {
                 if (prop->second.deprecated)
                 {
+                    if (isDeprecatedLater(tty, node->index, node->location.begin))
+                        return;
+
                     // strip synthetic typeof() for builtin tables
                     LintWarning* warning;
                     if (tty->name && tty->name->compare(0, 7, "typeof(") == 0 && tty->name->back() == ')')
@@ -6104,17 +6241,7 @@ private:
     // information nothing is known, so neither is reported.
     bool returnsSeveralValues(AstExprCall* call)
     {
-        const FunctionType* function = nullptr;
-        if (std::optional<TypeId> ty = context->getType(call->func))
-            function = get<FunctionType>(follow(*ty));
-
-        // An overloaded function's type is an intersection; the solver records the overload it chose.
-        if (!function && context->module)
-        {
-            if (const TypeId* chosen = context->module->astOverloadResolvedTypes.find(call))
-                function = get<FunctionType>(follow(*chosen));
-        }
-
+        const FunctionType* function = context->getCalledFunction(call);
         if (!function)
             return false;
 
@@ -7771,6 +7898,123 @@ private:
     }
 };
 
+// Luwu: reports a Luwu-only attribute (`@noinline`) on a function in a Luau or Lua module, because upstream Luau can't parse
+// it. The parser already reports one written anywhere else. An attribute that only static analysis reads can be written as
+// a comment instead. The comment form of one that changes how a function compiles (`--@[noinline]`) is reported too.
+class LintLuwuOnlyAttribute : AstVisitor
+{
+public:
+    LUAU_NOINLINE static void process(LintContext& context, const std::vector<HotComment>& hotcomments)
+    {
+        if (!context.module || context.module->language == Language::Luwu)
+            return;
+
+        LintLuwuOnlyAttribute pass;
+        pass.context = &context;
+        pass.knownAttributes = getKnownAttributes();
+
+        context.root->visit(&pass);
+
+        for (const HotComment& comment : hotcomments)
+        {
+            if (comment.attribute)
+                pass.checkComment(comment);
+        }
+    }
+
+private:
+    LintContext* context;
+    std::vector<AttributeInfo> knownAttributes;
+
+    // The attribute called `name`, or null when it isn't a Luwu-only one.
+    const AttributeInfo* findLuwuOnly(std::string_view name) const
+    {
+        for (const AttributeInfo& info : knownAttributes)
+        {
+            if (name == info.name)
+                return info.inLuau ? nullptr : &info;
+        }
+        return nullptr;
+    }
+
+    void report(const Location& location, const AttributeInfo& info, bool hasArguments)
+    {
+        const char* language = context->module->language == Language::Lua ? "Lua" : "Luau";
+
+        if (info.changesCompilation)
+            emitWarning(
+                *context,
+                LintWarning::Code_LuwuOnlyAttribute,
+                location,
+                "'@%s' only exists in Luwu, but this is a %s file; rename it to '.luwu' if it's Luwu code",
+                info.name,
+                language
+            );
+        else
+            emitWarning(
+                *context,
+                LintWarning::Code_LuwuOnlyAttribute,
+                location,
+                "'@%s' only exists in Luwu, but this is a %s file; write it as the comment '--@[%s%s]' on the line above",
+                info.name,
+                language,
+                info.name,
+                hasArguments ? "(...)" : ""
+            );
+    }
+
+    // Reports the attributes in a comment like `--@[deprecated, noinline]`.
+    void checkComment(const HotComment& comment)
+    {
+        Allocator allocator;
+        AstNameTable names(allocator);
+
+        // The content starts after the `--`.
+        const Position start{comment.location.begin.line, comment.location.begin.column + 2};
+        Lexer lexer(comment.content.data(), comment.content.size(), names, start);
+        lexer.next();
+        if (lexer.current().type != Lexeme::AttributeOpen)
+            return;
+
+        // How many brackets of an attribute's arguments are open.
+        size_t depth = 0;
+        bool nameExpected = true;
+
+        for (lexer.next(); lexer.current().type != Lexeme::Eof; lexer.next())
+        {
+            const Lexeme token = lexer.current();
+            if (depth == 0 && token.type == ']')
+                return;
+
+            if (nameExpected && token.type == Lexeme::Name)
+            {
+                // Another word after the name makes it prose: `--@[inline this later]`.
+                const AttributeInfo* info = findLuwuOnly(token.name);
+                if (info && info->changesCompilation && lexer.lookahead().type != Lexeme::Name)
+                    report(token.location, *info, /* hasArguments= */ false);
+            }
+
+            if (token.type == '(' || token.type == '{' || token.type == '[')
+                depth++;
+            else if (depth > 0 && (token.type == ')' || token.type == '}' || token.type == ']'))
+                depth--;
+
+            nameExpected = depth == 0 && token.type == ',';
+        }
+    }
+
+    bool visit(AstExprFunction* node) override
+    {
+        for (const AstAttr* attribute : node->attributes)
+        {
+            const AttributeInfo* info = attribute->comment ? nullptr : findLuwuOnly(attribute->name.value);
+            if (info)
+                report(attribute->location, *info, attribute->args.size != 0);
+        }
+        return true;
+    }
+};
+
 // Luwu: a call giving more than one value where only its first is kept. An if-else expression gives exactly one value, so
 // `local ok, err = if c then pcall(f) else nil, nil` sets `err` to the second `nil`, never to what `pcall` gives. In an argument
 // list, a bundle, a table constructor or a list of values, only the last call keeps every value: `foo(a(), b)` passes one
@@ -9319,6 +9563,9 @@ std::vector<LintWarning> lint(
 
     if (context.warningEnabled(LintWarning::Code_LuwuOnlyApi))
         LintLuwuOnlyApi::process(context);
+
+    if (context.warningEnabled(LintWarning::Code_LuwuOnlyAttribute))
+        LintLuwuOnlyAttribute::process(context, hotcomments);
 
     if (context.warningEnabled(LintWarning::Code_Pairs) || context.warningEnabled(LintWarning::Code_Ipairs))
         LintLuaIterators::process(context);

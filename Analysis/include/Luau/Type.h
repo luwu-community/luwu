@@ -269,6 +269,9 @@ struct FunctionArgument
 {
     Name name;
     Location location;
+    // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): the parameter's `@deprecated` attribute, or
+    // null without one.
+    std::shared_ptr<const AstAttr::DeprecatedInfo> deprecatedInfo = nullptr;
 };
 
 struct FunctionDefinition
@@ -453,6 +456,9 @@ struct TableIndexer
     TypeId indexType;
     TypeId indexResultType;
     bool isReadOnly = false;
+    // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): the indexer's `@deprecated` attribute, or
+    // null without one.
+    std::shared_ptr<const AstAttr::DeprecatedInfo> deprecatedInfo = nullptr;
 };
 
 struct Property

@@ -2925,6 +2925,7 @@ std::optional<TypeId> Normalizer::intersectionOfTables(TypeId here, TypeId there
 
         if (!result.get())
             result = std::make_unique<TableType>(TableType{state, level, scope});
+        idx.deprecatedInfo = httv->indexer->deprecatedInfo ? httv->indexer->deprecatedInfo : tttv->indexer->deprecatedInfo;
         result->indexer = idx;
     }
     else if (httv->indexer)

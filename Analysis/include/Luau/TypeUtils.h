@@ -476,6 +476,10 @@ const char* luwuNominalKind(TypeId ty);
  * alone otherwise.
  */
 void applyDeprecatedAttribute(Property& prop, const AstArray<AstAttr*>& attributes);
+void applyDeprecation(Property& prop, const AstAttr::DeprecatedInfo& info);
+
+// The `@deprecated` attribute in `attributes` as a pointer that a type or constraint can hold. Null without one.
+std::shared_ptr<const AstAttr::DeprecatedInfo> shareDeprecatedInfo(const AstArray<AstAttr*>& attributes);
 
 /**
  * Luwu Classes (rfcs/classes): the class value type of a generic class named without type arguments, as `List` is in

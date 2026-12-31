@@ -254,6 +254,10 @@ struct AssignPropConstraint
     // not it should in turn decrement the prop count when this constraint is
     // dispatched.
     bool decrementPropCount = false;
+
+    // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): the `@deprecated` attribute above the
+    // assignment, or null without one.
+    std::shared_ptr<const AstAttr::DeprecatedInfo> deprecatedInfo;
 };
 
 struct AssignIndexConstraint
