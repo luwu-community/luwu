@@ -3,6 +3,7 @@
 
 #include "Luau/ApplyTypeFunction.h"
 #include "Luau/Common.h"
+#include "Luau/GlobDestructureType.h"
 #include "Luau/Instantiation.h"
 #include "Luau/ModuleResolver.h"
 #include "Luau/NeverReturns.h"
@@ -1946,6 +1947,12 @@ WithPredicate<TypeId> TypeChecker::checkExpr(const ScopePtr& scope, const AstExp
     // Luwu Traits (rfcs/classes/traits.md): `Self` in a trait method is its `class.of(self)` call
     else if (auto a = expr.as<AstExprSelfClass>())
         result = checkExpr(scope, *a->classOf);
+    else if (auto a = expr.as<AstExprGlobDestructure>())
+    {
+        TypeId value = checkExpr(scope, *a->value).type;
+        reportError(a->location, globDestructureError(a, value, builtinTypes, *currentModule));
+        result = WithPredicate{errorRecoveryType(scope)};
+    }
     else
         ice("Unhandled AstExpr?");
 
