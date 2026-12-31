@@ -4298,7 +4298,7 @@ TEST_CASE_FIXTURE(ClassesFixture, "class_value_metamethods_keep_trait_rules")
         end
     )");
 
-    // each is on the trait in the `implements` list and on the class's own member
+    // each is reported on the trait in the `implements` list and on the class member
     LUAU_REQUIRE_ERROR_COUNT(4, result);
     CHECK_EQ("'__len' is final in trait 'Sized' and can't be overridden", toString(result.errors[0]));
     CHECK_EQ("Class 'Box' can't provide '__unm': only traits that need 'Negates' can", toString(result.errors[2]));
