@@ -360,13 +360,16 @@ struct TypeMapper
     // Names of the module's declared classes, so a type annotation naming a class (`x: Account`) or a
     // direct constructor call (`Account(...)`) resolves to an object, not the LBC_TYPE_USERDATA guess
     // used for unrecognized type names. Filled by declareClasses before the walk.
+    // allow(crowded-struct): the compiler owns this map and fills it before the walk
+    // The locals that hold a class. A block-scoped class has one, and Compiler::classHeldBy finds more by their assignment.
+    const DenseHashMap<AstLocal*, AstStatClass*>* localClasses = nullptr;
     DenseHashSet<AstName> classNames{AstName()};
     // The bytecode type an annotation naming a class or tag gets: `object`, or `any` for a tag (Luwu Tags,
     // rfcs/tags.md)
     DenseHashMap<AstName, LuauBytecodeType> nominalTypes{AstName()};
-    // Generic type parameters of the class whose body is being replayed (see enterClass); getType
-    // treats them like a function's own generics.
-    DenseHashSet<AstName> classGenerics{AstName()};
+    // The generics in scope in each class being replayed, innermost class last (see enterClass). The first set is empty and
+    // is the one for code outside classes. getType treats the last set like the generics of a function.
+    std::vector<DenseHashSet<AstName>> classGenerics{DenseHashSet<AstName>{AstName()}};
     // Maps a declared class's name to its declaration, so a static call (`Account.new(...)`) can find the
     // method's return type. Filled by declareClasses before the walk.
     DenseHashMap<AstName, AstStatClass*> classDecls{AstName()};
@@ -466,7 +469,7 @@ struct TypeMapper
         resolvedExprs[expr] = ty;
 
         SeenAliases seenAliases;
-        LuauBytecodeType bty = getType(ty, {}, typeAliases, hostVectorType, userdataTypes, bytecode, seenAliases, nominalTypes, classGenerics);
+        LuauBytecodeType bty = getType(ty, {}, typeAliases, hostVectorType, userdataTypes, bytecode, seenAliases, nominalTypes, classGenerics.back());
         exprTypes[expr] = bty;
         return bty;
     }
@@ -478,7 +481,7 @@ struct TypeMapper
         resolvedLocals[local] = ty;
 
         SeenAliases seenAliases;
-        LuauBytecodeType bty = getType(ty, {}, typeAliases, hostVectorType, userdataTypes, bytecode, seenAliases, nominalTypes, classGenerics);
+        LuauBytecodeType bty = getType(ty, {}, typeAliases, hostVectorType, userdataTypes, bytecode, seenAliases, nominalTypes, classGenerics.back());
 
         if (bty != LBC_TYPE_ANY)
             localTypes[local] = bty;
@@ -554,10 +557,9 @@ struct TypeMapper
             popTypeAliases(aliasStackTops.back());
             aliasStackTops.pop_back();
         }
-        // Luwu Tags (rfcs/tags.md): a tag declared in a method leaves the generics of the method's class in scope
-        else if (AstStatClass* decl = node->as<AstStatClass>(); decl && !decl->tagStatement.isLocal)
+        else if (node->is<AstStatClass>())
         {
-            classGenerics.clear();
+            classGenerics.pop_back();
         }
     }
 
@@ -619,7 +621,7 @@ struct TypeMapper
 
     void enterFunction(AstExprFunction* node)
     {
-        std::string type = getFunctionType(node, typeAliases, hostVectorType, userdataTypes, bytecode, classMethods.contains(node), nominalTypes, classGenerics);
+        std::string type = getFunctionType(node, typeAliases, hostVectorType, userdataTypes, bytecode, classMethods.contains(node), nominalTypes, classGenerics.back());
 
         if (!type.empty())
             functionTypes[node] = std::move(type);
@@ -627,8 +629,8 @@ struct TypeMapper
 
     // Luwu Classes (rfcs/classes): classes are hoisted, so a class is in scope for the whole module,
     // including code above its declaration. Recording them all before the walk types an annotation or a
-    // constructor call that precedes the declaration the same as one that follows it. Classes can only be
-    // declared at the top level of the module.
+    // constructor call that precedes the declaration the same as one that follows it. The type names aren't scoped: when
+    // classes and tags in different blocks share a name, annotations with that name get no type.
     void declareClasses(AstStatBlock* root)
     {
         for (AstStat* stat : root->body)
@@ -637,8 +639,14 @@ struct TypeMapper
             if (!decl || !decl->name)
                 continue;
 
+            // Luwu Tags (rfcs/tags.md): a tag declared in a function or block is a local and hides no class's type
+            if (decl->tagStatement.isLocal)
+                continue;
+
             // Luwu Tags (rfcs/tags.md): the local of a tag holds a tag, not a class
-            nominalTypes[decl->name->name] = decl->isTag() ? LBC_TYPE_ANY : LBC_TYPE_OBJECT;
+            LuauBytecodeType valueType = decl->isTag() ? LBC_TYPE_ANY : LBC_TYPE_OBJECT;
+            const LuauBytecodeType* sameName = nominalTypes.find(decl->name->name);
+            nominalTypes[decl->name->name] = sameName && *sameName != valueType ? LBC_TYPE_ANY : valueType;
             if (decl->isTag())
                 continue;
 
@@ -647,8 +655,23 @@ struct TypeMapper
             localTypes[decl->name] = LBC_TYPE_CLASS;
 
             classNames.insert(decl->name->name);
-            classDecls[decl->name->name] = decl;
+            if (!decl->isBlockScoped())
+                classDecls[decl->name->name] = decl;
         }
+    }
+
+    // The class a call of `name` makes an object of, or null
+    const AstStatClass* classOfName(AstExpr* name) const
+    {
+        if (AstExprLocal* local = name->as<AstExprLocal>())
+        {
+            AstStatClass* const* decl = localClasses ? localClasses->find(local->local) : nullptr;
+            return decl ? *decl : nullptr;
+        }
+
+        AstExprGlobal* global = name->as<AstExprGlobal>();
+        AstStatClass* const* decl = global ? classDecls.find(global->name) : nullptr;
+        return decl ? *decl : nullptr;
     }
 
     bool namesClass(const AstType* type) const
@@ -708,10 +731,11 @@ struct TypeMapper
         }
 
         // The class's generics are in scope for exactly its body: method parameter types, locals inside
-        // methods and field default expressions. Leaving the class clears them. Classes can only be declared
-        // at module scope, so there is no outer class scope to restore.
+        // methods and field default expressions. Leaving the class brings back the ones around it.
+        DenseHashSet<AstName> generics = classGenerics.back();
         for (AstGenericType* generic : node->generics)
-            classGenerics.insert(generic->name);
+            generics.insert(generic->name);
+        classGenerics.push_back(std::move(generics));
     }
 
     void enterLocal(AstExprLocal* node)
@@ -1093,8 +1117,10 @@ struct TypeMapper
             {
                 if (const AstType** typePtr = functionReturnTypes.find(local->local))
                     recordResolvedType(node, *typePtr);
+                else if (classOfName(local))
+                    recordResolvedType(node, &builtinTypes.objectType);
             }
-            else if (AstExprGlobal* global = node->func->as<AstExprGlobal>(); global && classNames.contains(global->name))
+            else if (AstExprGlobal* global = node->func->as<AstExprGlobal>(); global && classOfName(global))
             {
                 // Luwu Classes (rfcs/classes): a class is referenced by name (the parser doesn't bind it as a
                 // local, which is what lets it hoist), and calling it constructs a new instance
@@ -1107,14 +1133,12 @@ struct TypeMapper
                 // return type names a class returns an object. Nothing checks that declared type. If it is
                 // wrong, codegen's guard on the hint fails and the rest of each calling function runs
                 // interpreted. So the result is only typed when annotations are trusted.
-                AstExprGlobal* classGlobal = indexName->qualifiedTrait ? nullptr : indexName->expr->as<AstExprGlobal>();
-
-                if (classGlobal && trustsTypeAnnotations)
+                if (!indexName->qualifiedTrait && trustsTypeAnnotations)
                 {
-                    if (AstStatClass* const* classDecl = classDecls.find(classGlobal->name))
+                    if (const AstStatClass* classDecl = classOfName(indexName->expr))
                     {
-                        if (const AstClassMethod* method = findClassMethod(*classDecl, indexName->index);
-                            method && returnsClassInstance(*classDecl, method))
+                        if (const AstClassMethod* method = findClassMethod(classDecl, indexName->index);
+                            method && returnsClassInstance(classDecl, method))
                             recordResolvedType(node, &builtinTypes.objectType);
                     }
                 }
@@ -1146,7 +1170,9 @@ void buildTypeMap(
     LibraryMemberTypeCallback libraryMemberTypeCb,
     BytecodeBuilder& bytecode,
     const DenseHashMap<AstLocal*, Compile::Variable>* variables,
-    bool trustsTypeAnnotations
+    bool trustsTypeAnnotations,
+    const std::vector<AstStatBlock*>& classBlocks,
+    const DenseHashMap<AstLocal*, AstStatClass*>* localClasses
 )
 {
     TypeMapper mapper(
@@ -1155,7 +1181,11 @@ void buildTypeMap(
     mapper.variables = variables;
     mapper.trustsTypeAnnotations = trustsTypeAnnotations;
 
+    mapper.localClasses = localClasses;
+
     if (AstStatBlock* block = root->as<AstStatBlock>())
+        mapper.declareClasses(block);
+    for (AstStatBlock* block : classBlocks)
         mapper.declareClasses(block);
 
     index.replay(root, mapper);

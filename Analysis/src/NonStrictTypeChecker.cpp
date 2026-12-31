@@ -721,7 +721,7 @@ struct NonStrictTypeChecker
             return {};
 
         if (!unknownVariables)
-            unknownVariables = std::make_unique<UnknownVariableExplainer>(root);
+            unknownVariables = std::make_unique<UnknownVariableExplainer>(root, module->language);
         if (unknownVariables->isBelowGlobDestructure(global))
             return {};
 
