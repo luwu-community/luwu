@@ -216,7 +216,14 @@ LUA_API LUA_PRINTF_ATTR(2, 3) const char* lua_pushfstringL(lua_State* L, const c
 LUA_API void lua_pushcclosurek(lua_State* L, lua_CFunction fn, const char* debugname, int nup, lua_Continuation cont);
 
 typedef void (*lua_ClosureWithDataFree)(lua_State* L, void* data, size_t sz);
-LUA_API void* lua_pushcclosurewithdatak(lua_State *L, lua_CFunction fn, const char *debugname, lua_Continuation cont, size_t size, lua_ClosureWithDataFree dtor);
+LUA_API void* lua_pushcclosurewithdatak(
+    lua_State* L,
+    lua_CFunction fn,
+    const char* debugname,
+    lua_Continuation cont,
+    size_t size,
+    lua_ClosureWithDataFree dtor
+);
 // Luwu: a C function that gets its closure's data and its argument count passed in, so it needs no
 // lua_getcclosuredata or lua_gettop call to find them
 typedef int (*lua_DataCFunction)(lua_State* L, void* data, int nargs);
@@ -229,7 +236,7 @@ LUA_API void* lua_pushdatacfunctionk(
     size_t size,
     lua_ClosureWithDataFree dtor
 );
-LUA_API void* lua_getcclosuredata(lua_State *L);
+LUA_API void* lua_getcclosuredata(lua_State* L);
 LUA_API void lua_pushboolean(lua_State* L, int b);
 LUA_API int lua_pushthread(lua_State* L);
 
@@ -616,7 +623,7 @@ LUA_API const char* lua_getupvalue(lua_State* L, int funcindex, int n);
 LUA_API const char* lua_setupvalue(lua_State* L, int funcindex, int n);
 
 LUA_API int lua_hascustomexecution(lua_State* L, int level); // function has custom execution data set
-LUA_API int lua_incustomexecution(lua_State* L, int level);  // function is running using custom execution
+LUA_API int lua_incustomexecution(lua_State* L, int level); // function is running using custom execution
 
 LUA_API void lua_singlestep(lua_State* L, int enabled);
 LUA_API int lua_breakpoint(lua_State* L, int funcindex, int line, int enabled);
