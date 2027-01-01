@@ -22,6 +22,7 @@ declare enum c
     tag Alloc, Destructor, StringFree, BufferFree, ClosureWithDataFree
     tag DataCFunction, RawFunction, ThreadStateChangeCb
     tag CategoryName, DumpCategoryName
+    tag VecView, ClassMember
     tag UserdataMark, EmbedderMark, EmbedderGc
     tag UserdataDirectAccess, UserdataDirectNamecall, UserdataDirectFieldGet
     tag Debug, Hook, Coverage, CounterFunction, CounterValue, Callbacks
@@ -1869,6 +1870,17 @@ const lua_compat = {
         returns = c.ConstPtr(c.char),
     },
     Function {
+        name = "lua_getclasstypeof",
+        docs = [[
+            Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): what `typeof` gives for objects of the class at `idx`, or of the object
+            at `idx`, when it isn't the class's name: a builtin class's (`vec`) or a native class's (`seal.FileSize`). NULL for
+            a class written in Luwu, whose objects' `typeof` is `object`, and for any other value.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.ConstPtr(c.char),
+        contract = { index_in_frame },
+    },
+    Function {
         name = "lua_classof",
         docs = [[
             Luwu Classes (rfcs/classes): `class.of` for embedders. Pushes the class of the object at `idx` and returns 1. Returns 0
@@ -1903,6 +1915,498 @@ const lua_compat = {
             or object at `idx`; 0 when it has no such position
         ]],
         params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("position", c.int) },
+        returns = c.int,
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_setclassopaque",
+        docs = [[
+            Luwu opaque values: marks the class at `idx`, or the class of the object at `idx`, opaque. Its objects then never
+            appear in error records, `class.fields` raises on it, and reading a private member from outside raises the error a
+            missing member gives. A mark can't be removed. Raises if the value isn't a class or object.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.void,
+        contract = { index_in_frame, Raises("the value at `idx` isn't a class or object") },
+    },
+    BlankLine,
+    Macro {
+        docs = [[
+            Luwu collections: element types the host reads and writes directly in a `Vec` or `VecDeque`. Each entry is a C value
+            of the type in the comment, with no tag.
+        ]],
+        code = [[ #define LUA_VECNUMBER 0 // double ]],
+    },
+    BlankLine,
+    Struct {
+        docs = [[ Luwu collections: a host's read of a container's entries that stays valid while Luwu code runs (lua_vecview) ]],
+        code = [[
+            typedef struct lua_VecView
+            {
+                const void* data;
+                int count;
+                void* block; // private: released by lua_releasevecview
+            } lua_VecView;
+        ]],
+    },
+    BlankLine,
+    Function {
+        name = "lua_newvec",
+        docs = [[
+            Luwu collections: pushes an empty `Vec` of `kind` (LUA_VEC*) with room for `capacity` entries, and returns its entries.
+            The host writes up to `capacity` entries there and then sets how many it wrote with lua_setveccount. Returns NULL
+            and pushes nothing when the collections library isn't open, `kind` isn't one of LUA_VEC*, or `capacity` is more
+            than a container holds.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("kind", c.int), Param("capacity", c.int) },
+        returns = c.Ptr(c.void),
+        contract = {
+            Pushes("a `Vec`, unless it returns NULL"),
+            stack_full,
+            out_of_memory,
+            collects_garbage,
+        },
+    },
+    Function {
+        name = "lua_vecdata",
+        docs = [[
+            Luwu collections: the entries of the `Vec` or `VecDeque` at `idx` as one writable run, with room for `capacity`
+            entries, growing the container when needed. `*count` gets its count. An empty container without an element type gets
+            `kind`. Returns NULL when the value isn't a container of `kind` or `capacity` is more than a container holds. The
+            entries stay where they are until Luwu code or another call changes the container: the host writes past the count
+            and then calls lua_setveccount.
+        ]],
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("idx", c.int),
+            Param("kind", c.int),
+            Param("capacity", c.int),
+            Param("count", c.Ptr(c.int)),
+        },
+        returns = c.Ptr(c.void),
+        contract = { index_in_frame, out_of_memory },
+    },
+    Function {
+        name = "lua_setveccount",
+        docs = [[
+            Luwu collections: sets the count of the container at `idx` after the host wrote its entries through lua_newvec or
+            lua_vecdata, with no Luwu code run since. `count` is at most the capacity the host asked for.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("count", c.int) },
+        returns = c.void,
+        contract = {
+            index_in_frame,
+            Precondition("the value at `idx` is a `Vec` or `VecDeque`"),
+            Precondition("`count` is at least 0 and at most the capacity passed to `lua_newvec` or `lua_vecdata`"),
+            Precondition("nothing used the container after `lua_newvec` or `lua_vecdata` returned, and it has no views"),
+        },
+    },
+    Function {
+        name = "lua_vecview",
+        docs = [[
+            Luwu collections: reads the entries of the `Vec` or `VecDeque` at `idx` without copying them. The view's data stays
+            as it is while Luwu code runs: a change to the container copies its entries first, like the buffers `v:buffer()`
+            gives. An empty container without an element type gives a view of no entries. Returns 0 when the value isn't a
+            container of `kind`. Each view is released with lua_releasevecview on a thread of the same VM.
+        ]],
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("idx", c.int),
+            Param("kind", c.int),
+            Param("view", c.Ptr(c.VecView)),
+        },
+        returns = c.int,
+        contract = { index_in_frame, Precondition("`view` isn't NULL"), out_of_memory },
+    },
+    Function {
+        name = "lua_releasevecview",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("view", c.Ptr(c.VecView)) },
+        returns = c.void,
+        contract = { Precondition("`view` was filled by `lua_vecview` on a thread of the same VM") },
+    },
+    BlankLine,
+    Struct {
+        docs = [[
+            Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): a member of a class or trait an embedder builds. A member with
+            LUA_CLASSMEMBER_METHOD, LUA_CLASSMEMBER_FUNCTION or LUA_CLASSMEMBER_CLASSMETHOD is a function, and any other member is
+            a field.
+        ]],
+        code = [[
+            typedef struct lua_ClassMember
+            {
+                const char* name;
+                int flags; // LUA_CLASSMEMBER_*
+            } lua_ClassMember;
+        ]],
+    },
+    BlankLine,
+    Macro {
+        docs = [[ What a member is. A member with none of these is a field. ]],
+        code = [[ #define LUA_CLASSMEMBER_FIELD 0 ]],
+    },
+    Macro {
+        docs = [[ a function its objects call with themselves as `self` (`function f(self)`) ]],
+        code = [[ #define LUA_CLASSMEMBER_METHOD (1 << 0) ]],
+    },
+    Macro {
+        docs = [[ a function without `self` (`function f()`) ]],
+        code = [[ #define LUA_CLASSMEMBER_FUNCTION (1 << 1) ]],
+    },
+    Macro {
+        docs = [[ a function called with the class value as `Self` (`function f(Self)`), as `Cls:f()` ]],
+        code = [[ #define LUA_CLASSMEMBER_CLASSMETHOD (1 << 8) ]],
+    },
+    BlankLine,
+    Macro {
+        docs = [[ How a member behaves ]],
+        code = [[ #define LUA_CLASSMEMBER_CONST (1 << 2) ]],
+    },
+    Macro {
+        code = [[ #define LUA_CLASSMEMBER_PRIVATE (1 << 3) ]],
+    },
+    Macro {
+        docs = [[ traits only: implementing classes can't override it ]],
+        code = [[ #define LUA_CLASSMEMBER_FINAL (1 << 4) ]],
+    },
+    Macro {
+        docs = [[ traits only: implementing classes define it, so no function is passed for it ]],
+        code = [[ #define LUA_CLASSMEMBER_EXPECTED (1 << 5) ]],
+    },
+    Macro {
+        docs = [[ traits only, with LUA_CLASSMEMBER_EXPECTED: implementing classes may leave it out ]],
+        code = [[ #define LUA_CLASSMEMBER_OPTIONAL (1 << 6) ]],
+    },
+    Macro {
+        docs = [[
+            traits only, on a function: implementing classes don't get it as a member, and code reaches it through the trait, as
+            `obj:Trait:name()` or `Cls:Trait:name()` (`scoped function name`)
+        ]],
+        code = [[ #define LUA_CLASSMEMBER_SCOPED (1 << 9) ]],
+    },
+    BlankLine,
+    Macro {
+        docs = [[
+            Which values have a member: the words of `inherit(...)`, joined with `|` instead of `&`. A member with none of them gets
+            the language's default for its kind: a field is OBJECTS, a METHOD is SHARED, and any other function is STATIC.
+            the class or trait value that declares it
+        ]],
+        code = [[ #define LUA_CLASSMEMBER_OWN (1 << 7) ]],
+    },
+    Macro {
+        docs = [[ the class values of the classes that implement the trait; in a class, the same as OWN ]],
+        code = [[ #define LUA_CLASSMEMBER_CLASSES (1 << 10) ]],
+    },
+    Macro {
+        docs = [[ the objects of those classes, or of the class ]],
+        code = [[ #define LUA_CLASSMEMBER_OBJECTS (1 << 11) ]],
+    },
+    Macro {
+        docs = [[ traits only: each trait that needs this one, which gets the member as OWN ]],
+        code = [[ #define LUA_CLASSMEMBER_TRAITS (1 << 12) ]],
+    },
+    Macro {
+        docs = [[ the placements the language spells with a keyword ]],
+        code = [[ #define LUA_CLASSMEMBER_STATIC (LUA_CLASSMEMBER_OWN | LUA_CLASSMEMBER_CLASSES) ]],
+    },
+    Macro {
+        code = [[ #define LUA_CLASSMEMBER_SHARED (LUA_CLASSMEMBER_OWN | LUA_CLASSMEMBER_CLASSES | LUA_CLASSMEMBER_OBJECTS) ]],
+    },
+    BlankLine,
+    Function {
+        name = "lua_newclass",
+        docs = [[
+            Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): builds a class and pushes it. The functions of its function members are
+            on the stack in member order, one for each member that isn't expected, and are popped. `__init`, a METHOD, is the
+            constructor; without one, the class constructs like a class without `__init`. Each object gets `nativesize` bytes of
+            zeroed native data (lua_tonativeobject). `typeof` of its objects is `namespacename .. "." .. name`, which a VM
+            registers once. The namespace is a require-by-string path (`@std/fs/path`, `zune.fs`) and the name an identifier.
+            Raises for a bad name, namespace or member.
+        ]],
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("namespacename", c.ConstPtr(c.char)),
+            Param("name", c.ConstPtr(c.char)),
+            Param("members", c.ConstPtr(c.ClassMember)),
+            Param("count", c.int),
+            Param("nativesize", c.size_t),
+        },
+        returns = c.void,
+        contract = {
+            Precondition("`namespacename`, `name`, and each member's name aren't NULL"),
+            Precondition("`members` has `count` items"),
+            Pops("a function for each function member without LUA_CLASSMEMBER_EXPECTED"),
+            Pushes("a class"),
+            Raises("a name, the namespace, or a member's flags are wrong, two members clash, or the VM has a native class or trait of that name"),
+            Raises("a value it pops isn't a function, or it's one that a Luwu class or trait declares"),
+            stack_full,
+            out_of_memory,
+            collects_garbage,
+        },
+    },
+    Function {
+        name = "lua_newtrait",
+        docs = [[
+            Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): lua_newclass for a trait, which classes written in Luwu or C implement.
+            The members' placements say which values get them, as in a trait body. `__implemented`, an OWN FUNCTION, is called with
+            each implementing class once it's built. lua_traitneeds says which traits it needs.
+        ]],
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("namespacename", c.ConstPtr(c.char)),
+            Param("name", c.ConstPtr(c.char)),
+            Param("members", c.ConstPtr(c.ClassMember)),
+            Param("count", c.int),
+        },
+        returns = c.void,
+        contract = {
+            Precondition("`namespacename`, `name`, and each member's name aren't NULL"),
+            Precondition("`members` has `count` items"),
+            Pops("a function for each function member without LUA_CLASSMEMBER_EXPECTED"),
+            Pushes("a trait"),
+            Raises("a name, the namespace, or a member's flags are wrong, two members clash, or the VM has a native class or trait of that name"),
+            Raises("a value it pops isn't a function, or it's one that a Luwu class or trait declares"),
+            stack_full,
+            out_of_memory,
+            collects_garbage,
+        },
+    },
+    Function {
+        name = "lua_traitneeds",
+        docs = [[
+            Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pops `n` traits, written in Luwu or C, and makes the trait at `idx`, which
+            lua_newtrait built, need them, as a trait's `needs` list does. Call it once, before anything implements or needs the
+            trait.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("n", c.int) },
+        returns = c.void,
+        contract = {
+            index_in_frame,
+            Precondition("`n` is at least 0, and the stack has at least `n` values"),
+            Pops("`n` traits"),
+            Raises("the value at `idx` isn't a trait from `lua_newtrait`, or one of the popped values isn't a trait"),
+            Raises("the trait already says what it needs, or something already implements or needs it"),
+            out_of_memory,
+        },
+    },
+    Function {
+        name = "lua_setmemberdefault",
+        docs = [[
+            Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pops a value into the field `name` of the class or trait at `idx`. A field
+            each object holds gets it as its default, copied into each object as it's constructed. A field with OWN or CLASSES gets
+            it as its one value. Call it before anything constructs or implements the class or trait.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("name", c.ConstPtr(c.char)) },
+        returns = c.void,
+        contract = {
+            index_in_frame,
+            Precondition("`name` isn't NULL"),
+            Precondition("the stack has at least one value"),
+            Pops(any),
+            Raises("the value at `idx` isn't a class or trait from `lua_newclass` or `lua_newtrait`, or it has no field `name`"),
+            out_of_memory,
+        },
+    },
+    Function {
+        name = "lua_implementtraits",
+        docs = [[
+            Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pops `n` traits and makes the class at `idx`, which lua_newclass built,
+            implement them, as a class statement's `implements` list does. Call it once, before constructing any object. Raises
+            for a class that has constructed an object, and for a trait that takes parameters or computes a field's value.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("n", c.int) },
+        returns = c.void,
+        contract = {
+            index_in_frame,
+            Precondition("`n` is at least 0, and the stack has at least `n` values"),
+            Pops("`n` traits"),
+            Calls("the code in the traits' `needs` lists and their `__implemented` functions"),
+            Raises("the value at `idx` isn't a class from `lua_newclass`, or it already implements traits or has constructed an object"),
+            Raises("the class can't implement the traits, or one of the functions it calls raises"),
+            stack_full,
+            out_of_memory,
+        },
+    },
+    Function {
+        name = "lua_setqualified",
+        docs = [[
+            Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pops a function and makes it the class at `idx`'s implementation of the
+            function `name` of the trait at `traitidx`, like `function Trait.name` in a class body. Call it before
+            lua_implementtraits, which the class then needs before it constructs anything. Raises for a class that has constructed an
+            object.
+        ]],
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("idx", c.int),
+            Param("traitidx", c.int),
+            Param("name", c.ConstPtr(c.char)),
+        },
+        returns = c.void,
+        contract = {
+            index_in_frame,
+            Precondition("`name` isn't NULL"),
+            Precondition("the stack has at least one value"),
+            Pops("a function"),
+            Raises("the value at `idx` isn't a class from `lua_newclass`, or it already implements traits or has constructed an object"),
+            Raises("the popped value isn't a function or is one that a Luwu class or trait declares, the value at `traitidx` isn't a trait, or `name` is a scoped field of the trait"),
+            out_of_memory,
+        },
+    },
+    Function {
+        name = "lua_getqualified",
+        docs = [[
+            Luwu Traits (rfcs/classes/traits.md): pushes the object or class at `idx`'s version of the member `name` of the trait at
+            `traitidx`, which `obj:Trait:name()` calls. Raises when it doesn't implement the trait, or the trait has no such member.
+        ]],
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("idx", c.int),
+            Param("traitidx", c.int),
+            Param("name", c.ConstPtr(c.char)),
+        },
+        returns = c.void,
+        contract = {
+            index_in_frame,
+            Precondition("`name` isn't NULL"),
+            Pushes(any),
+            Raises("the value at `traitidx` isn't a trait the value at `idx` implements, or the trait has no function or scoped field `name`"),
+            Raises("the member is one that the running function can't read"),
+            stack_full,
+            out_of_memory,
+        },
+    },
+    Function {
+        name = "lua_getfieldcount",
+        docs = [[
+            Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the number of field slots of the class or object at `idx`, private fields
+            and the fields its traits give it included, or 0 for any other value. Slots are numbered from 1 in the class's layout,
+            its own fields first in the order it declares them. This function and the three after it work on classes written in
+            Luwu and native classes, and raise for builtin classes (bundles, collections, `Some`, ...), whose layout is the VM's.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = { index_in_frame, Raises("the value at `idx` is a builtin class or an object of one") },
+    },
+    Function {
+        name = "lua_getfieldinfo",
+        docs = [[
+            Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pushes the name of field slot `slot` of the class or object at `idx` and
+            returns its LUA_CLASSMEMBER_* flags (CONST, PRIVATE, FINAL). Returns -1 and pushes nothing for a slot without a name
+            (where a class keeps a trait's scoped field) or out of range.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("slot", c.int) },
+        returns = c.int,
+        contract = {
+            index_in_frame,
+            Pushes("a string, unless it returns -1"),
+            Raises("the value at `idx` is a builtin class or an object of one"),
+            stack_full,
+        },
+    },
+    Function {
+        name = "lua_getfieldslot",
+        docs = [[
+            Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pushes the value in field slot `slot` of the object at `idx` and returns
+            its type. Like every C read, it ignores `private`.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("slot", c.int) },
+        returns = c.int,
+        contract = {
+            index_in_frame,
+            Pushes(any),
+            Raises("the value at `idx` isn't an object, it's an object of a builtin class, or its class has no field slot `slot`"),
+            stack_full,
+        },
+    },
+    Function {
+        name = "lua_setfieldslot",
+        docs = [[
+            Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pops a value into field slot `slot` of the object at `idx`. Like every C
+            write, it ignores `private` and `const`.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("slot", c.int) },
+        returns = c.void,
+        contract = {
+            index_in_frame,
+            Precondition("the stack has at least one value"),
+            Pops(any),
+            Raises("the value at `idx` isn't an object, it's an object of a builtin class, or its class has no field slot `slot`"),
+        },
+    },
+    Function {
+        name = "lua_isopaque",
+        docs = [[
+            Luwu opaque values: whether the value at `idx` is opaque (`class.Opaque`, lua_setclassopaque, or a metatable's
+            `__opaque`), which formats and other reflection refuse
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = { index_in_frame, out_of_memory },
+    },
+    Function {
+        name = "lua_setnativeobjectdtor",
+        docs = [[
+            Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the destructor of the objects of the class at `idx` constructed from now
+            on, called with their native data once, when each is freed. Like a userdata destructor, it must not call back into Luwu.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("dtor", c.Destructor) },
+        returns = c.void,
+        contract = { index_in_frame, Raises("the value at `idx` isn't a class from `lua_newclass`") },
+    },
+    Function {
+        name = "lua_tonativeobject",
+        docs = [[
+            Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the native data of the object at `idx`, or NULL for any other value. An
+            object of a builtin class or of a class written in Luwu has none.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.Ptr(c.void),
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_isnativeobject",
+        docs = [[
+            Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): whether the value at `idx` is an object of a class lua_newclass built,
+            and, for each one that isn't NULL, of that namespace and that class name
+        ]],
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("idx", c.int),
+            Param("namespacename", c.ConstPtr(c.char)),
+            Param("name", c.ConstPtr(c.char)),
+        },
+        returns = c.int,
+        contract = { index_in_frame },
+    },
+    BlankLine,
+    Function {
+        name = "lua_packbundle",
+        docs = [[
+            Luwu bundles: lua_packbundle pops `n` values and pushes a bundle of them, as `bundle.pack` does; it raises past 1024
+            values or when the bundle library (luaopen_bundle) isn't open. lua_unpackbundle pushes the values of the bundle at
+            `idx` and returns how many, or pushes nothing and returns -1 for any other value. lua_isbundle says whether the value
+            at `idx` is a bundle.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("n", c.int) },
+        returns = c.void,
+        contract = {
+            Precondition("`n` is at least 0, and the stack has at least `n` values"),
+            Pops("`n` values"),
+            Pushes("a bundle"),
+            Raises("`n` is more than 1024, or the bundle library isn't open"),
+            stack_full,
+            out_of_memory,
+            collects_garbage,
+        },
+    },
+    Function {
+        name = "lua_unpackbundle",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = { index_in_frame, Pushes("the values of the bundle, or nothing when it returns -1"), stack_full },
+    },
+    Function {
+        name = "lua_isbundle",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
         returns = c.int,
         contract = { index_in_frame },
     },
@@ -2446,6 +2950,26 @@ const lua_compat = {
     },
     Function {
         header = "lualib.h",
+        name = "luaL_checknativeobject",
+        docs = [[
+            Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the native data of argument `narg`, raising unless it's an object of the
+            native class `name` of `namespacename` (lua_isnativeobject). Raises for a NULL namespace or name, and for a class built
+            without native data.
+        ]],
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("narg", c.int),
+            Param("namespacename", c.ConstPtr(c.char)),
+            Param("name", c.ConstPtr(c.char)),
+        },
+        returns = c.Ptr(c.void),
+        contract = {
+            index_in_frame,
+            Raises("argument `narg` isn't an object of that class, the class has no native data, or `namespacename` or `name` is NULL"),
+        },
+    },
+    Function {
+        header = "lualib.h",
         name = "luaL_checkbuffermutable",
         params = { Param("L", c.Ptr(c.LuwuState)), Param("narg", c.int), Param("len", c.Ptr(c.size_t)) },
         returns = c.Ptr(c.void),
@@ -2776,6 +3300,45 @@ const lua_compat = {
         name = "luaopen_class",
         params = { Param("L", c.Ptr(c.LuwuState)) },
         returns = c.int,
+    },
+    BlankLine,
+    Macro {
+        header = "lualib.h",
+        code = [[ #define LUA_COLLECTIONSLIBNAME "collections" ]],
+    },
+    Macro {
+        header = "lualib.h",
+        docs = [[ Luwu collections: `types`, the element types `v.type` gives. luaopen_collections opens it. ]],
+        code = [[ #define LUA_TYPESLIBNAME "types" ]],
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaopen_collections",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+        contract = {
+            Pushes("the library's table"),
+            stack_full,
+            out_of_memory,
+            collects_garbage,
+        },
+    },
+    BlankLine,
+    Macro {
+        header = "lualib.h",
+        code = [[ #define LUA_BUNDLELIBNAME "bundle" ]],
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaopen_bundle",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+        contract = {
+            Pushes("the library's table"),
+            stack_full,
+            out_of_memory,
+            collects_garbage,
+        },
     },
     BlankLine,
     Macro {

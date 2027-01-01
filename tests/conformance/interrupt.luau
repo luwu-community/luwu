@@ -119,4 +119,29 @@ function hangpcall()
 	end
 end
 
+-- C code pauses this function at its method calls and resumes it. Native code translates a call to a method named like
+-- one of a collection's (`push`, `has`) together with the method lookup, and `deposit` is an ordinary name.
+function pausedmethodcalls()
+	local account = { balance = 0 }
+	function account.push(self, amount) self.balance += amount end
+	function account.has(self, amount) return self.balance >= amount end
+	function account.deposit(self, amount) self.balance += amount end
+
+	local function run(a, n)
+		local reached = 0
+		for i = 1, n do
+			a:push(i)
+			if a:has(100) then
+				reached += 1
+			end
+			a:deposit(1)
+		end
+		return a.balance, reached
+	end
+
+	local balance, reached = run(account, 50)
+	assert(balance == 1325)
+	assert(reached == 38)
+end
+
 return "OK"
