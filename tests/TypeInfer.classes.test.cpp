@@ -7527,6 +7527,46 @@ TEST_CASE_FIXTURE(ClassesFixture, "empty_inherit_shares_a_name_with_another_memb
     }
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a metamethod that objects and the class value both have can be next to one that only the
+// class value has. The two functions have separate types.
+TEST_CASE_FIXTURE(ClassesFixture, "shared_metamethod_shares_a_name_with_the_class_values_metamethod")
+{
+    ScopedFastFlag sff{FFlag::LuwuTraits, true};
+
+    for (const char* placement : {"", "static ", "own ", "inherit(classes) "})
+    {
+        for (const char* sharedPlacement : {"shared", "inherit(classes & objects)"})
+        {
+            CAPTURE(placement);
+            CAPTURE(sharedPlacement);
+            std::string valueForm = std::string("    ") + placement + "function __unm(Self): string return \"class\" end\n";
+            std::string sharedForm = std::string("    ") + sharedPlacement + " function __unm(self): number return 1 end\n";
+
+            CheckResult result = check("class Box\n" + sharedForm + valueForm + "end\nlocal a = -Box\nlocal b = -Box()");
+            LUAU_REQUIRE_NO_ERRORS(result);
+            CHECK_EQ("string", toString(requireType("a")));
+            CHECK_EQ("number", toString(requireType("b")));
+
+            LUAU_REQUIRE_NO_ERRORS(check("class Box\n" + valueForm + sharedForm + "end"));
+
+            // a shared metamethod that takes `Self` is a syntax error, and the type checker still runs on the class
+            std::string sharedSelf = std::string("    ") + sharedPlacement + " function __unm(Self) return 1 end\n";
+            for (const std::string& members : {sharedSelf + valueForm, valueForm + sharedSelf})
+            {
+                CheckResult refused = check("class Box\n" + members + "end");
+                REQUIRE(!refused.errors.empty());
+                CHECK(get<SyntaxError>(refused.errors[0]));
+            }
+        }
+    }
+
+    for (const char* self : {"self", "Self"})
+    {
+        CAPTURE(self);
+        check("trait Box\n    shared function __unm(" + std::string(self) + ") return 1 end\n    own function __unm(Self) return 2 end\nend");
+    }
+}
+
 // Luwu Traits (rfcs/classes/traits.md): calling a trait has the generics `__create` ends up with. An unannotated parameter only
 // adds a generic when something else depends on its type.
 TEST_CASE_FIXTURE(ClassesFixture, "type_arguments_on_a_trait_with_create")
