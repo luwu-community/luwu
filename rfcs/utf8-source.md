@@ -1,5 +1,9 @@
 # Luwu source is UTF-8
 
+Status: Implemented (Flagged)
+
+FFlag: DebugLuwuUnicodeIdentifiers
+
 ## Summary
 
 A `.luwu` module and a `.luwon` data file must be valid UTF-8. A `.luau` or `.lua` module can still hold any bytes.
