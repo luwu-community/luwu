@@ -2219,7 +2219,7 @@ static void newnativeclass(
             luaG_runerror(L, "member '%s' of %s '%s' needs a function, got %s", members[i].name, kind, name, luaT_objtypename(L, value));
         if (const Class* owner = declaringclass(value))
             // TODO: replace with Error.ContractBroken in try-expressions
-            luaG_runerror(L, "member '%s' of %s '%s' can't be a function of '%s': use a C function that calls it", members[i].name, kind, name, getstr(owner->name));
+            luaG_runerror(L, "member '%s' of %s '%s' can't be a function of '%s': wrap the function in a C function", members[i].name, kind, name, getstr(owner->name));
     }
 
     luaC_checkGC(L);
@@ -2440,7 +2440,7 @@ void lua_setqualified(lua_State* L, int idx, int traitidx, const char* name)
         luaG_runerror(L, "class '%s' implements '%s' with a %s instead of a function", getstr(classdef->name), name, luaT_objtypename(L, L->top - 1));
     if (const Class* owner = declaringclass(L->top - 1))
         // TODO: replace with Error.ContractBroken in try-expressions
-        luaG_runerror(L, "class '%s' can't implement '%s' with a function of '%s': use a C function that calls it", getstr(classdef->name), name, getstr(owner->name));
+        luaG_runerror(L, "class '%s' can't implement '%s' with a function of '%s': wrap the function in a C function", getstr(classdef->name), name, getstr(owner->name));
 
     // the class can't construct anything until lua_implementtraits checks this against the trait
     classdef->stage = ClassStage::AwaitingTraits;
