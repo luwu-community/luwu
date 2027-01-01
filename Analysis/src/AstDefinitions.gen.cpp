@@ -99,6 +99,9 @@ class type Document
     --- print(doc:source())
     --- ```
     public function source(self): string
+    --- The whole tree in constructor form, the same text `doc.root:inspect()` gives. Print it to see which node classes
+    --- and fields a piece of code parses to.
+    public function inspect(self): string
     --- Reparses the code as it is now and moves every node onto the new parse, keeping the same objects. Call it after
     --- editing and before reading anything that describes the code's text or meaning: `location`, `original`, `path`,
     --- `uses`, `assignments`, `declaration`, `constant`, comments and queries all still describe the code as it was

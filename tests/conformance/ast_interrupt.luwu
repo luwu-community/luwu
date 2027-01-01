@@ -43,6 +43,9 @@ do
     assert(stop_after(3, function()
         doc.root:inspect()
     end))
+    assert(stop_after(3, function()
+        doc:inspect()
+    end))
     assert(#doc:query(ast.Call):all() == 4000)
 end
 

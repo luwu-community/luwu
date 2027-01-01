@@ -233,6 +233,8 @@ assert(list == body and position == 2)
 const inspected = call:inspect()
 assert(inspected:contains("Call {"))
 assert(inspected:contains(`name = "print"`))
+assert(doc:inspect() == doc.root:inspect())
+assert(doc:inspect():startswith("Block {"))
 
 -- one expression
 const expr = ast.expr("1 + 2"):expect("parses")

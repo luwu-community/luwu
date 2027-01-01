@@ -1528,6 +1528,8 @@ struct Inspector
 {
     lua_State* L;
     LibraryState* library;
+    // the function named in errors
+    const char* method;
     std::string out;
     std::unordered_set<Object*> printedbindings;
     // The nodes, lists and tables being shown. One found inside itself shows as `{...}`.
@@ -1587,8 +1589,8 @@ struct Inspector
     void value(const TValue* value, int depth, bool reference)
     {
         if (limit.exceeded(depth))
-            luaL_error(L, "Node:inspect: the tree is nested too deeply");
-        textlimit.check(L, "Node:inspect", out.size());
+            luaL_error(L, "%s: the tree is nested too deeply", method);
+        textlimit.check(L, method, out.size());
         if (ttisnil(value))
             out += "nil";
         else if (ttisboolean(value))
@@ -1725,7 +1727,7 @@ static int node_inspect(lua_State* L)
 {
     LibraryState* library = librarystate(L);
     Object* node = checknode(L, library, "inspect");
-    Inspector inspector{L, library, {}, {}, {}};
+    Inspector inspector{L, library, "Node:inspect", {}, {}, {}};
     inspector.node(node, 0, false);
     lua_pushlstring(L, inspector.out.data(), inspector.out.size());
     return 1;
@@ -4310,6 +4312,19 @@ static int document_source(lua_State* L)
     return 1;
 }
 
+// `doc:inspect()`: the document's tree in constructor form
+static int document_inspect(lua_State* L)
+{
+    LibraryState* library = librarystate(L);
+    Object* document = checkdocument(L, library, "inspect");
+    TValue root;
+    setobj(L, &root, member(document, kDocRootSlot));
+    Inspector inspector{L, library, "Document:inspect", {}, {}, {}};
+    inspector.value(&root, 0, false);
+    lua_pushlstring(L, inspector.out.data(), inspector.out.size());
+    return 1;
+}
+
 // `NodeList:query(kind, ...)`: Node:query over the list's entries, the entries included
 static int nodelist_query(lua_State* L)
 {
@@ -5187,6 +5202,7 @@ static void addextraclasses(lua_State* L, LibraryState* library)
         {"original", NULL, kConst, NULL, false},
         {"parse", NULL, kPrivate, NULL, false},
         {"source", document_source, 0, NULL, false},
+        {"inspect", document_inspect, 0, NULL, false},
         {"update", document_update, 0, NULL, false},
         {"query", document_query, 0, NULL, false},
         {"requires", document_requires, 0, NULL, false},
