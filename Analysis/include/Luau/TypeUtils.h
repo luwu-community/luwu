@@ -463,4 +463,18 @@ std::optional<std::string> describeOptionalOperands(TypeId left, std::optional<T
  */
 bool isInsideClassDeclaration(const ExternType* cls, const ModuleName& moduleName, const Location& location);
 
+/**
+ * Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): marks `prop` deprecated when the
+ * field it was declared from carries `@deprecated`, with the attribute's `use` as its suggestion. Leaves `prop`
+ * alone otherwise.
+ */
+void applyDeprecatedAttribute(Property& prop, const AstArray<AstAttr*>& attributes);
+void applyDeprecation(Property& prop, const AstAttr::DeprecatedInfo& info);
+
+// The `@deprecated` attribute in `attributes` as a pointer that a type or constraint can hold. Null without one.
+std::shared_ptr<const AstAttr::DeprecatedInfo> shareDeprecatedInfo(const AstArray<AstAttr*>& attributes);
+
+// The same for a type or class. Modules that import it read the attribute from the TypeFun.
+void applyDeprecatedAttribute(TypeFun& typeFun, const AstArray<AstAttr*>& attributes);
+
 } // namespace Luau
