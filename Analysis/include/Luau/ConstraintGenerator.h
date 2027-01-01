@@ -240,7 +240,14 @@ struct ConstraintGenerator final : TraitConstraints
     // The private scope of an extern type declaration, used to resolve type references
     // (e.g. a generic method's own type parameters) within its body. See LuwuExternTypeUseDefinitionScope.
     DenseHashMap<const AstStatDeclareExternType*, ScopePtr> astExternTypeDefiningScopes{nullptr};
-    DenseHashMap<const AstStatClass*, ScopePtr> astClassDefiningScopes{nullptr};
+
+    // The classes and traits of the blocks prototyped so far
+    struct ClassDeclarations
+    {
+        DenseHashMap<Symbol, AstStatClass*> bySymbol{Symbol{}};
+        DenseHashMap<const AstStatClass*, ScopePtr> definingScopes{nullptr};
+    };
+    ClassDeclarations classDeclarations;
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): a member type (a table type's `type Slot = T` entry, a
     // dotted `type Response.Success = T` or a class's `type UserId = T`), prototyped with the block's other types and
@@ -690,7 +697,6 @@ private:
         const ScopePtr& scope,
         AstStatClass* classDecl,
         bool exported,
-        const DenseHashMap<AstName, AstStatClass*>& classesByName,
         MemberTypeParents& parents
     );
     // fills in Scope::nestedDeclarations for the body of `classDecl` and of the classes nested in it
@@ -718,6 +724,7 @@ private:
 
     ControlFlow visit(const ScopePtr& scope, AstStat* stat);
     ControlFlow visit(const ScopePtr& scope, AstStatBlock* block);
+    TypeId getDeclaredLocalType(const ScopePtr& scope, AstLocal* local);
     ControlFlow visit(const ScopePtr& scope, AstStatLocal* local);
     void importRequiredTypes(const ScopePtr& scope, AstStatLocal* statLocal);
     // Luwu Traits (rfcs/classes/traits.md): the `local`s whose required types are imported. A block's prologue imports them

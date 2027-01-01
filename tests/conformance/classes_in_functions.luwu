@@ -1,0 +1,551 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+-- Classes declared in functions and loops: each run of the statement creates another class
+
+local function fails(f, text)
+    local ok, message = pcall(f)
+    assert(not ok and string.find(tostring(message), text, 1, true), tostring(message))
+end
+
+-- each call makes a class that captures the call's locals
+local function maker(greeting: string)
+    local count = 0
+    class Hello(public name: string, private secret: number = 7)
+        public static made: number = 0
+        public function hi(self)
+            count += 1
+            Hello.made += 1
+            return greeting .. self.name .. count
+        end
+        public function peek(self, other: any) return other.secret end
+        public function own(self) return self.secret end
+        public static function make(name: string) return Hello(name) end
+        public function __eq(self, other) return self.name == other.name end
+    end
+    local g = Hello("local")
+    assert(g:hi() == greeting .. "local1")
+    return Hello
+end
+const A = maker("hey ")
+const B = maker("yo ")
+assert(A ~= B)
+const a, b = A("a"), B("b")
+assert(a:hi() == "hey a2" and b:hi() == "yo b2" and a:hi() == "hey a3")
+assert(A.made == 3 and B.made == 2)
+assert(class.of(a) == A and class.of(b) == B)
+assert(class.isinstance(a, A) and not class.isinstance(a, B))
+assert(a:peek(A.make("z")) == 7 and b:own() == 7 and a:own() == 7)
+fails(function() return (a :: any).secret end, "private")
+fails(function() return A.hi(b :: any) end, "hi")
+assert(A("q") == A("q") and A("q") ~= A("r"))
+
+-- each iteration of a loop declares another class
+local classes = {}
+for i = 1, 3 do
+    class Step
+        value: number = i
+        function get(self) return i * 10 + self.value end
+        static const TEN: number = 10
+    end
+    table.insert(classes, Step)
+    assert(Step():get() == i * 11 and Step.TEN == 10)
+end
+assert(classes[1]():get() == 11 and classes[3]():get() == 33 and classes[1] ~= classes[2])
+
+-- a function declares traits, calls itself, and uses a class above its statement
+local function depth(n: number): any
+    const function later() return Last end
+    trait Named
+        expect name: string
+        function hello(self) return self.name .. n end
+    end
+    class First(name: string) implements Named
+        function last(self) return Last(self.name) end
+    end
+    const inner = if n > 0 then depth(n - 1) else nil
+    class Last(name: string) implements Named
+    end
+    assert(later() == Last and First("f"):last():hello() == "f" .. n)
+    assert(class.implements(First("x"), Named))
+    return { made = First("d"), inner = inner }
+end
+const d = depth(2)
+assert(d.made:hello() == "d2" and d.inner.made:hello() == "d1" and d.inner.inner.made:hello() == "d0")
+assert(class.of(d.made) ~= class.of(d.inner.made))
+
+-- garbage collection and many runs
+local kept = {}
+for i = 1, 3000 do
+    const C = maker("n" .. i)
+    if i % 500 == 0 then
+        table.insert(kept, C("k"))
+    end
+end
+collectgarbage("collect")
+assert(kept[1]:hi() == "n500k2" and kept[6]:hi() == "n3000k2")
+
+-- coroutines and methods that yield
+local function co()
+    class Y(n: number)
+        function go(self) coroutine.yield(self.n) return self.n + 1 end
+    end
+    return Y(1):go()
+end
+const t = coroutine.create(co)
+local _, one = coroutine.resume(t)
+local _, two = coroutine.resume(t)
+assert(one == 1 and two == 2)
+
+-- an enum, its nested declarations and private nested classes work the same in a block and in each run of a function
+const function declare_status()
+    trait Status
+        private associated class Key(public n: number) end
+        public associated enum Markers
+            trait Ready end
+        end
+        public variant class Idle() implements Status.Markers.Ready
+            public function key(): number
+                return Status.Key(4).n
+            end
+        end
+        public variant class Busy() end
+
+        public function ready(self): boolean
+            return class.implements(self, Status.Markers.Ready)
+        end
+    end
+    return Status
+end
+
+const first_status, second_status = declare_status(), declare_status()
+for _, status in { first_status, second_status } do
+    assert(status.Idle():ready() and not status.Busy():ready())
+    assert(status.Idle.key() == 4)
+    assert(not pcall(function() return status.Key end))
+end
+assert(not class.implements(first_status.Idle(), second_status))
+
+do
+    enum Shape
+        function describe(self): string
+            return class.name(class.of(self))
+        end
+        variant class Circle(radius: number) end
+        variant enum Polygon
+            class Triangle end
+        end
+    end
+    assert(Shape.Circle(2):describe() == "Circle")
+    assert(class.implements(Shape.Polygon.Triangle(), Shape))
+end
+
+-- code of a class made in one run can't use private members of a class made in another run
+const function declare_account(owner: string)
+    class Account
+        private const secret: string = owner
+        private static const code: string = owner
+        public function peek(self, other: any): string
+            return other.secret
+        end
+        public function peek_later(self, other: any): string
+            const read = function() return other.secret end
+            return read()
+        end
+        public static function code_of(cls: any): string
+            return cls.code
+        end
+        public function owner(self): string
+            return owner
+        end
+        public function owner_of(self, other: any): string
+            return other:owner()
+        end
+    end
+    return Account
+end
+const First, Second = declare_account("first") :: any, declare_account("second") :: any
+const first, second = First(), Second()
+assert(first:peek(First()) == "first" and second:peek(Second()) == "second")
+assert(first:peek_later(First()) == "first" and second:peek_later(Second()) == "second")
+assert(First.code_of(First) == "first" and Second.code_of(Second) == "second")
+-- tries both orders to check that the last class made isn't treated as the owner of the shared code
+for _, pair in { { first, second }, { second, first } } do
+    fails(function() return pair[1]:peek(pair[2]) end, "private to a class 'Account' from a different call to its enclosing function")
+    fails(function() return pair[1]:peek_later(pair[2]) end, "private to a class 'Account' from a different call to its enclosing function")
+    fails(function() return class.of(pair[1]).code_of(class.of(pair[2])) end, "private to a class 'Account' from a different call to its enclosing function")
+    fails(function() return class.of(pair[1]).owner(pair[2]) end, "with 'self' of a class 'Account' from a different call to its enclosing function")
+end
+-- a public method called on an object reads the locals of the run that made the object
+assert(first:owner_of(second) == "second" and second:owner_of(first) == "first")
+
+-- a trait's functions work with the private members of the class they're copied to, never another run's
+trait Peeks
+    function peek_at(self, other: any): string
+        return other.hidden
+    end
+end
+const function declare_peeker(value: string)
+    class Peeker implements Peeks
+        private const hidden: string = value
+    end
+    return Peeker
+end
+const One, Two = declare_peeker("one") :: any, declare_peeker("two") :: any
+assert(One():peek_at(One()) == "one" and Two():peek_at(Two()) == "two")
+fails(function() return One():peek_at(Two()) end, "private to a class 'Peeker' from a different call to its enclosing function")
+fails(function() return Two():peek_at(One()) end, "private to a class 'Peeker' from a different call to its enclosing function")
+
+-- the same for a trait made each run, and for a private constructor
+const function declare_factory(value: string)
+    trait Makes
+        public function text(self): string
+            return value
+        end
+        public static function name(Self): string
+            return value
+        end
+    end
+    class Made private (public const from: string) implements Makes
+        public static function make(cls: any): any
+            return cls(value)
+        end
+    end
+    return Made
+end
+const MadeA = declare_factory("a") :: any
+const MadeB = declare_factory("b") :: any
+assert(MadeA.make(MadeA).from == "a" and MadeB.make(MadeB).from == "b")
+assert(MadeA.make(MadeA):text() == "a" and MadeB.make(MadeB):text() == "b")
+fails(function() return MadeA.make(MadeB) end, "the constructor is private to a class 'Made' from a")
+fails(function() return MadeB.make(MadeA) end, "the constructor is private to a class 'Made' from a")
+
+-- in a loop, the message names the iteration instead of the call
+const looped: { any } = {}
+for index = 1, 2 do
+    class Looped
+        private const secret: number = index
+        public function peek(self, other: any): number
+            return other.secret
+        end
+    end
+    table.insert(looped, Looped())
+end
+fails(function() return looped[2]:peek(looped[1]) end, "private to a class 'Looped' from a different iteration of its enclosing loop")
+
+-- two statements that declare the same name are told apart by their lines
+const function declare_guest(): any
+    class Account
+        private const secret: number = 1
+        public function peek(self, other: any): number
+            return other.secret
+        end
+    end
+    return Account
+end
+const Guest = declare_guest()
+const same_name = "%(different classes with the same name%)$"
+const read_ok, read_error = pcall(function() return Guest():peek(first) end)
+assert(not read_ok and string.find(tostring(read_error), "'secret' is private to the class 'Account' defined on line %d+, not the one defined on line %d+ " .. same_name), read_error)
+const self_ok, self_error = pcall(function() return Guest.peek(first, first) end)
+assert(not self_ok and string.find(tostring(self_error), "with 'self' of the class 'Account' defined on line %d+, not the one defined on line %d+ " .. same_name), self_error)
+
+-- the same for classes of two modules
+const Library = loadstring('class Account\n    private const secret: number = 1\nend\nreturn Account', "=library")()
+class Account
+    private const secret: number = 2
+    public function peek(self, other: any): number
+        return other.secret
+    end
+end
+fails(function() return Account():peek(Library()) end, "'secret' is private to the class 'Account' defined in module library:1, not the one defined in module ")
+
+-- a method captures what its class's function has, also after the function is inlined or changes the value
+const function reads_own_greeting(greeting: string): (string, string)
+    class Greeting
+        public function text(self): string
+            return greeting
+        end
+    end
+    const object = Greeting()
+    const before = object:text()
+    greeting ..= "!"
+    return before, object:text()
+end
+for _, greeting in { "hi", "yo" } do
+    const before, after = reads_own_greeting(greeting)
+    assert(before == greeting and after == greeting .. "!")
+end
+const hi_before, hi_after = reads_own_greeting("hi")
+const yo_before, yo_after = reads_own_greeting("yo")
+assert(hi_before == "hi" and hi_after == "hi!" and yo_before == "yo" and yo_after == "yo!")
+
+-- a local that hides the captured one where the method is called doesn't change what the method reads
+const function hides_greeting(greeting: string): (string, string)
+    class Greeting
+        public function text(self): string
+            return greeting
+        end
+    end
+    const object = Greeting()
+    do
+        const greeting = "wrong"
+        return object:text(), greeting
+    end
+end
+assert(hides_greeting("right") == "right")
+
+const function count_down(depth: number): string
+    class Level
+        public function text(self): string
+            return tostring(depth)
+        end
+    end
+    const object = Level()
+    const below = if depth > 0 then count_down(depth - 1) else ""
+    return object:text() .. below
+end
+assert(count_down(3) == "3210")
+
+-- a loop's classes and objects outlive their iteration
+const pets: { any } = {}
+for _, name in { "cat", "dog" } do
+    class Pet
+        public function speak(self): string
+            return name
+        end
+        public function later(self): () -> string
+            return function() return name end
+        end
+    end
+    table.insert(pets, Pet())
+end
+assert(pets[1]:speak() == "cat" and pets[2]:speak() == "dog" and pets[1]:later()() == "cat")
+assert(class.of(pets[1]) ~= class.of(pets[2]))
+
+-- each run of a trait's declaration captures the locals of that run. Its methods read those locals when they are inlined too.
+const function first_speaker(greeting: string): (string, any)
+    trait Speaks
+        function hi(self): string return greeting .. self:name() end
+        function name(self): string return "?" end
+        function later(self): () -> string
+            return function() return greeting .. self:name() end
+        end
+    end
+    class Cat implements Speaks
+        function name(self): string return " cat" end
+    end
+    const cat = Cat()
+    const later = cat:later()
+    return `{cat:hi()},{Cat():hi()},{later()}`, cat
+end
+const function second_speaker(greeting: string): (string, any)
+    trait Speaks
+        function hi(self): string return `{greeting}!{self:name()}` end
+        function name(self): string return " none" end
+    end
+    class Cat implements Speaks
+    end
+    const cat = Cat()
+    return cat:hi(), cat
+end
+const heard_a, cat_a = first_speaker("a")
+const heard_b, cat_b = first_speaker("b")
+const heard_c, cat_c = second_speaker("c")
+assert(heard_a == "a cat,a cat,a cat" and heard_b == "b cat,b cat,b cat" and heard_c == "c! none")
+assert(cat_a:hi() == "a cat" and cat_b:hi() == "b cat" and cat_c:hi() == "c! none")
+
+const seen_items: { any } = {}
+for turn = 1, 2 do
+    trait Counted
+        private function hidden(self): number return turn * 10 end
+        public function seen(self): number return self:hidden() end
+        public function of(self, other: any): number return other:hidden() end
+    end
+    class Item implements Counted
+    end
+    const item = Item()
+    assert(item:seen() == turn * 10 and Item():seen() == turn * 10 and item:of(Item()) == turn * 10)
+    fails(function() return item:hidden() end, "'hidden' is a private member of 'Item'")
+    table.insert(seen_items, item)
+end
+assert(seen_items[1]:seen() == 10 and seen_items[2]:seen() == 20)
+fails(function() return seen_items[1]:of(seen_items[2]) end, "'hidden' is private to ")
+
+-- the error for a missing reflected operator names it, as for a class at the top level
+const function make_size(): any
+    class Size(public bytes: number)
+        public function __sub(self, other: number): any return Size(self.bytes - other) end
+    end
+    return Size
+end
+fails(function() return 10 - make_size()(1) end, "'Size' needs a '__rsub' method to be on the right of '-'")
+
+-- a class declared in the value of another class's `static` field is still the owner of its methods
+do
+    class Outer
+        static made = (function()
+            local other = "a string"
+            class Inner
+                private c: number = 7
+                public function get(self) return self.c, other end
+            end
+            fails(function() return (Inner() :: any).c end, "private")
+            return Inner
+        end)()
+    end
+    const c, other = Outer.made():get()
+    assert(c == 7 and other == "a string")
+    fails(function() return Outer.made.get({} :: any) end, "get")
+
+    trait Holder
+        own first = (function()
+            class Inner
+                function me(self) return self end
+            end
+            return Inner():me()
+        end)()
+        shared second: any = (function()
+            class Inner
+                function me(self) return self end
+            end
+            return Inner():me()
+        end)()
+    end
+    class Held implements Holder
+    end
+    assert(class.name(class.of(Holder.first)) == "Inner" and class.name(class.of(Held().second)) == "Inner")
+end
+
+-- a function in the value of a `static` field belongs to the class whose method declares the field's class
+const function make_vault(secret: string): any
+    class Vault
+        private code = secret
+        public function opener(self): any
+            class Key
+                static open = function(vault: any) return vault.code end
+            end
+            return Key
+        end
+    end
+    return Vault
+end
+const Vault = make_vault("1234")
+const OtherVault = make_vault("5678")
+const key = Vault():opener()
+assert(key.open(Vault()) == "1234")
+fails(function() return key.open(OtherVault()) end, "private")
+
+-- each class that implements a trait has a copy of its functions, and a class declared in one is still the owner of its methods
+trait Builder
+    needed: any = (function()
+        class InField
+            private c = 5
+            public function get(self) return self.c end
+        end
+        return InField():get()
+    end)()
+    function build(self, extra: any): any
+        const text = "text"
+        trait Named
+            private label = "named " .. text
+            public function named(self) return self.label end
+        end
+        class In implements Named
+            private c: number = 7
+            public d: any = extra
+            public const fixed: any
+            public function __init(self) self.fixed = extra end
+            public function get(self) return self.c, self.d, text end
+            public function peek(self, other: any) return other.c end
+            public static function make() return In() end
+        end
+        return In
+    end
+    static function count(): number
+        class Counter
+            private n = 1
+            public function next(self)
+                self.n += 1
+                return self.n
+            end
+        end
+        const counter = Counter()
+        counter:next()
+        return counter:next()
+    end
+    function __len(self): any
+        class Size(private n: number)
+            public function get(self) return self.n end
+        end
+        return Size(4):get()
+    end
+end
+class BuilderA implements Builder
+end
+class BuilderB implements Builder
+end
+for _, Built in { BuilderA, BuilderB } :: { any } do
+    const In, Again = Built():build(3), Built():build(4)
+    const c, d, text = In():get()
+    assert(c == 7 and d == 3 and text == "text")
+    assert(In.make().fixed == 3 and Again().fixed == 4)
+    assert(In():named() == "named text" and In():peek(In()) == 7)
+    fails(function() return In():peek(Again()) end, "private")
+    fails(function() return In().c end, "private")
+    fails(function() return In.get({}) end, "get")
+    assert(Built.count() == 3 and #Built() == 4 and Built().needed == 5)
+end
+
+--- Makes a class nested deeper than the trait it implements, whose functions declare classes
+const function make_builder(): any
+    class DeepBuilder implements Builder
+    end
+    return DeepBuilder
+end
+for _, Deep in { make_builder(), make_builder() } do
+    const In = Deep():build(6)
+    const c, d, text = In():get()
+    assert(c == 7 and d == 6 and text == "text" and In():named() == "named text" and In.make().fixed == 6)
+    assert(Deep.count() == 3 and #Deep() == 4 and Deep().needed == 5)
+end
+
+--- A class declared in a trait's function can implement that trait
+trait Repeats
+    function depth(self, left: number): number
+        class Again implements Repeats
+            private one = 1
+            public function add(self, rest: number): number return self.one + rest end
+        end
+        return if left == 0 then 0 else Again():add(Again():depth(left - 1))
+    end
+end
+class Repeater implements Repeats
+end
+assert(Repeater():depth(3) == 3)
+
+-- two traits whose functions each declare a class that implements the other
+do
+    trait Ping
+        function ping(self, left: number): string
+            class FromPing implements Pong
+                label = "ping "
+            end
+            return if left == 0 then "end" else FromPing().label .. FromPing():pong(left - 1)
+        end
+    end
+    trait Pong
+        function pong(self, left: number): string
+            class FromPong implements Ping
+                label = "pong "
+            end
+            return if left == 0 then "end" else FromPong().label .. FromPong():ping(left - 1)
+        end
+    end
+    const function start(): any
+        class Starts implements Ping, Pong
+        end
+        return Starts()
+    end
+    assert(start():ping(3) == "ping pong ping end" and start():pong(2) == "pong ping end")
+end
+
+return "OK"

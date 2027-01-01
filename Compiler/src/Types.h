@@ -52,7 +52,10 @@ void buildTypeMap(
     const DenseHashMap<AstLocal*, Compile::Variable>* variables = nullptr,
     // whether a declared return type of a class's static method may type the call's result (see
     // DebugLuwuCompilerTrustsTypeAnnotations)
-    bool trustsTypeAnnotations = false
+    bool trustsTypeAnnotations = false,
+    // Luwu Classes (rfcs/classes): the blocks below the top level that declare classes, and the locals that hold a class
+    const std::vector<AstStatBlock*>& classBlocks = {},
+    const DenseHashMap<AstLocal*, AstStatClass*>* localClasses = nullptr
 );
 
 } // namespace Luau

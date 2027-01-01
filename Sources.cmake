@@ -672,6 +672,7 @@ if(TARGET Luwu.UnitTest)
         tests/NotNull.test.cpp
         tests/OkOperators.test.cpp
         tests/OverloadResolver.test.cpp
+        tests/FinalBindings.test.cpp
         tests/Parser.test.cpp
         tests/PrettyPrinter.test.cpp
         tests/RegisterCallbacks.cpp

@@ -13,6 +13,7 @@
 #include <string.h>
 
 LUAU_FASTFLAG(DebugLuwuNamelessFields)
+LUAU_FASTFLAG(DebugLuwuClassesInFunctions)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
@@ -35,6 +36,9 @@ namespace
 const LuwuFeature kEnumsFeature{"enums", /* plural= */ true, "DebugLuwuNestedDeclarations"};
 
 const LuwuFeature kTagsFeature{"tags", /* plural= */ true, "DebugLuwuTags"};
+
+// Luwu Classes (rfcs/classes): a class, trait, enum, or `with` body below the top level of the file
+const LuwuFeature kBlockClassesFeature{"classes in blocks and functions", /* plural= */ true, "DebugLuwuClassesInFunctions"};
 
 const LuwuFeature kTraitsFeature{"traits", /* plural= */ true, "LuwuTraits"};
 
@@ -570,9 +574,10 @@ void Parser::markVariants(AstStatClass* cls)
         Location location = nested.variantLocation ? *nested.variantLocation : variant->keywordLocation;
         AstArray<AstClassTraitRef>& refs = variant->isTrait ? variant->needs : variant->implements;
 
-        AstExpr* trait = nullptr;
+        // in a block, the enum or trait is read through its local
+        AstExpr* trait = cls->isBlockScoped() ? allocator.alloc<AstExprLocal>(location, cls->name, /* upvalue= */ false) : nullptr;
         size_t partStart = 0;
-        while (partStart <= path.size())
+        while (!cls->isBlockScoped() && partStart <= path.size())
         {
             size_t dot = path.find('.', partStart);
             size_t partEnd = dot == std::string::npos ? path.size() : dot;
@@ -1339,9 +1344,13 @@ AstStatClass* Parser::parseTagBody(
         header.genericPacks = copy(genericPacks);
         header.holdsValue = tag->tagKind == AstTagKind::OneValue;
         if (tags.size() == 1)
+        {
             header.selfTag = tag->name->name;
+            header.selfLocal = tag->bindsLocal() ? tag->name : nullptr;
+        }
     }
 
+    size_t firstUse = nameUses.uses.size();
     // the tags and their body are one statement, and the trait starts where the first tag does
     AstStat* stat = parseClassStat(
         tags.empty() ? withLocation : tags.front()->location,
@@ -1363,12 +1372,18 @@ AstStatClass* Parser::parseTagBody(
 
     // after a missing `with`, a field in the body is likely the tag's from a `tag class`
     if (!missingWith)
+    {
         reportTagBodyFields(body, tags.front());
+        reportTagReadsInBody(tags, firstUse);
+    }
 
     for (AstStatClass* tag : tags)
     {
         AstClassTraitRef ref;
-        ref.trait = allocator.alloc<AstExprGlobal>(withLocation, header.localName);
+        if (body->isBlockScoped())
+            ref.trait = allocator.alloc<AstExprLocal>(withLocation, body->name, /* upvalue= */ false);
+        else
+            ref.trait = allocator.alloc<AstExprGlobal>(withLocation, header.localName);
         ref.location = withLocation;
         ref.isTagBody = true;
 
@@ -1633,8 +1648,7 @@ bool Parser::checkOneValueTag(const Location& start, const AstStatClass* tag, bo
         if (endWritten)
             addEditToReported(nameLocation, afterHeader, " with");
     }
-    // finishClass reports the body of a tag in a function or block
-    else if (tail == OneValueTagTail::Body && !tag->tagStatement.isLocal)
+    else if (tail == OneValueTagTail::Body)
     {
         report(afterHeader, "Write 'with' here to give the tag a body: 'tag %s(...)' ends at its ')'", name);
         addEditToReported(afterHeader, afterHeader, " with");
@@ -1765,11 +1779,31 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     // Luwu Traits (rfcs/classes/traits.md): `Self` refers to this class or trait until its declaration ends. Classes and
     // traits are only declared at the top level, but a misplaced one is still parsed.
     std::optional<SelfClassContext> enclosingSelfClass = selfClass;
+
+    // Luwu Classes (rfcs/classes): in a block, the class's name is a local. At the top level it isn't pushed as one: this
+    // is what makes hoisted classes work. A tag in a block has a local too (tagLocal), and no code can name a `with` body.
+    bool inBlock = outerClassLocal ? blockClasses.inBody : tagKind == AstTagKind::None && recursionCounter > 1;
+    bool blockScoped = inBlock && !declared;
+    AstLocal* nameLocal =
+        blockScoped && !outerClassLocal && !tagBody
+            ? pushLocal(Binding(Name(localName, name->location), nullptr, {0, 0}, /* isConst= */ true), /* isFinal= */ true, kind)
+            : allocator.alloc<AstLocal>(localName, name->location, nullptr, functionStack.size() - 1, functionStack.back().loopDepth, nullptr, true);
+    struct RestoreBlockScoped
+    {
+        bool& slot;
+        bool saved;
+        ~RestoreBlockScoped()
+        {
+            slot = saved;
+        }
+    } restoreBlockScoped{blockClasses.inBody, blockClasses.inBody};
+    blockClasses.inBody = blockScoped;
+
     if (FFlag::LuwuTraits && !declared)
-        selfClass = SelfClassContext{localName, isTrait, functionStack.size() - 1};
+        selfClass = SelfClassContext{localName, blockScoped ? nameLocal : nullptr, isTrait, functionStack.size() - 1};
     // Luwu Tags (rfcs/tags.md): `Self` in the body of a single tag is that tag
     if (selfClass && tagBody && tagBody->selfTag.value)
-        selfClass = SelfClassContext{tagBody->selfTag, /* isTrait= */ false, functionStack.size() - 1};
+        selfClass = SelfClassContext{tagBody->selfTag, tagBody->selfLocal, /* isTrait= */ false, functionStack.size() - 1};
 
     struct RestoreSelfClass
     {
@@ -1903,7 +1937,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     // local function's name is in its body.
     AstLocal* tagLocal = nullptr;
     if (tagKind == AstTagKind::OneValue && recursionCounter > 1 && !declared && !outerClassLocal)
-        tagLocal = pushLocal(Binding(Name(localName, name->location), nullptr, {0, 0}, /* isConst= */ true));
+        tagLocal = pushLocal(Binding(Name(localName, name->location), nullptr, {0, 0}, /* isConst= */ true), /* isFinal= */ true, kind);
 
     if (lexer.current().type == '(')
     {
@@ -2055,10 +2089,6 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     classBody = ClassBody{name->name, lexer.previousLocation().end, implements.size > 0 || needs.size > 0, tagBody != nullptr};
     addMisplacedParameterTypeFixes();
 
-    // Not pushed as a local: this is what makes hoisted classes work.
-    AstLocal* nameLocal =
-        allocator.alloc<AstLocal>(localName, name->location, nullptr, functionStack.size() - 1, functionStack.back().loopDepth, nullptr, true);
-
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the types, classes and traits declared in the body
     TempVector<AstClassNestedDeclaration> nestedDeclarations(scratchNestedDeclarations);
     std::vector<Location> variantWordLocations;
@@ -2072,25 +2102,25 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     // Builds the declaration once it's parsed, and checks where it is and that its name is new
     auto finishClass = [&](const Location& location, bool hasEnd, const AstArray<AstClassMember>& members) -> AstStat*
     {
-        // We only allow classes at the top level: we can make use of the
-        // recursion counter to check this, though it's a little clowny.
         // Luwu Declare Statements (rfcs/declare-statements.md): a declared class follows the rules for declarations instead.
         // Luwu Tags (rfcs/tags.md): a tag without a class can be declared anywhere. In a function or block its name is a
         // local, and each run of the statement declares a new tag.
         bool localTag = (bodyless || tagKind == AstTagKind::OneValue) && recursionCounter > 1 && !declared && !outerClassLocal;
-        if (recursionCounter > 1 && !declared && tagBody && !outerClassLocal)
-            report(tagBody->name.location, "Move tag '%s' to the top level of the file: a tag in a function or block can't have a body", tagBody->name.name.value);
-        else if (recursionCounter > 1 && !declared && !localTag)
-            report(nameLocal->location, "Cannot declare %s '%s' inside another statement or expression", kind, nameLocal->name.value);
+        // the outer class's error covers the classes nested in it
+        if (blockScoped && !outerClassLocal)
+            checkLuwuFeature(classKeywordLocation, kBlockClassesFeature, FFlag::DebugLuwuClassesInFunctions);
 
         if (localTag && !tagLocal)
-            tagLocal = pushLocal(Binding(Name(nameLocal->name, nameLocal->location), nullptr, {0, 0}, /* isConst= */ true));
+            tagLocal = pushLocal(Binding(Name(nameLocal->name, nameLocal->location), nullptr, {0, 0}, /* isConst= */ true), /* isFinal= */ true, kind);
 
         AstLocal* boundName = localTag ? tagLocal : nameLocal;
         AstStatClass* cls = allocator.alloc<AstStatClass>(
             location, boundName, members, exported, classKeywordLocation, generics, genericPacks, primaryConstructor
         );
         cls->tagStatement.isLocal = localTag;
+        bool runsAgain = functionStack.size() > 1 || functionStack.back().loopDepth > 0;
+        if (blockScoped)
+            cls->scope = runsAgain ? AstStatClass::Scope::EachRun : AstStatClass::Scope::Block;
         cls->hasEnd = hasEnd;
         cls->inheritPatterns = copy(inheritPatternsWritten.data(), inheritPatternsWritten.size());
         cls->attributes = classAttributes;
@@ -2128,11 +2158,21 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         for (size_t i = 0; tagKind != AstTagKind::None && primaryConstructor && i < primaryConstructor->argsQualifiers.size; i++)
             primaryConstructor->argsQualifiers.data[i].isConst = true;
 
-        // A declared class has no value, so its name is not a class name for assignment and lookup; a clash with a
-        // class's type name is reported by the type checker. Luwu Tags (rfcs/tags.md): a local tag's name is a local,
-        // which may shadow.
-        if (declared || localTag)
+        // A declared class has no value and can't be assigned to or looked up as a class. The type checker reports a clash
+        // with a class's type name.
+        if (declared)
             return cls;
+
+        // Luwu Final Bindings (rfcs/final-bindings.md): in a block the name is a local. No code can name a `with` body.
+        // resolveBodyNames finds the names of nested classes.
+        if (localTag || blockScoped)
+        {
+            boundName->classStat = cls;
+            boundName->isFinal = true;
+            if (!outerClassLocal && !tagBody)
+                hoistFinalLocal(boundName, cls->location.begin);
+            return cls;
+        }
 
         AstStatClass** previous = classesWithinModule.find(nameLocal->name);
         // the duplicate name of the tag is reported already
@@ -2157,6 +2197,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             );
         }
         classesWithinModule[nameLocal->name] = cls;
+        if (!outerClassLocal && !tagBody)
+            reportClassConflicts(cls);
         return cls;
     };
 

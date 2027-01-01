@@ -101,6 +101,7 @@ LUAU_FASTFLAG(LuauPromoteProto)
 LUAU_FASTINT(CodegenHeuristicsInstructionLimit)
 LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(DebugLuwuTags)
+LUAU_FASTFLAG(DebugLuwuClassesInFunctions)
 LUAU_FASTFLAG(LuwuManagedReferences2)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
@@ -125,6 +126,7 @@ LUAU_FASTFLAG(LuwuStringExtensions)
 LUAU_FASTFLAG(DebugLuwuUnicodeText)
 LUAU_FASTFLAG(LuauUdataMetatablePinned)
 LUAU_FASTFLAG(LuauGcTraceUdata)
+LUAU_FASTFLAG(DebugLuwuFinalBindings)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
@@ -7788,6 +7790,8 @@ TEST_CASE("Traits")
     runConformance("traits.luwu");
 }
 
+static void runClassesFixesConformance(const char* name);
+
 // Luwu Nested Declarations (rfcs/nested-declarations.md): classes and traits declared in class and trait bodies
 TEST_CASE("NestedDeclarations")
 {
@@ -7805,6 +7809,13 @@ TEST_CASE("NestedDeclarations")
     runConformance("nested_declarations.luwu");
     // methods are inlined into code outside their class
     runConformance("nested_declarations.luwu", nullptr, nullptr, nullptr, &optimized);
+}
+
+// Luwu Classes (rfcs/classes): const class fields the compiler folds, and calls through `Outer.Inner`
+TEST_CASE("ClassConstants")
+{
+    ScopedFastFlag sffs[] = {{FFlag::DebugLuwuNestedDeclarations, true}, {FFlag::DebugLuwuClassesInFunctions, true}};
+    runClassesFixesConformance("class_constants.luwu");
 }
 
 // Luwu Enums (rfcs/nested-declarations.md): enums, which only their variants implement, and `variant` in traits
@@ -9579,6 +9590,22 @@ TEST_CASE("TailCallShadowFrame")
 TEST_CASE("ClassesFixesVm")
 {
     runClassesFixesConformance("classes_fixes_vm.luwu");
+}
+
+TEST_CASE("ClassesInBlocks")
+{
+    // Final bindings make some of these lines errors
+    ScopedFastFlag noFinalBindings{FFlag::DebugLuwuFinalBindings, false};
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuTags, true},
+        {FFlag::DebugLuwuClassesInFunctions, true},
+    };
+
+    runClassesFixesConformance("classes_in_blocks.luwu");
+    runClassesFixesConformance("classes_in_functions.luwu");
+    runClassesFixesConformance("tags_read_above.luwu");
+    runClassesFixesConformance("tags_in_functions.luwu");
 }
 
 TEST_CASE("ClassesFixesCompiler")
@@ -13968,6 +13995,66 @@ TEST_CASE("TagsGc")
     };
 
     runConformance("tags_gc.luwu", setup);
+}
+
+TEST_CASE("FinalBindings")
+{
+    ScopedFastFlag finalBindings{FFlag::DebugLuwuFinalBindings, true};
+    ScopedFastFlag classes{FFlag::LuwuClasses, true};
+    ScopedFastFlag defaultArguments{FFlag::LuwuDefaultArguments, true};
+
+    runConformance("final_bindings.luwu");
+}
+
+TEST_CASE("FinalClasses")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuFinalBindings, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDefaultArguments, true},
+        {FFlag::DebugLuwuTags, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuClassesInFunctions, true},
+    };
+
+    runConformance("final_classes.luwu");
+}
+
+// load_module(source) compiles a module the way runConformance compiles the test
+static int lua_load_module(lua_State* L)
+{
+    size_t size = 0;
+    const char* source = luaL_checklstring(L, 1, &size);
+    luwu_CompileOptions options = defaultOptions();
+
+    size_t bytecodeSize = 0;
+    char* bytecode = luwu_compile(source, size, &options, &bytecodeSize);
+    int status = luau_load(L, "=module", bytecode, bytecodeSize, 0);
+    free(bytecode);
+    if (status != 0)
+        lua_error(L);
+
+    if (codegen && luau_codegen_supported())
+        Luau::CodeGen::compile(L, -1, defaultCodegenOptions());
+    return 1;
+}
+
+TEST_CASE("FinalExports")
+{
+    ScopedFastFlag finalBindings{FFlag::DebugLuwuFinalBindings, true};
+    ScopedFastFlag exportValues{FFlag::LuauExportValueSyntax, true};
+    ScopedFastFlag classes{FFlag::LuwuClasses, true};
+    ScopedFastFlag defaultArguments{FFlag::LuwuDefaultArguments, true};
+
+    runConformance(
+        "final_exports.luwu",
+        [](lua_State* L)
+        {
+            lua_pushcfunction(L, lua_load_module, "load_module");
+            lua_setglobal(L, "load_module");
+        }
+    );
 }
 
 TEST_CASE("None")

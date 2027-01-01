@@ -10,9 +10,11 @@
 
 #include "doctest.h"
 
+LUAU_FASTFLAG(DebugLuwuFinalBindings)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(DebugLuwuTags)
+LUAU_FASTFLAG(DebugLuwuClassesInFunctions)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(DebugLuwuSerialization)
@@ -78,6 +80,7 @@ TEST_CASE_FIXTURE(Fixture, "CleanCode")
 {
     // Luwu: LuaAndOr reports every `a and b or c`, which this otherwise clean code uses
     LintResult result = lint(R"(--!nolint LuaAndOr
+--!nolint FinalFunction
 function _fib(n)
     return n < 2 and 1 or _fib(n-1) + _fib(n-2)
 end
@@ -89,7 +92,7 @@ end
 
 TEST_CASE_FIXTURE(Fixture, "type_function_fully_reduces")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function _fib(n)
     return n < 2 or  _fib(n-2)
 end
@@ -285,7 +288,7 @@ print(math.max(1,
 
 TEST_CASE_FIXTURE(Fixture, "GlobalAsLocal")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function bar()
     foo = 6
     return foo
@@ -300,7 +303,7 @@ return bar()
 
 TEST_CASE_FIXTURE(Fixture, "GlobalAsLocalMultiFx")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function bar()
     foo = 6
     return foo
@@ -320,7 +323,7 @@ return bar() + baz()
 
 TEST_CASE_FIXTURE(Fixture, "GlobalAsLocalMultiFxWithRead")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function bar()
     foo = 6
     return foo
@@ -343,7 +346,7 @@ return bar() + baz() + read()
 
 TEST_CASE_FIXTURE(Fixture, "GlobalAsLocalWithConditional")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function bar()
     if true then foo = 6 end
     return foo
@@ -365,7 +368,7 @@ return bar() + baz()
 
 TEST_CASE_FIXTURE(Fixture, "GlobalAsLocal3WithConditionalRead")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function bar()
     foo = 6
     return foo
@@ -391,7 +394,7 @@ return bar() + baz() + read()
 
 TEST_CASE_FIXTURE(Fixture, "GlobalAsLocalInnerRead")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function foo()
    local f = function() return bar end
    f()
@@ -491,7 +494,7 @@ return parts, other, third
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "LocalShadowGlobal")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 local math = math
 global = math
 
@@ -511,7 +514,7 @@ return bar()
 
 TEST_CASE_FIXTURE(Fixture, "LocalShadowArgument")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function bar(a, b)
     local a = b + 1
     return a
@@ -639,6 +642,32 @@ return before, f, cat
     CHECK_EQ(result.warnings[1].text, "Variable 'Cat' shadows class 'Cat' declared at line 4");
 }
 
+// Luwu Classes (rfcs/classes): a class in a block is only in scope there
+TEST_CASE_FIXTURE(Fixture, "LocalShadowClassInABlock")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuClassesInFunctions, true}};
+
+    LintResult result = lint(R"(
+do
+    class Cat
+    end
+    print(Cat())
+    do
+        local Cat = 1
+        print(Cat)
+    end
+end
+do
+    local Cat = 2
+    print(Cat)
+end
+)");
+
+    REQUIRE(1 == result.warnings.size());
+    CHECK_EQ(result.warnings[0].code, LintWarning::Code_LocalShadow);
+    CHECK_EQ(result.warnings[0].location.begin.line, 6);
+}
+
 TEST_CASE_FIXTURE(Fixture, "LocalShadowClassAfterTheClass")
 {
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
@@ -758,7 +787,7 @@ TEST_CASE_FIXTURE(Fixture, "FunctionUnused")
 {
     ScopedFastFlag sff{FFlag::LuauFunctionUnusedRecursiveLinting, true};
 
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function bar()
 end
 
@@ -802,7 +831,7 @@ TEST_CASE_FIXTURE(Fixture, "FunctionUnusedFutureImprovement")
 {
     ScopedFastFlag sff{FFlag::LuauFunctionUnusedRecursiveLinting, true};
 
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 -- note: ideally, these would both give warnings, but currently neither of them do (https://github.com/luau-lang/luau/pull/2553/changes#r3738290571)
 
 purr = function(n)
@@ -822,7 +851,7 @@ TEST_CASE_FIXTURE(Fixture, "FunctionUnusedRuntimeChange")
 {
     ScopedFastFlag sff{FFlag::LuauFunctionUnusedRecursiveLinting, true};
 
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 -- note: ideally, these would both give warnings, but currently neither of them do (https://github.com/luau-lang/luau/pull/2553/changes#r3738290571)
 
 purr = function(n)
@@ -893,7 +922,7 @@ print("hi!")
 
 TEST_CASE_FIXTURE(Fixture, "UnreachableCodeIfMerge")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function foo1(a)
     if a then
         return 'x'
@@ -929,7 +958,7 @@ return { foo1, foo2, foo3 }
 
 TEST_CASE_FIXTURE(Fixture, "UnreachableCodeErrorReturnSilent")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function foo1(a)
     if a then
         error('x')
@@ -947,7 +976,7 @@ return foo1
 
 TEST_CASE_FIXTURE(Fixture, "UnreachableCodeAssertFalseReturnSilent")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function foo1(a)
     if a then
         return 'z'
@@ -964,7 +993,7 @@ return foo1
 
 TEST_CASE_FIXTURE(Fixture, "UnreachableCodeErrorReturnNonSilentBranchy")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function foo1(a)
     if a then
         error('x')
@@ -984,7 +1013,7 @@ return foo1
 
 TEST_CASE_FIXTURE(Fixture, "UnreachableCodeErrorReturnPropagate")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function foo1(a)
     if a then
         error('x')
@@ -1005,7 +1034,7 @@ return foo1
 
 TEST_CASE_FIXTURE(Fixture, "UnreachableCodeLoopWhile")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function foo1(a)
     while a do
         return 'z'
@@ -1024,7 +1053,7 @@ return foo1
 
 TEST_CASE_FIXTURE(Fixture, "UnreachableCodeLoopRepeat")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function foo1(a)
     repeat
         return 'z'
@@ -1196,6 +1225,7 @@ TEST_CASE_FIXTURE(Fixture, "ImplicitReturn")
 {
     // Luwu: LuaIterators reports the `pairs` calls, which aren't what this tests
     LintResult result = lint(R"(--!nolint LuaIterators
+--!nolint FinalFunction
 --!nonstrict
 function f1(a)
     if not a then
@@ -1253,26 +1283,26 @@ return f1,f2,f3,f4,f5,f6,f7
 )");
 
     REQUIRE(3 == result.warnings.size());
-    CHECK_EQ(result.warnings[0].location.begin.line, 5);
+    CHECK_EQ(result.warnings[0].location.begin.line, 6);
     CHECK_EQ(
         result.warnings[0].text,
-        "Function 'f1' can implicitly return no values even though there's an explicit return at line 5; add explicit return to silence"
+        "Function 'f1' can implicitly return no values even though there's an explicit return at line 6; add explicit return to silence"
     );
-    CHECK_EQ(result.warnings[1].location.begin.line, 29);
+    CHECK_EQ(result.warnings[1].location.begin.line, 30);
     CHECK_EQ(
         result.warnings[1].text,
-        "Function 'f4' can implicitly return no values even though there's an explicit return at line 26; add explicit return to silence"
+        "Function 'f4' can implicitly return no values even though there's an explicit return at line 27; add explicit return to silence"
     );
-    CHECK_EQ(result.warnings[2].location.begin.line, 45);
+    CHECK_EQ(result.warnings[2].location.begin.line, 46);
     CHECK_EQ(
         result.warnings[2].text,
-        "Function can implicitly return no values even though there's an explicit return at line 45; add explicit return to silence"
+        "Function can implicitly return no values even though there's an explicit return at line 46; add explicit return to silence"
     );
 }
 
 TEST_CASE_FIXTURE(Fixture, "ImplicitReturnInfiniteLoop")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 --!nonstrict
 function f1(a)
     while true do
@@ -1689,7 +1719,7 @@ nons:match("[]")
 
 TEST_CASE_FIXTURE(Fixture, "TableLiteral")
 {
-    LintResult result = lint(R"(-- line 1
+    LintResult result = lint(R"(--!nolint FinalFunction
 _ = {
     first = 1,
     second = 2,
@@ -1808,7 +1838,7 @@ TEST_CASE_FIXTURE(Fixture, "ImportOnlyUsedInTypeAnnotation")
 
 TEST_CASE_FIXTURE(Fixture, "ImportOnlyUsedInReturnType")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
         local Foo = require(script.Parent.Foo)
 
         function foo(): Foo.Y
@@ -1901,7 +1931,7 @@ end
 
 TEST_CASE_FIXTURE(Fixture, "LocalFunctionNotDead")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 local foo
 function foo() end
     )");
@@ -2340,6 +2370,38 @@ print(module.get_cat_sound())
     checkDeprecatedWarning(
         result.warnings[2], Position(15, 6), Position(15, 26), "Member 'get_cat_sound' is deprecated, use 'cat' instead"
     );
+}
+
+// Luwu Classes (rfcs/classes): only the declaration with the attribute is deprecated, not another one with its name
+TEST_CASE_FIXTURE(Fixture, "DeprecatedAttributeOnSameNamedClasses")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::DebugLuwuClassesInFunctions, true},
+    };
+
+    LintResult result = lint(R"(
+class Puppy
+end
+do
+    @deprecated
+    class Puppy
+    end
+    print(Puppy)
+end
+do
+    class Puppy
+    end
+    print(Puppy)
+end
+print(Puppy)
+)");
+
+    REQUIRE(1 == result.warnings.size());
+    CHECK_EQ(result.warnings[0].code, LintWarning::Code_DeprecatedApi);
+    CHECK_EQ(result.warnings[0].location.begin.line, 7);
 }
 
 TEST_CASE_FIXTURE(Fixture, "DeprecatedAttributeOnClasses")
@@ -2937,7 +2999,7 @@ testfun(1)
 
     // @deprecated works on globals functions
     {
-        LintResult result = lint(R"(
+        LintResult result = lint(R"(--!nolint FinalFunction
 @deprecated
 function testfun(x)
     return x + 1
@@ -3003,7 +3065,7 @@ testfun(1)
 
     // @deprecated works on inner functions
     {
-        LintResult result = lint(R"(
+        LintResult result = lint(R"(--!nolint FinalFunction
 function flipFlop()
     local state = false
 
@@ -3027,7 +3089,7 @@ assert(f() == true)
 
     // @deprecated does not automatically apply to inner functions
     {
-        LintResult result = lint(R"(
+        LintResult result = lint(R"(--!nolint FinalFunction
 @deprecated
 function flipFlop()
     local state = false
@@ -3075,7 +3137,7 @@ shadow()
 
     // @deprecated does not issue warnings if a deprecated function uses itself
     {
-        LintResult result = lint(R"(
+        LintResult result = lint(R"(--!nolint FinalFunction
 @deprecated
 function fibonacci(n)
     if n == 0 then
@@ -3096,7 +3158,7 @@ fibonacci(5)
 
     // @deprecated works for mutually recursive functions
     {
-        LintResult result = lint(R"(
+        LintResult result = lint(R"(--!nolint FinalFunction
 @deprecated
 function odd(x)
     if x == 0 then
@@ -3145,7 +3207,7 @@ Account:deposit(200.00)
 
     // @deprecated works for methods with a compound expression class name
     {
-        LintResult result = lint(R"(
+        LintResult result = lint(R"(--!nolint FinalFunction
 Account = { balance=0 }
 
 function getAccount()
@@ -3199,7 +3261,7 @@ testfun(1)
 
     // @deprecated works on globals functions
     {
-        LintResult result = lint(R"(
+        LintResult result = lint(R"(--!nolint FinalFunction
 @[deprecated{ use = "prodfun", reason = "Too old." }]
 function testfun(x)
     return x + 1
@@ -3231,7 +3293,7 @@ testfun(1)
 
     // @deprecated with only 'use' works on globals functions
     {
-        LintResult result = lint(R"(
+        LintResult result = lint(R"(--!nolint FinalFunction
 @[deprecated{ use = "prodfun" }]
 function testfun(x)
     return x + 1
@@ -3261,7 +3323,7 @@ testfun(1)
 
     // @deprecated with only 'reason' works on globals functions
     {
-        LintResult result = lint(R"(
+        LintResult result = lint(R"(--!nolint FinalFunction
 @[deprecated{ reason = "Too old." }]
 function testfun(x)
     return x + 1
@@ -3295,7 +3357,7 @@ Account:deposit(200.00)
 
     // @deprecated works for methods with a compound expression class name
     {
-        LintResult result = lint(R"(
+        LintResult result = lint(R"(--!nolint FinalFunction
 Account = { balance=0 }
 
 function getAccount()
@@ -5487,7 +5549,7 @@ end
 
 TEST_CASE_FIXTURE(Fixture, "DuplicateLocal")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function foo(a1, a2, a3, a1)
 end
 
@@ -6195,6 +6257,8 @@ declare counter: number
 // environment, even when one function is all that reads it.
 TEST_CASE_FIXTURE(BuiltinsFixture, "declared_globals_written_in_one_function_can_be_locals")
 {
+    // Final bindings make some of these lines errors
+    ScopedFastFlag noFinalBindings{FFlag::DebugLuwuFinalBindings, false};
     ScopedFastFlag sffs[] = {{FFlag::LuauSolverV2, true}, {FFlag::LuwuDeclareStatements, true}};
 
     LintResult result = lint(R"(
@@ -9890,7 +9954,7 @@ TEST_CASE_FIXTURE(Fixture, "UnreachableCodeNeverReturningCallReturnSilent")
         declare function exit(code: number): never
     )");
 
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function foo1(a)
     if a then
         exit(1)

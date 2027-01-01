@@ -24,7 +24,11 @@ std::optional<std::string> dottedGlobalName(AstExpr* expr);
 // Luwu Classes (rfcs/classes): records, for every function expression lexically inside a class, that class. This is
 // exactly what luaR_stampownerclass stamps at runtime (a method's proto and all its child protos), as long as inlining
 // never moves a child proto into a different class's tree; see tryCompileInlinedCall.
-std::unique_ptr<ErasedFact> makeClassLexicalOwnersFact(DenseHashMap<AstExprFunction*, AstStatClass*>& owners);
+// `enclosing` gets the innermost function around each class statement, or null at the top level.
+std::unique_ptr<ErasedFact> makeClassLexicalOwnersFact(
+    DenseHashMap<AstExprFunction*, AstStatClass*>& owners,
+    DenseHashMap<AstStatClass*, AstExprFunction*>& enclosing
+);
 
 // Luwu Nested Declarations (rfcs/nested-declarations.md): a private class or trait, declared in the body of `outer`
 struct PrivateNestedClass
