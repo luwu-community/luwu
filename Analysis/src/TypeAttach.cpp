@@ -348,7 +348,7 @@ public:
         case PrimitiveType::Buffer:
             return allocator->alloc<AstTypeReference>(Location(), std::nullopt, AstName("buffer"), std::nullopt, Location());
         case PrimitiveType::NoneType:
-            return allocator->alloc<AstTypeReference>(Location(), std::nullopt, AstName("none"), std::nullopt, Location());
+            return allocator->alloc<AstTypeReference>(Location(), std::nullopt, AstName("None"), std::nullopt, Location());
         case PrimitiveType::Function:
             return allocator->alloc<AstTypeReference>(Location(), std::nullopt, AstName("function"), std::nullopt, Location());
         case PrimitiveType::Table:

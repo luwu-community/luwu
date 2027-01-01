@@ -1081,6 +1081,14 @@ enum class IrCmd : uint8_t
     // D: int (form, LBC_PRESIZE_*)
     FALLBACK_PRESIZETABLE,
 
+    // Luwu try expressions: LOP_WRAPRESULT. Wraps B in an `Ok`, or in the ERR form takes the `Err` of the caught error in
+    // B + 1. The other forms read the result in B, and RERAISE also writes B + 1. Allocates, runs the collector, and can
+    // raise, but runs no Luau code.
+    // A: unsigned int (bytecode instruction index)
+    // B: Rn (the value, and the result)
+    // C: int (LuauWrapResultForm)
+    FALLBACK_WRAPRESULT,
+
     // Luwu bundles: LOP_GETTABLEBUNDLE or LOP_SETTABLEBUNDLE, a table read or write at a bundle key given by its values.
     // May run `__index` or `__newindex`.
     // A: unsigned int (bytecode instruction index)
@@ -1142,6 +1150,13 @@ enum class IrCmd : uint8_t
     // A: Rn (start)
     // B: int (count, -1 to mark all registers after start)
     MARK_DEAD,
+
+    // Luwu try expressions: pseudo instruction to mark the VM registers a protected range's handler reads, before an
+    // instruction in the range that can raise. Dead store elimination keeps the stores to them that come before it.
+    // Liveness doesn't count it as a use: only the VM enters a handler, and some of the registers may be unwritten.
+    // A: Rn (start)
+    // B: int (count)
+    MARK_TRY_READS,
 
     // Performs bitwise and/xor/or on two int64
     // A, B: int64
@@ -1589,6 +1604,9 @@ inline constexpr uint32_t kBlockNoStartPc = ~0u;
 inline constexpr uint8_t kBlockFlagSafeEnvCheck = 1 << 0;
 inline constexpr uint8_t kBlockFlagSafeEnvClear = 1 << 1;
 inline constexpr uint8_t kBlockFlagEntryArgCheck = 1 << 2;
+// Luwu try expressions: the block starts a protected range's handler. Only the VM enters it, when it catches an error,
+// so it has no predecessors in the IR and is never removed.
+inline constexpr uint8_t kBlockFlagTryHandler = 1 << 3;
 
 struct IrBlock
 {

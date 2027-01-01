@@ -3534,6 +3534,7 @@ AstStat* Parser::parseDeclaration(const Location& start, const AstArray<AstAttr*
         retTypes = parseOptionalReturnType();
         if (!retTypes)
             retTypes = allocator.alloc<AstTypePackExplicit>(lexer.current().location, AstTypeList{copy<AstType*>(nullptr, 0), nullptr});
+        AstType* errorHint = parseOptionalErrorHint();
         // Luwu: upstream ends the declaration at the token after it, so whatever follows a `declare function` looks
         // like it's on the same line (the SameLineStatement lint reports it, once declarations can be in source).
         Location end = lexer.previousLocation();
@@ -3585,6 +3586,7 @@ AstStat* Parser::parseDeclaration(const Location& start, const AstArray<AstAttr*
             start,
             functionLocation
         );
+        declaration->errorHint = errorHint;
         declaration->paramAttributes = copy(parameterAttributes.data(), parameterAttributes.size());
         return declaration;
     }

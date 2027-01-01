@@ -429,6 +429,32 @@ static void finalizeGlobalBindings(ScopePtr scope)
 // `vector` is a language primitive (its own nominal root) that reuses the ExternType
 // representation for its x/y/z fields and operator metatable. Like the string metatable, this is
 // built directly on the shared `builtinTypes` arena so there is a single canonical `vector` type.
+// Luwu try expressions: `none` is the empty option, so it has `get` (giving `none`) and `expect` (which raises), which
+// the result library gives it at runtime through its type's metatable
+void makeNoneMetatable(NotNull<BuiltinTypes> builtinTypes)
+{
+    PrimitiveType* none = getMutable<PrimitiveType>(builtinTypes->noneType);
+    LUAU_ASSERT(none);
+
+    // Every GlobalTypes (the checker's and autocomplete's) calls this on the same shared `none`
+    if (none->metatable)
+        return;
+
+    NotNull<TypeArena> arena{builtinTypes->arena.get()};
+    TypeId noneTy = builtinTypes->noneType;
+    TypeId message = makeOption(builtinTypes, *arena, builtinTypes->stringType);
+
+    TableType methods{{}, std::nullopt, TypeLevel{}, TableState::Sealed};
+    methods.props["get"] = {makeFunction(*arena, noneTy, {}, {noneTy})};
+    methods.props["expect"] = {makeFunction(*arena, noneTy, {message}, {builtinTypes->neverType})};
+
+    TableType metatable{{}, std::nullopt, TypeLevel{}, TableState::Sealed};
+    metatable.props["__index"] = {arena->addType(std::move(methods))};
+    none->metatable = arena->addType(std::move(metatable));
+    persist(*none->metatable);
+}
+
+
 void makeVectorMetatable(NotNull<BuiltinTypes> builtinTypes)
 {
     NotNull<TypeArena> arena{builtinTypes->arena.get()};
@@ -714,6 +740,13 @@ static const std::pair<const char*, const char*> kCollectionsTypeofNames[] = {
     {"vecdeque", "VecDeque"},
 };
 
+// Luwu builtin classes: what `typeof` gives an object of each global result class (luaopen_result)
+static const std::pair<const char*, const char*> kResultTypeofNames[] = {
+    {"some", "Some"},
+    {"ok", "Ok"},
+    {"err", "Err"},
+};
+
 bool isBuiltinClassTypeofName(const std::string& name)
 {
     if (name == "bundle")
@@ -723,10 +756,15 @@ bool isBuiltinClassTypeofName(const std::string& name)
         if (name == typeofName)
             return collectionsLibraryEnabled();
     }
+    for (const auto& [typeofName, className] : kResultTypeofNames)
+    {
+        if (name == typeofName)
+            return resultLibraryEnabled();
+    }
     return false;
 }
 
-// Luwu builtin classes: the class type of the `collections` class whose objects `typeof` names `name`
+// Luwu builtin classes: the class type of the `collections` or result class whose objects `typeof` names `name`
 static std::optional<TypeId> collectionsTypeofType(const Scope* globalScope, const std::string& name)
 {
     for (const auto& [typeofName, className] : kCollectionsTypeofNames)
@@ -734,6 +772,13 @@ static std::optional<TypeId> collectionsTypeofType(const Scope* globalScope, con
         if (name != typeofName)
             continue;
         if (std::optional<TypeFun> declared = globalScope->lookupImportedType("collections", className))
+            return follow(declared->type);
+    }
+    for (const auto& [typeofName, className] : kResultTypeofNames)
+    {
+        if (name != typeofName)
+            continue;
+        if (std::optional<TypeFun> declared = globalScope->lookupType(className))
             return follow(declared->type);
     }
     return std::nullopt;
@@ -778,6 +823,50 @@ std::optional<std::string> fixedElementContainerName(TypeArena* arena, const Sco
         if (declared && follow(*declared) == objectTemplate)
             return std::string(name);
     }
+    return std::nullopt;
+}
+
+// The name in `names` whose builtin global type is `object` or the generic type that `object` instantiates, or nullptr
+static const char* findGlobalNominal(const Scope* scope, TypeId object, std::initializer_list<const char*> names)
+{
+    object = follow(object);
+    const ExternType* type = get<ExternType>(object);
+    if (!type)
+        return nullptr;
+    TypeId objectTemplate = follow(type->genericTemplate.value_or(object));
+
+    const Scope* globalScope = scope;
+    while (globalScope->parent)
+        globalScope = globalScope->parent.get();
+
+    for (const char* name : names)
+    {
+        std::optional<TypeFun> declared = globalScope->lookupType(name);
+        if (declared && follow(declared->type) == objectTemplate)
+            return name;
+    }
+    return nullptr;
+}
+
+std::optional<BuiltinVariant> builtinVariant(const Scope* scope, TypeId ty)
+{
+    const char* name = findGlobalNominal(scope, ty, {"Some", "Ok", "Err"});
+    if (!name)
+        return std::nullopt;
+
+    const ExternType* object = get<ExternType>(follow(ty));
+    std::optional<TypeId> value;
+    if (object->instantiatedTypeParams.size() == 1)
+        value = object->instantiatedTypeParams[0];
+    return BuiltinVariant{name, value};
+}
+
+std::optional<std::string> builtinEnumPlural(const Scope* scope, TypeId ty)
+{
+    if (findGlobalNominal(scope, ty, {"Option", "Some"}))
+        return "options";
+    if (findGlobalNominal(scope, ty, {"Result", "Ok", "Err"}))
+        return "results";
     return std::nullopt;
 }
 
@@ -1091,6 +1180,23 @@ static void registerBuiltinModule(
     if (name == "collections")
         exported.erase("Groups");
 
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): a library that's a declared trait (`Error`) exports the trait
+    // and its nested classes, `Error.NotFound`, which code names as the library's types
+    if (exported.count(name))
+    {
+        // code names the trait's type without a prefix: `function missing(): Error`
+        globals.globalScope->exportedTypeBindings[name] = exported[name];
+
+        std::unordered_map<Name, TypeFun> members;
+        const std::string prefix = name + ".";
+        for (const auto& [typeName, fun] : exported)
+        {
+            if (typeName.compare(0, prefix.size(), prefix) == 0)
+                members[typeName.substr(prefix.size())] = fun;
+        }
+        exported = std::move(members);
+    }
+
     globals.globalScope->importedTypeBindings[name] = std::move(exported);
     globals.globalScope->importedModules[name] = moduleName;
     for (const auto& [symbol, binding] : library->bindings)
@@ -1156,6 +1262,47 @@ static void prepareBundleTypes(GlobalTypes& globals)
     }
 }
 
+// Luwu Try Expressions: code names the variants of the builtin enums without a prefix, `Some<T>` for `Option.Some<T>`
+static void exportEnumVariants(GlobalTypes& globals)
+{
+    std::unordered_map<Name, TypeFun>& types = globals.globalScope->exportedTypeBindings;
+    const std::pair<const char*, const char*> variants[] = {{"Some", "Option.Some"}, {"Ok", "Result.Ok"}, {"Err", "Result.Err"}};
+    for (const auto& [name, path] : variants)
+    {
+        if (auto it = types.find(path); it != types.end())
+            types.insert_or_assign(name, TypeFun{it->second});
+    }
+}
+
+// Luwu Enums (rfcs/nested-declarations.md): makes the primitive `None` a variant of the enum `Option`, next to its class `Some`
+static void addNoneVariant(GlobalTypes& globals)
+{
+    std::optional<TypeFun> option = resultLibraryEnabled() ? globals.globalScope->lookupType("Option") : std::nullopt;
+    if (!option)
+        return;
+
+    ExternType* enumType = getMutable<ExternType>(follow(option->type));
+    LUAU_ASSERT(enumType && enumType->traitInfo && enumType->traitInfo->variants.size() == 1);
+    enumType->traitInfo->variants.push_back(globals.builtinTypes->noneType);
+
+    // `Option.None` reads it like the class `Option.Some`
+    ExternType* enumValue = getMutable<ExternType>(follow(getGlobalBinding(globals, "Option")));
+    LUAU_ASSERT(enumValue);
+    enumValue->props()["None"] = Property::readonly(globals.builtinTypes->noneType);
+}
+
+// Luwu try expressions: leaves the parameter `why` out of the members of `Error.Uncatchable`. It's a scoped field in the VM,
+// but a declaration can't say that. A class that implements the trait can have another member with the name `why`.
+static void hideUncatchableText(GlobalTypes& globals)
+{
+    std::optional<TypeFun> uncatchable = globals.globalScope->lookupImportedType("Error", "Uncatchable");
+    LUAU_ASSERT(uncatchable);
+
+    ExternType* trait = getMutable<ExternType>(follow(uncatchable->type));
+    LUAU_ASSERT(trait && trait->traitInfo);
+    trait->props().erase("why");
+}
+
 void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeCheckForAutocomplete)
 {
     LUAU_ASSERT(!globals.globalTypes.types.isFrozen());
@@ -1179,6 +1326,9 @@ void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeC
         typeCheckForAutocomplete
     );
     LUAU_ASSERT(loadResult.success);
+
+    exportEnumVariants(globals);
+    addNoneVariant(globals);
 
     if (classLibraryModule)
         registerBuiltinModule(frontend, globals, "class", getClassDefinitionSource(), typeCheckForAutocomplete);
@@ -1379,6 +1529,12 @@ void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeC
     }
     if (collectionsLibraryEnabled())
         registerBuiltinModule(frontend, globals, "collections", getCollectionsDefinitionSource(), typeCheckForAutocomplete);
+    // Luwu structured runtime errors: `Error.NotIndexable` and the other variants are types too
+    if (resultLibraryEnabled())
+    {
+        registerBuiltinModule(frontend, globals, "Error", getErrorDefinitionSource(), typeCheckForAutocomplete);
+        hideUncatchableText(globals);
+    }
 
     // Global scope cannot be the parent of the type checking environment because it can be changed by the embedder
     globals.globalTypeFunctionScope->exportedTypeBindings = globals.globalScope->exportedTypeBindings;
@@ -1395,6 +1551,7 @@ void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeC
         "buffer",
 
         // Globals
+        "None",
         "none",
         "assert",
         "error",
