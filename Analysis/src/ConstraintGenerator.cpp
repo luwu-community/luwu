@@ -2227,7 +2227,10 @@ void ConstraintGenerator::prototypeClass(
                     {
                         if (!method.qualifiedTrait)
                         {
-                            TypeId type = valueMetamethodTypes.try_insert(method.functionName, arena->addType(BlockedType{})).first;
+                            // A metamethod that objects and the value both have may have put its type here. This function needs
+                            // a separate type, because checking a function fills in its type.
+                            TypeId type = arena->addType(BlockedType{});
+                            valueMetamethodTypes[method.functionName] = type;
                             Property operatorProp = Property::readonly(type);
                             operatorProp.location = method.nameLocation;
                             operatorProp.isPrivate = method.visibility == AstClassMemberVisibility::Private;
