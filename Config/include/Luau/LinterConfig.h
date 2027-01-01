@@ -101,6 +101,7 @@ struct LintWarning
         Code_ExtraArguments = 66,          // Luwu: a call to a written function passing more arguments than it takes
         Code_ReturnSelf = 67,              // Luwu Traits: a trait method returning `self` typed as the trait, not `Self`
         Code_NestedShadow = 68,            // Luwu Nested Declarations: a nested class, trait or type named like one outside its body
+        Code_LuwuOnlyAttribute = 69,       // Luwu: a Luwu-only attribute (`@noinline`) in a `.luau` or `.lua` file
 
         Code__Count
     };
@@ -232,6 +233,7 @@ inline constexpr const char* kWarningNames[] = {
     "ExtraArguments",
     "ReturnSelf",
     "NestedShadow",
+    "LuwuOnlyAttribute",
 };
 // clang-format on
 
