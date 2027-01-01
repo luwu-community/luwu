@@ -8026,43 +8026,36 @@ TEST_CASE_FIXTURE(ClassesFixture, "empty_inherit_shares_a_name_with_another_memb
     }
 }
 
-// Luwu Traits (rfcs/classes/traits.md): a metamethod that objects and the class value both have can be next to one that only the
-// class value has. The two functions have separate types.
-TEST_CASE_FIXTURE(ClassesFixture, "shared_metamethod_shares_a_name_with_the_class_values_metamethod")
+// Luwu Traits (rfcs/classes/traits.md): a shared metamethod next to one that takes `Self` is a syntax error, and the type
+// checker still runs on the class or trait. A metamethod that only objects have can be next to it. The two have separate types.
+TEST_CASE_FIXTURE(ClassesFixture, "shared_metamethod_next_to_the_values_metamethod")
 {
     ScopedFastFlag sff{FFlag::LuwuTraits, true};
 
-    for (const char* placement : {"", "static ", "own ", "inherit(classes) "})
+    std::string valueForm = "    own function __unm(Self): string return \"value\" end\n";
+    for (const char* kind : {"class", "trait"})
     {
-        for (const char* sharedPlacement : {"shared", "inherit(classes & objects)"})
+        for (const char* self : {"self", "Self"})
         {
-            CAPTURE(placement);
-            CAPTURE(sharedPlacement);
-            std::string valueForm = std::string("    ") + placement + "function __unm(Self): string return \"class\" end\n";
-            std::string sharedForm = std::string("    ") + sharedPlacement + " function __unm(self): number return 1 end\n";
-
-            CheckResult result = check("class Box\n" + sharedForm + valueForm + "end\nlocal a = -Box\nlocal b = -Box()");
-            LUAU_REQUIRE_NO_ERRORS(result);
-            CHECK_EQ("string", toString(requireType("a")));
-            CHECK_EQ("number", toString(requireType("b")));
-
-            LUAU_REQUIRE_NO_ERRORS(check("class Box\n" + valueForm + sharedForm + "end"));
-
-            // a shared metamethod that takes `Self` is a syntax error, and the type checker still runs on the class
-            std::string sharedSelf = std::string("    ") + sharedPlacement + " function __unm(Self) return 1 end\n";
-            for (const std::string& members : {sharedSelf + valueForm, valueForm + sharedSelf})
+            std::string sharedForm = std::string("    shared function __unm(") + self + "): number return 1 end\n";
+            for (const std::string& members : {sharedForm + valueForm, valueForm + sharedForm})
             {
-                CheckResult refused = check("class Box\n" + members + "end");
+                CAPTURE(kind);
+                CAPTURE(members);
+                CheckResult refused = check(std::string(kind) + " Box\n" + members + "end\nlocal a = -Box");
                 REQUIRE(!refused.errors.empty());
                 CHECK(get<SyntaxError>(refused.errors[0]));
             }
         }
     }
 
-    for (const char* self : {"self", "Self"})
+    std::string objectForm = "    inherit(objects) function __unm(self): number return 1 end\n";
+    for (const std::string& members : {objectForm + valueForm, valueForm + objectForm})
     {
-        CAPTURE(self);
-        check("trait Box\n    shared function __unm(" + std::string(self) + ") return 1 end\n    own function __unm(Self) return 2 end\nend");
+        CAPTURE(members);
+        LUAU_REQUIRE_NO_ERRORS(check("class Box\n" + members + "end\nlocal a = -Box\nlocal b = -Box()"));
+        CHECK_EQ("string", toString(requireType("a")));
+        CHECK_EQ("number", toString(requireType("b")));
     }
 }
 
