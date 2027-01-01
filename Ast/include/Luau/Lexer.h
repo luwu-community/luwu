@@ -7,11 +7,14 @@
 #include "Luau/DenseHash.h"
 #include "Luau/Common.h"
 
+#include <optional>
 #include <string_view>
 #include <vector>
 
 namespace Luau
 {
+
+struct CompileBudget;
 
 struct Lexeme
 {
@@ -168,6 +171,8 @@ public:
 
     void setSkipComments(bool skip);
     void setReadNames(bool read);
+    // Luwu: every token lexed spends a unit of `budget`, and copies of the lexer share it. A stop raises a ParseError.
+    void setBudget(CompileBudget* budget);
 
     const Location& previousLocation() const
     {
@@ -260,6 +265,32 @@ private:
     bool readNames;
 
     std::vector<BraceType> braceStack;
+
+    // Luwu: the token lookahead() read and where the lexer is after it. The parser asks about the same token several times
+    // and then moves to it, and this way it's read once.
+    struct Peeked
+    {
+        Lexeme lexeme;
+        unsigned int offset;
+        unsigned int line;
+        unsigned int lineOffset;
+        // Whether comments were skipped to get to the token
+        bool skippedComments;
+        // What the token did to braceStack: -1 closed a brace, 1 opened `openedBrace` and 0 left the stack as it was
+        int braceChange;
+        BraceType openedBrace;
+    };
+
+    std::optional<Peeked> peeked;
+
+    static bool isSkippableComment(const Lexeme& lexeme)
+    {
+        return lexeme.type == Lexeme::Comment || lexeme.type == Lexeme::BlockComment;
+    }
+
+    void moveToPeeked();
+
+    CompileBudget* budget = nullptr;
 };
 
 inline bool isSpace(char ch)
