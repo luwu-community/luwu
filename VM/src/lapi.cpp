@@ -2305,7 +2305,7 @@ static void checkclassmember(lua_State* L, const char* classname, const lua_Clas
         nativeclasserror(L, classname, luaG_errortext(L, "'%s' of %s '%s' must be private", name, kind, classname));
 }
 
-// The LUA_CLASSMEMBER_* flags that say the same thing as one LBC_CLASSMEMBER_* bit, whatever kind of member has them
+// The LUA_CLASSMEMBER_* flags that mean the same as one LBC_CLASSMEMBER_* bit on every kind of member
 struct MemberFlag
 {
     int flag;
@@ -2819,7 +2819,12 @@ static bool isfieldmember(const ReflectedMember& member)
 
 // Finds member `number` of the class or object at `idx`. The numbers are the class's slots from 1, followed by the operators
 // of the class value. False for a number out of range, and for a slot that holds no member a declaration can write.
-static bool findmember(lua_State* L, int idx, int number, ReflectedMember* member)
+static bool findmember(
+    lua_State* L,
+    int idx,
+    int number,
+    ReflectedMember* member
+)
 {
     Class* cls = reflectedclass(L, idx);
     if (!cls || number < 1)
