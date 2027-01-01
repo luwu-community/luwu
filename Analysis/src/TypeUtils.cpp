@@ -1,5 +1,6 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/TypeUtils.h"
+#include "Luau/ApplyTypeFunction.h"
 
 #include "Luau/Common.h"
 #include "Luau/IterativeTypeVisitor.h"
@@ -1038,6 +1039,110 @@ UnionBuilder::UnionBuilder(NotNull<TypeArena> arena, NotNull<BuiltinTypes> built
 {
 }
 
+std::vector<TypeId> enumVariants(NotNull<TypeArena> arena, TypeId ty)
+{
+    const ExternType* type = get<ExternType>(follow(ty));
+    if (!type || !type->traitInfo)
+        return {};
+
+    if (!type->genericTemplate)
+        return type->traitInfo->variants;
+
+    const ExternType* enumTemplate = get<ExternType>(follow(*type->genericTemplate));
+    if (!enumTemplate || !enumTemplate->traitInfo)
+        return {};
+
+    // The argument that `type` gives the enum's parameter `param`
+    auto argumentFor = [](const auto& params, const auto& arguments, auto param)
+    {
+        for (size_t i = 0; i < params.size() && i < arguments.size(); ++i)
+        {
+            if (follow(params[i]) == follow(param))
+                return arguments[i];
+        }
+        return param;
+    };
+
+    std::vector<TypeId> variants;
+    for (TypeId variantTemplate : enumTemplate->traitInfo->variants)
+    {
+        const ExternType* variant = get<ExternType>(follow(variantTemplate));
+        if (!variant || !variant->isGenericTemplate())
+        {
+            variants.push_back(variantTemplate);
+            continue;
+        }
+
+        std::vector<TypeId> typeArguments;
+        for (TypeId param : variant->instantiatedTypeParams)
+            typeArguments.push_back(argumentFor(enumTemplate->instantiatedTypeParams, type->instantiatedTypeParams, param));
+
+        std::vector<TypePackId> packArguments;
+        for (TypePackId param : variant->instantiatedTypePackParams)
+            packArguments.push_back(argumentFor(enumTemplate->instantiatedTypePackParams, type->instantiatedTypePackParams, param));
+
+        std::vector<TypeId> copiedReferences;
+        variants.push_back(
+            instantiateGenericNominal(arena, variantTemplate, std::move(typeArguments), std::move(packArguments), copiedReferences)
+        );
+    }
+    return variants;
+}
+
+AstArray<AstTypeOrPack> typeArgumentsFor(
+    const Scope& scope,
+    const AstTypeReference& ref,
+    const TypeFun& alias,
+    std::vector<AstTypeOrPack>& storage
+)
+{
+    AstArray<AstTypeOrPack> all = ref.allParameters(storage);
+
+    if (ref.qualifiers.size == 0 || !get<ExternType>(follow(alias.type)))
+        return all;
+
+    // the enum is the last qualifier, and the ones before it are its prefix
+    const AstTypeReferenceQualifier& last = ref.qualifiers.data[ref.qualifiers.size - 1];
+    std::string prefix;
+    for (size_t i = 0; i + 1 < ref.qualifiers.size; ++i)
+        prefix += (i > 0 ? "." : "") + std::string(ref.qualifiers.data[i].name.value);
+
+    std::optional<TypeFun> enumAlias = prefix.empty() ? scope.lookupType(last.name.value) : scope.lookupImportedType(prefix, last.name.value);
+    if (!enumAlias)
+        return all;
+
+    auto takesType = [&](size_t index)
+    {
+        auto isParam = [&](const GenericTypeDefinition& param)
+        {
+            return follow(param.ty) == follow(enumAlias->typeParams[index].ty);
+        };
+        return index >= enumAlias->typeParams.size() || std::any_of(alias.typeParams.begin(), alias.typeParams.end(), isParam);
+    };
+    auto takesPack = [&](size_t index)
+    {
+        auto isParam = [&](const GenericTypePackDefinition& param)
+        {
+            return follow(param.tp) == follow(enumAlias->typePackParams[index].tp);
+        };
+        return index >= enumAlias->typePackParams.size() || std::any_of(alias.typePackParams.begin(), alias.typePackParams.end(), isParam);
+    };
+
+    size_t types = 0;
+    size_t packs = 0;
+    std::vector<AstTypeOrPack> taken;
+    for (size_t i = 0; i < all.size; ++i)
+    {
+        const AstTypeOrPack& argument = all.data[i];
+        const bool fromQualifier = i < all.size - ref.parameters.size;
+        if (!fromQualifier || (argument.type ? takesType(types++) : takesPack(packs++)))
+            taken.push_back(argument);
+    }
+
+    storage = std::move(taken);
+    return AstArray<AstTypeOrPack>{storage.data(), storage.size()};
+}
+
 void UnionBuilder::add(TypeId ty)
 {
     ty = follow(ty);
@@ -1321,7 +1426,34 @@ std::optional<std::string> describeOptionalOperands(TypeId left, std::optional<T
 
 bool isInsideClassDeclaration(const ExternType* cls, const ModuleName& moduleName, const Location& location)
 {
-    return cls->definitionLocation && cls->definitionModuleName == moduleName && cls->definitionLocation->encloses(location);
+    if (!cls->definitionLocation || cls->definitionModuleName != moduleName || !cls->definitionLocation->encloses(location))
+        return false;
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): a class nested in this one reads none of its private members
+    for (const Location& nested : cls->nestedDefinitionLocations)
+    {
+        if (nested.encloses(location))
+            return false;
+    }
+
+    return true;
+}
+
+bool canReadPrivateMember(const ExternType* cls, const Property& prop, const ModuleName& moduleName, const Location& location)
+{
+    if (isInsideClassDeclaration(cls, moduleName, location))
+        return true;
+
+    if (!prop.location || !cls->definitionLocation || cls->definitionModuleName != moduleName || !cls->definitionLocation->encloses(location))
+        return false;
+
+    for (const Location& nested : cls->nestedDefinitionLocations)
+    {
+        if (nested.encloses(*prop.location))
+            return true;
+    }
+
+    return false;
 }
 
 static const char* luwuNominalKindOfExternType(const ExternType* etv)
@@ -1388,12 +1520,18 @@ std::string describeLuwuNominalValue(TypeId ty)
     return "an object of class '" + toString(ty) + "'";
 }
 
-std::string luwuNominalCheckSuggestion(const std::string& declarationName, bool isTrait)
+std::string nominalPath(const ExternType& etv)
 {
-    if (isTrait)
-        return "to check whether a value implements '" + declarationName + "', use 'class.implements(value, " + declarationName + ")'";
+    return etv.path.empty() ? etv.name : etv.path;
+}
 
-    return "to check whether a value is an object of class '" + declarationName + "', use 'class.isinstance(value, " + declarationName + ")'";
+std::string luwuNominalCheckSuggestion(const ExternType& declaration, bool isTrait)
+{
+    const std::string path = nominalPath(declaration);
+    if (isTrait)
+        return "to check whether a value implements '" + declaration.name + "', use 'class.implements(value, " + path + ")'";
+
+    return "to check whether a value is an object of class '" + declaration.name + "', use 'class.isinstance(value, " + path + ")'";
 }
 
 void applyDeprecatedAttribute(Property& prop, const AstArray<AstAttr*>& attributes)
@@ -1458,6 +1596,34 @@ ExternType* declaringValueOf(ExternType* objectType)
 {
     const Klass* klass = klassOf(objectType);
     return klass ? getMutable<ExternType>(follow(klass->ty)) : nullptr;
+}
+
+TypeId typeOfDefaultValue(NotNull<TypeArena> arena, NotNull<BuiltinTypes> builtinTypes, TypeId defaultType)
+{
+    defaultType = follow(defaultType);
+
+    const ExternType* object = get<ExternType>(defaultType);
+    if (object && object->isVariant && !object->implementedTraits.empty())
+        return follow(object->implementedTraits.front());
+
+    const UnionType* options = get<UnionType>(defaultType);
+    if (!options)
+        return defaultType;
+
+    bool hasVariant = false;
+    for (TypeId option : options)
+    {
+        const ExternType* variant = get<ExternType>(follow(option));
+        hasVariant = hasVariant || (variant && variant->isVariant);
+    }
+
+    if (!hasVariant)
+        return defaultType;
+
+    TypeId result = builtinTypes->neverType;
+    for (TypeId option : options)
+        result = simplifyUnion(builtinTypes, arena, result, typeOfDefaultValue(arena, builtinTypes, option)).result;
+    return result;
 }
 
 std::optional<TypeId> classValueOfObjectType(NotNull<BuiltinTypes> builtinTypes, TypeId objectType)
