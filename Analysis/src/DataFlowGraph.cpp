@@ -673,16 +673,6 @@ ControlFlow DataFlowGraphBuilder::joinBranches(
     thenScope->props = DfgScope::Props{nullptr};
     elseScope->props = DfgScope::Props{nullptr};
 
-    // Luwu: nothing reads a branch's properties after this join. Upstream keeps them, so each branch of an `if` chain holds
-    // a copy of what all the branches after it read, a global's members included.
-    thenScope->props = DfgScope::Props{nullptr};
-    elseScope->props = DfgScope::Props{nullptr};
-
-    // Luwu: nothing reads a branch's properties after this join. Upstream keeps them, so each branch of an `if` chain holds
-    // a copy of what all the branches after it read, a global's members included.
-    thenScope->props = DfgScope::Props{nullptr};
-    elseScope->props = DfgScope::Props{nullptr};
-
     if (thencf == elsecf)
         return thencf;
     else if (matches(thencf, ControlFlow::Returns | ControlFlow::Throws) && matches(elsecf, ControlFlow::Returns | ControlFlow::Throws))
@@ -1436,6 +1426,11 @@ DataFlowResult DataFlowGraphBuilder::visitExpr(AstExpr* e)
             return visitExpr(c);
         else if (auto t = e->as<AstExprTry>())
             return visitExpr(t);
+        else if (auto glob = e->as<AstExprGlobDestructure>())
+        {
+            visitExpr(glob->value);
+            return {defArena->freshCell(Symbol{}, glob->location), nullptr};
+        }
         else if (auto o = e->as<AstExprOkStep>())
             return visitExpr(o);
         else if (auto o = e->as<AstExprOkTest>())
@@ -1444,11 +1439,6 @@ DataFlowResult DataFlowGraphBuilder::visitExpr(AstExpr* e)
             return visitExpr(o);
         else if (auto o = e->as<AstExprOkCoalesce>())
             return visitExpr(o);
-        else if (auto glob = e->as<AstExprGlobDestructure>())
-        {
-            visitExpr(glob->value);
-            return {defArena->freshCell(Symbol{}, glob->location), nullptr};
-        }
         else if (auto error = e->as<AstExprError>())
             return visitExpr(error);
         else

@@ -151,15 +151,14 @@ declare class: {
 The library also has `class.children` and `class.parent` for [nested declarations](../nested-declarations.md).
 
 [Upstream's classes RFC](https://github.com/luau-lang/rfcs/blob/master/docs/syntax-classes.md) doesn't let scripts read the name of a class because
-a class could impersonate another type. We don't think impersonation is a problem because we provide ample APIs of opportunities to validate a class
-is who it says it is. To check the class or traits of an object, code can use `is`,
-`implements`, or `class.isinstance` instead of comparing names.
+a class could impersonate another type. We don't think impersonation is a problem because we provide ample APIs to validate that a class is who it
+says it is. To check the class or traits of an object, code can use `is`, `implements`, or `class.isinstance` instead of comparing names.
 
 ### Private members
 
 We choose to omit listing private members in the reflection API by default, even when the reflection APIs are called within the owning nominal. This
-is because most times, functions call these APIs to immediately return the members to an external caller, and we want them to make it intentional to
-leak private access by passing `true` for `private`.
+is because most of the time, functions call these APIs to immediately return the members to an external caller, and we want them to leak private
+access intentionally by passing `true` for `private`.
 
 - **`class.members` and `class.fields`:** only code of the nominal can pass `true` for `private`. We raise an `Error.PermissionDenied` with `Failure`
   blame when any other code does.
@@ -277,8 +276,8 @@ The array is frozen. Listing a class again returns the same array unless the cla
 
 ### `class.member`
 
-Returns the member with the name that you pass. We raise an `Error.MissingMember` with `Failure` blame when there's no member with that name So that
-cajjers can use `dry` expressions or escapements to check if a member exists.
+Returns the member with the name that you pass. We raise an `Error.MissingMember` with `Failure` blame when there's no member with that name so that
+callers can use `try` expressions or `if` statements to check if a member exists.
 
 Use `try` with `class.member` to check whether an object of any class has a certain member. This function looks for a `save` method:
 
