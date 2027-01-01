@@ -96,7 +96,8 @@ bool luaG_callerframe(lua_State* L, StackFrame* frame)
         return true;
     }
 
-    if (frame->ci - 1 <= L->base_ci)
+    // Luwu sandboxed calls: the walk stops at the sandbox boundary
+    if (frame->ci - 1 <= L->base_ci + L->sandboxboundary)
         return false;
 
     *frame = getinnermostframe(L, frame->ci - 1);
@@ -105,7 +106,7 @@ bool luaG_callerframe(lua_State* L, StackFrame* frame)
 
 bool luaG_getframe(lua_State* L, int level, StackFrame* frame)
 {
-    if (level < 0 || L->ci <= L->base_ci)
+    if (level < 0 || L->ci <= L->base_ci + L->sandboxboundary)
         return false;
 
     *frame = getinnermostframe(L, L->ci);
@@ -552,9 +553,11 @@ static l_noret throwerrorrecord(lua_State* L)
 // The nearest frame of Luwu code, which a C function raises on behalf of
 static CallInfo* nearestluaframe(lua_State* L)
 {
-    CallInfo* ci = L->ci;
-    while (ci > L->base_ci && !isLua(ci))
-        ci--;
+    // a frame below the sandbox boundary gives no position; C frames have none
+    int level = 0;
+    CallInfo* ci = luaG_levelci(L, level);
+    while (ci && !isLua(ci))
+        ci = luaG_levelci(L, ++level);
     return ci;
 }
 

@@ -67,7 +67,15 @@ static int db_info(lua_State* L)
 
     lua_Debug ar;
     if (!lua_getinfo(L1, level, options, &ar))
+    {
+        // Luwu sandbox boundary: every level past the visible ones is under a sandboxed call, and its function stays
+        // out of reach
+        bool pastboundary = level >= 0 && L1->sandboxboundary > 0 && level >= lua_stackdepth(L1);
+        if (pastboundary && strchr(options, 'f'))
+            luaL_error(L, "Attempt to access a function across a sandbox-protected boundary");
+
         return 0;
+    }
 
     int results = 0;
     bool occurs[26] = {};
