@@ -9,6 +9,7 @@
 
 #include "doctest.h"
 
+LUAU_FASTFLAG(DebugLuwuFinalBindings)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuwuNoinlineAttribute)
 LUAU_FASTFLAG(LuwuClasses)
@@ -3292,6 +3293,8 @@ export sound = "woof"
 // cases are plain exports here
 TEST_CASE("export")
 {
+    // Final bindings make some of these lines errors
+    ScopedFastFlag noFinalBindings{FFlag::DebugLuwuFinalBindings, false};
     ScopedFastFlag sffs[] = {{FFlag::LuauExportValueSyntax, true}};
     std::string code;
 

@@ -793,7 +793,7 @@ void IrBuilder::translateInst(LuauOpcode op, const Instruction* pc, int i)
         // TRAITCOPY and qualified forms a value and its trait
         int regCount = 1;
         if (LUAU_INSN_B(*pc) == LBC_NEWCLASSMEMBER_IMPLEMENTS)
-            regCount = int(LBC_IMPLEMENTS_COUNT(pc[1])) * 2;
+            regCount = int(LBC_IMPLEMENTS_REGISTERS(pc[1]));
         else if (LBC_NEWCLASSMEMBER_ISTRAITCOPY(LUAU_INSN_B(*pc)) || LBC_NEWCLASSMEMBER_ISQUALIFIED(LUAU_INSN_B(*pc)))
             regCount = 2;
         inst(IrCmd::FALLBACK_NEWCLASSMEMBER, constUint(i), vmReg(LUAU_INSN_A(*pc)), vmReg(LUAU_INSN_C(*pc)), constInt(regCount));

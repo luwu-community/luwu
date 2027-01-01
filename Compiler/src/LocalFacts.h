@@ -28,6 +28,13 @@ public:
     // the compiler synthesized, is walked on its own.
     bool writesIn(const NodeIndex& index, AstNode* node, AstLocal* local) const;
 
+    // How many writes of `local` the module has
+    size_t countOf(AstLocal* local) const
+    {
+        const std::vector<uint32_t>* positions = writes.find(local);
+        return positions ? positions->size() : 0;
+    }
+
     // Whether `body`, the statements of a block, writes `local` in the statement at `start` or after it
     bool writesInTail(const NodeIndex& index, const AstArray<AstStat*>& body, size_t start, AstLocal* local) const;
 
