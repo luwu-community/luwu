@@ -1036,7 +1036,7 @@ static std::optional<std::string> explainReturnCountMismatch(TypePackId givenTp,
 
         return message + "the value 'nil'.\n"
                          "Consider changing this to a bare 'return', or if you want to return a value annotate the function's "
-                         "return type as optional (a type followed by '?').";
+                         "return type with a type followed by '?'.";
     }
 
     if (!returnsOnlyNil(wantedTp))
@@ -1437,11 +1437,6 @@ static std::optional<LoopVariableMistake::Fix> removePlaceholders(
 
     Location range{loopVariableSpan(forIn, first).begin, loopVariableSpan(forIn, last).end};
     return LoopVariableMistake::Fix{std::move(title), range, between};
-}
-
-static bool endsWith(std::string_view text, std::string_view suffix)
-{
-    return text.size() >= suffix.size() && text.substr(text.size() - suffix.size()) == suffix;
 }
 
 static std::string lowercase(std::string_view text)
@@ -1872,7 +1867,7 @@ void TypeChecker2::visit(AstStatForIn* forInStatement)
     {
         // nothing
     }
-    else if (isOptional(iteratorTy) && !(iteratorNorm && iteratorNorm->shouldSuppressErrors()))
+    else if (mayBeNilOrNone(iteratorTy) && !(iteratorNorm && iteratorNorm->shouldSuppressErrors()))
     {
         reportError(OptionalValueAccess{iteratorTy}, forInStatement->values.data[0]->location);
     }
@@ -2286,8 +2281,7 @@ void TypeChecker2::visit(AstStatClass* stat)
             bool visit(AstExprCall* call) override
             {
                 AstExpr* callee = call->func;
-                while (AstExprGroup* group = callee->as<AstExprGroup>())
-                    callee = group->expr;
+                callee = unwrapGroup(callee);
 
                 if (AstExprGlobal* global = callee->as<AstExprGlobal>(); global && global->name == classLocal->name)
                     found = true;
@@ -2739,6 +2733,24 @@ static AstType* parameterAnnotation(
     return fn->args.data[argIndex]->annotation;
 }
 
+// Luwu: whether `ty` is a union with an error type or `any` in it. Refining an `any` gives such a union, like the type of
+// `(x :: any) or f` or of `x` after `type(x) == "string"`. Upstream reports every call of that union as a call of something
+// that isn't a function. Those reports are noise: the user chose the `any`, and the checker has already reported the mistake
+// behind a real error type.
+static bool hasErrorSuppressingMember(TypeId ty)
+{
+    const UnionType* ut = get<UnionType>(follow(ty));
+    if (!ut)
+        return false;
+
+    for (TypeId member : ut)
+    {
+        if (get<ErrorType>(member) || get<AnyType>(member))
+            return true;
+    }
+    return false;
+}
+
 void TypeChecker2::appendArgumentTypes(TypePack& args, AstExprCall* call)
 {
     for (size_t i = 0; i < call->args.size; ++i)
@@ -2814,7 +2826,7 @@ void TypeChecker2::visitCall(AstExprCall* call)
     // Luwu: calling `never` or an error type is reported (reportImproperUse); upstream returns here for both.
     if (reportImproperUse(call->func, fnTy, ImproperUse::Call) || get<AnyType>(fnTy))
         return;
-    else if (isOptional(fnTy))
+    else if (mayBeNilOrNone(fnTy))
     {
         switch (shouldSuppressErrors(NotNull{&normalizer}, fnTy))
         {
@@ -3085,7 +3097,12 @@ void TypeChecker2::visitCall(AstExprCall* call)
             }
             else if (const auto errorVec = get_if<ErrorVec>(&reasons))
             {
-                reportErrors(*errorVec);
+                for (const TypeError& error : *errorVec)
+                {
+                    const CannotCallNonFunction* uncallable = get<CannotCallNonFunction>(error);
+                    if (!uncallable || !hasErrorSuppressingMember(uncallable->ty))
+                        reportError(error);
+                }
             }
             else
                 LUAU_ASSERT(!"Unreachable");
@@ -3588,7 +3605,7 @@ void TypeChecker2::visit(AstExprIndexExpr* indexExpr, ValueContext context)
         else
             reportError(DynamicPropertyLookupOnExternTypesUnsafe{exprType}, indexExpr->location);
     }
-    else if (get<UnionType>(exprType) && isOptional(exprType))
+    else if (get<UnionType>(exprType) && mayBeNilOrNone(exprType))
     {
         switch (shouldSuppressErrors(NotNull{&normalizer}, exprType))
         {
@@ -3906,7 +3923,7 @@ void TypeChecker2::visit(AstExprUnary* expr)
 
         if (!hasLength(operandType, seen, &recursionCount))
         {
-            if (isOptional(operandType))
+            if (mayBeNilOrNone(operandType))
                 reportError(OptionalValueAccess{operandType}, expr->location);
             else
                 reportError(NotATable{operandType}, expr->location);
@@ -3956,10 +3973,22 @@ static bool isOkToCompare(
     return false;
 };
 
-static bool isComparisonOp(AstExprBinary::Op op)
+// The metamethod `expr` is checked against. `a >= b` runs `b <= a`, and without `__le` the VM answers that with `__lt`
+static const char* binaryMetamethodName(
+    NotNull<BuiltinTypes> builtinTypes,
+    AstExprBinary* expr,
+    TypeId leftType,
+    TypeId rightType
+)
 {
-    return op == AstExprBinary::CompareNe || op == AstExprBinary::CompareEq || op == AstExprBinary::CompareGe || op == AstExprBinary::CompareGt ||
-           op == AstExprBinary::CompareLe || op == AstExprBinary::CompareLt;
+    const char* name = kBinaryOpMetamethods.at(expr->op);
+    if (expr->op != AstExprBinary::CompareGe)
+        return name;
+
+    ErrorVec ignored;
+    bool hasLessEqual = findMetatableEntry(builtinTypes, ignored, leftType, name, expr->left->location) ||
+                        findMetatableEntry(builtinTypes, ignored, rightType, name, expr->right->location);
+    return hasLessEqual ? name : "__lt";
 }
 
 TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
@@ -3979,7 +4008,7 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
     NotNull<Scope> scope = stack.back();
 
     bool isEquality = expr->op == AstExprBinary::Op::CompareEq || expr->op == AstExprBinary::Op::CompareNe;
-    bool isComparison = isComparisonOp(expr->op);
+    bool isComparison = Luau::isComparison(expr->op);
     bool isLogical = expr->op == AstExprBinary::Op::And || expr->op == AstExprBinary::Op::Or;
 
     TypeId leftType = follow(lookupType(expr->left));
@@ -4047,8 +4076,9 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
         if (isEquality && eitherExprIsNil)
             return builtinTypes->booleanType;
     }
-    if (auto it = kBinaryOpMetamethods.find(expr->op); it != kBinaryOpMetamethods.end())
+    if (kBinaryOpMetamethods.count(expr->op))
     {
+        const char* metamethodName = binaryMetamethodName(builtinTypes, expr, leftType, rightType);
         std::optional<TypeId> leftMt = getMetatable(leftType, builtinTypes);
         std::optional<TypeId> rightMt = getMetatable(rightType, builtinTypes);
         bool matches = leftMt == rightMt;
@@ -4103,9 +4133,9 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
         }
 
         std::optional<TypeId> mm;
-        if (std::optional<TypeId> leftMm = findMetatableEntry(builtinTypes, module->errors, leftType, it->second, expr->left->location))
+        if (std::optional<TypeId> leftMm = findMetatableEntry(builtinTypes, module->errors, leftType, metamethodName, expr->left->location))
             mm = leftMm;
-        else if (std::optional<TypeId> rightMm = findMetatableEntry(builtinTypes, module->errors, rightType, it->second, expr->right->location))
+        else if (std::optional<TypeId> rightMm = findMetatableEntry(builtinTypes, module->errors, rightType, metamethodName, expr->right->location))
         {
             mm = rightMm;
             std::swap(leftType, rightType);
@@ -4161,7 +4191,7 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
                     {
                         if (!isBoolean(follow(*ret)))
                         {
-                            reportError(GenericError{format("Metamethod '%s' must return a boolean", it->second)}, expr->location);
+                            reportError(GenericError{format("Metamethod '%s' must return a boolean", metamethodName)}, expr->location);
                         }
 
                         return builtinTypes->booleanType;
@@ -4175,11 +4205,11 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
                 {
                     if (isComparison)
                     {
-                        reportError(GenericError{format("Metamethod '%s' must return a boolean", it->second)}, expr->location);
+                        reportError(GenericError{format("Metamethod '%s' must return a boolean", metamethodName)}, expr->location);
                     }
                     else
                     {
-                        reportError(GenericError{format("Metamethod '%s' must return a value", it->second)}, expr->location);
+                        reportError(GenericError{format("Metamethod '%s' must return a value", metamethodName)}, expr->location);
                     }
 
                     return builtinTypes->errorType;
@@ -4210,7 +4240,7 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
                             toString(expr->op).c_str(),
                             toString(leftType).c_str(),
                             toString(rightType).c_str(),
-                            it->second
+                            metamethodName
                         )},
                         expr->location
                     );
@@ -4321,8 +4351,7 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
 void TypeChecker2::visit(AstExprTypeAssertion* expr)
 {
     AstExpr* operand = expr->expr;
-    while (AstExprGroup* group = operand->as<AstExprGroup>())
-        operand = group->expr;
+    operand = unwrapGroup(operand);
     if (AstExprLocal* local = operand->as<AstExprLocal>())
         noTypeUsesCast.insert(local);
 
@@ -4649,24 +4678,6 @@ void TypeChecker2::visit(AstTypeFunction* ty)
     visit(ty->returnTypes);
 }
 
-// The source spelling of a name or a chain of field reads (`Cat`, `a.Node`).
-static std::optional<std::string> spellNameExpr(const AstExpr* expr)
-{
-    if (const AstExprLocal* local = expr->as<AstExprLocal>())
-        return std::string(local->local->name.value);
-
-    if (const AstExprGlobal* global = expr->as<AstExprGlobal>())
-        return std::string(global->name.value);
-
-    if (const AstExprIndexName* index = expr->as<AstExprIndexName>())
-    {
-        if (std::optional<std::string> prefix = spellNameExpr(index->expr))
-            return *prefix + "." + index->index.value;
-    }
-
-    return std::nullopt;
-}
-
 void TypeChecker2::reportClassTypeofSpelling(AstTypeTypeof* ty, const std::string& className, TypeId objectTy)
 {
     // The suggestion names the class's type only where that name resolves to it: an imported class
@@ -4675,10 +4686,8 @@ void TypeChecker2::reportClassTypeofSpelling(AstTypeTypeof* ty, const std::strin
     std::optional<TypeFun> named = scope ? scope->lookupType(className) : std::nullopt;
     const bool nameable = named && follow(named->type) == follow(objectTy);
 
-    const std::string typeofText = "'typeof(" + spellNameExpr(ty->expr).value_or("...") + ")'";
-    const std::string classText = nameable ? "'class<" + className + ">'" : "'class<T>', where T is the type of '" + className + "' objects,";
-
-    reportError(GenericError{"Use " + classText + " instead of " + typeofText + " to get the class of '" + className + "'"}, ty->location);
+    std::string written = "typeof(" + spellMemberChain(ty->expr).value_or("...") + ")";
+    reportError(ClassTypeofSpelling{className, std::move(written), nameable}, ty->location);
 }
 
 void TypeChecker2::visit(AstTypeTypeof* ty)
@@ -4915,7 +4924,7 @@ Reasonings TypeChecker2::explainReasonings_(TID subTy, TID superTy, Location loc
 
                 if (std::optional<TypeOrPack> optEnclosing = traverse(subTy, enclosingPath, builtinTypes, subtyping->arena))
                 {
-                    if (auto enclosingTy = get<TypeId>(*optEnclosing); enclosingTy && isOptional(*enclosingTy))
+                    if (auto enclosingTy = get<TypeId>(*optEnclosing); enclosingTy && mayBeNilOrNone(*enclosingTy))
                     {
                         optionalSubLeaf = toString(*enclosingTy);
                         subLeafAsString = *optionalSubLeaf;
@@ -5586,13 +5595,13 @@ static ReadWriteExplanation wordReadWriteMismatch(const ReadWriteMismatch& misma
         else
         {
             // "passed" is right for an argument; an assignment or a return is merely a use.
-            const std::string verb = mismatch.isArgument ? "passed" : "used";
+            const std::string verb = mismatch.isArgument ? "Passing" : "Using";
             if (isProperty)
-                message = "Property " + property + " is non-optional, so this cannot be " + verb +
-                          " where it is allowed to be optional; doing so would allow 'nil' to be written into it.";
+                message = "Property " + property + " can't be nil. " + verb + " this where " + property +
+                          " may be nil would allow 'nil' to be written into it.";
             else
-                message = "This " + noun + " with non-optional " + plural + " cannot be " + verb + " where optional " + plural +
-                          " are allowed; doing so would allow 'nil' to be written into it.";
+                message = "The " + plural + " of this " + noun + " can't be nil. " + verb + " it where nil " + plural +
+                          " are allowed would let 'nil' be written into it.";
         }
 
         helpifier.appendTo(
@@ -5888,7 +5897,7 @@ void TypeChecker2::explainError(
     if (isUncheckedNoneMismatch(subTy, superTy, result, builtinTypes, subtyping->arena))
     {
         reportError(
-            GenericError{"this '" + toString(superTy) + "' value is optional and may be 'none', use an if condition to check"},
+            GenericError{"this '" + toString(superTy) + "' value may be 'none', use an if condition to check"},
             location
         );
         return;
