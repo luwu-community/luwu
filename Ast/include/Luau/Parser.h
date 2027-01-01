@@ -12,6 +12,7 @@
 #include <initializer_list>
 #include <optional>
 #include <tuple>
+#include <vector>
 
 namespace Luau
 {
@@ -211,9 +212,6 @@ private:
     // no attribute applies to.
     void reportStatementAttributes(const AstArray<AstAttr*>& attributes);
 
-    // False for an attribute from a `--@[...]` comment when a compiler is parsing: valid Luau has to keep compiling.
-    bool reportsAttributeErrors(const AstAttr* attr) const;
-
     // "Attribute '@x' can only be applied to ..." / "... cannot be applied to ...".
     void reportAttributeNotAllowed(const Location& location, const char* attributeName, const char* allowedPositionsHint, AstAttr::Context context);
 
@@ -237,7 +235,7 @@ private:
 
     // Reports an attribute written as `@...` in a Luau or Lua module on a position upstream can't parse attributes on.
     void checkAttributeLanguage(const Location& location, const char* attributeName, bool hasArguments, AstAttr::Context context);
-    void addCommentAttributeFix(const Location& location);
+    std::optional<ParseError::Fix> commentAttributeFix(const Location& location) const;
 
     // attributes local function Name funcbody
     // attributes function funcname funcbody
@@ -257,6 +255,12 @@ private:
 
     // return [explist]
     AstStat* parseReturn();
+
+    // Checks the attributes of a type declaration. The current token is the one after `type`.
+    void validateTypeAttributes(const AstArray<AstAttr*>& attributes);
+
+    // Parses `export type ...` from `type` on. `start` is where the statement or its first attribute begins.
+    AstStat* parseExportedType(const Location& start, const Location& exportLocation, const AstArray<AstAttr*>& attributes);
 
     // type Name `=' Type
     AstStat* parseTypeAlias(
@@ -293,7 +297,12 @@ private:
     void pushClassPrimaryConstructorParams(AstClassPrimaryConstructor* primaryConstructor);
 
     // type function Name ... end
-    AstStat* parseTypeFunction(const Location& start, bool exported, Position typeKeywordPosition);
+    AstStat* parseTypeFunction(
+        const Location& start,
+        bool exported,
+        Position typeKeywordPosition,
+        const AstArray<AstAttr*>& attributes
+    );
 
     AstDeclaredExternTypeProperty parseDeclaredExternTypeMethod(const AstArray<AstAttr*>& attributes);
     AstDeclaredExternTypeProperty parseDeclaredExternTypeMethod_DEPRECATED();
@@ -386,6 +395,9 @@ private:
         bool allowAttributes = false
     );
 
+    // Parses the parameters of a declared function or method, up to the closing parenthesis.
+    std::tuple<bool, Location, AstTypePack*> parseDeclaredParameters(TempVector<Binding>& result);
+
     AstType* parseOptionalType();
 
     // TypeList ::= Type [`,' TypeList]
@@ -399,13 +411,16 @@ private:
     //      |   `{' [PropList] `}'
     //      |   `(' [TypeList] `)' `->` ReturnType
 
-    // Returns the variadic annotation, if it exists.
+    // Returns the variadic annotation, if it exists. `resultAttributes` ends at the last parameter with attributes.
     AstTypePack* parseTypeList(
         TempVector<AstType*>& result,
         TempVector<std::optional<AstArgumentName>>& resultNames,
+        std::vector<AstArray<AstAttr*>>& resultAttributes,
         TempVector<Position>* commaPositions = nullptr,
         TempVector<Position>* nameColonPositions = nullptr
     );
+
+    AstArray<AstAttr*> parseTypeParameterAttributes();
 
     AstTypePack* parseOptionalReturnType(Position* returnSpecifierPosition = nullptr);
     AstTypePack* parseReturnType();

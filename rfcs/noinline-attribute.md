@@ -12,9 +12,8 @@ it would be without it.
 
 ## Motivation
 
-Inlining is almost always what you want, which is why it happens automatically and there's no
-`@inline` here. But it's not free, and there's currently no way to turn it off short of restructuring
-your code until the cost model gives up:
+Inlining is almost always what you want, and the compiler does it automatically. But it's not free, and
+there's currently no way to turn it off short of restructuring your code until the cost model gives up:
 
 - **Stack traces and `debug.info`.** An inlined call has no frame, so it doesn't appear in a
   traceback. When you're chasing a bug through a hot path this is exactly the frame you wanted.
@@ -136,14 +135,17 @@ attribute do it differently is worse than the slightly stricter rule.
 **Do nothing**, and leave people to defeat inlining by making the function big enough that the cost
 model refuses. This works and is what we did before, but it's a silly thing to ask of anyone.
 
-**Also add `@inline`**, forcing inlining. Deliberately not proposed. Upstream Luau's
+**Specify `@inline` here too.** Luwu has an experimental `@[inline(reason)]` behind the `DebugLuwuEncourageInline`
+flag, and this RFC doesn't cover it. The attribute makes the compiler count a function at a third of its size when it
+decides whether to inline a call. At `--!optimize 2`, a call that still can't be inlined is a compile error that gives
+the reason.
+
+Upstream Luau's
 [No support for user inlining (yet)](https://github.com/luau-lang/rfcs/blob/master/docs/function-inlining.md)
-decided against user-controlled inlining, and most of that reasoning is about being *told to inline*
-— an `@inline` is a promise the compiler may not be able to keep, and it invites people to sprinkle
-it around. Turning inlining off is different: it's always possible, always honored, and its effect
-is easy to describe. "Always honored" includes native code: a `@noinline` function is not marked
-`LPF_INLINABLE`, the bytecode flag upstream added for a native-code inliner to read, so that inliner
-won't undo it when it lands.
+decided against user-controlled inlining. Most of that reasoning is about asking for more inlining, and the
+compiler can't always inline a call. Turning inlining off is always possible, and `@noinline` is always honored. This
+includes native code: the compiler doesn't mark a `@noinline` function `LPF_INLINABLE`, the
+bytecode flag that a native-code inliner reads.
 
 ## Prior art
 
