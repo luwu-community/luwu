@@ -824,6 +824,12 @@ struct ExternType
     std::shared_ptr<ClassUserData> userData;
     ModuleName definitionModuleName;
     std::optional<Location> definitionLocation;
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the declarations of the classes and traits nested in this
+    // class or trait. Code in them isn't the class's code (isInsideClassDeclaration).
+    std::vector<Location> nestedDefinitionLocations;
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): how code reaches a nested class or trait (`List.Node`, or
+    // `Error.Argument` for `class InvalidArgument as Argument`), empty at the top level. `name` is the class's name alone.
+    Name path;
 
     /*
         If this ExternType is a class, contains the location of the class's `__init` method
@@ -852,6 +858,10 @@ struct ExternType
     // Luwu: set on classes and traits made by `types.newclass` or `types.newtrait` (see GeneratedNominalKey).
     // isNominalSubclass compares it, because the type function making them runs again in every module that uses it.
     std::shared_ptr<const GeneratedNominalKey> generatedKey;
+
+    // Luwu Enums (rfcs/nested-declarations.md): the class is a variant of the enum or trait it's declared in, the first of
+    // `implementedTraits`
+    bool isVariant = false;
 
     // Luwu Traits (rfcs/classes/traits.md): a member as its trait declares it. Two members of a trait may share a name when no
     // reader reads both, or when one is scoped, so a name alone doesn't say which member is meant.
@@ -954,6 +964,11 @@ struct ExternType
 
         // Whether the trait takes parameters, which keeps `needs` from implying it.
         bool hasParameters = false;
+        // Luwu Enums (rfcs/nested-declarations.md): the trait is an enum. Only its variants can implement or need it.
+        bool isEnum = false;
+        // Luwu Enums (rfcs/nested-declarations.md): the object types of an enum's variants. Each object of the trait
+        // belongs to a variant. Empty for a generic enum and for an enum with a generic variant.
+        std::vector<TypeId> variants;
         // Whether the trait's members are written with `public`/`private` (all or none of them are), so a message showing
         // one of them as a class would write it says which.
         bool hasAccessSpecifiers = false;
@@ -1055,7 +1070,7 @@ void ExternType::TraitInfo::forEachType(Info& info, Visit visit)
             visit(type, holder);
     };
 
-    auto& [members, hasParameters, hasAccessSpecifiers, parameters, implementorTrait, neededTypeArguments, implementorClass, needsObject,
+    auto& [members, hasParameters, isEnum, variants, hasAccessSpecifiers, parameters, implementorTrait, neededTypeArguments, implementorClass, needsObject,
            notOnTraitValues, selfMarker] = info;
 
     visitOptional(implementorClass, HeldBy::Instantiation);
@@ -1065,6 +1080,9 @@ void ExternType::TraitInfo::forEachType(Info& info, Visit visit)
         for (auto& argument : arguments)
             visit(argument, HeldBy::Template);
     }
+    // enumVariants gives a generic enum's variants their type arguments
+    for (auto& variant : variants)
+        visit(variant, HeldBy::Template);
     visitOptional(implementorTrait, HeldBy::Template);
     visitOptional(selfMarker, HeldBy::Instantiation);
 
@@ -1669,6 +1687,11 @@ bool isSubclass(const ExternType* cls, const ExternType* parent);
 // Luwu Traits (rfcs/classes/traits.md): the instantiation of `nominal`'s generic declaration that `cls` is, extends,
 // implements or needs, or nullptr. The caller compares the type arguments, which may differ from `nominal`'s.
 const ExternType* findNominalSupertype(const ExternType* cls, const ExternType* nominal);
+
+// Luwu Enums (rfcs/nested-declarations.md): whether `variant` doesn't use the parameter at `index` of `enumType`, the
+// instantiation of its enum that it implements. An `Ok<number>` is a `Result<number, E>` for every `E`.
+bool leavesEnumParamOpen(const ExternType* variant, const ExternType* enumType, size_t index);
+bool leavesEnumPackParamOpen(const ExternType* variant, const ExternType* enumType, size_t index);
 
 // Luwu Traits (rfcs/classes/traits.md): a trait, or an intersection of traits. Two of these may share instances even when neither is a subtype
 // of the other, unlike two classes, which are final.

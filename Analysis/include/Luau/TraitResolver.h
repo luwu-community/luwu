@@ -95,6 +95,9 @@ public:
 
     // After the traits of a block are prototyped, record the traits each one needs
     void linkTraitNeeds(const ScopePtr& scope, const std::vector<AstStatClass*>& traits);
+
+    // Luwu Enums (rfcs/nested-declarations.md): the object types of an enum's variants, for TraitInfo::variants
+    std::vector<TypeId> variantsOf(const AstStatClass& enumDecl, const ExternType& enumType) const;
     // Record the traits a class implements and give it the members they provide. `implemented` is the type each
     // `implements` entry names. Returns the types the traits give the class's fields.
     TraitFieldTypes implementTraits(
