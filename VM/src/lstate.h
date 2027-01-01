@@ -313,6 +313,8 @@ enum LuwuBuiltinClass
     LUWU_BUILTIN_ERR_UNAVAILABLE,
     // Luwu Integers (rfcs/integers.md): `integer.Mode`
     LUWU_BUILTIN_INTEGERMODE,
+    // Luwu Text: `collections.Text`
+    LUWU_BUILTIN_TEXT,
 
     LUWU_BUILTIN__COUNT
 };

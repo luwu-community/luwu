@@ -42,14 +42,20 @@ ArmChain chainOfMatch(Match* node)
     chain.matched = node->subject.value;
     chain.matchedLocal = node->subject.local;
 
+    // Luwu try expressions: a name that takes every value of a `try` doesn't take its errors
+    const bool takesAll = !node->subject.tried;
 
     for (const AstMatchArm& arm : node->arms)
     {
         AstNode* body = arm.value ? static_cast<AstNode*>(arm.value) : firstOf(arm.body);
         const AstNode* code = arm.value ? static_cast<AstNode*>(arm.value) : arm.body;
         const bool isCase = arm.kind == AstMatchArm::Case;
+        const bool isCatch = arm.kind == AstMatchArm::Catch;
+        const bool takesInterrupts = arm.errors == AstMatchArm::NamedErrors;
         const Location location = code ? Location{arm.keywordLocation.begin, code->location.end} : arm.keywordLocation;
-        ChainArm written{arm.condition, arm.clauses, isCase, arm.pattern(), arm.keywordLocation, body, location};
+        ChainArm written{
+            arm.condition, arm.clauses, isCase, arm.pattern(), arm.keywordLocation, body, location, isCatch, takesInterrupts
+        };
 
         if (chain.catchAll)
         {
@@ -58,7 +64,7 @@ ArmChain chainOfMatch(Match* node)
         else if (arm.kind == AstMatchArm::Else || arm.catchAll)
         {
             chain.newArmAt = arm.keywordLocation.begin;
-            if (arm.kind == AstMatchArm::Else)
+            if (arm.kind == AstMatchArm::Else || !takesAll)
                 break;
             chain.catchAll = arm.keywordLocation;
         }
@@ -89,7 +95,9 @@ struct PatternComparer
     static std::string_view typeName(const AstPatternAlternative& alternative)
     {
         if (alternative.kind == AstPatternAlternative::Tag)
-            return std::string_view{alternative.tag.value};
+            return alternative.tagIsTypeof ? std::string_view{} : std::string_view{alternative.tag.value};
+        if (alternative.kind == AstPatternAlternative::Table)
+            return "table";
         if (alternative.kind != AstPatternAlternative::Value)
             return {};
 
@@ -114,10 +122,10 @@ struct PatternComparer
         if (!typeOfA.empty() && !typeOfB.empty())
             return typeOfA != typeOfB || (bothValues && !similar(unwrapGroup(a.operand), unwrapGroup(b.operand)));
 
-        // An object is never nil or a literal
+        // An object, a tag, or a bundle is never nil or a literal
         const auto isMade = [this](const AstPatternAlternative& alternative)
         {
-            if (alternative.kind == AstPatternAlternative::Trait)
+            if (alternative.kind == AstPatternAlternative::Trait || alternative.kind == AstPatternAlternative::Bundle)
                 return true;
             return alternative.kind == AstPatternAlternative::Class && objectTypeOf(alternative.operand) != nullptr;
         };
@@ -128,10 +136,25 @@ struct PatternComparer
         return (isPlain(a, typeOfA) && isMade(b)) || (isPlain(b, typeOfB) && isMade(a));
     }
 
-    bool takes(const AstPatternAlternative& a, const AstPatternAlternative& b) const
+    // `takes` without what the alternatives test inside the value
+    bool takesOuter(const AstPatternAlternative& a, const AstPatternAlternative& b) const
     {
         if (a.kind == AstPatternAlternative::Tag)
-            return typeName(b) == a.tag.value;
+        {
+            const bool sameTag = b.kind == AstPatternAlternative::Tag && a.tag == b.tag && a.tagIsTypeof == b.tagIsTypeof;
+            return sameTag || (!a.tagIsTypeof && typeName(b) == a.tag.value);
+        }
+        if (a.kind == AstPatternAlternative::Bundle)
+        {
+            if (b.kind != AstPatternAlternative::Bundle)
+                return false;
+            const size_t sizeOfA = a.fields ? a.fields->fields.size : 0;
+            const size_t sizeOfB = b.fields ? b.fields->fields.size : 0;
+            return a.openEnded ? sizeOfB >= sizeOfA : !b.openEnded && sizeOfB == sizeOfA;
+        }
+        if (a.kind == AstPatternAlternative::Table)
+            return b.kind == AstPatternAlternative::Table;
+
         if (!a.operand || !b.operand)
             return false;
         if (a.kind == AstPatternAlternative::Value)
@@ -145,6 +168,55 @@ struct PatternComparer
         const ExternType* objectOfA = objectTypeOf(a.operand);
         const ExternType* objectOfB = objectTypeOf(b.operand);
         return objectOfA && objectOfB && isSubclass(objectOfB, objectOfA);
+    }
+
+    // Whether both read the same key, position, or element of the value
+    static bool sameKey(const AstDestructureField& a, const AstDestructureField& b)
+    {
+        if (a.keyExpr || b.keyExpr)
+            return a.keyExpr && b.keyExpr && a.keyIsPosition == b.keyIsPosition && similar(a.keyExpr, b.keyExpr);
+        return a.key == b.key;
+    }
+
+    // Whether whatever `b` tests inside the value passes the tests `a` makes there
+    bool takesInside(const AstDestructurePattern* a, const AstDestructurePattern* b) const
+    {
+        if (!a)
+            return true;
+
+        for (size_t i = 0; i < a->fields.size; ++i)
+        {
+            const AstDestructureField& read = a->fields.data[i];
+            // `Cat(name)` takes every `Cat`, whatever its name is
+            if (!read.target.test && !read.target.location)
+                continue;
+            if (!read.target.test || !b || a->positional != b->positional)
+                return false;
+
+            const auto passes = [&](const AstDestructureField& other)
+            {
+                return other.target.test && takes(read.target.test, other.target.test);
+            };
+
+            bool found = false;
+            if (a->positional)
+            {
+                found = i < b->fields.size && passes(b->fields.data[i]);
+            }
+            else
+            {
+                for (const AstDestructureField& other : b->fields)
+                    found = found || (sameKey(read, other) && passes(other));
+            }
+            if (!found)
+                return false;
+        }
+        return true;
+    }
+
+    bool takes(const AstPatternAlternative& a, const AstPatternAlternative& b) const
+    {
+        return takesOuter(a, b) && takesInside(a.fields, b.fields);
     }
 
     bool takes(const AstExprMatchPattern* a, const AstPatternAlternative& b) const
@@ -227,7 +299,7 @@ private:
     {
         AstExpr* subject;
         const AstExprMatchPattern* pattern;
-        Location keyword;
+        const ChainArm* arm;
     };
 
     const ArmChain& chain;
@@ -263,7 +335,13 @@ private:
         return readsSubject(b, a, a == chain.matched ? chain.matchedLocal : nullptr);
     }
 
-    bool isTaken(const AstExprMatchPattern* pattern, std::vector<Location>& takenBy) const
+    // Luwu try expressions: whether `earlier` tests the same value as `arm` and takes interrupts if `arm` does
+    static bool testsSameErrors(const ChainArm& earlier, const ChainArm& arm)
+    {
+        return earlier.isCatch == arm.isCatch && (earlier.takesInterrupts || !arm.takesInterrupts);
+    }
+
+    bool isTaken(const ChainArm& arm, const AstExprMatchPattern* pattern, std::vector<Location>& takenBy) const
     {
         AstExpr* subject = subjectOf(pattern);
         if (!subject)
@@ -273,9 +351,10 @@ private:
         {
             for (const TakenPattern& earlier : taken)
             {
-                if (sameSubject(subject, earlier.subject) && comparer.takes(earlier.pattern, tested))
+                bool sameValue = testsSameErrors(*earlier.arm, arm) && sameSubject(subject, earlier.subject);
+                if (sameValue && comparer.takes(earlier.pattern, tested))
                 {
-                    takenBy.push_back(earlier.keyword);
+                    takenBy.push_back(earlier.arm->keyword);
                     return true;
                 }
             }
@@ -294,71 +373,72 @@ private:
     }
 
     // Whether earlier arms took every value that passes `condition`
-    bool isTaken(AstExpr* condition, std::vector<Location>& takenBy) const
+    bool isTaken(const ChainArm& arm, AstExpr* condition, std::vector<Location>& takenBy) const
     {
         condition = unwrapGroup(condition);
         if (const AstExprMatchPattern* pattern = condition->as<AstExprMatchPattern>())
-            return isTaken(pattern, takenBy);
+            return isTaken(arm, pattern, takenBy);
 
         const AstExprBinary* binary = condition->as<AstExprBinary>();
         if (binary && binary->op == AstExprBinary::And)
-            return isTaken(binary->left, takenBy) || isTaken(binary->right, takenBy);
+            return isTaken(arm, binary->left, takenBy) || isTaken(arm, binary->right, takenBy);
         if (binary && binary->op == AstExprBinary::Or)
-            return isTaken(binary->left, takenBy) && isTaken(binary->right, takenBy);
+            return isTaken(arm, binary->left, takenBy) && isTaken(arm, binary->right, takenBy);
         return false;
     }
 
     bool isTaken(const ChainArm& arm, std::vector<Location>& takenBy) const
     {
-        if (arm.isCase)
-            return arm.casePattern && isTaken(arm.casePattern, takenBy);
+        if (arm.isCase || arm.isCatch)
+            return arm.casePattern && isTaken(arm, arm.casePattern, takenBy);
         if (arm.clauses.size == 0)
-            return arm.condition && isTaken(arm.condition, takenBy);
+            return arm.condition && isTaken(arm, arm.condition, takenBy);
 
         for (const AstIfClause& clause : arm.clauses)
         {
-            if (!clause.declaration && clause.expr && isTaken(clause.expr, takenBy))
+            if (!clause.declaration && clause.expr && isTaken(arm, clause.expr, takenBy))
                 return true;
         }
         return false;
     }
 
     // Records the patterns whose every value passes `condition`
-    void recordTaken(AstExpr* condition, const Location& keyword)
+    void recordTaken(AstExpr* condition, const ChainArm& arm)
     {
         condition = unwrapGroup(condition);
         if (const AstExprMatchPattern* pattern = condition->as<AstExprMatchPattern>())
         {
             AstExpr* subject = subjectOf(pattern);
             if (subject && taken.size() < kMaxComparedPatterns)
-                taken.push_back(TakenPattern{subject, pattern, keyword});
+                taken.push_back(TakenPattern{subject, pattern, &arm});
             return;
         }
 
         const AstExprBinary* binary = condition->as<AstExprBinary>();
         if (binary && binary->op == AstExprBinary::Or)
         {
-            recordTaken(binary->left, keyword);
-            recordTaken(binary->right, keyword);
+            recordTaken(binary->left, arm);
+            recordTaken(binary->right, arm);
         }
     }
 
     void recordTaken(const ChainArm& arm)
     {
-        AstExpr* condition = arm.isCase ? arm.casePattern : nullptr;
+        const bool testsPattern = arm.isCase || arm.isCatch;
+        AstExpr* condition = testsPattern ? arm.casePattern : nullptr;
         for (const AstIfClause& clause : arm.clauses)
         {
             // A `when` turns down values that match the pattern
             if (clause.whenLocation)
                 return;
             // A pattern that binds names comes before the clauses for those names and for the patterns nested in it
-            if (!arm.isCase && !condition && !clause.declaration)
+            if (!testsPattern && !condition && !clause.declaration)
                 condition = clause.expr;
         }
-        if (!arm.isCase && arm.clauses.size == 0)
+        if (!testsPattern && arm.clauses.size == 0)
             condition = arm.condition;
         if (condition)
-            recordTaken(condition, arm.keyword);
+            recordTaken(condition, arm);
     }
 };
 
@@ -366,6 +446,10 @@ private:
 
 bool ArmChainVisitor::visit(AstExprMatch* node)
 {
+    // Luwu ok operators: `x ? case ...` tests what `x` holds when it isn't ok, and gives an ok value back
+    if (node->okPosition)
+        return true;
+
     ArmChain chain = chainOfMatch(node);
     chain.expr = node;
     visitChain(chain);

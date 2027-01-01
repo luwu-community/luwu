@@ -338,6 +338,11 @@ typedef TValue* StkId; // index to stack elements
 #define LUAU_TEXT_UTF8 2
 #define LUAU_TEXT_INVALID 3
 
+// Luwu Text: whether a string has a carriage return (TString::carriagereturn), worked out the first time Text reads it
+#define LUAU_CR_UNKNOWN 0
+#define LUAU_CR_NONE 1
+#define LUAU_CR_SOME 2
+
 typedef struct TString
 {
     CommonHeader;
@@ -348,7 +353,8 @@ typedef struct TString
     int16_t atom;
     uint8_t is_external;
 
-    // 1 byte padding
+    // Luwu Text: one of LUAU_CR_*, in what was padding
+    uint8_t carriagereturn;
 
     TString* next; // next string in the hash table bucket
 
@@ -488,6 +494,10 @@ typedef struct InlineRange
 {
     int startpc;
     int site; // -1 when they weren't inlined
+    // Runtime inlining copied them from consecutive instructions that start at originpc. Those are in the original code of the
+    // function inlined at originsite, or of this function for -1. The compiler puts the code it inlines in the caller's code.
+    int originsite;
+    int originpc;
 } InlineRange;
 
 // clang-format off
@@ -1131,12 +1141,18 @@ enum LuwuStorageKind
     // Luwu try expressions: no storage block. An `Err` whose saved frames aren't text yet (luaR_writeerrorigin). The mark is
     // on the object because opening the result library again replaces the `Err` class.
     LUAR_STORAGE_SAVEDFRAMES = 16,
+    // Luwu Text: a block of UTF-8 bytes like a `Vec<u8>`'s. It isn't in LUAR_STORAGE_CONTAINER: Vec's fast paths must
+    // not write bytes that break the UTF-8.
+    LUAR_STORAGE_TEXT = 32,
     // `OrderedMap`: a LuauMapStorage
     LUAR_STORAGE_MAP = 64,
 };
 
-// Luwu collections: the kinds that own a LuauStorage
+// Luwu collections: the kinds that Vec and VecDeque methods and their fast paths take
 #define LUAR_STORAGE_CONTAINER (LUAR_STORAGE_VEC | LUAR_STORAGE_RING)
+
+// Luwu collections: the kinds that own a LuauStorage
+#define LUAR_STORAGE_BLOCK (LUAR_STORAGE_CONTAINER | LUAR_STORAGE_TEXT)
 
 // Luwu bundles: what a bundle's key compares by, computed once when the bundle is built. Its values can't change, and
 // each one hashes by identity or by a value that can't change either.
@@ -1289,6 +1305,11 @@ inline uint8_t luaR_slotshiftfor(const TValue* value)
 
 // Luwu collections: the member of a builtin container that points to its LuauStorage
 #define LUAR_STORAGE_MEMBER 0
+
+// Luwu Text: the members after a Text's storage. `simple` is true while every byte is ASCII without a carriage return,
+// and `clusters` is the number of grapheme clusters, or -1 when it isn't known.
+#define LUAR_TEXT_SIMPLE_MEMBER 1
+#define LUAR_TEXT_CLUSTERS_MEMBER 4
 
 // Luwu Classes (rfcs/classes): an object's members are allocated inline, immediately after its
 // header (luaR_objectsize, luaR_newobject, luaR_newobjectuninit). Native code addresses them from the

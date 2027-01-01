@@ -717,4 +717,8 @@ TypeId enumAsUnion(NotNull<TypeArena> arena, TypeId ty);
 // The same for a type or class. Modules that import it read the attribute from the TypeFun.
 void applyDeprecatedAttribute(TypeFun& typeFun, const AstArray<AstAttr*>& attributes);
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): whether a value of type `ty` can be a table whose type
+// doesn't say which keys it has: `unknown`, `table`, or a union with one of those
+bool mayHaveAnyKey(TypeId ty);
+
 } // namespace Luau

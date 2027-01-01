@@ -649,6 +649,7 @@ AstExprCompareChain::AstExprCompareChain(const Location& location, const AstArra
 
 void AstExprCompareChain::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         for (AstExpr* operand : operands)
@@ -740,6 +741,8 @@ Location AstExprIfElse::conditionLocation() const
 
 void AstExprIfElse::visitCondition(AstVisitor* visitor)
 {
+    if (repeatsCondition())
+        return;
     visitIfCondition(condition, clauses, visitor);
 }
 
@@ -774,24 +777,44 @@ AstExprMatchPattern::AstExprMatchPattern(
 {
 }
 
+// Luwu Destructuring (rfcs/destructuring.md): the expressions and nested patterns in a pattern's fields
+static void visitPatternFields(const AstDestructurePattern& pattern, AstVisitor* visitor)
+{
+    for (const AstDestructureField& field : pattern.fields)
+    {
+        if (field.keyExpr && !(field.keyLocal && visitor->visitsPatternClauses()))
+            field.keyExpr->visit(visitor);
+        visitPatternFields(field.target, visitor);
+    }
+
+    if (pattern.test)
+        pattern.test->visit(visitor);
+}
+
 void AstExprMatchPattern::visit(AstVisitor* visitor)
 {
     AstEndVisitScope endVisit{visitor, this};
     if (!visitor->visit(this))
         return;
 
-    if (visitor->visitsPatternChecks())
+    // a pattern nested in a field of several alternatives has no plain-code meaning of its own
+    if (visitor->visitsPatternChecks() && checked)
     {
         checked->visit(visitor);
         return;
     }
 
-    if (value)
+    // A pattern with a subject reads its value from it, and a clause declares the subject with the value
+    if (value && !(subject && visitor->visitsPatternClauses()))
         value->visit(visitor);
     for (const AstPatternAlternative& alternative : alternatives)
     {
         if (alternative.operand)
             alternative.operand->visit(visitor);
+        // A binding pattern's clauses hold its fields: a visitor that sees the clauses skips them here. The compiler compiles
+        // the fields of other patterns from here, apart from the keys their clauses read (keyLocal).
+        if (alternative.fields && !(nestedPatternsAreClauses && visitor->visitsPatternClauses()))
+            visitPatternFields(*alternative.fields, visitor);
     }
 }
 
@@ -803,12 +826,14 @@ void AstMatchArm::visitCondition(AstVisitor* visitor) const
 
 AstExpr* AstMatchArm::pattern() const
 {
-    if (kind != Case || !condition)
+    if ((kind != Case && kind != Catch) || !condition)
         return nullptr;
 
-    AstExprMatchPattern* test = condition->as<AstExprMatchPattern>();
+    // Luwu try expressions: a `catch` arm's pattern follows the two clauses that read the error
+    AstExpr* written = kind == Catch ? clauses.data[2].expr : condition;
+    AstExprMatchPattern* test = written->as<AstExprMatchPattern>();
     bool testsSubject = test && !test->value;
-    return testsSubject ? condition : nullptr;
+    return testsSubject ? written : nullptr;
 }
 
 std::optional<Location> AstMatchArm::unneededPlaceholder() const
@@ -838,10 +863,26 @@ static void visitMatch(const AstMatchSubject& subject, const AstArray<AstMatchAr
     }
 }
 
-bool matchesEveryValue(const AstArray<AstMatchArm>& arms)
+AstArray<AstMatchArm> AstExprMatch::writtenArms() const
+{
+    bool lastIsWritten = arms.size == 0 || arms.data[arms.size - 1].kind != AstMatchArm::TryOk;
+    return {arms.data, lastIsWritten ? arms.size : arms.size - 1};
+}
+
+bool matchesEveryValue(const AstMatchSubject& subject, const AstArray<AstMatchArm>& arms)
 {
     if (arms.size == 0)
         return false;
+
+    if (subject.tried)
+    {
+        for (const AstMatchArm& arm : arms)
+        {
+            if (arm.takesEveryOk)
+                return true;
+        }
+        return false;
+    }
 
     const AstMatchArm& last = arms.data[arms.size - 1];
     return last.kind == AstMatchArm::Else || last.catchAll;
@@ -880,6 +921,11 @@ void AstStatMatch::visit(AstVisitor* visitor)
         visitAttributes(attributes, visitor);
         visitMatch(subject, arms, visitor);
     }
+}
+
+AstStat* AstExprDo::repeatedDeclaration() const
+{
+    return declarationOwner && declarationOwner != this ? declarationOwner->body->body.data[0] : nullptr;
 }
 
 bool AstExprDo::alwaysLeaves() const
@@ -953,8 +999,17 @@ AstExprBinary* asLeaveEitherWay(AstExpr* expr)
     return left && left->op == AstExprBinary::And ? left : nullptr;
 }
 
+AstExprOkCoalesce* asOkLeave(AstExpr* expr)
+{
+    AstExprOkCoalesce* coalesce = expr->as<AstExprOkCoalesce>();
+    return coalesce && asLeave(coalesce->right) ? coalesce : nullptr;
+}
+
 bool isLeaveStatement(AstExpr* expr)
 {
+    if (asOkLeave(expr))
+        return true;
+
     AstExprBinary* binary = expr->as<AstExprBinary>();
     while (binary && (binary->op == AstExprBinary::Or || binary->op == AstExprBinary::And))
     {
@@ -1009,6 +1064,7 @@ AstExprPop::AstExprPop(const Location& location, AstExpr* expr)
 
 void AstExprPop::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
         expr->visit(visitor);
 }
@@ -1548,6 +1604,7 @@ AstStatPush::AstStatPush(const Location& location, AstExpr* target, const Locati
 
 void AstStatPush::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         target->visit(visitor);

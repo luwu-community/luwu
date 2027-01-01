@@ -95,6 +95,11 @@ void check(
     Helpifier helpifier = {}
 );
 
+// Luwu try expressions (rfcs/control-flow/try-catch.md): keeps whether the errors of a class or trait are interrupts, for the
+// lint about a `when` that tests for one (ExternType::blamesInterrupt). Strict and nonstrict modules both record it, since
+// another module can import the class.
+void recordBlame(const Module& module, const AstStatClass* stat);
+
 struct TypeChecker2
 {
     NotNull<BuiltinTypes> builtinTypes;
@@ -544,6 +549,8 @@ private:
     // Luwu Classes (rfcs/classes): reports reading `__init` from a class or object; true if it did.
     bool checkConstructorReadByName(TypeId tableTy, const std::string& prop, ValueContext context, const Location& location);
     bool checkPositionalElement(AstExprIndexExpr* indexExpr, ValueContext context);
+    void checkTablePatternKey(AstExpr* read, AstExpr* table, const std::optional<std::string>& key);
+    void reportNeverATable(AstExpr* value, TypeId valueTy, const Location& location);
     PropertyType hasIndexTypeFromType(
         TypeId ty,
         const std::string& prop,

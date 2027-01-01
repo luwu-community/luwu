@@ -30,6 +30,7 @@ LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAG(LuauExportValueTypecheck)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuDefaultArguments)
+LUAU_FASTFLAG(LuwuDestructuring)
 LUAU_FASTFLAG(LuwuTraits)
 
 namespace
@@ -568,6 +569,56 @@ final function count(n) return if n == 0 then 0 else count(n - 1) end
     CHECK(code.find("NEWCLOSURE R1 P0\nCAPTURE REF R0\nDUPCLOSURE R0 K0 ['count']\nCAPTURE VAL R0\n") != std::string::npos);
 }
 
+// Luwu Destructuring (rfcs/destructuring.md): every name in the pattern is a final binding
+TEST_CASE_FIXTURE(FinalBindingsFixture, "patterns_declare_final_bindings")
+{
+    ScopedFastFlag destructuring{FFlag::LuwuDestructuring, true};
+    for (const char* declaration : {
+             "final .{ x } = t",
+             "final .{ y, inner.{ x } } = t",
+             "final .{ y as x } = t",
+             "final x.{ y } = t",
+             "final .(y, x) = t",
+             "final .[x] = t",
+             "export .{ x } = t",
+             "export x.{ y } = t",
+         })
+    {
+        const std::string source = declaration;
+        INFO(source);
+        checkParses("local function read() return x end\n" + source);
+        checkError("print(x)\n" + source, 1, "Cannot use final binding 'x' before it exists (defined on line 2)");
+        checkError(source + "\nx = 2", 2, "'x' is final and can't be reassigned (declared on line 1)");
+        checkError(source + "\nconst x = 2", 2, "Rename 'x'");
+        checkError("const x = 2\n" + source, 2, "Rename 'x'");
+        checkParses(source + "\ndo local x = 2 end");
+    }
+
+    checkError("final .{ x } = x", 1, "Cannot use final binding 'x' in its definition");
+    checkError("export final .{ x } = t", 1, "Remove this 'final' keyword, exports are always final");
+    checkError("local x\nexport .{ x } = t", 2, "Remove 'local x' on line 1. Functions above an export can already read the export");
+
+    // `final` is still a variable's name
+    checkParses("local final = {}\nfinal.x = 1\nfinal.f()\nfinal { 1 }\nlocal y = final.x");
+
+    ScopedFastFlag off{FFlag::DebugLuwuFinalBindings, false};
+    checkParses("print(x)\nexport .{ x } = t\nconst x = 2");
+    checkError("final .{ x } = t", 1, "Destructuring declares new locals");
+}
+
+TEST_CASE_FIXTURE(FinalBindingsFixture, "final_patterns_print_back")
+{
+    ScopedFastFlag destructuring{FFlag::LuwuDestructuring, true};
+    const std::string source = "final .{ x } = t\nfinal y.{ z } = t\nconst .{ w } = t";
+    ParseResult result = parse(source);
+    REQUIRE(result.errors.empty());
+    const std::string printed = prettyPrintWithTypes(*result.root);
+    INFO(printed);
+    CHECK(printed.find("final .{") != std::string::npos);
+    CHECK(printed.find("final y.{") != std::string::npos);
+    CHECK(printed.find("const .{") != std::string::npos);
+}
+
 TEST_CASE_FIXTURE(FinalBindingsFixture, "final_declarations_print_back")
 {
     const std::string source = "final x, y: number = 1, 2\nfinal function f() return x end\nlocal z = 1\nconst w = 1\n"
@@ -615,6 +666,62 @@ const n, s, twice, size, a, b = main()
     CHECK_EQ("number", toString(requireType("size")));
     CHECK_EQ("boolean", toString(requireType("a")));
     CHECK_EQ("string", toString(requireType("b")));
+}
+
+TEST_CASE_FIXTURE(FinalBindingTypesFixture, "functions_above_read_the_types_of_a_pattern")
+{
+    ScopedFastFlag destructuring{FFlag::LuwuDestructuring, true};
+    LUAU_REQUIRE_NO_ERRORS(check(R"(
+--!strict
+const function main()
+    return size + 1, name, inner
+end
+final .{ size, name, nested.{ inner } } = { size = 3, name = "Nanuk", nested = { inner = true } }
+const n, s, b = main()
+)"));
+
+    CHECK_EQ("number", toString(requireType("n")));
+    CHECK_EQ("string", toString(requireType("s")));
+    CHECK_EQ("boolean", toString(requireType("b")));
+}
+
+TEST_CASE_FIXTURE(FinalBindingTypesFixture, "another_module_reads_the_types_of_a_reexport")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuauExportValueTypecheck, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuDestructuring, true},
+    };
+
+    fileResolver.source["game/Row"] = R"(
+        export class Row
+            height: number = 1
+        end
+        export limit = 10
+    )";
+    fileResolver.source["game/Components"] = R"(
+        --!strict
+        const function make(): Row
+            return Row({ height = limit })
+        end
+        export .{ Row, limit } = require(game.Row)
+        export row = make()
+    )";
+    fileResolver.source["game/Page"] = R"(
+        --!strict
+        const Components = require(game.Components)
+        const row: Components.Row = Components.Row({ height = Components.limit })
+        const height = row.height
+        const limit = Components.limit
+    )";
+
+    LUAU_REQUIRE_NO_ERRORS(getFrontend().check("game/Components"));
+    LUAU_REQUIRE_NO_ERRORS(getFrontend().check("game/Page"));
+
+    ModulePtr module = getFrontend().moduleResolver.getModule("game/Page");
+    CHECK_EQ("number", toString(requireType(module, "height")));
+    CHECK_EQ("number", toString(requireType(module, "limit")));
 }
 
 TEST_CASE_FIXTURE(FinalBindingTypesFixture, "functions_above_report_wrong_uses")
