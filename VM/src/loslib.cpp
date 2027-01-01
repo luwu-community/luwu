@@ -3,6 +3,7 @@
 #include "lualib.h"
 
 #include "lcommon.h"
+#include "ldebug.h"
 
 #include <string.h>
 #include <time.h>
@@ -102,7 +103,10 @@ static int getfield(lua_State* L, const char* key, int d)
     else
     {
         if (d < 0)
-            luaL_error(L, "field '%s' missing in date table", key);
+            luaG_raiseexpected(
+                L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_INVALIDTYPE, key, "number", L->top - 1,
+                luaG_errortext(L, "field '%s' missing in date table", key)
+            );
         res = d;
     }
     lua_pop(L, 1);

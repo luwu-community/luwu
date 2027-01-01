@@ -107,6 +107,8 @@ static void preinit_state(lua_State* L, global_State* g)
     L->activememcat = 0;
     L->userdata = NULL;
     L->statechangecb = NULL;
+    L->deathtrace = LUWU_DEATHTRACE_NONE;
+    L->recordblame = LUWU_BLAME_DEFECT;
 }
 
 static void close_state(lua_State* L)
@@ -184,6 +186,7 @@ void lua_resetthread(lua_State* L)
     L->base = L->ci->base;
     L->top = L->ci->base;
     L->nCcalls = L->baseCcalls = 0;
+    L->deathtrace = LUWU_DEATHTRACE_NONE;
     // clear thread stack
     if (L->stacksize != BASIC_STACK_SIZE + EXTRA_STACK)
         luaD_reallocstack(L, BASIC_STACK_SIZE, 0);
@@ -222,6 +225,12 @@ lua_State* lua_newstate(lua_Alloc f, void* ud)
     g->mainthread = L;
     for (int i = 0; i < LUWU_BUILTIN__COUNT; i++)
         g->builtinclasses[i] = NULL;
+    g->errortrait = NULL;
+    g->uncatchabletrait = NULL;
+    for (int i = 0; i < LUWU_BLAME__COUNT; i++)
+        setnilvalue(&g->errorblames[i]);
+    luaG_clearerrorrecord(g);
+    g->opaqueplaceholder = NULL;
     g->uvhead.u.open.prev = &g->uvhead;
     g->uvhead.u.open.next = &g->uvhead;
     g->GCthreshold = 0; // mark it as unfinished state

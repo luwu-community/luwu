@@ -3,6 +3,7 @@
 #include "lualib.h"
 
 #include "lbuffer.h"
+#include "ldebug.h"
 #include "lnumutils.h"
 
 #if defined(LUAU_BIG_ENDIAN)
@@ -44,6 +45,30 @@ inline T buffer_swapbe(T v)
 }
 #endif
 
+// Luwu structured runtime errors: raises an OutOfRange for reading or writing `size` bytes at `offset` of a buffer of `len`
+// bytes. The bit functions pass all three in bits. The error is about the offset, or about the size when no offset can fit it.
+static l_noret raiseoutofbounds(
+    lua_State* L,
+    double offset,
+    double len,
+    double size
+)
+{
+    bool validoffset = offset >= 0 && offset <= len;
+    bool validsize = size >= 0 && size <= len;
+    const char* message = "buffer access out of bounds";
+    if (validoffset && !validsize)
+        luaG_raiseoutofrange(L, LUWU_ERRORAT_CALLER, size, 0, len - offset, luaG_errortext(L, "%s", message));
+
+    luaG_raiseoutofrange(L, LUWU_ERRORAT_CALLER, offset, 0, validsize ? len - size : len, luaG_errortext(L, "%s", message));
+}
+
+// Luwu structured runtime errors: raises an OutOfRange for a count of bits that a number can't hold
+static l_noret raisebitcount(lua_State* L, int bitcount)
+{
+    luaG_raiseoutofrange(L, LUWU_ERRORAT_CALLER, bitcount, 0, 32, luaG_errortext(L, "bit count is out of range of [0; 32]"));
+}
+
 static int buffer_create(lua_State* L)
 {
     int size = luaL_checkinteger(L, 1);
@@ -81,7 +106,7 @@ static int buffer_readinteger(lua_State* L)
     int offset = luaL_checkinteger(L, 2);
 
     if (isoutofbounds(offset, len, sizeof(T)))
-        luaL_error(L, "buffer access out of bounds");
+        raiseoutofbounds(L, offset, double(len), sizeof(T));
 
     T val;
     memcpy(&val, (char*)buf + offset, sizeof(T));
@@ -103,7 +128,7 @@ static int buffer_writeinteger(lua_State* L)
     int value = luaL_checkunsigned(L, 3);
 
     if (isoutofbounds(offset, len, sizeof(T)))
-        luaL_error(L, "buffer access out of bounds");
+        raiseoutofbounds(L, offset, double(len), sizeof(T));
 
     T val = T(value);
 
@@ -122,7 +147,7 @@ static int buffer_readlong(lua_State* L)
     int offset = luaL_checkinteger(L, 2);
 
     if (isoutofbounds(offset, len, sizeof(uint64_t)))
-        luaL_error(L, "buffer access out of bounds");
+        raiseoutofbounds(L, offset, double(len), sizeof(uint64_t));
 
     int64_t val;
     memcpy(&val, (char*)buf + offset, sizeof(int64_t));
@@ -143,7 +168,7 @@ static int buffer_writelong(lua_State* L)
     int64_t value = luaL_checkinteger64(L, 3);
 
     if (isoutofbounds(offset, len, sizeof(int64_t)))
-        luaL_error(L, "buffer access out of bounds");
+        raiseoutofbounds(L, offset, double(len), sizeof(int64_t));
 
 #if defined(LUAU_BIG_ENDIAN)
     value = buffer_swapbe(value);
@@ -161,7 +186,7 @@ static int buffer_readfp(lua_State* L)
     int offset = luaL_checkinteger(L, 2);
 
     if (isoutofbounds(offset, len, sizeof(T)))
-        luaL_error(L, "buffer access out of bounds");
+        raiseoutofbounds(L, offset, double(len), sizeof(T));
 
     T val;
 
@@ -189,7 +214,7 @@ static int buffer_writefp(lua_State* L)
     double value = luaL_checknumber(L, 3);
 
     if (isoutofbounds(offset, len, sizeof(T)))
-        luaL_error(L, "buffer access out of bounds");
+        raiseoutofbounds(L, offset, double(len), sizeof(T));
 
     T val = T(value);
 
@@ -377,7 +402,7 @@ static int buffer_readstring(lua_State* L)
     luaL_argcheck(L, size >= 0, 3, "size");
 
     if (isoutofbounds(offset, len, unsigned(size)))
-        luaL_error(L, "buffer access out of bounds");
+        raiseoutofbounds(L, offset, double(len), size);
 
     lua_pushlstring(L, (char*)buf + offset, size);
     return 1;
@@ -395,11 +420,11 @@ static int buffer_writestring(lua_State* L)
     luaL_argcheck(L, count >= 0, 4, "count");
 
     if (size_t(count) > size)
-        luaL_error(L, "string length overflow");
+        luaG_raiseoutofrange(L, LUWU_ERRORAT_CALLER, count, 0, double(size), luaG_errortext(L, "string length overflow"));
 
     // string size can't exceed INT_MAX at this point
     if (isoutofbounds(offset, len, unsigned(count)))
-        luaL_error(L, "buffer access out of bounds");
+        raiseoutofbounds(L, offset, double(len), count);
 
     memcpy((char*)buf + offset, val, count);
     return 0;
@@ -443,13 +468,13 @@ static int buffer_copy(lua_State* L)
     int size = luaL_optinteger(L, 5, remainingbytes(slen, soffset));
 
     if (size < 0)
-        luaL_error(L, "buffer access out of bounds");
+        raiseoutofbounds(L, soffset, double(slen), size);
 
     if (isoutofbounds(soffset, slen, unsigned(size)))
-        luaL_error(L, "buffer access out of bounds");
+        raiseoutofbounds(L, soffset, double(slen), size);
 
     if (isoutofbounds(toffset, tlen, unsigned(size)))
-        luaL_error(L, "buffer access out of bounds");
+        raiseoutofbounds(L, toffset, double(tlen), size);
 
     memmove((char*)tbuf + toffset, (char*)sbuf + soffset, size);
     return 0;
@@ -540,10 +565,10 @@ static int buffer_fill(lua_State* L)
     int size = luaL_optinteger(L, 4, remainingbytes(len, offset));
 
     if (size < 0)
-        luaL_error(L, "buffer access out of bounds");
+        raiseoutofbounds(L, offset, double(len), size);
 
     if (isoutofbounds(offset, len, unsigned(size)))
-        luaL_error(L, "buffer access out of bounds");
+        raiseoutofbounds(L, offset, double(len), size);
 
     memset((char*)buf + offset, value & 0xff, size);
     return 0;
@@ -557,13 +582,13 @@ static int buffer_readbits(lua_State* L)
     int bitcount = luaL_checkinteger(L, 3);
 
     if (bitoffset < 0)
-        luaL_error(L, "buffer access out of bounds");
+        raiseoutofbounds(L, double(bitoffset), double(len) * 8, bitcount);
 
     if (unsigned(bitcount) > 32)
-        luaL_error(L, "bit count is out of range of [0; 32]");
+        raisebitcount(L, bitcount);
 
     if (uint64_t(bitoffset + bitcount) > uint64_t(len) * 8)
-        luaL_error(L, "buffer access out of bounds");
+        raiseoutofbounds(L, double(bitoffset), double(len) * 8, bitcount);
 
     unsigned startbyte = unsigned(bitoffset / 8);
     unsigned endbyte = unsigned((bitoffset + bitcount + 7) / 8);
@@ -593,13 +618,13 @@ static int buffer_writebits(lua_State* L)
     unsigned value = luaL_checkunsigned(L, 4);
 
     if (bitoffset < 0)
-        luaL_error(L, "buffer access out of bounds");
+        raiseoutofbounds(L, double(bitoffset), double(len) * 8, bitcount);
 
     if (unsigned(bitcount) > 32)
-        luaL_error(L, "bit count is out of range of [0; 32]");
+        raisebitcount(L, bitcount);
 
     if (uint64_t(bitoffset + bitcount) > uint64_t(len) * 8)
-        luaL_error(L, "buffer access out of bounds");
+        raiseoutofbounds(L, double(bitoffset), double(len) * 8, bitcount);
 
     unsigned startbyte = unsigned(bitoffset / 8);
     unsigned endbyte = unsigned((bitoffset + bitcount + 7) / 8);
