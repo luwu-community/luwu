@@ -171,6 +171,26 @@ LUAI_FUNC l_noret luaG_raiseclassmember(
     TString* name,
     TString* message
 );
+// Raises a MissingMember at the caller: a lookup of the member `name` in `target` found nothing. `try` catches the error
+// because its blame is a failure.
+LUAI_FUNC l_noret luaG_raisenotfoundmember(
+    lua_State* L,
+    const TValue* target,
+    TString* name,
+    TString* message
+);
+// Raises a PermissionDenied about `value` at the caller. `try` catches the error because its blame is a failure.
+LUAI_FUNC l_noret luaG_raisedenied(
+    lua_State* L,
+    const TValue* value,
+    TString* message
+);
+// luaG_raisedenied about a class or trait
+LUAI_FUNC l_noret luaG_raiseclassdenied(
+    lua_State* L,
+    const Class* classdef,
+    TString* message
+);
 // Raises a variant that has no value in its context. `own` has the `count` values that the variant's constructor takes.
 // `subkind` is the one in LuwuErrorRecord.
 LUAI_FUNC l_noret luaG_raisewithvalues(

@@ -257,6 +257,8 @@ static void errorToString(std::ostream& stream, const T& err)
         stream << "PositionalDestructuring { className = " << err.className << ", position = " << err.position << " }";
     else if constexpr (std::is_same_v<T, ClassTypeofSpelling>)
         stream << "ClassTypeofSpelling { className = " << err.className << ", written = " << err.written << " }";
+    else if constexpr (std::is_same_v<T, ContradictoryMemberWords>)
+        stream << "ContradictoryMemberWords { " << err.first << ", " << err.second << " }";
     else if constexpr (std::is_same_v<T, ScopedFieldPlacement>)
         stream << "ScopedFieldPlacement { member = " << err.traitName << "." << err.field << ", className = " << err.className << " }";
     else if constexpr (std::is_same_v<T, MetamethodMissingSelf>)
