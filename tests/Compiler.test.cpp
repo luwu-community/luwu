@@ -55,6 +55,8 @@ LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(DebugLuwuCompilerTrustsTypeAnnotations)
 LUAU_FASTFLAG(LuwuDestructuring)
 LUAU_FASTFLAG(LuwuStringExtensions)
+LUAU_FASTFLAG(LuwuNoFenv)
+LUAU_FASTFLAG(DebugLuwuProperTailCalls)
 LUAU_FASTFLAG(LuwuMathExtensions)
 
 using namespace Luau;
@@ -6218,6 +6220,7 @@ local t = {
 
 TEST_CASE("ConstantClosure")
 {
+    ScopedFastFlag sff{FFlag::LuwuNoFenv, false};
     // closures without upvalues are created when bytecode is loaded
     CHECK_EQ(
         "\n" + compileFunction(
@@ -7686,6 +7689,7 @@ TEST_CASE("InlineRefusesCallStackReads")
 
 TEST_CASE("InlineProhibited")
 {
+    ScopedFastFlag sff{FFlag::LuwuNoFenv, false};
     // we can't inline variadic functions
     CHECK_EQ(
         "\n" + compileFunction(
@@ -11570,6 +11574,7 @@ RETURN R0 3
 
 TEST_CASE("NoBuiltinFoldFenv")
 {
+    ScopedFastFlag sff{FFlag::LuwuNoFenv, false};
     // builtin folding is disabled when getfenv/setfenv is used in the module
     CHECK_EQ(
         "\n" + compileFunction(
@@ -11592,6 +11597,57 @@ CALL R1 1 1
 L0: RETURN R0 2
 )"
     );
+}
+
+TEST_CASE("LuwuNoFenvBuiltinFold")
+{
+    {
+        ScopedFastFlag sff{FFlag::LuwuNoFenv, true};
+
+        // builtin folding works even if getfenv is mentioned when LuwuNoFenv is enabled
+        CHECK_EQ(
+            "\n" + compileFunction(
+                       R"(
+getfenv()
+
+function test()
+    return math.pi, math.sin(0)
+end
+)",
+                       0,
+                       2
+                   ),
+            R"(
+LOADK R0 K0 [3.1415926535897931]
+LOADN R1 0
+RETURN R0 2
+)"
+        );
+    }
+
+    {
+        ScopedFastFlag sff{FFlag::LuwuNoFenv, false};
+
+        // builtin folding is disabled when getfenv is mentioned and LuwuNoFenv is false
+        CHECK_NE(
+            "\n" + compileFunction(
+                       R"(
+getfenv()
+
+function test()
+    return math.pi, math.sin(0)
+end
+)",
+                       0,
+                       2
+                   ),
+            R"(
+LOADK R0 K0 [3.1415926535897931]
+LOADN R1 0
+RETURN R0 2
+)"
+        );
+    }
 }
 
 TEST_CASE("IfThenElseAndOr")
@@ -17208,6 +17264,200 @@ TEST_CASE("LoopOverBundlePackUnfoldsUpToFourElements")
     std::string spread = compileFunction("local function f(t, ...) for _, v in bundle.pack(...) do t[v] = true end end", 0, 1);
     CHECK(spread.find("FORGLOOP") != std::string::npos);
 }
+
+TEST_CASE("ProperTailCallsInlined")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::LuwuNoFenv, true},
+        {FFlag::DebugLuwuProperTailCalls, true},
+    };
+
+    // a callee known to return one value is inlined, like it is without tail calls
+    CHECK_EQ(
+        "\n" + compileFunction(R"(
+local function double(x) return x * 2 end
+local function tail(a) return double(a) end
+)", 1, 2),
+        R"(
+MULK R1 R0 K0 [2]
+RETURN R1 1
+)"
+    );
+
+    // a builtin with one result returns exactly one
+    CHECK_EQ(
+        "\n" + compileFunction("local function tail(a) return math.abs(a) end", 0, 2),
+        R"(
+FASTCALL1 2 R0 L0
+MOVE R2 R0
+GETIMPORT R1 2 [math.abs]
+CALL R1 1 1
+L0: RETURN R1 1
+)"
+    );
+
+    // a callee that returns one value but can't be inlined is still a tail call
+    std::string refused = compileFunction(R"(
+local function pick(...) return (...) end
+local function tail(a) return pick(a) end
+)", 1, 2);
+    CHECK(refused.find("TAILCALL") != std::string::npos);
+
+    // a callee that ends in an unknown tail call isn't inlined
+    std::string forwards = compileFunction(R"(
+local function forward(f) return f() end
+local function tail(f) return forward(f) end
+)", 1, 2);
+    CHECK(forwards.find("TAILCALL") != std::string::npos);
+
+    // a recursive call is still a tail call
+    std::string recursive = compileFunction("local function loop(n) if n == 0 then return 0 end return loop(n - 1) end", 0, 2);
+    CHECK(recursive.find("TAILCALL") != std::string::npos);
+}
+
+TEST_CASE("ProperTailCallsBytecode")
+{
+    // Both flags must be true to emit LOP_TAILCALL
+    {
+        ScopedFastFlag sff1{FFlag::LuwuNoFenv, false};
+        ScopedFastFlag sff2{FFlag::DebugLuwuProperTailCalls, true};
+
+        CHECK_EQ(
+            "\n" + compileFunction0("return f(x)"),
+            R"(
+GETIMPORT R0 1 [f]
+GETIMPORT R1 3 [x]
+CALL R0 1 -1
+RETURN R0 -1
+)"
+        );
+    }
+
+    {
+        ScopedFastFlag sff1{FFlag::LuwuNoFenv, true};
+        ScopedFastFlag sff2{FFlag::DebugLuwuProperTailCalls, false};
+
+        CHECK_EQ(
+            "\n" + compileFunction0("return f(x)"),
+            R"(
+GETIMPORT R0 1 [f]
+GETIMPORT R1 3 [x]
+CALL R0 1 -1
+RETURN R0 -1
+)"
+        );
+    }
+
+    {
+        ScopedFastFlag sff1{FFlag::LuwuNoFenv, true};
+        ScopedFastFlag sff2{FFlag::DebugLuwuProperTailCalls, true};
+
+        CHECK_EQ(
+            "\n" + compileFunction0("return f(x)"),
+            R"(
+GETIMPORT R0 1 [f]
+GETIMPORT R1 3 [x]
+TAILCALL R0 1
+RETURN R0 -1
+)"
+        );
+
+        // Method call
+        CHECK_EQ(
+            "\n" + compileFunction0("return obj:method(x, y)"),
+            R"(
+GETIMPORT R0 1 [obj]
+GETIMPORT R2 3 [x]
+GETIMPORT R3 5 [y]
+NAMECALL R0 R0 K6 ['method']
+TAILCALL R0 3
+RETURN R0 -1
+)"
+        );
+
+        // Fastcall
+        CHECK_EQ(
+            "\n" + compileFunction0("return math.abs(x)"),
+            R"(
+GETIMPORT R1 1 [x]
+FASTCALL1 2 R1 L0
+GETIMPORT R0 4 [math.abs]
+TAILCALL R0 1
+L0: RETURN R0 -1
+)"
+        );
+
+        // Upvalues must be closed before TAILCALL
+        const char* upvalueSource = R"(
+local x = 1
+local function f()
+    x = x + 1
+end
+return g(f)
+)";
+        CHECK_EQ(
+            "\n" + compileFunction(upvalueSource, 1),
+            R"(
+LOADN R0 1
+NEWCLOSURE R1 P0
+CAPTURE REF R0
+GETIMPORT R2 1 [g]
+MOVE R3 R1
+CLOSEUPVALS R0
+TAILCALL R2 1
+RETURN R2 -1
+)"
+        );
+
+        // Disqualifications: parenthesized call
+        CHECK_EQ(
+            "\n" + compileFunction0("return (f(x))"),
+            R"(
+GETIMPORT R0 1 [f]
+GETIMPORT R1 3 [x]
+CALL R0 1 1
+RETURN R0 1
+)"
+        );
+
+        // Disqualifications: binary expression
+        CHECK_EQ(
+            "\n" + compileFunction0("return f(x) + 1"),
+            R"(
+GETIMPORT R1 2 [f]
+GETIMPORT R2 4 [x]
+CALL R1 1 1
+ADDK R0 R1 K0 [1]
+RETURN R0 1
+)"
+        );
+
+        // Disqualifications: multiple expressions in return list
+        CHECK_EQ(
+            "\n" + compileFunction0("return 1, f(x)"),
+            R"(
+LOADN R0 1
+GETIMPORT R1 1 [f]
+GETIMPORT R2 3 [x]
+CALL R1 1 -1
+RETURN R0 -1
+)"
+        );
+
+        // Multret argument inside tail call
+        CHECK_EQ(
+            "\n" + compileFunction0("return f(g())"),
+            R"(
+GETIMPORT R0 1 [f]
+GETIMPORT R1 3 [g]
+CALL R1 0 -1
+TAILCALL R0 -1
+RETURN R0 -1
+)"
+        );
+    }
+}
+
 
 // Luwu: how many CALL instructions (CALL or CALLFB) a function's dump has
 static int countCalls(const std::string& dump)
