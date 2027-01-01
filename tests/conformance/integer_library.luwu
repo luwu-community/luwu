@@ -263,6 +263,20 @@ end
 
 -- casting strings
 do
+    for text, got in { ["1.5"] = 1.5, ["-2.25"] = -2.25, [".5"] = 0.5, ["1_000.5"] = 1000.5 } do
+        const fraction = raised(function()
+            integer.cast(text)
+        end)
+        assert(class.isinstance(fraction, Error.Fractional) and fraction.context.value == Some(got), text)
+    end
+    assert(class.isinstance(raised(function()
+        integer.u8("1.5")
+    end), Error.Fractional))
+    for _, text in { "abc", "1.5.5", "1.x", ".", "0x1.5" } do
+        assert(raisesvariant(function()
+            integer.cast(text)
+        end, Error.CannotBeParsed), text)
+    end
     assert(integer.cast("100", integer.u64) == 100u64 and integer.cast("-42") == -42int)
     assert(integer.cast("0xff", integer.u8) == 255u8 and integer.cast("0b1010") == 10int and integer.cast("0o17") == 15int)
     assert(integer.cast("1_000_000") == 1000000int and integer.cast("255u8") == 255u8)
@@ -285,7 +299,7 @@ do
         assert(class.isinstance(failed, Error.CannotBeParsed) and failed.context.value == Some(text), text)
     end
 
-    for _, text in { "", "abc", "12abc", "1.5", "- 5", "_1", "1_", "0x", "u8", "0xfffffffffffffffff" } do
+    for _, text in { "", "abc", "12abc", "1.0", "1.5u8", "- 5", "_1", "1_", "0x", "u8", "0xfffffffffffffffff" } do
         local failed = raised(function()
             integer.cast(text)
         end)
