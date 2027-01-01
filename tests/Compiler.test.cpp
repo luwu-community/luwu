@@ -15411,6 +15411,41 @@ RETURN R0 0
     );
 }
 
+// Luwu bundles: a construction whose last argument calls a builtin with one result, such as `tonumber(a)`, has a known size
+TEST_CASE("BundleEndingInBuiltinCallBuildsNoBundle")
+{
+    ScopedFastFlag bundles{FFlag::DebugLuwuBundles, true};
+
+    auto buildsBundle = [](const char* lastValue, const char* before, int optimizationLevel)
+    {
+        std::string source = std::string(before) + "\nlocal function f(t, a, g, ...) for _, v in bundle.pack(a, " + lastValue +
+                             ") do t[v] = true end end";
+        return compileFunction(source.c_str(), 0, optimizationLevel).find("FORGLOOP") != std::string::npos;
+    };
+
+    for (int level : {1, 2})
+    {
+        CAPTURE(level);
+        CHECK(!buildsBundle("tonumber(a)", "", level));
+        CHECK(!buildsBundle("math.max(a, 1)", "", level));
+        CHECK(!buildsBundle("tonumber(...)", "", level));
+
+        // calls to a parameter, `string.byte`, and `select` can return any number of values
+        CHECK(buildsBundle("g(a)", "", level));
+        CHECK(buildsBundle("string.byte(a, 1, 2)", "", level));
+        CHECK(buildsBundle("select(a, ...)", "", level));
+
+        // the module replaces the builtin
+        CHECK(buildsBundle("tonumber(a)", "tonumber = nil", level));
+    }
+
+    CHECK(buildsBundle("tonumber(a)", "", 0));
+
+    // the module's environment can hold another `tonumber`
+    CHECK(buildsBundle("tonumber(a)", "setfenv(1, {})", 1));
+    CHECK(buildsBundle("tonumber(a)", "getfenv().tonumber = nil", 1));
+}
+
 // Luwu bundles: a loop over `bundle.pack` with a fixed count unfolds like one over a named bundle, up to four elements;
 // a larger bundle is built and iterated
 TEST_CASE("LoopOverBundlePackUnfoldsUpToFourElements")
