@@ -306,6 +306,14 @@ void luaV_getpositional(lua_State* L, const TValue* t, int position, StkId val)
 
 void luaV_setpositional(lua_State* L, const TValue* t, int position, StkId val)
 {
+    // Luwu bundles: a bundle has positions, but none can be assigned
+    if (LUAU_UNLIKELY(ttisobject(t) && luaR_isbundle(objectvalue(t))))
+    {
+        TValue key;
+        setnvalue(&key, double(position + 1));
+        luaR_bundleassignerror(L, objectvalue(t), &key);
+    }
+
     bool onvalue = ttisclass(t);
     if (LUAU_UNLIKELY(FFlag::LuwuClasses && (onvalue || ttisobject(t))))
     {

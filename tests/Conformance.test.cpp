@@ -10497,6 +10497,23 @@ TEST_CASE("PositionalFields")
     runConformance("positional_fields.luwu");
 }
 
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): `b.1 = value` on a bundle
+// raises the error of `b[1] = value`
+TEST_CASE("PositionalWritesToBundles")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    runConformance("positional_writes_to_bundles.luwu");
+}
+
 // Reading a class by position must work or raise after its statement ran out of memory building the position tables
 TEST_CASE("PositionalFieldsOutOfMemory")
 {
