@@ -124,6 +124,9 @@ struct LintWarning
         Code_UnreachableArm = 87,          // Luwu: an arm of an `if` or `match` that never runs because earlier arms take every value it matches
         Code_LuwuOnlyAttribute = 88,       // Luwu: a Luwu-only attribute (`@noinline`) in a `.luau` or `.lua` file
 
+        Code_LuaStringHelper = 68,         // Luwu: `s:sub(1, #p) == p` and the like, which `s:startswith(p)` and friends do
+        Code_StringOperations = 69,        // Luwu: a string library call that `""` makes pointless or wrong (`s:startswith("")`)
+
         Code__Count
     };
 
@@ -277,6 +280,8 @@ inline constexpr const char* kWarningNames[] = {
     "NonExhaustive",
     "UnreachableArm",
     "LuwuOnlyAttribute",
+    "LuaStringHelper",
+    "StringOperations",
 };
 // clang-format on
 
