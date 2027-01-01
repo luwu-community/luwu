@@ -237,6 +237,24 @@ CallInfo* luaD_growCI(lua_State* L)
     return ++L->ci;
 }
 
+void luaD_callinterrupt(lua_State* L)
+{
+    void (*interrupt)(lua_State*, int) = L->global->cb.interrupt;
+
+    // another thread can clear the callback after the native code helpers checked for it
+    if (!interrupt)
+        return;
+
+    ptrdiff_t frameend = savestack(L, L->ci->top);
+
+    interrupt(L, -1);
+
+    // Luwu: a push from the callback moves the end of the frame up (see lua_checkstack). Upstream leaves it there, and a long loop fails with
+    // "stack overflow". Values the callback yielded stay inside the frame.
+    StkId end = restorestack(L, frameend);
+    L->ci->top = L->top > end ? L->top : end;
+}
+
 void luaD_checkCstack(lua_State* L)
 {
     // allow extra stack space to handle stack overflow in xpcall
@@ -675,6 +693,43 @@ static int resume_error(lua_State* L, const char* msg, int narg)
     return LUA_ERRRUN;
 }
 
+// Marks a coroutine as failed when a host's exception, such as a Rust panic, unwinds out of its resume. Luau only catches
+// lua_exception and std::exception.
+struct ResumeUnwindGuard
+{
+    lua_State* L;
+    int oldnCcalls;
+    bool returned = false;
+
+    explicit ResumeUnwindGuard(lua_State* L)
+        : L(L)
+        , oldnCcalls(L->nCcalls)
+    {
+    }
+
+    int finish(int status)
+    {
+        returned = true;
+        return status;
+    }
+
+    ~ResumeUnwindGuard()
+    {
+        if (returned)
+            return;
+
+        L->nCcalls = oldnCcalls - 1;
+        L->baseCcalls = L->nCcalls;
+        L->isactive = false;
+
+        // a failed coroutine has its error on top: nil stands for the host's exception
+        L->status = LUA_ERRRUN;
+        setnilvalue(L->top);
+        L->top++;
+        L->ci->top = L->top;
+    }
+};
+
 static int resume_start(lua_State* L, lua_State* from, int nargs)
 {
     api_check(L, nargs >= 0);
@@ -750,10 +805,11 @@ int lua_resume(lua_State* L, lua_State* from, int nargs)
         return starterror;
 
     int oldnCcalls = L->nCcalls;
+    ResumeUnwindGuard guard(L);
 
     int status = luaD_rawrunprotected(L, resume, L->top - nargs);
 
-    return resume_finish(L, status, oldnCcalls);
+    return guard.finish(resume_finish(L, status, oldnCcalls));
 }
 
 int lua_resumeerror(lua_State* L, lua_State* from)
@@ -762,6 +818,7 @@ int lua_resumeerror(lua_State* L, lua_State* from)
         return starterror;
 
     int oldnCcalls = L->nCcalls;
+    ResumeUnwindGuard guard(L);
 
     int status = LUA_ERRRUN;
 
@@ -771,7 +828,7 @@ int lua_resumeerror(lua_State* L, lua_State* from)
         status = luaD_rawrunprotected(L, resume_handle, ci);
     }
 
-    return resume_finish(L, status, oldnCcalls);
+    return guard.finish(resume_finish(L, status, oldnCcalls));
 }
 
 int lua_yield(lua_State* L, int nresults)
@@ -799,7 +856,53 @@ int lua_isyieldable(lua_State* L)
     return (L->nCcalls <= L->baseCcalls);
 }
 
-int luaD_pcall(lua_State* L, Pfunc func, void* u, ptrdiff_t old_top, ptrdiff_t ef)
+// Restores the frame of a protected call when a host's exception, such as a Rust panic, unwinds through it. The host can
+// catch the exception and keep using the state. Shrinking the CallInfo array after a stack overflow can throw. It's left
+// to the next error that luaD_pcall catches.
+struct PcallUnwindGuard
+{
+    lua_State* L;
+    ptrdiff_t oldtop;
+    ptrdiff_t oldci;
+    unsigned short oldnCcalls;
+    unsigned short oldbaseCcalls;
+    bool oldactive;
+    bool returned = false;
+
+    PcallUnwindGuard(lua_State* L, ptrdiff_t oldtop)
+        : L(L)
+        , oldtop(oldtop)
+        , oldci(saveci(L, L->ci))
+        , oldnCcalls(L->nCcalls)
+        , oldbaseCcalls(L->baseCcalls)
+        , oldactive(L->isactive)
+    {
+    }
+
+    int finish(int status)
+    {
+        returned = true;
+        return status;
+    }
+
+    ~PcallUnwindGuard()
+    {
+        if (returned)
+            return;
+
+        L->isactive = oldactive;
+        L->nCcalls = oldnCcalls;
+        L->baseCcalls = oldbaseCcalls;
+
+        StkId top = restorestack(L, oldtop);
+        luaF_close(L, top);
+        L->top = top;
+        L->ci = restoreci(L, oldci);
+        L->base = L->ci->base;
+    }
+};
+
+static int runpcall(lua_State* L, Pfunc func, void* u, ptrdiff_t old_top, ptrdiff_t ef)
 {
     unsigned short oldnCcalls = L->nCcalls;
     unsigned short oldbaseCcalls = L->baseCcalls;
@@ -862,7 +965,13 @@ int luaD_pcall(lua_State* L, Pfunc func, void* u, ptrdiff_t old_top, ptrdiff_t e
     return status;
 }
 
-int luaD_pcall_multi(lua_State* L, Pfunc func, void* u, ptrdiff_t old_top, ptrdiff_t ef)
+int luaD_pcall(lua_State* L, Pfunc func, void* u, ptrdiff_t old_top, ptrdiff_t ef)
+{
+    PcallUnwindGuard guard(L, old_top);
+    return guard.finish(runpcall(L, func, u, old_top, ef));
+}
+
+static int runpcallmulti(lua_State* L, Pfunc func, void* u, ptrdiff_t old_top, ptrdiff_t ef)
 {
     LUAU_ASSERT(FFlag::LuwuPcallMulti);
     unsigned short oldnCcalls = L->nCcalls;
@@ -932,4 +1041,10 @@ int luaD_pcall_multi(lua_State* L, Pfunc func, void* u, ptrdiff_t old_top, ptrdi
         restore_stack_limit(L);
     }
     return status;
+}
+
+int luaD_pcall_multi(lua_State* L, Pfunc func, void* u, ptrdiff_t old_top, ptrdiff_t ef)
+{
+    PcallUnwindGuard guard(L, old_top);
+    return guard.finish(runpcallmulti(L, func, u, old_top, ef));
 }
