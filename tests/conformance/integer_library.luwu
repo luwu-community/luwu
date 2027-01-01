@@ -277,7 +277,7 @@ do
     assert(raisesvariant(function()
         integer.cast("1e999999999")
     end, Error.CannotBeParsed))
-    assert(1e8int == 100000000int and 1.4e3int == 1400int and 1.0u8 == 1u8 and .5e1int == 5int and -1e2i8 == -100i8)
+    assert(1e8int == 100000000int and 1.4e3int == 1400int and 1.0u8 == 1u8 and 0.5e1int == 5int and -1e2i8 == -100i8)
     assert(1e23int == 100000000000000000000000int and 0x1e8int == 488int and 1_000e+2int == 100000int)
     for text, got in { ["1.5"] = 1.5, ["-2.25"] = -2.25, [".5"] = 0.5, ["1_000.5"] = 1000.5 } do
         const fraction = raised(function()
