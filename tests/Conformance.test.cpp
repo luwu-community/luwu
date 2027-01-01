@@ -3,6 +3,7 @@
 #include "Luau/Type.h"
 #include "lua.h"
 #include "lapix.h"
+#include "lstate.h"
 #include "lobject.h"
 #include "lstate.h"
 #include "lclass.h"
@@ -1890,6 +1891,20 @@ TEST_CASE("JitInliner")
     runConformance("jit_inliner.luau", nullptr, nullptr, nullptr, nullptr, /*skipCodegen=*/true);
 }
 
+TEST_CASE("JitInlinerEndlessLoop")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauBytecodeFold, true},
+        {FFlag::LuauCIProto, true},
+        {FFlag::LuauPromoteProto, true},
+    };
+
+    bool wasJitInliner = jitInliner;
+    jitInliner = true;
+    runConformance("jit_inliner_endless_loop.luau", nullptr, nullptr, nullptr, nullptr, /*skipCodegen=*/true);
+    jitInliner = wasJitInliner;
+}
+
 static bool blockableReallocAllowed = true;
 
 static void* blockableRealloc(void* ud, void* ptr, size_t osize, size_t nsize)
@@ -2903,12 +2918,49 @@ TEST_CASE("SandboxBoundary")
     );
 }
 
+TEST_CASE("DebuggerReadsAnArgumentWhenTheStackGrows")
+{
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+
+    lua_pushcfunction(
+        L,
+        [](lua_State* L) -> int
+        {
+            // enough values to move the stack several times
+            for (int i = 0; i < 2000; i++)
+            {
+                REQUIRE(lua_getargument(L, 1, 1) == 1);
+                REQUIRE(lua_tonumber(L, -1) == 50);
+                REQUIRE(lua_getlocal(L, 1, 1) != nullptr);
+                REQUIRE(lua_tonumber(L, -1) == 50);
+            }
+            return 0;
+        },
+        "readargument"
+    );
+    lua_setglobal(L, "readargument");
+
+    lua_CompileOptions options = {};
+    options.optimizationLevel = 1;
+    options.debugLevel = 2;
+    size_t size = 0;
+    char* bytecode = luau_compile("local function f(a) readargument() return a end f(50)", 53, &options, &size);
+    int loaded = luau_load(L, "=argument", bytecode, size, 0);
+    free(bytecode);
+    REQUIRE(loaded == 0);
+    CHECK(lua_pcall(L, 0, 0, 0) == LUA_OK);
+}
+
 TEST_CASE("Debugger")
 {
     static int breakhits = 0;
     static lua_State* interruptedthread = nullptr;
     static bool singlestep = false;
     static int stephits = 0;
+    static bool protectederror = false;
+    static int errorhits = 0;
+    static bool failnextprotectederror = false;
 
     SUBCASE("")
     {
@@ -2922,6 +2974,9 @@ TEST_CASE("Debugger")
     breakhits = 0;
     interruptedthread = nullptr;
     stephits = 0;
+    protectederror = false;
+    errorhits = 0;
+    failnextprotectederror = false;
 
     luwu_CompileOptions copts = defaultOptions();
     copts.debugLevel = 2;
@@ -2964,6 +3019,47 @@ TEST_CASE("Debugger")
                 interruptedthread = static_cast<lua_State*>(ar->userdata);
             };
 
+            cb->debugprotectederror = [](lua_State* L)
+            {
+                CHECK(lua_isyieldable(L));
+                errorhits++;
+                if (failnextprotectederror)
+                {
+                    failnextprotectederror = false;
+                    luaL_error(L, "debugger callback failed");
+                }
+                protectederror = true;
+                lua_break(L);
+            };
+
+            lua_pushcclosurek(
+                L,
+                [](lua_State* L) -> int
+                {
+                    failnextprotectederror = true;
+                    return 0;
+                },
+                "failnextdebugerror",
+                0,
+                nullptr
+            );
+            lua_setglobal(L, "failnextdebugerror");
+
+            lua_pushcclosurek(
+                L,
+                [](lua_State* L) -> int
+                {
+                    int count = luaL_checkinteger(L, 1);
+                    lua_pushinteger(L, errorhits);
+                    errorhits = count;
+                    return 1;
+                },
+                "errexchange",
+                0,
+                nullptr
+            );
+            lua_setglobal(L, "errexchange");
+
             // add breakpoint() function
             lua_pushcclosurek(
                 L,
@@ -2986,6 +3082,20 @@ TEST_CASE("Debugger")
         },
         [](lua_State* L) -> bool
         {
+            if (protectederror)
+            {
+                protectederror = false;
+
+                if (interruptedthread)
+                {
+                    CHECK(lua_resumeerror(interruptedthread, nullptr) == LUA_OK);
+                    interruptedthread = nullptr;
+                    return false;
+                }
+
+                return true;
+            }
+
             CHECK(breakhits % 2 == 1);
 
             if (breakhits == 1)
@@ -3083,7 +3193,7 @@ TEST_CASE("Debugger")
 
             return false;
         },
-        nullptr,
+        lua_newstate(limitedRealloc, nullptr),
         &copts,
         /* skipCodegen */ true
     ); // Native code doesn't support debugging yet
@@ -4859,6 +4969,88 @@ TEST_CASE("ApiAlloc")
     CHECK(udCheck == &ud);
 }
 
+TEST_CASE("ApiEncode")
+{
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+
+    // Changing the key changes the pointer (at least for these keys)
+    {
+        lua_setpointerencodekey(L, 111111, 222222, 333333, 444444);
+        uintptr_t a = lua_encodepointer(L, uintptr_t(0xc0ffee12));
+
+        lua_setpointerencodekey(L, 999999, 888888, 777777, 666666);
+        uintptr_t b = lua_encodepointer(L, uintptr_t(0xc0ffee12));
+
+        CHECK(a != 0xc0ffee12);
+        CHECK(a != b);
+    }
+
+    // Identity keys
+    {
+        lua_setpointerencodekey(L, 1, 0, 0, 0);
+        CHECK(lua_encodepointer(L, uintptr_t(0xc0ffee12)) == uintptr_t(0xc0ffee12));
+
+        lua_setpointerencodekey(L, 0, 1, 0, 0);
+        CHECK(lua_encodepointer(L, uintptr_t(0xc0ffee12)) == uintptr_t(0xc0ffee12));
+    }
+
+    // Not random
+    {
+        lua_setpointerencodekey(L, 111111, 222222, 333333, 444444);
+        uintptr_t a = lua_encodepointer(L, uintptr_t(0xc0ffee12));
+        uintptr_t b = lua_encodepointer(L, uintptr_t(0xc0ffee12));
+        CHECK(a == b);
+    }
+
+    // A few exact value tests
+    if (sizeof(void*) == 8)
+    {
+        struct Vector64
+        {
+            uint64_t a, b, c, d;
+            uint64_t input;
+            uint64_t expected;
+        } vector64[] = {
+            {111111ull, 222222ull, 333333ull, 444444ull, 0x00000000c0ffee12ull, 0xc497c9f06c9901c3ull},
+            {999999ull, 888888ull, 777777ull, 666666ull, 0x0123456789abcdefull, 0xc7bb09966ae1c6d4ull},
+            {0x0706050403020100ull,
+             0x0f0e0d0c0b0a0908ull,
+             0x1716151413121110ull,
+             0x1f1e1d1c1b1a1918ull,
+             0xfedcba9876543210ull,
+             0xd6729ee7b7c47d59ull},
+            {0ull, 0ull, 0ull, 0ull, 0xffffffffffffffffull, 0xcd819a7f2506d0f7ull},
+        };
+
+        for (const Vector64& vector : vector64)
+        {
+            lua_setpointerencodekey(L, vector.a, vector.b, vector.c, vector.d);
+            CHECK(lua_encodepointer(L, uintptr_t(vector.input)) == uintptr_t(vector.expected));
+        }
+    }
+    else
+    {
+        struct Vector32
+        {
+            uint64_t a, b, c, d;
+            uint32_t input;
+            uint32_t expected;
+        } vector32[] = {
+            {111111ull, 222222ull, 333333ull, 444444ull, 0xc0ffee12ul, 0x523aabfaul},
+            {999999ull, 888888ull, 777777ull, 666666ull, 0x89abcdeful, 0x1fa6cbdaul},
+            {0x0706050403020100ull, 0x0f0e0d0c0b0a0908ull, 0x1716151413121110ull, 0x1f1e1d1c1b1a1918ull, 0x76543210ul, 0x571c084aul},
+            {0ull, 0ull, 0ull, 0ull, 0xfffffffful, 0x2463651ful},
+        };
+
+        for (const Vector32& vector : vector32)
+        {
+            lua_setpointerencodekey(L, vector.a, vector.b, vector.c, vector.d);
+            CHECK(lua_encodepointer(L, uintptr_t(vector.input)) == uintptr_t(vector.expected));
+        }
+    }
+}
+
 #if !LUA_USE_LONGJMP
 TEST_CASE("ExceptionObject")
 {
@@ -5455,6 +5647,296 @@ TEST_CASE("Interrupt")
 
         lua_pop(L, 1);
     }
+}
+
+TEST_CASE("InterruptErrorsPassNestedProtectedCalls")
+{
+    // Every interrupt past the first 300 raises an error, like a host stopping a script at its time limit. Each script makes
+    // several protected calls per level. If the innermost call could catch every error, the script would run for 2^100 steps
+    // or more. After `kGiveUp` interrupts, the interrupt sets `state.stop` instead and the test fails.
+    static const int kGiveUp = 20000;
+    static int hits;
+
+    const char* scripts[] = {
+        // pcall
+        R"(
+            local x = setmetatable({}, { __add = pcall, __call = function(a, b)
+                if state.stop then return end
+                local _ = a + b
+                local _ = a + b
+            end })
+            while not state.stop do local _ = x + x end
+        )",
+        // pcall reached through __index, whose instruction has a second word
+        R"(
+            local x
+            x = setmetatable({}, { __index = pcall, __call = function(a, b)
+                if state.stop then return end
+                local _ = a.key
+                local _ = a.key
+            end })
+            while not state.stop do local _ = x.key end
+        )",
+        // xpcall with a handler that runs protected calls too
+        R"(
+            local x, y
+            local function body()
+                if state.stop then return end
+                local _ = x + y
+                local _ = x + y
+            end
+            local mt = { __add = xpcall, __call = body }
+            x = setmetatable({}, mt)
+            y = body
+            while not state.stop do local _ = x + y end
+        )",
+        // a coroutine that starts with xpcall, whose handler branches too
+        R"(
+            local wrap = setmetatable({}, { __add = coroutine.wrap })
+            local t = {}
+            local mt = {}
+            local function body()
+                if state.stop then return end
+                mt.__call = xpcall + wrap
+                t[body_ref.f] = 1
+                mt.__call = xpcall + wrap
+                t[body_ref.f] = 1
+            end
+            body_ref.f = body
+            mt.__newindex = pcall
+            local first = setmetatable({}, { __call = body })
+            setmetatable(t, mt)
+            while not state.stop do local _ = first + setmetatable({}, { __add = pcall }) end
+        )",
+        // xpcall with pcall as the handler
+        R"(
+            local x
+            x = setmetatable({}, { __add = xpcall, __call = function()
+                if state.stop then return end
+                local _ = x + pcall
+                local _ = x + pcall
+            end })
+            while not state.stop do local _ = x + pcall end
+        )",
+        // coroutine.resume on coroutines that a metamethod created
+        R"(
+            local create = setmetatable({}, { __add = coroutine.create })
+            local resume = setmetatable({}, { __add = coroutine.resume })
+            local function body()
+                if state.stop then return end
+                local _ = (body_ref.f + create) + resume
+                local _ = (body_ref.f + create) + resume
+            end
+            body_ref.f = body
+            while not state.stop do local _ = (body + create) + resume end
+        )",
+        // a coroutine whose body is pcall catches the raise and finishes normally
+        R"(
+            local create = setmetatable({}, { __add = coroutine.create })
+            local resume
+            resume = setmetatable({}, { __add = coroutine.resume, __call = function()
+                if state.stop then return end
+                local _ = (pcall + create) + resume
+                local _ = (pcall + create) + resume
+            end })
+            while not state.stop do local _ = (pcall + create) + resume end
+        )",
+        // the same through coroutine.wrap
+        R"(
+            local wrap = setmetatable({}, { __add = coroutine.wrap })
+            local call
+            call = setmetatable({}, { __add = pcall, __call = function()
+                if state.stop then return end
+                local _ = (pcall + wrap) + call
+                local _ = (pcall + wrap) + call
+            end })
+            while not state.stop do local _ = (pcall + wrap) + call end
+        )",
+        // protected calls made from a table.foreach callback inside a metamethod
+        R"(
+            local x
+            local list = {}
+            x = setmetatable({}, { __add = pcall, __call = function()
+                if state.stop then return end
+                local _ = x + x
+                table.foreach(list, pcall)
+                local _ = x + x
+            end })
+            list[x] = 1
+            while not state.stop do local _ = x + x end
+        )",
+        // ordinary calls
+        R"(
+            local function f()
+                if state.stop then return end
+                pcall(f)
+                pcall(f)
+                coroutine.resume(coroutine.create(f))
+                pcall(f)
+            end
+            while not state.stop do pcall(f) end
+        )",
+    };
+
+    for (const char* source : scripts)
+    {
+        for (bool inThread : {false, true})
+        {
+            CAPTURE(std::string(source));
+            CAPTURE(inThread);
+
+            StateRef globalState(luaL_newstate(), lua_close);
+            lua_State* GL = globalState.get();
+
+            if (codegen && luau_codegen_supported())
+                luau_codegen_create(GL);
+
+            luaL_openlibs(GL);
+            lua_newtable(GL);
+            lua_setglobal(GL, "state");
+            lua_newtable(GL);
+            lua_setglobal(GL, "body_ref");
+
+            hits = 0;
+            lua_callbacks(GL)->interrupt = [](lua_State* L, int gc)
+            {
+                if (gc >= 0)
+                    return;
+
+                hits++;
+
+                if (hits > kGiveUp)
+                {
+                    lua_rawcheckstack(L, 2);
+                    lua_getglobal(L, "state");
+                    lua_pushboolean(L, true);
+                    lua_setfield(L, -2, "stop");
+                    lua_pop(L, 1);
+                }
+                else if (hits > 300)
+                {
+                    luaL_error(L, "time limit");
+                }
+            };
+
+            lua_State* L = inThread ? lua_newthread(GL) : GL;
+
+            size_t bytecodeSize = 0;
+            char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
+            int result = luau_load(L, "=InterruptErrors", bytecode, bytecodeSize, 0);
+            free(bytecode);
+            REQUIRE(result == LUA_OK);
+
+            if (codegen && luau_codegen_supported())
+                luau_codegen_compile(L, -1);
+
+            int status = inThread ? lua_resume(L, nullptr, 0) : lua_pcall(L, 0, 0, 0);
+            CHECK(status != LUA_OK);
+            CHECK(hits < kGiveUp);
+
+            // the state still works once the host stops raising
+            lua_callbacks(GL)->interrupt = nullptr;
+            lua_settop(GL, 0);
+            lua_getglobal(GL, "tostring");
+            lua_pushinteger(GL, 1);
+            CHECK(lua_pcall(GL, 1, 1, 0) == LUA_OK);
+        }
+    }
+}
+
+// The extra interrupt after pcall catches an error can't yield. It must not run for a pcall that a CALL instruction started,
+// or a host that yields from its interrupt without checking lua_isyieldable would break.
+TEST_CASE("InterruptYieldsAroundPcall")
+{
+    const char* source = R"(
+        local caught = 0
+        for i = 1, 50 do
+            if not pcall(error, "x") then caught += 1 end
+            if not pcall(function() error("y") end) then caught += 1 end
+        end
+        return caught
+    )";
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* GL = globalState.get();
+    luaL_openlibs(GL);
+
+    // yields every other time because resuming runs the interrupt again for the same instruction
+    static bool yield;
+    yield = false;
+    lua_callbacks(GL)->interrupt = [](lua_State* L, int gc)
+    {
+        if (gc >= 0)
+            return;
+
+        yield = !yield;
+        if (yield)
+            lua_yield(L, 0);
+    };
+
+    lua_State* L = lua_newthread(GL);
+    size_t bytecodeSize = 0;
+    char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
+    int result = luau_load(L, "=InterruptYields", bytecode, bytecodeSize, 0);
+    free(bytecode);
+    REQUIRE(result == LUA_OK);
+
+    int yields = 0;
+    int status = LUA_YIELD;
+    while (status == LUA_YIELD)
+    {
+        status = lua_resume(L, nullptr, 0);
+        yields++;
+    }
+
+    REQUIRE(status == LUA_OK);
+    CHECK(yields > 100);
+    CHECK(lua_tointeger(L, -1) == 100);
+}
+
+// The calls double at each level because both keys of a table lead to the next level. Only table.foreach can run the
+// interrupt here: the script calls no Luwu function after start().
+TEST_CASE("InterruptStopsNestedForeach")
+{
+    const char* source = R"(
+        local t = {}
+        for i = 1, 18 do
+            t = { [t] = table.foreach, [table.clone(t)] = table.foreach }
+        end
+        start()
+        table.foreach(t, table.foreach)
+    )";
+
+    static int hits;
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    lua_pushcfunction(
+        L,
+        [](lua_State* L) -> int
+        {
+            hits = 0;
+            lua_callbacks(L)->interrupt = [](lua_State* L, int gc)
+            {
+                if (gc < 0 && ++hits > 100)
+                    luaL_error(L, "time limit");
+            };
+            return 0;
+        },
+        "start"
+    );
+    lua_setglobal(L, "start");
+
+    size_t bytecodeSize = 0;
+    char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
+    int result = luau_load(L, "=InterruptForeach", bytecode, bytecodeSize, 0);
+    free(bytecode);
+    REQUIRE(result == LUA_OK);
+
+    CHECK(lua_pcall(L, 0, 0, 0) == LUA_ERRRUN);
+    CHECK(hits == 101);
 }
 
 TEST_CASE("UserdataApi")
@@ -6204,6 +6686,139 @@ TEST_CASE("Native")
         nullptr,
         &copts
     );
+}
+
+// Single-steps `source`, pauses it once, and continues without single-stepping. Returns the script's result as a string.
+// The pause comes at the `target`th single-step hook, or at the `target`th interrupt when `pauseInInterrupt` is set.
+static std::string runWithSingleStepPause(const char* source, bool native, bool pauseInInterrupt, int target, bool& paused)
+{
+    static int remaining;
+    remaining = target;
+
+    paused = false;
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+
+    if (native)
+        luau_codegen_create(L);
+
+    luaL_openlibs(L);
+
+    if (pauseInInterrupt)
+        lua_callbacks(L)->interrupt = [](lua_State* L, int gc)
+        {
+            if (gc < 0 && remaining > 0 && --remaining == 0)
+                lua_break(L);
+        };
+    else
+        lua_callbacks(L)->debugstep = [](lua_State* L, lua_Debug* ar)
+        {
+            if (remaining > 0 && --remaining == 0)
+                lua_break(L);
+        };
+
+    lua_State* T = lua_newthread(L);
+
+    luwu_CompileOptions copts = defaultOptions();
+    copts.optimizationLevel = 1;
+    copts.typeInfoLevel = 1;
+
+    size_t bytecodeSize = 0;
+    char* bytecode = luwu_compile(source, strlen(source), &copts, &bytecodeSize);
+    int result = luau_load(T, "=SingleStepPause", bytecode, bytecodeSize, 0);
+    free(bytecode);
+    REQUIRE(result == LUA_OK);
+
+    if (native)
+        luau_codegen_compile(T, -1);
+
+    lua_singlestep(T, true);
+    int status = lua_resume(T, nullptr, 0);
+
+    if (status == LUA_BREAK)
+    {
+        paused = true;
+        lua_singlestep(T, false);
+        status = lua_resume(T, nullptr, 0);
+    }
+
+    REQUIRE(status == LUA_OK);
+    return luaL_tolstring(T, -1, nullptr);
+}
+
+TEST_CASE("NativeResumeAfterSingleStepPause")
+{
+    if (!codegen || !luau_codegen_supported())
+        return;
+
+    // pcall marks the function it calls to run natively even during single-stepping
+    const char* arithmetic = R"(
+        local function f(a: number, b: number, t: {number})
+            local x = a * 2 + b
+            local y = x * x - a
+            local z = t[1] + t[2] * y
+            t[3] = z + x
+            return x + y + z + t[3]
+        end
+        return select(2, pcall(f, 3, 4, {5, 6}))
+    )";
+
+    // The interpreter calls the interrupt callback at the end of a numeric loop and native code calls it at the start
+    const char* loop = R"(
+        local function f(a: number, b: number)
+            local s = 0
+            local x = a / 3
+            for i = 1, b do
+                local q = x * i
+                s = s + q * q - i
+            end
+            return s + x
+        end
+        return select(2, pcall(f, 3, 9))
+    )";
+
+    // Single-stepping can also pause after a nested call returns to the function
+    const char* nested = R"(
+        local function g(a: number, b: number): number
+            return a * b + 1
+        end
+        local function f(a: number, b: number)
+            local x = a * 2 + b
+            local y = g(x, a) * x
+            local z = y * y - x
+            return x + y + z * a
+        end
+        return select(2, pcall(f, 3, 4))
+    )";
+
+    for (const char* source : {arithmetic, loop, nested})
+    {
+        for (bool pauseInInterrupt : {false, true})
+        {
+            bool paused = false;
+            std::string expected = runWithSingleStepPause(source, /* native */ false, pauseInInterrupt, 0, paused);
+            CHECK(!paused);
+
+            int target = 1;
+
+            for (;; target++)
+            {
+                std::string actual = runWithSingleStepPause(source, /* native */ true, pauseInInterrupt, target, paused);
+
+                CAPTURE(std::string(source));
+                CAPTURE(pauseInInterrupt);
+                CAPTURE(target);
+                CHECK(actual == expected);
+
+                // A script that finishes before the pause means every pause has been tried
+                if (!paused)
+                    break;
+            }
+
+            CHECK(target > 3);
+        }
+    }
 }
 
 TEST_CASE("NativeIntegerSpills")
@@ -7932,6 +8547,49 @@ TEST_CASE("ClassesExportHoistingRepro")
     runConformance("classes_export_hoisting.luwu");
 }
 
+// Luwu Classes (rfcs/classes): a C function of the standard libraries has no member access rights of its own
+// (luaR_accessor), so luaopen_ functions mark every C function they make as a builtin
+static void collectNonBuiltins(lua_State* L, const char* prefix, std::vector<std::string>& found)
+{
+    lua_pushnil(L);
+    while (lua_next(L, -2) != 0)
+    {
+        std::string name = std::string(prefix) + (lua_type(L, -2) == LUA_TSTRING ? lua_tostring(L, -2) : "?");
+        if (lua_iscfunction(L, -1) && !static_cast<const Closure*>(lua_topointer(L, -1))->isbuiltin)
+            found.push_back(name);
+
+        lua_pop(L, 1);
+    }
+}
+
+TEST_CASE("StandardLibraryFunctionsAreBuiltins")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    std::vector<std::string> found;
+    lua_pushvalue(L, LUA_GLOBALSINDEX);
+    collectNonBuiltins(L, "", found);
+    lua_pop(L, 1);
+
+    lua_pushnil(L);
+    while (lua_next(L, LUA_GLOBALSINDEX) != 0)
+    {
+        if (lua_istable(L, -1) && lua_type(L, -2) == LUA_TSTRING)
+        {
+            std::string prefix = std::string(lua_tostring(L, -2)) + ".";
+            collectNonBuiltins(L, prefix.c_str(), found);
+        }
+
+        lua_pop(L, 1);
+    }
+
+    CHECK_MESSAGE(found.empty(), "not builtins: " << (found.empty() ? "" : found[0]));
+}
+
 TEST_CASE("Classes")
 {
     ScopedFastFlag sffs[] = {
@@ -8826,10 +9484,15 @@ class Yielder
     end
 end
 
+class YieldingDefault
+    public x: any = coroutine.yield()
+end
+
 Plain_ = Plain
 Frozen_ = Frozen
 Hidden_ = Hidden
 Yielder_ = Yielder
+YieldingDefault_ = YieldingDefault
 )";
 
     size_t bytecodeSize = 0;
@@ -8986,6 +9649,32 @@ Yielder_ = Yielder
         );
         CHECK(lua_resume(T, nullptr, 0) == LUA_ERRRUN);
         CHECK(strstr(lua_tostring(T, -1), "yield") != nullptr);
+    }
+
+    SUBCASE("construction can't yield out of lua_newobject from a C function with a continuation")
+    {
+        for (const char* name : {"Yielder_", "YieldingDefault_"})
+        {
+            lua_State* T = lua_newthread(L);
+            lua_pushcclosurek(
+                T,
+                [](lua_State* T)
+                {
+                    lua_newobject(T, 1);
+                    return 1;
+                },
+                "newYielderContinuable",
+                0,
+                [](lua_State* T, int)
+                {
+                    return 1;
+                }
+            );
+            lua_getglobal(T, name);
+            CHECK(lua_resume(T, nullptr, 1) == LUA_ERRRUN);
+            CHECK(strstr(lua_tostring(T, -1), "yield") != nullptr);
+            lua_pop(L, 1);
+        }
     }
 
     SUBCASE("lua_setfield from the embedder: const raises, private and public fields write")
@@ -13309,7 +13998,6 @@ TEST_CASE("AstWalkCoverage")
     checkNoFactsFallbacks(fallbacks);
 }
 
-
 TEST_CASE("LuwuNoFenv")
 {
     StateRef globalState(luaL_newstate(), lua_close);
@@ -14049,6 +14737,59 @@ return run()
             lua_pop(NL, 14);
         }
     }
+}
+
+TEST_CASE("SaltedInterningTable")
+{
+    extern unsigned int luaS_hash(const char* str, size_t len); // internal function, declared in lstring.h
+
+    // every one of these strings hashes to the same low bits and lands in one bucket of an unsalted table
+    std::vector<std::string> colliding;
+    for (unsigned int i = 0; colliding.size() < 500; i++)
+    {
+        std::string s = "s" + std::to_string(i);
+        if ((luaS_hash(s.data(), s.size()) & 0xfff) == 0)
+            colliding.push_back(s);
+    }
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    lua_createtable(L, int(colliding.size()), 0);
+
+    std::vector<const char*> pointers;
+    for (size_t i = 0; i < colliding.size(); i++)
+    {
+        lua_pushlstring(L, colliding[i].data(), colliding[i].size());
+        pointers.push_back(lua_tostring(L, -1));
+        lua_rawseti(L, -2, int(i) + 1);
+    }
+
+    lua_setpointerencodekey(L, 111111, 222222, 333333, 444444);
+
+    // interning still finds the strings made before the key was set
+    for (size_t i = 0; i < colliding.size(); i++)
+    {
+        lua_pushlstring(L, colliding[i].data(), colliding[i].size());
+        CHECK(lua_tostring(L, -1) == pointers[i]);
+        lua_pop(L, 1);
+    }
+
+    int longest = 0;
+    for (int i = 0; i < L->global->strt.size; i++)
+    {
+        int length = 0;
+        for (TString* s = L->global->strt.hash[i]; s; s = s->next)
+            length++;
+        longest = length > longest ? length : longest;
+    }
+    CHECK(longest < 16);
+
+    // the collector unlinks strings from their salted buckets, and the table shrinks
+    lua_pop(L, 1);
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    lua_pushlstring(L, colliding[0].data(), colliding[0].size());
+    CHECK(colliding[0] == lua_tostring(L, -1));
 }
 
 TEST_SUITE_END();

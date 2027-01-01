@@ -4451,7 +4451,7 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         }
         else
         {
-            inst.regA64 = regs.allocReuse(KindA64::w, index, {OP_B(inst)}); // can't reuse a because it would be clobbered by neg
+            inst.regA64 = regs.allocReg(KindA64::w, index); // can't reuse A or B because either could be clobbered by neg
             RegisterA64 temp1 = tempUint(OP_A(inst));
             RegisterA64 temp2 = tempUint(OP_B(inst));
             build.neg(inst.regA64, temp2);
