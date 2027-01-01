@@ -235,6 +235,12 @@ public:
         // Luwu @noinline (rfcs/noinline-attribute.md): upstream's `DebugNoinline` (`@debugnoinline`), shipped as
         // `@noinline`.
         Noinline,
+        // Luwu: `@[nolint(Name, ...)]` turns lints off inside the function, class or field it is written on, and
+        // `@[lint(Name, ...)]` turns them back on. Without names, all of them.
+        Nolint,
+        Lint,
+        // Luwu: `@nodiscard` or `@[nodiscard("reason")]` on a function: calling it without using its result is a mistake
+        Nodiscard,
         // Luwu: `@[inline(reason)]`, which asks the compiler to inline every call it can (DebugLuwuEncourageInline)
         Inline,
         Unknown
@@ -328,6 +334,16 @@ public:
     bool comment = false;
     // Written as `@name` instead of in a `@[...]` list. Only the list form takes arguments.
     bool bare = false;
+
+    // An edit that writes the attribute as a `--@[...]` comment, for a lint to offer as a quick fix.
+    struct CommentFix
+    {
+        AstArray<char> title;
+        Location range;
+        AstArray<char> replacement;
+    };
+    // Null in a Luwu file, and where the attribute can't become a comment by itself.
+    CommentFix* commentFix = nullptr;
 };
 
 // The `@deprecated` attribute's payload, or nullopt when the array has no `@deprecated`.
@@ -347,6 +363,11 @@ struct AttributeInfo
     // The arguments the attribute can't be written without, as an editor inserts them after its name
     // (`("reason")`); nullptr when it needs none.
     const char* requiredArguments;
+    // True for an attribute that changes how a function compiles. It does nothing when it's written as a comment, such as
+    // `--@[native]`.
+    bool changesCompilation;
+    // Upstream Luau has the attribute too. Otherwise only Luwu can parse it.
+    bool inLuau;
 };
 
 // Every attribute this build accepts, including flag-gated ones whose flag is currently on.
@@ -1015,11 +1036,18 @@ public:
     bool isExported = false;
 
     // Location of the leading `const` or `local` keyword token only.
+    // Luwu: none on an exported local without one, `export value = y`, which is const.
     std::optional<Location> keywordLocation;
+    // The `export` keyword of an exported local. Attributes go before it.
+    std::optional<Location> exportLocation;
     std::optional<Location> equalsSignLocation;
 
     // Attributes written above this declaration, e.g. `@deprecated`. Empty when there are none.
     AstArray<AstAttr*> attributes{nullptr, 0};
+
+    // Luwu Export Values (rfcs/export-values.md): set for `export local x = v`, a parse error that still declares a const
+    // export. `keywordLocation` is then the `local` keyword.
+    bool exportWrittenAsLocal = false;
 };
 
 class AstStatFor : public AstStat
