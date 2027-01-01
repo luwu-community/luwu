@@ -15,6 +15,7 @@ LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuauCstAttr)
 LUAU_FASTFLAG(LuwuAttributesEverywhere)
 LUAU_FASTFLAG(LuwuDefaultArguments)
+LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
 
@@ -1622,6 +1623,48 @@ TEST_CASE_FIXTURE(Fixture, "prettyPrint_declare_global_stat")
     auto result = prettyPrintWithTypes(*parseResult.root);
 
     CHECK_EQ(result, code);
+}
+
+TEST_CASE_FIXTURE(Fixture, "prettyPrint_declarations_in_source")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuDefaultArguments, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    const std::string code = R"(
+        declare limit: number
+        declare anything
+        declare function add(a: number, b: number): number
+        declare function log<T, U...>(value: T, ...: U...)
+        @native declare function spawn(...: string): ()
+        declare extern type Box<T=string> extends Base with
+            size: number
+            read name: string
+            write target: T
+            ['a b']: boolean
+            [number]: T
+            function get(self, index: number): T
+            function clear(self)
+        end
+        export declare extern type Empty
+        end
+        declare class Cat(public name: string, public age = number)
+            public const id: number
+            public nickname = string
+            public function meow(self, times: number): string
+        end
+        export class type Dog
+            public size: number
+        end
+    )";
+
+    const PrettyPrintResult typed = prettyPrint(code, {}, /* withTypes */ true);
+    CHECK_EQ("", typed.parseError);
+    CHECK_EQ(code, typed.code);
+    CHECK_EQ(code, prettyPrint(code).code);
 }
 
 TEST_CASE_FIXTURE(Fixture, "prettyPrint_to_string")
