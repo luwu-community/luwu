@@ -6,6 +6,8 @@
 #include "Luau/Lexer.h"
 #include "Luau/StringUtils.h"
 
+#include <optional>
+
 namespace Luau
 {
 
@@ -21,6 +23,17 @@ public:
 
     const Location& getLocation() const;
     const std::string& getMessage() const;
+
+    // Luwu: a remark on other code the error is about, such as the declaration to move. Analysis reports it as a
+    // DiagnosticNote.
+    struct Note
+    {
+        Location location;
+        std::string message;
+    };
+
+    const std::optional<Note>& getNote() const;
+    void setNote(const Location& noteLocation, std::string noteMessage);
 
     // Luwu: an edit the error's "Did you mean" suggests, for tools to offer as a quick fix. Analysis passes it on in
     // SyntaxError.
@@ -43,6 +56,7 @@ public:
 private:
     Location location;
     std::string message;
+    std::optional<Note> note;
     std::vector<Fix> fixes;
 };
 

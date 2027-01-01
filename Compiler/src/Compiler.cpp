@@ -25,8 +25,10 @@
 #include <array>
 #include <bitset>
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
 
 #include <math.h>
 #include <stdlib.h>
@@ -62,6 +64,7 @@ LUAU_FASTFLAGVARIABLE(LuauCompileStringInterpTargetTop)
 LUAU_FASTFLAG(LuwuNoinlineAttribute)
 LUAU_FASTFLAG(DebugLuwuEncourageInline)
 LUAU_FASTFLAG(LuwuDefaultArguments)
+LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAGVARIABLE(LuwuExportedClassIsNilWorkaround)
 
 // May a file use the `--!trust` directive, which lets the compiler act on type annotations it cannot
@@ -196,6 +199,94 @@ static bool isConstantClassDefault(AstExpr* expr)
     return false;
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a field a trait provides with a constant default. The default goes in the trait's
+// shape, and implementing classes copy it into their own, so `__traitinit` doesn't compute it. A default wins over a
+// trait parameter restating the field (see ClassMemberSynthesis::visitTrait).
+static bool isTraitConstantField(const AstClassProperty& prop)
+{
+    return !prop.expectLocation && prop.defaultValue && isConstantClassDefault(prop.defaultValue);
+}
+
+// Luwu Traits (rfcs/classes/traits.md): whether a field is one of each object's, rather than one value on the class or
+// trait (`shared`, `static`, `own`), which lives in a static slot like a function. A scoped field and a class's
+// value for one (`Animal.species = value`) aren't the class's fields either.
+// Luwu Traits (rfcs/classes/traits.md): a trait's scoped field that each object has a value of, and whose default isn't a
+// constant. Every object gets a fresh value, like a field default: the trait's `__traitinit` writes it, qualified.
+static bool isComputedScopedObjectField(const AstClassProperty& prop)
+{
+    bool perObject = prop.scopedLocation && isScopedPerObject(prop);
+    return perObject && !prop.expectLocation && prop.defaultValue && !isConstantClassDefault(prop.defaultValue);
+}
+
+// Luwu Classes (rfcs/classes): whether the class or trait body declares a field `name`, which restates the primary
+// constructor parameter of that name
+static bool classBodyDeclaresProperty(AstStatClass* decl, AstName name)
+{
+    for (const AstClassMember& member : decl->members)
+    {
+        if (const AstClassProperty* prop = member.get_if<AstClassProperty>(); prop && prop->name == name && isObjectField(*prop))
+            return true;
+    }
+
+    return false;
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a class's value of a trait's per-object scoped field, `Animal.items = {}`. Each
+// object holds it in an unnamed slot of the class's own fields, and the class's constructors compute it like a field
+// default.
+static bool isScopedObjectValue(const AstClassProperty& prop)
+{
+    return prop.qualifiedTrait && isScopedPerObject(prop);
+}
+
+// Luwu Classes (rfcs/classes): how many named fields of its own a class has: its body's fields, then the primary
+// constructor parameters the body doesn't restate. Its scoped values' slots come after them (classScopedValueSlots).
+static uint32_t classNamedFieldCount(AstStatClass* decl)
+{
+    uint32_t count = 0;
+    for (const AstClassMember& member : decl->members)
+    {
+        if (const AstClassProperty* prop = member.get_if<AstClassProperty>(); prop && isObjectField(*prop))
+            count++;
+    }
+
+    if (decl->primaryConstructor)
+    {
+        for (AstLocal* param : decl->primaryConstructor->args)
+            if (!classBodyDeclaresProperty(decl, param->name))
+                count++;
+    }
+
+    return count;
+}
+
+// Luwu Traits (rfcs/classes/traits.md): the class's per-object scoped values (isScopedObjectValue) in declaration order,
+// each with its object slot
+static std::vector<std::pair<const AstClassProperty*, uint32_t>> classScopedValueSlots(AstStatClass* decl)
+{
+    std::vector<std::pair<const AstClassProperty*, uint32_t>> values;
+    uint32_t slot = classNamedFieldCount(decl);
+
+    for (const AstClassMember& member : decl->members)
+    {
+        if (const AstClassProperty* prop = member.get_if<AstClassProperty>(); prop && isScopedObjectValue(*prop))
+            values.emplace_back(prop, slot++);
+    }
+
+    return values;
+}
+
+// Luwu Traits (rfcs/classes/traits.md): the object slot of the class's per-object scoped value `prop`
+static uint32_t classScopedValueSlot(AstStatClass* decl, const AstClassProperty* prop)
+{
+    for (const auto& [value, slot] : classScopedValueSlots(decl))
+        if (value == prop)
+            return slot;
+
+    LUAU_ASSERT(!"not a scoped value of the class");
+    return 0;
+}
+
 struct Compiler
 {
     struct RegScope;
@@ -213,6 +304,28 @@ struct Compiler
         AstName methodName;
     };
 
+    // Luwu Traits (rfcs/classes/traits.md): a class's copy of one of its traits' functions, compiled as the class's own
+    // method and handed to the VM with LBC_NEWCLASSMEMBER_TRAITCOPY. See buildTraitFunctionCopies.
+    struct TraitFunctionCopy
+    {
+        AstStatClass* trait;
+        AstName name;
+        AstExprFunction* function;
+        // a copy of a scoped function, which may share its name with an unscoped one
+        bool scoped = false;
+        // a copy of a function only objects read, which may share its name with one only the class value reads
+        bool objectsOnly = false;
+    };
+
+    // Luwu Traits (rfcs/classes/traits.md): what the compiler knows of the traits a class implements
+    struct ClassTraits
+    {
+        // The traits declared before the class in this file, ordered as the runtime attaches them (sameFileTraits)
+        std::vector<AstStatClass*> traits;
+        // Whether `traits` has every trait of the class. The names the class can get from a trait are known then.
+        bool complete = true;
+        std::vector<TraitFunctionCopy> copies;
+    };
 
     Compiler(BytecodeBuilder& bytecode, const CompileOptions& options, AstNameTable& names)
         : bytecode(bytecode)
@@ -221,6 +334,12 @@ struct Compiler
         , classInitFieldDefaults(nullptr)
         , classPodDefaultsFn(nullptr)
         , classPrimaryInitFn(nullptr)
+        , traitInitFn(nullptr)
+        , traitNeedsFn(nullptr)
+        , classImplementsFn(nullptr)
+        , classConstructors(nullptr)
+        , constructorClass(nullptr)
+        , traitInitHosts(nullptr)
         , classPrimaryInitCost(nullptr)
         , classPodConstDefaults(nullptr)
         , classMethodSelfChecks(nullptr)
@@ -419,7 +538,7 @@ struct Compiler
 
             return getFunctionExpr(lv->init);
         }
-        else if (AstExprIndexName* expr = node->as<AstExprIndexName>())
+        else if (AstExprIndexName* expr = node->as<AstExprIndexName>(); expr && !expr->qualifiedTrait)
         {
             if (AstExpr* value = tryIndexConstantTable(expr))
                 return getFunctionExpr(value);
@@ -570,6 +689,10 @@ struct Compiler
         if (FFlag::LuauExportValueSyntax)
             currentFunction = func;
 
+        // Luwu Traits (rfcs/classes/traits.md): a function of a trait function copy creates closures from the copies
+        const FunctionCopies* const* copies = functionCopiesOf.find(func);
+        activeFunctionCopies = copies ? *copies : nullptr;
+
         RegScope rs(this);
 
         bool self = func->self != 0;
@@ -613,7 +736,25 @@ struct Compiler
                 // they run under the caller's proto -- and still pass a register.
                 emitSelfClassCheck(selfCheck->methodName, args, LBC_SELFCLASS_OWNER, /* selfCall= */ false, func->location);
             }
+            else if (const AstClassMethod* classMethod = classMethodOf(func))
+            {
+                // Luwu Traits (rfcs/classes/traits.md): a class method's `Self` is the class it belongs to, checked the
+                // same way
+                emitSelfClassCheck(classMethod->functionName, args, LBC_SELFCLASS_OWNER, /* selfCall= */ false, func->location, true);
+            }
         }
+
+        // Luwu Traits (rfcs/classes/traits.md): a class's trait fields are initialized before its own fields, so its
+        // own initializers can override them. A primary constructor's `__init` does it after its parameter defaults,
+        // which its `implements` arguments may use; any other host does it first thing.
+        AstStatClass* const* traitInitClass = FFlag::LuwuClasses ? traitInitHosts.find(func) : nullptr;
+        bool traitInitAfterArgDefaults = traitInitClass && (*traitInitClass)->primaryConstructor;
+
+        // every host takes the object under construction as its first parameter
+        LUAU_ASSERT(!traitInitClass || func->args.size > 0);
+
+        if (traitInitClass && !traitInitAfterArgDefaults)
+            compileTraitInit(*traitInitClass, args);
 
         // Inline this class's field defaults ("self.field = defaultExpr") as the very first
         // statements of a user-defined `__init`, ahead of the user's own body. This makes
@@ -637,6 +778,9 @@ struct Compiler
                     lv.reg = selfReg;
                     lv.name = sref(fd.name);
                     lv.location = fd.value->location;
+                    // Luwu Traits (rfcs/classes/traits.md): the prologue's CHECKSELFCLASS proved `self` is an object of
+                    // the class, whose own slots are where the compiler put them
+                    lv.objectMember = fd.slot;
 
                     compileAssign(lv, valueReg, nullptr);
                 }
@@ -645,6 +789,16 @@ struct Compiler
 
         if (FFlag::LuwuDefaultArguments)
             compileFunctionArgDefaults(func);
+
+        if (traitInitClass && traitInitAfterArgDefaults)
+            compileTraitInit(*traitInitClass, args);
+
+        // Luwu Classes (rfcs/classes): a class's constructor has an empty body in the tree; its construction is emitted here
+        if (FFlag::LuwuClasses)
+        {
+            if (AstStatClass* const* constructed = constructorClass.find(func))
+                compileClassConstructor(*constructed);
+        }
 
         AstStatBlock* stat = func->body;
 
@@ -816,6 +970,7 @@ struct Compiler
         hasRequire = false;
         readsCallStack = false;
         currentFunction = nullptr;
+        activeFunctionCopies = nullptr;
 
         return fid;
     }
@@ -876,7 +1031,8 @@ struct Compiler
     AstExprFunction* knownClassCallee(AstExprCall* expr)
     {
         AstExprIndexName* idx = expr->func->as<AstExprIndexName>();
-        if (!idx)
+        // Luwu Traits (rfcs/classes/traits.md): `Cls:Trait.f` isn't the class's `f`
+        if (!idx || idx->qualifiedTrait)
             return nullptr;
 
         if (!expr->self)
@@ -1245,6 +1401,27 @@ struct Compiler
             bytecode.addDebugRemark("inlining failed: %s is too expensive (cost %d, profit %.2fx)", name, inlinedCost, double(inlineProfit) / 100);
     }
 
+    // Luwu Traits (rfcs/classes/traits.md): is `func` a copy of a trait's function whose body, or a function in it, is being
+    // compiled now, as the trait's function or as any class's copy?
+    bool sharesBodyBeingCompiled(AstExprFunction* func)
+    {
+        const FunctionCopies* const* copies = functionCopiesOf.find(func);
+        if (!copies)
+            return false;
+
+        if (currentFunction && (*copies)->contains(writtenFunction(currentFunction)))
+            return true;
+
+        return std::any_of(
+            inlineFrames.begin(),
+            inlineFrames.end(),
+            [&](const InlineFrame& frame)
+            {
+                return (*copies)->contains(writtenFunction(frame.func));
+            }
+        );
+    }
+
     bool tryCompileInlinedCall(
         AstExprCall* expr,
         AstExprFunction* func,
@@ -1300,6 +1477,15 @@ struct Compiler
                 return false;
             }
 
+        // Luwu Traits (rfcs/classes/traits.md): the copies of a trait's function share its locals. A local can only be bound to
+        // one register at a time.
+        if (sharesBodyBeingCompiled(func))
+        {
+            bytecode.addDebugRemark("inlining failed: can't inline a trait's function into itself");
+            refuseEncouragedInline(expr, func, "it's called inside its own body");
+            return false;
+        }
+
         // Luwu Classes (rfcs/classes): a function expression inside the inlined body is one proto, and it
         // becomes a child of both the caller and the callee. luaR_stampownerclass stamps every child proto of a
         // class's methods with that class. So inlining the body into a different class, from outside any class
@@ -1350,7 +1536,7 @@ struct Compiler
         }
 
         // if the last argument only returns a single value, all following arguments are nil
-        if (providedArgs != 0 && !isExprMultRet(argAt(providedArgs - 1)))
+        if (providedArgs != 0 && (expr->args.size == 0 || !isExprMultRet(argAt(providedArgs - 1))))
         {
             for (size_t i = providedArgs; i < func->args.size && i < 8; ++i)
             {
@@ -1565,7 +1751,7 @@ struct Compiler
 
         // a class's static function, `Cls.f(...)`
         AstExprIndexName* member = node->self ? nullptr : node->func->as<AstExprIndexName>();
-        AstStatClass* cls = member && FFlag::LuwuClasses ? classBindingOf(member->expr) : nullptr;
+        AstStatClass* cls = member && !member->qualifiedTrait && FFlag::LuwuClasses ? classBindingOf(member->expr) : nullptr;
         if (!func && cls)
             func = findStaticFunction(cls, member->index);
 
@@ -1614,10 +1800,25 @@ struct Compiler
         }
     };
 
+    // Whether argument `i` of an inlined call gives every parameter from `i` on a value, like the last `g()` in `f(g())`. The
+    // receiver of a method call is argument 0 and always one value, also when it's a call (`Cat():meow()`).
+    bool fillsRemainingParameters(
+        AstExprCall* call,
+        AstExprFunction* func,
+        AstExpr* selfExpr,
+        size_t i
+    )
+    {
+        size_t selfCount = selfExpr ? 1 : 0;
+        size_t providedArgs = call->args.size + selfCount;
+        bool isLastArgument = i >= selfCount && i + 1 == providedArgs;
+
+        return isLastArgument && func->args.size > providedArgs && isExprMultRet(call->args.data[i - selfCount]);
+    }
+
     uint64_t costModelInlinedCall(AstExprCall* expr, AstExprFunction* func, AstExpr* selfExpr = nullptr)
     {
         size_t selfCount = selfExpr ? 1 : 0;
-        size_t providedArgs = expr->args.size + selfCount;
         auto argAt = [&](size_t i) -> AstExpr*
         {
             if (selfExpr && i == 0)
@@ -1632,7 +1833,7 @@ struct Compiler
             AstExpr* arg = argAt(i);
 
             // last expression is a multret, there are no constant for it and it will fill all values
-            if (i + 1 == providedArgs && func->args.size > providedArgs && isExprMultRet(arg))
+            if (fillsRemainingParameters(expr, func, selfExpr, i))
                 break;
 
             // variable gets mutated at some point, so we do not have a constant for it
@@ -1742,7 +1943,9 @@ struct Compiler
         {
             const AstClassProperty* prop = member.get_if<AstClassProperty>();
 
-            if (!prop)
+            // Luwu Traits (rfcs/classes/traits.md): a field on the class value has no object slot, and a static one may
+            // share its name with an object field
+            if (!prop || !isObjectField(*prop))
                 continue;
 
             if (prop->name == name)
@@ -1762,7 +1965,7 @@ struct Compiler
                 bool restated = false;
 
                 for (const AstClassMember& member : decl->members)
-                    if (const AstClassProperty* prop = member.get_if<AstClassProperty>(); prop && prop->name == param->name)
+                    if (const AstClassProperty* prop = member.get_if<AstClassProperty>(); prop && prop->name == param->name && isObjectField(*prop))
                     {
                         restated = true;
                         break;
@@ -1788,7 +1991,7 @@ struct Compiler
     {
         for (const AstClassMember& member : decl->members)
         {
-            if (const AstClassProperty* prop = member.get_if<AstClassProperty>(); prop && prop->name == name)
+            if (const AstClassProperty* prop = member.get_if<AstClassProperty>(); prop && prop->name == name && isObjectField(*prop))
                 return prop->visibility == AstClassMemberVisibility::Private;
         }
 
@@ -1890,8 +2093,11 @@ struct Compiler
 
     bool isPrivateClassMethod(AstStatClass* cls, AstExprFunction* func)
     {
-        for (const AstClassMember& member : cls->members)
-            if (const AstClassMethod* m = member.get_if<AstClassMethod>(); m && m->function == func)
+        // Luwu Traits (rfcs/classes/traits.md): a copy is a member of the trait it was copied from
+        AstExprFunction* written = writtenFunction(func);
+        AstStatClass* owner = written == func ? cls : lexicalClassOf(written);
+        for (const AstClassMember& member : owner->members)
+            if (const AstClassMethod* m = member.get_if<AstClassMethod>(); m && m->function == written)
                 return m->visibility == AstClassMemberVisibility::Private;
 
         return false;
@@ -1965,19 +2171,94 @@ struct Compiler
         return owner ? *owner : nullptr;
     }
 
+    // Luwu Traits (rfcs/classes/traits.md): the function in the source that `func` is or is a copy of
+    AstExprFunction* writtenFunction(AstExprFunction* func)
+    {
+        AstExprFunction** original = copiedFunctionOriginal.find(func);
+        return original ? *original : func;
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): the trait whose code `func` is, or null. A class's copy of a trait's function is
+    // the trait's code, and so are the functions nested in it. The VM keeps the same trait in Proto::trait.
+    AstStatClass* traitWrittenIn(AstExprFunction* func)
+    {
+        if (!func)
+            return nullptr;
+
+        AstStatClass* owner = lexicalClassOf(writtenFunction(func));
+        return owner && owner->isTrait ? owner : nullptr;
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): might a call of `callee` construct a class whose constructor is private? A trait's
+    // code may do that for the classes implementing the trait. Those can come from another module, and any value the compiler
+    // can't identify might be one.
+    bool mayCallPrivateConstructor(AstExpr* callee)
+    {
+        callee = unwrapGroup(callee);
+
+        if (AstStatClass* constructed = classBindingOf(callee))
+            return classConstructorIsPrivate(constructed);
+
+        if (getFunctionExpr(callee))
+            return false;
+
+        // a global the module never writes is the environment's, and so are the functions in it (`math.max`)
+        while (AstExprIndexName* idx = callee->as<AstExprIndexName>())
+            callee = unwrapGroup(idx->expr);
+
+        AstExprGlobal* global = callee->as<AstExprGlobal>();
+        bool isEnvironment = global && getGlobalState(globals, global->name) == Global::Default && !classByName.contains(global->name);
+        return !isEnvironment;
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): the class or trait member `func` is when it's a class method, a function whose
+    // first parameter is `Self`. A class's copy of a trait's function is the trait's member.
+    const AstClassMethod* classMethodOf(AstExprFunction* func)
+    {
+        if (!FFlag::LuwuTraits || func->args.size == 0 || func->args.data[0]->name != "Self")
+            return nullptr;
+
+        AstExprFunction* declared = writtenFunction(func);
+        AstStatClass* owner = lexicalClassOf(declared);
+        if (!owner)
+            return nullptr;
+
+        for (const AstClassMember& member : owner->members)
+        {
+            if (const AstClassMethod* method = member.get_if<AstClassMethod>(); method && method->function == declared)
+                return method;
+        }
+
+        return nullptr;
+    }
+
 
     // Luwu Classes (rfcs/classes): whether the member `name` of `cls` is private: a field (in the class body, or
     // declared by a primary constructor parameter), a method or static, or `__init`, the constructor.
+    // Luwu Traits (rfcs/classes/traits.md): a static member and an object field may share a name, and then the name is
+    // private when either member is.
     bool classMemberIsPrivate(AstStatClass* cls, AstName name)
     {
+        bool declared = false;
+        bool isPrivate = false;
+
         for (const AstClassMember& member : cls->members)
         {
             if (const AstClassProperty* prop = member.get_if<AstClassProperty>(); prop && prop->name == name)
-                return prop->visibility == AstClassMemberVisibility::Private;
+            {
+                declared = true;
+                isPrivate |= prop->visibility == AstClassMemberVisibility::Private;
+            }
 
-            if (const AstClassMethod* m = member.get_if<AstClassMethod>(); m && m->functionName == name)
-                return m->visibility == AstClassMemberVisibility::Private;
+            if (const AstClassMethod* m = member.get_if<AstClassMethod>(); m && m->functionName == name && !m->qualifiedTrait)
+            {
+                declared = true;
+                isPrivate |= m->visibility == AstClassMemberVisibility::Private;
+            }
         }
+
+        if (declared)
+            return isPrivate;
 
         if (AstClassPrimaryConstructor* ctor = cls->primaryConstructor)
         {
@@ -1992,7 +2273,23 @@ struct Compiler
             }
         }
 
-        return false;
+        // Luwu Traits (rfcs/classes/traits.md): any other name may be a private member the class gets from a trait. Only the
+        // runtime knows the members of a trait from another module. Traits never provide `__init`.
+        if (cls->implements.size == 0 || name == "__init")
+            return false;
+
+        const ClassTraits* known = classTraits.find(cls);
+        if (!known || !known->complete)
+            return true;
+
+        return std::any_of(
+            known->traits.begin(),
+            known->traits.end(),
+            [&](AstStatClass* trait)
+            {
+                return classMemberIsPrivate(trait, name);
+            }
+        );
     }
 
     // Luwu Classes (rfcs/classes): whether the instance field `name` of `cls` is `const`, from the class body or a
@@ -2227,18 +2524,24 @@ struct Compiler
     //    It can never make the body succeed where the call would raise. That is why declarations are not trusted
     //    when checking the caller's class.
     //  - nested functions. tryCompileInlinedCall already refuses those across classes.
+    //
+    // Luwu Traits (rfcs/classes/traits.md): `accessClass` may also be a trait. Then either the method or the caller is that
+    // trait's code, but not both. A trait's code may use the trait's private members on any value implementing it, and call the private
+    // constructors of the classes implementing it. If both functions run as `cls`, it may use every member of `self` either way.
     struct InlinedPrivateAccessCheck : PodConstructionCheck
     {
         AstStatClass* cls;
         AstStatClass* accessClass;
         AstLocal* selfLocal;
+        bool sameClass;
         bool keeps = true;
 
-        InlinedPrivateAccessCheck(Compiler* self, AstStatClass* cls, AstStatClass* accessClass, AstExprFunction* method)
+        InlinedPrivateAccessCheck(Compiler* self, AstStatClass* cls, AstStatClass* accessClass, AstExprFunction* method, bool sameClass)
             : PodConstructionCheck(self)
             , cls(cls)
             , accessClass(accessClass)
             , selfLocal(method->args.size > 0 && self->classMethodSelfChecks.contains(method) ? method->args.data[0] : nullptr)
+            , sameClass(sameClass)
         {
         }
 
@@ -2255,7 +2558,7 @@ struct Compiler
             if (!self->classMemberIsPrivate(accessClass, name))
                 return;
 
-            if (isProvenSelf(object) && self->classInstanceMemberOffset(cls, name, isWrite) >= 0)
+            if (isProvenSelf(object) && (sameClass || self->classInstanceMemberOffset(cls, name, isWrite) >= 0))
                 return;
 
             keeps = false;
@@ -2275,7 +2578,7 @@ struct Compiler
             if (AstExprTypeAssertion* t = expr->as<AstExprTypeAssertion>())
                 return isTableTyped(t->annotation);
 
-            if (AstExprIndexName* idx = expr->as<AstExprIndexName>())
+            if (AstExprIndexName* idx = expr->as<AstExprIndexName>(); idx && !idx->qualifiedTrait)
                 return isProvenSelf(idx->expr) && isTableTyped(self->findClassFieldType(cls, idx->index));
 
             if (AstExprLocal* le = expr->as<AstExprLocal>())
@@ -2288,7 +2591,39 @@ struct Compiler
         bool callsKnownMethod(AstExprCall* call) override
         {
             AstExprIndexName* idx = call->func->as<AstExprIndexName>();
-            return idx && isProvenSelf(idx->expr) && self->findInstanceMethod(cls, idx->index);
+            return idx && !idx->qualifiedTrait && isProvenSelf(idx->expr) && self->findInstanceMethod(cls, idx->index);
+        }
+
+        // Whether converting `expr` to text may read the private `__tostring` of accessClass. Other code gets the default text
+        // (luaR_hidesprivatetostring).
+        bool mayReadPrivateText(AstExpr* expr)
+        {
+            return self->classMemberIsPrivate(accessClass, self->names.getOrAdd("__tostring")) && !isKnownNonObject(expr);
+        }
+
+        // When a function calls `tostring` or `print`, its access decides which text an argument gives. A callee the
+        // compiler can't identify may be a C function that does the same.
+        bool callMayReadPrivateText(AstExprCall* call)
+        {
+            const int* bfid = self->builtins.find(call);
+            bool callsBuiltin = bfid && *bfid != LBF_NONE;
+
+            bool runsLuaCode = call->self ? callsKnownMethod(call) : self->classBindingOf(call->func) || self->getFunctionExpr(call->func);
+            if (callsBuiltin ? *bfid != LBF_TOSTRING : runsLuaCode)
+                return false;
+
+            AstExprIndexName* method = call->self ? call->func->as<AstExprIndexName>() : nullptr;
+            if (method && mayReadPrivateText(method->expr))
+                return true;
+
+            return std::any_of(
+                call->args.begin(),
+                call->args.end(),
+                [&](AstExpr* arg)
+                {
+                    return mayReadPrivateText(arg);
+                }
+            );
         }
 
         // May `call` construct accessClass through its private constructor? A callee the compiler can't identify may be the class
@@ -2319,7 +2654,12 @@ struct Compiler
         {
             if (AstExprIndexName* idx = node->as<AstExprIndexName>())
             {
-                checkNamedAccess(idx->expr, idx->index, isWriteTarget);
+                // Luwu Traits (rfcs/classes/traits.md): a qualified read (`obj:Trait.name`) can reach a trait's private member,
+                // which a class member of the same name doesn't tell apart
+                if (idx->qualifiedTrait)
+                    keeps = false;
+                else
+                    checkNamedAccess(idx->expr, idx->index, isWriteTarget);
             }
             else if (AstExprIndexExpr* idx = node->as<AstExprIndexExpr>())
             {
@@ -2336,11 +2676,28 @@ struct Compiler
                 if (!call->self && isPrivatelyConstructed(call))
                     keeps = false;
 
+                if (!call->self && accessClass->isTrait && self->mayCallPrivateConstructor(call->func))
+                    keeps = false;
+
+                if (callMayReadPrivateText(call))
+                    keeps = false;
+
                 checkCall(call);
             }
             else if (AstExprGlobal* global = node->as<AstExprGlobal>())
             {
+                // a class used as a value can be constructed too (`pcall(Vault, 1)`)
+                AstStatClass* named = accessClass->isTrait ? self->classBindingOf(global) : nullptr;
+                if (named && self->classConstructorIsPrivate(named))
+                    keeps = false;
+
                 checkGlobal(global);
+            }
+            else if (AstExprInterpString* text = node->as<AstExprInterpString>())
+            {
+                for (AstExpr* part : text->expressions)
+                    if (mayReadPrivateText(part))
+                        keeps = false;
             }
             else if (node->is<AstExprFunction>())
             {
@@ -2352,14 +2709,15 @@ struct Compiler
         }
     };
 
-    bool classInlinedBodyKeepsPrivateAccess(AstStatClass* cls, AstStatClass* accessClass, AstExprFunction* method)
+    // `sameClass` is whether the caller runs as `cls` too
+    bool classInlinedBodyKeepsPrivateAccess(AstStatClass* cls, AstStatClass* accessClass, AstExprFunction* method, bool sameClass)
     {
-        InlineAccessKey key{method, accessClass};
+        InlineAccessKey key{method, accessClass, sameClass};
 
         if (bool* cached = classInlineKeepsPrivateAccess.find(key))
             return *cached;
 
-        InlinedPrivateAccessCheck access(this, cls, accessClass, method);
+        InlinedPrivateAccessCheck access(this, cls, accessClass, method, sameClass);
         auto check = [&](AstNode* node, bool isWriteTarget)
         {
             return access.check(node, isWriteTarget);
@@ -2371,7 +2729,9 @@ struct Compiler
             if (argDefault)
                 moduleIndex.forEachNodeIn(argDefault, check);
 
-        bool keeps = access.keeps && !access.mayConstructPod;
+        // a POD constructor reads fields. A trait's access only matters there when the trait has private members.
+        bool podReadChangesAccess = access.mayConstructPod && (!accessClass->isTrait || classesWithPrivateMembers.contains(accessClass));
+        bool keeps = access.keeps && !podReadChangesAccess;
         classInlineKeepsPrivateAccess[key] = keeps;
         return keeps;
     }
@@ -2401,14 +2761,23 @@ struct Compiler
     // otherwise.
     //
     // `selfCall`: the check is emitted at an inline site for a `:` call. Only affects the error message.
-    void emitSelfClassCheck(AstName methodName, uint8_t selfReg, uint8_t classReg, bool selfCall, const Location& location)
+    // Luwu Traits (rfcs/classes/traits.md): `classMethod`: the check is a class method's, whose `Self` is the class itself.
+    void emitSelfClassCheck(
+        AstName methodName,
+        uint8_t selfReg,
+        uint8_t classReg,
+        bool selfCall,
+        const Location& location,
+        bool classMethod = false
+    )
     {
         int32_t methodNameCid = bytecode.addConstantString(sref(methodName));
 
         if (methodNameCid < 0)
             CompileError::raise(location, "Exceeded constant limit; simplify the code to compile");
 
-        bytecode.emitABC(LOP_CHECKSELFCLASS, selfReg, classReg, selfCall ? 1 : 0);
+        uint8_t form = classMethod ? LBC_SELFCLASS_CLASSMETHOD : selfCall ? 1 : 0;
+        bytecode.emitABC(LOP_CHECKSELFCLASS, selfReg, classReg, form);
         bytecode.emitAux(methodNameCid);
     }
 
@@ -2528,7 +2897,7 @@ struct Compiler
             bool canUseParameterTarget =
                 !hasArgDefaults && !noTargetMoveElision && fi->returnKind == ReturnKind::Parameter && fi->returnLocal == var;
 
-            if (i + 1 == providedArgs && func->args.size > providedArgs && isExprMultRet(arg))
+            if (fillsRemainingParameters(expr, func, selfExpr, i))
             {
                 // if the last argument can return multiple values, we need to compute all of them into the remaining arguments
                 unsigned int tail = unsigned(func->args.size - providedArgs) + 1;
@@ -2717,6 +3086,12 @@ struct Compiler
             inlineFrames.back().caller = currentFunction;
         }
 
+        // Luwu Traits (rfcs/classes/traits.md): closures in an inlined copy of a trait's function are made from that copy's
+        const FunctionCopies* const* copies = functionCopiesOf.find(func);
+        const FunctionCopies* outerFunctionCopies = activeFunctionCopies;
+        if (copies)
+            activeFunctionCopies = *copies;
+
         size_t exprChangeSize = exprChanges.size();
         size_t localChangeSize = localChanges.size();
 
@@ -2810,6 +3185,7 @@ struct Compiler
         }
 
         restoreAssertProofs(assertProofs);
+        activeFunctionCopies = outerFunctionCopies;
 
         // for the fallthrough path we need to ensure we clear out target registers
         if (!terminatesEarly)
@@ -2891,7 +3267,7 @@ struct Compiler
     // module holds an instance of that class, with no annotation needed -- `local cat = Cat(name)` is
     // enough to inline `cat:meow()`. `Cat(...)` evaluates to a fresh instance of `Cat` and nothing
     // else: a class binding is const and cannot be reassigned (the parser rejects it), and a custom
-    // `__init`'s own result is discarded, with luaR_createobject returning the object it built. So the
+    // `__init`'s own result is discarded, with the constructor returning the object it built. So the
     // only way the local could hold something other than a `Cat` is an assignment -- and
     // `Variable::written` records those from anywhere in the module, nested closures included, so an
     // unwritten local's class holds for its whole lifetime.
@@ -2903,10 +3279,14 @@ struct Compiler
     {
         Variable* v = variables.find(local);
 
-        if (!v || v->written || !v->init)
-            return nullptr;
+        return v && !v->written && v->init ? constructedClass(v->init) : nullptr;
+    }
 
-        AstExprCall* call = v->init->as<AstExprCall>();
+    // Luwu Classes (rfcs/classes): the class that `value` constructs, or null when `value` isn't `Cat(...)`. It proves the
+    // class of a local that starts as `value` and of a receiver written in place (`Cat():meow()`).
+    AstStatClass* constructedClass(AstExpr* value)
+    {
+        AstExprCall* call = value->as<AstExprCall>();
 
         if (!call || call->self)
             return nullptr;
@@ -2925,20 +3305,72 @@ struct Compiler
         return decl ? *decl : nullptr;
     }
 
+    // The object field `name` of `cls`, as its body declares it
     const AstClassProperty* findClassProperty(AstStatClass* cls, AstName name)
     {
         for (const AstClassMember& member : cls->members)
         {
             if (const AstClassProperty* p = member.get_if<AstClassProperty>())
             {
-                if (p->name == name)
+                if (p->name == name && isObjectField(*p))
                     return p;
             }
         }
         return nullptr;
     }
 
-    // Find an inlineable method named `name` in a class.
+    // Luwu Traits (rfcs/classes/traits.md): `cls`'s copy of the trait method that its objects read as `name`, or null when the
+    // compiler can't tell which one that is. The class has no member of that name.
+    AstExprFunction* findTraitMethod(AstStatClass* cls, AstName name)
+    {
+        const ClassTraits* known = classTraits.find(cls);
+        if (!known || !known->complete)
+            return nullptr;
+
+        std::vector<AstStatClass*> providers;
+        for (AstStatClass* trait : known->traits)
+        {
+            if (declaresField(trait, name))
+                return nullptr;
+
+            for (const AstClassMember& member : trait->members)
+            {
+                const AstClassMethod* m = member.get_if<AstClassMethod>();
+                if (!m || m->functionName != name || m->expectLocation)
+                    continue;
+
+                if (!isReadThroughObjects(*m))
+                    return nullptr;
+                providers.push_back(trait);
+            }
+        }
+
+        AstStatClass* provider = overridingTrait(providers);
+        for (const TraitFunctionCopy& copy : known->copies)
+            if (copy.trait == provider && copy.name == name && classMethodOwner.contains(copy.function))
+                return copy.function;
+
+        return nullptr;
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): whether `decl` declares a field `name` with any placement
+    static bool declaresField(AstStatClass* decl, AstName name)
+    {
+        for (const AstClassMember& member : decl->members)
+            if (const AstClassProperty* prop = member.get_if<AstClassProperty>(); prop && prop->name == name)
+                return true;
+
+        return primaryConstructorParam(decl, name) != nullptr;
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): whether an object reads the method as `object.name`. It doesn't read
+    // static, trait-only, scoped, or qualified ones that way.
+    static bool isReadThroughObjects(const AstClassMethod& method)
+    {
+        return !method.scopedLocation && !method.qualifiedTrait && method.placement.isPlacedOn(PlacementWord::Objects);
+    }
+
+    // Find an inlineable method named `name` in a class or the traits it implements.
     AstExprFunction* findInstanceMethod(AstStatClass* cls, AstName name)
     {
         // We can't inline `__init` because it's the only method allowed to mutate const properties
@@ -2947,15 +3379,19 @@ struct Compiler
         if (name == "__init")
             return nullptr;
 
+        bool declared = declaresField(cls, name);
         for (const AstClassMember& member : cls->members)
         {
-            if (const AstClassMethod* m = member.get_if<AstClassMethod>())
-            {
-                if (m->functionName == name && classMethodOwner.contains(m->function))
-                    return m->function;
-            }
+            const AstClassMethod* m = member.get_if<AstClassMethod>();
+            if (!m || m->functionName != name)
+                continue;
+
+            declared = true;
+            if (classMethodOwner.contains(m->function) && isReadThroughObjects(*m))
+                return m->function;
         }
-        return nullptr;
+
+        return declared ? nullptr : findTraitMethod(cls, name);
     }
 
     // The declared type of a class field, which lives in one of two places: on the body's
@@ -2983,12 +3419,12 @@ struct Compiler
     // Luwu Classes (rfcs/classes): a receiver's class, and *how* the compiler knows it. The two tiers
     // decide one thing -- whether the inline site may skip CHECKSELFCLASS (see selfIsAlreadyChecked):
     //
-    //   proven  -- the runtime guarantees it on this path: a method's own checked `self`, an inlined
-    //              `self` its site proved, a `class.isinstance` branch, or a local initialized by
-    //              constructing the class. The check would be dead code, so it is not emitted.
+    //   proven  -- the runtime guarantees it on this path: a method's checked `self`, an inlined `self`
+    //              its site proved, a `class.isinstance` branch, a constructor call, or a local
+    //              initialized with one. No check is emitted because it could never fail.
     //   trusted -- an annotation says so: a local's declared type, or a declared class field's type.
-    //              Type info is unsound, so the check stays, and it is what makes a lying annotation
-    //              raise rather than run the wrong body at constant field offsets.
+    //              The check stays because an annotation can be wrong. Without it, the wrong body would
+    //              run at constant field offsets.
     //
     // Never promote a trusted receiver to proven. If a new resolution path is added, it is trusted
     // unless a runtime check on that path establishes the exact class.
@@ -3040,7 +3476,11 @@ struct Compiler
 
             return {};
         }
-        else if (AstExprIndexName* idx = recv->as<AstExprIndexName>())
+        else if (AstStatClass* constructed = constructedClass(recv))
+        {
+            return {constructed, /* proven= */ true};
+        }
+        else if (AstExprIndexName* idx = recv->as<AstExprIndexName>(); idx && !idx->qualifiedTrait)
         {
             // a declared field type is an annotation, however well the base it was read from is known:
             // nothing checks what a field actually holds
@@ -3064,8 +3504,9 @@ struct Compiler
         if (!expr->self)
             return nullptr;
 
+        // Luwu Traits (rfcs/classes/traits.md): `obj:Trait:name()` reaches a member the class's body may not hold
         AstExprIndexName* idx = expr->func->as<AstExprIndexName>();
-        if (!idx)
+        if (!idx || idx->qualifiedTrait)
             return nullptr;
 
         ReceiverClass receiver = resolveReceiverClass(idx->expr);
@@ -3116,7 +3557,7 @@ struct Compiler
             return false;
         }
 
-        bool bodyLosesAccess = !sameClass && classesWithPrivateMembers.contains(cls) && !classInlinedBodyKeepsPrivateAccess(cls, cls, func);
+        bool bodyLosesAccess = !sameClass && classesWithPrivateMembers.contains(cls) && !classInlinedBodyKeepsPrivateAccess(cls, cls, func, sameClass);
 
         if (bodyLosesAccess)
         {
@@ -3128,7 +3569,7 @@ struct Compiler
         // A free function inlined into a method does gain its class's private access; that is accepted (a class
         // answers for the functions its own methods call). Another class's method is not the class's own logic.
         bool callerHasPrivateMembers = callerClass && classesWithPrivateMembers.contains(callerClass);
-        bool bodyGainsAccess = !sameClass && callerHasPrivateMembers && !classInlinedBodyKeepsPrivateAccess(cls, callerClass, func);
+        bool bodyGainsAccess = !sameClass && callerHasPrivateMembers && !classInlinedBodyKeepsPrivateAccess(cls, callerClass, func, sameClass);
 
         if (bodyGainsAccess)
         {
@@ -3137,17 +3578,35 @@ struct Compiler
             return false;
         }
 
+        // Luwu Traits (rfcs/classes/traits.md): the same for the trait each function was written in
+        AstStatClass* bodyTrait = traitWrittenIn(func);
+        AstStatClass* callerTrait = traitWrittenIn(currentFunction);
+        if (bodyTrait == callerTrait)
+            return true;
+
+        for (AstStatClass* trait : {bodyTrait, callerTrait})
+        {
+            if (!trait || classInlinedBodyKeepsPrivateAccess(cls, trait, func, sameClass))
+                continue;
+
+            bytecode.addDebugRemark("inlining failed: body would run with different access to %s's private members", trait->name->name.value);
+            refuseEncouragedInline(call, func, "it would leak private access");
+            return false;
+        }
+
         return true;
     }
 
     // Luwu Classes (rfcs/classes): the static function `name` of `cls`: a member function the class doesn't call with
-    // `self` (classMethodOwner holds those)
+    // `self` (classMethodOwner holds those). Luwu Traits (rfcs/classes/traits.md): it's one the class value reads as
+    // `Cls.name`. A function only objects read may share its name, and so may a `function Trait.name`.
     AstExprFunction* findStaticFunction(AstStatClass* cls, AstName name)
     {
         for (const AstClassMember& member : cls->members)
         {
             const AstClassMethod* m = member.get_if<AstClassMethod>();
-            if (m && m->functionName == name && !classMethodOwner.contains(m->function))
+            bool onValue = m && m->placement.isOnValue() && !m->scopedLocation && !m->qualifiedTrait;
+            if (onValue && m->functionName == name && !classMethodOwner.contains(m->function))
                 return m->function;
         }
         return nullptr;
@@ -3159,7 +3618,8 @@ struct Compiler
     AstExprFunction* tryResolveStaticCall(AstExprCall* expr)
     {
         AstExprIndexName* idx = expr->self ? nullptr : expr->func->as<AstExprIndexName>();
-        AstStatClass* cls = idx ? classBindingOf(idx->expr) : nullptr;
+        // Luwu Traits (rfcs/classes/traits.md): `Cls:Trait.f` reads the class's version of the trait's `f`, not `Cls.f`
+        AstStatClass* cls = idx && !idx->qualifiedTrait ? classBindingOf(idx->expr) : nullptr;
         if (!cls)
             return nullptr;
 
@@ -3178,6 +3638,16 @@ struct Compiler
 
     // Luwu Classes (rfcs/classes): this class's own `__init`, or null when it uses the default
     // (POD) constructor.
+    // Luwu Classes (rfcs/classes): the primary constructor (or trait) parameter that gives `decl`'s field `name` its value,
+    // if there is one
+    static AstLocal* primaryConstructorParam(AstStatClass* decl, const AstName& name)
+    {
+        if (!decl->primaryConstructor)
+            return nullptr;
+
+        return ClassMemberSynthesis::findPrimaryConstructorParam(decl->primaryConstructor, name);
+    }
+
     const AstClassMethod* findClassInit(AstStatClass* decl)
     {
         for (const AstClassMember& member : decl->members)
@@ -3214,7 +3684,7 @@ struct Compiler
         std::vector<const AstClassProperty*> properties;
 
         for (const AstClassMember& member : decl->members)
-            if (const AstClassProperty* prop = member.get_if<AstClassProperty>())
+            if (const AstClassProperty* prop = member.get_if<AstClassProperty>(); prop && isObjectField(*prop))
                 properties.push_back(prop);
 
         if (properties.empty() || properties.size() > kMaxNewObjectFields)
@@ -3280,8 +3750,38 @@ struct Compiler
 
         uint8_t classReg = compileClassOperand(callee, rs);
 
-        bytecode.emitABC(LOP_NEWOBJECT, base, classReg, LBC_NEWOBJECT_FIELDS);
-        bytecode.emitAux(uint32_t(properties.size()));
+        if (decl->implements.size > 0)
+        {
+            // Luwu Traits (rfcs/classes/traits.md): the trait fields come between allocation and the class's own, which
+            // are then stored one by one. A nil value is skipped, which keeps the field's current value, as it does
+            // when the generic constructor applies a table.
+            bytecode.emitABC(LOP_NEWOBJECT, base, classReg, LBC_NEWOBJECT_ALLOC);
+            bytecode.emitAux(0);
+
+            compileTraitInit(decl, base);
+
+            for (size_t i = 0; i < properties.size(); ++i)
+            {
+                if (!values[i])
+                    continue;
+
+                uint8_t reg = uint8_t(base + 1 + i);
+
+                size_t skipLabel = bytecode.emitLabel();
+                bytecode.emitAD(LOP_JUMPXEQKNIL, reg, 0);
+                bytecode.emitAux(0);
+
+                bytecode.emitABC(LOP_SETOBJECTMEMBER, reg, base, 0);
+                bytecode.emitAux(uint32_t(i));
+
+                patchJump(expr, skipLabel, bytecode.emitLabel());
+            }
+        }
+        else
+        {
+            bytecode.emitABC(LOP_NEWOBJECT, base, classReg, LBC_NEWOBJECT_FIELDS);
+            bytecode.emitAux(uint32_t(properties.size()));
+        }
 
         if (base != target)
             bytecode.emitABC(LOP_MOVE, target, base, 0);
@@ -3303,11 +3803,15 @@ struct Compiler
     //      - index with a runtime key, which could name such a member,
     //      - construct either class through a private constructor,
     //      - construct a POD class from something that might be an object (PodConstructionCheck).
+    //    Luwu Traits (rfcs/classes/traits.md): a trait's initializers are its code, and the site may be a trait's code too. When
+    //    those traits differ, the same holds for both, and an initializer may not call any private constructor.
     struct PrimaryInitInlineCheck : PodConstructionCheck
     {
         const DenseHashSet<AstLocal*>& params;
         AstStatClass* decl;
         AstStatClass* siteClass;
+        AstStatClass* siteTrait;
+        bool changesTrait;
         bool checksPrivacy;
         bool inlinable = true;
 
@@ -3316,13 +3820,19 @@ struct Compiler
             , params(params)
             , decl(decl)
             , siteClass(siteClass)
-            , checksPrivacy(siteClass != decl)
+            , siteTrait(self->traitWrittenIn(self->currentFunction))
+            , changesTrait(siteTrait != (decl->isTrait ? decl : nullptr))
+            , checksPrivacy(siteClass != decl || changesTrait)
         {
         }
 
         bool isPrivateToEither(AstName name)
         {
-            return self->classMemberIsPrivate(decl, name) || (siteClass && self->classMemberIsPrivate(siteClass, name));
+            for (AstStatClass* cls : {decl, siteClass, siteTrait})
+                if (cls && self->classMemberIsPrivate(cls, name))
+                    return true;
+
+            return false;
         }
 
         // True when the initializers mean the same at the site as they do in `__init`. A possible POD
@@ -3330,11 +3840,20 @@ struct Compiler
         // members, because a POD constructor can only read private fields of a class that declares some.
         bool movable() const
         {
-            bool eitherHasPrivateMembers =
-                self->classesWithPrivateMembers.contains(decl) || (siteClass && self->classesWithPrivateMembers.contains(siteClass));
+            bool eitherHasPrivateMembers = false;
+            for (AstStatClass* cls : {decl, siteClass, siteTrait})
+                eitherHasPrivateMembers |= cls && self->classesWithPrivateMembers.contains(cls);
+
             bool podReadChangesAccess = checksPrivacy && mayConstructPod && eitherHasPrivateMembers;
 
             return inlinable && !podReadChangesAccess;
+        }
+
+        // The class's constructor is in the class's scope, where `__init` and `__defaults` are too: a local the
+        // initializer reads is an upvalue there as well, and a function literal becomes the constructor's child.
+        bool inClassConstructor() const
+        {
+            return self->constructorBeingCompiled == decl;
         }
 
         // Returns whether to look at the node's children
@@ -3342,17 +3861,26 @@ struct Compiler
         {
             if (AstExprLocal* local = node->as<AstExprLocal>())
             {
-                if (!params.contains(local->local))
+                if (!params.contains(local->local) && !inClassConstructor())
                     inlinable = false;
             }
-            else if (node->is<AstExprFunction>() || node->is<AstExprVarargs>())
+            else if (node->is<AstExprFunction>())
+            {
+                if (!inClassConstructor())
+                    inlinable = false;
+
+                return false;
+            }
+            else if (node->is<AstExprVarargs>())
             {
                 inlinable = false;
                 return false;
             }
             else if (AstExprIndexName* idx = node->as<AstExprIndexName>())
             {
-                if (checksPrivacy && isPrivateToEither(idx->index))
+                // Luwu Traits (rfcs/classes/traits.md): a qualified read (`p:Trait.name`) can reach a trait's private member,
+                // which a class member of the same name doesn't tell apart
+                if (checksPrivacy && (idx->qualifiedTrait || isPrivateToEither(idx->index)))
                     inlinable = false;
             }
             else if (AstExprIndexExpr* idx = node->as<AstExprIndexExpr>())
@@ -3372,6 +3900,9 @@ struct Compiler
                 if (checksPrivacy && privatelyConstructed)
                     inlinable = false;
 
+                if (changesTrait && !call->self && self->mayCallPrivateConstructor(call->func))
+                    inlinable = false;
+
                 // at the construction site the call would describe the caller of the constructor
                 if (self->isCallStackRead(call))
                     inlinable = false;
@@ -3380,12 +3911,37 @@ struct Compiler
             }
             else if (AstExprGlobal* global = node->as<AstExprGlobal>())
             {
+                AstStatClass* named = changesTrait ? self->classBindingOf(global) : nullptr;
+                if (named && self->classConstructorIsPrivate(named))
+                    inlinable = false;
+
                 checkGlobal(global);
             }
 
             return true;
         }
     };
+
+    // Luwu Classes (rfcs/classes): whether `expr`, an initializer, field default or `implements` argument of `decl`, means
+    // the same at a construction site in a function of `siteClass` (PrimaryInitInlineCheck), with `parameters` bound to
+    // the construction's arguments
+    bool initializerMovable(
+        AstStatClass* decl,
+        AstStatClass* siteClass,
+        AstExpr* expr,
+        const DenseHashSet<AstLocal*>& parameters
+    )
+    {
+        PrimaryInitInlineCheck check{this, parameters, decl, siteClass};
+        moduleIndex.forEachNodeIn(
+            expr,
+            [&](AstNode* node, bool isWriteTarget)
+            {
+                return check.check(node);
+            }
+        );
+        return check.movable();
+    }
 
     // Luwu Classes (rfcs/classes): try the statically resolved fast path for the class field
     // parameter list syntax (primary constructor).
@@ -3439,7 +3995,7 @@ struct Compiler
         std::vector<const AstClassProperty*> properties;
 
         for (const AstClassMember& member : decl->members)
-            if (const AstClassProperty* prop = member.get_if<AstClassProperty>())
+            if (const AstClassProperty* prop = member.get_if<AstClassProperty>(); prop && isObjectField(*prop))
                 properties.push_back(prop);
 
         std::vector<AstLocal*> parameterFields;
@@ -3459,7 +4015,9 @@ struct Compiler
                 parameterFields.push_back(param);
         }
 
-        size_t fieldCount = properties.size() + parameterFields.size();
+        // Luwu Traits (rfcs/classes/traits.md): the class's per-object scoped values have the slots after those
+        std::vector<std::pair<const AstClassProperty*, uint32_t>> scopedSlots = classScopedValueSlots(decl);
+        size_t fieldCount = properties.size() + parameterFields.size() + scopedSlots.size();
 
         if (fieldCount > kMaxNewObjectFields)
             return false;
@@ -3504,24 +4062,23 @@ struct Compiler
 
         auto isInlinable = [&](AstExpr* initializer)
         {
-            PrimaryInitInlineCheck check{this, parameters, decl, siteClass};
-            moduleIndex.forEachNodeIn(
-                initializer,
-                [&](AstNode* node, bool isWriteTarget)
-                {
-                    return check.check(node);
-                }
-            );
-            return check.movable();
+            return initializerMovable(decl, siteClass, initializer, parameters);
         };
 
         for (const AstClassProperty* prop : properties)
             if (prop->defaultValue && !isInlinable(prop->defaultValue))
                 return false;
 
+        for (const auto& [prop, slot] : scopedSlots)
+            if (!isInlinable(prop->defaultValue))
+                return false;
+
         for (AstExpr* paramDefault : primaryConstructor->argsDefaults)
             if (paramDefault && !isInlinable(paramDefault))
                 return false;
+
+        if (!implementsArgsMovable(decl, parameters, siteClass))
+            return false;
 
         AstExpr* callee = expr->func;
 
@@ -3599,18 +4156,7 @@ struct Compiler
                 // an argument that turns out to be nil still takes the parameter's default, exactly as
                 // the synthesized `__init`'s prologue would (see compileFunctionArgDefaults)
                 if (paramDefault)
-                {
-                    size_t jumpLabel = bytecode.emitLabel();
-                    bytecode.emitAD(LOP_JUMPXEQKNIL, reg, 0);
-                    bytecode.emitAux(0 | 0x80000000);
-
-                    {
-                        RegScope rsDefault(this);
-                        compileExpr(paramDefault, reg, true);
-                    }
-
-                    patchJump(paramDefault, jumpLabel, bytecode.emitLabel());
-                }
+                    compileDefaultIfNil(paramDefault, reg);
             }
             else if (paramDefault)
             {
@@ -3634,11 +4180,40 @@ struct Compiler
             return -1;
         };
 
+        // Luwu Traits (rfcs/classes/traits.md): a class's trait fields are initialized before its own initializers run,
+        // so the object has to exist first. The class's own fields are stored into it afterwards.
+        bool allocForm = decl->implements.size > 0;
+
+        if (allocForm)
+        {
+            setDebugLine(expr);
+            bytecode.emitABC(LOP_NEWOBJECT, base, classReg, LBC_NEWOBJECT_ALLOC);
+            bytecode.emitAux(0);
+
+            compileTraitInit(decl, base);
+        }
+
+        // whether each field gets a value here: one with neither a default nor a parameter keeps the nil it starts with
+        std::vector<bool> initialized(fieldCount, true);
+        // Luwu Traits (rfcs/classes/traits.md): the fields a nil parameter leaves as the trait set them (isTraitArgument)
+        std::vector<bool> keepsTraitValue(fieldCount, false);
         size_t slot = 0;
 
-        for (const AstClassProperty* prop : properties)
+        // the initializers run in declaration order, the scoped values among the fields, as the synthesized `__init` runs them
+        for (const AstClassMember& member : decl->members)
         {
-            uint8_t reg = uint8_t(base + 1 + slot++);
+            const AstClassProperty* prop = member.get_if<AstClassProperty>();
+            if (prop && isScopedObjectValue(*prop))
+            {
+                setDebugLine(prop->defaultValue);
+                compileExprTemp(prop->defaultValue, uint8_t(base + 1 + classScopedValueSlot(decl, prop)));
+                continue;
+            }
+
+            if (!prop || !isObjectField(*prop))
+                continue;
+
+            uint8_t reg = uint8_t(base + 1 + slot);
 
             if (prop->defaultValue)
             {
@@ -3649,17 +4224,24 @@ struct Compiler
             {
                 // a bare restatement (`private const hash`) is initialized from the parameter it names
                 bytecode.emitABC(LOP_MOVE, reg, uint8_t(paramReg), 0);
+                keepsTraitValue[slot] = ClassMemberSynthesis::isTraitArgument(decl, primaryConstructorParam(decl, prop->name));
+            }
+            else if (allocForm)
+            {
+                initialized[slot] = false;
             }
             else
             {
-                // a field with neither a default nor a parameter is nil, which is also what NEWOBJECT
-                // reads a nil slot as
+                // NEWOBJECT reads a nil slot as "keep the default", which for this field is nil too
                 bytecode.emitABC(LOP_LOADNIL, reg, 0, 0);
             }
+
+            slot++;
         }
 
         for (AstLocal* param : parameterFields)
         {
+            keepsTraitValue[slot] = ClassMemberSynthesis::isTraitArgument(decl, param);
             uint8_t reg = uint8_t(base + 1 + slot++);
             int paramReg = parameterReg(param->name);
             LUAU_ASSERT(paramReg >= 0);
@@ -3670,19 +4252,77 @@ struct Compiler
                 bytecode.emitABC(LOP_MOVE, reg, uint8_t(paramReg), 0);
         }
 
-        LUAU_ASSERT(slot == fieldCount);
+        LUAU_ASSERT(slot + scopedSlots.size() == fieldCount);
 
         popLocals(oldLocals);
 
         setDebugLine(expr);
 
-        bytecode.emitABC(LOP_NEWOBJECT, base, classReg, LBC_NEWOBJECT_FIELDS);
-        bytecode.emitAux(uint32_t(fieldCount));
+        if (allocForm)
+        {
+            // the class's own fields come first in its layout, in the order they were evaluated in
+            for (size_t i = 0; i < fieldCount; ++i)
+            {
+                if (!initialized[i])
+                    continue;
+
+                size_t skipLabel = bytecode.emitLabel();
+                if (keepsTraitValue[i])
+                {
+                    bytecode.emitAD(LOP_JUMPXEQKNIL, uint8_t(base + 1 + i), 0);
+                    bytecode.emitAux(0);
+                }
+
+                bytecode.emitABC(LOP_SETOBJECTMEMBER, uint8_t(base + 1 + i), base, 0);
+                bytecode.emitAux(uint32_t(i));
+
+                if (keepsTraitValue[i])
+                    patchJump(expr, skipLabel, bytecode.emitLabel());
+            }
+        }
+        else
+        {
+            bytecode.emitABC(LOP_NEWOBJECT, base, classReg, LBC_NEWOBJECT_FIELDS);
+            bytecode.emitAux(uint32_t(fieldCount));
+        }
 
         if (base != target)
             bytecode.emitABC(LOP_MOVE, target, base, 0);
 
         return true;
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): whether `decl`'s `implements` arguments mean the same at a construction site
+    // as in the class's own construction code, so the site can evaluate them itself (compileTraitInit). The rules are a
+    // primary constructor's initializers' (PrimaryInitInlineCheck), with `parameters` the names the site binds.
+    bool implementsArgsMovable(AstStatClass* decl, const DenseHashSet<AstLocal*>& parameters, AstStatClass* siteClass)
+    {
+        for (const AstClassTraitRef& ref : decl->implements)
+        {
+            for (AstExpr* arg : ref.args)
+            {
+                if (!initializerMovable(decl, siteClass, arg, parameters))
+                    return false;
+            }
+        }
+
+        return true;
+    }
+
+    // Luwu Classes (rfcs/classes): replaces the value in `reg` with `paramDefault` when it is nil, the way a function's
+    // prologue applies a parameter's default (compileFunctionArgDefaults), for a construction site doing that work inline
+    void compileDefaultIfNil(AstExpr* paramDefault, uint8_t reg)
+    {
+        size_t jumpLabel = bytecode.emitLabel();
+        bytecode.emitAD(LOP_JUMPXEQKNIL, reg, 0);
+        bytecode.emitAux(0 | 0x80000000);
+
+        {
+            RegScope rsDefault(this);
+            compileExpr(paramDefault, reg, true);
+        }
+
+        patchJump(paramDefault, jumpLabel, bytecode.emitLabel());
     }
 
     // Luwu Classes (rfcs/classes): marks a class's initializers as being expanded at a construction site
@@ -3736,10 +4376,10 @@ struct Compiler
     // Luwu Classes (rfcs/classes): try to compile `ClassName(...)` into a NEWOBJECT. Only a class
     // declared in this module can be resolved statically at all (isKnownClassExpr), and only those
     // reach here; where its binding may still be nil, compileClassOperand checks it before NEWOBJECT
-    // runs. The opcode allocates the instance itself, skipping the class's `__call` metamethod
-    // and the luaR_createobject C frame a generic CALL goes through.
+    // runs. The opcode allocates the instance itself, skipping the call of the class's constructor
+    // (Class::constructor) a generic CALL makes.
     //
-    // This picks which of NEWOBJECT's three forms fits, and emits the last two itself:
+    // This picks which of NEWOBJECT's forms fits, and emits the last two below itself:
     //
     //   - FIELDS (operand C = 2): the fast path, taken by `Cat(name, age)` on a class field parameter
     //     list (tryCompileNewObjectFieldParameters), and by `Cat { name = name, age = age }` on a POD
@@ -3750,15 +4390,16 @@ struct Compiler
     //     CALL follows. A primary constructor lands here when FIELDS declined.
     //   - DEFAULT (C = 0): the POD constructor's generic form -- `Cat()`, or a `Cat(t)` whose argument
     //     FIELDS couldn't take apart. AUX is the argument count, and the table in A + 1, when there
-    //     is one, is actually allocated and read by name at runtime (luaR_applyobjectfields).
+    //     is one, is actually allocated and read by name at runtime (luaR_applyobjectfields). A class
+    //     with traits or computed defaults takes ALLOC and APPLY instead (tryCompileNewObjectPod).
     //
     // Returns false without emitting anything when no form fits, and compileExprCall compiles an
-    // ordinary call instead.
+    // ordinary call instead, which runs the class's constructor.
     //
     // Reasons why this may need to fall back:
     //
-    //   - the class has non-constant field defaults, which live in a `__defaults` closure that has to
-    //     be called (classPodDefaultsFn)
+    //   - a field default or `implements` argument reads something this site can't, like a local of
+    //     the class's scope (PrimaryInitInlineCheck)
     //   - an argument is multret, which needs the call-style argument setup the generic path does
     //   - a default constructor was passed more than one argument
     bool tryCompileNewObject(AstExprCall* expr, uint8_t target)
@@ -3776,10 +4417,6 @@ struct Compiler
 
         AstStatClass** decl = classByName.find(global->name);
         if (!decl)
-            return false;
-
-        // a class with non-constant field defaults needs its `__defaults` closure called
-        if (classPodDefaultsFn.contains(*decl))
             return false;
 
         const AstClassMethod* init = findClassInit(*decl);
@@ -3809,59 +4446,214 @@ struct Compiler
         if (!hasCustomInit)
         {
             // `ClassName { field = value }` whose keys all name declared fields doesn't need the table
-            // at all: hand the values to NEWOBJECT positionally, in member declaration order.
-            if (expr->args.size == 1)
+            // at all: hand the values to NEWOBJECT positionally, in member declaration order. Computed
+            // defaults aren't part of the class shape, so FIELDS can't keep them for the fields left out.
+            if (expr->args.size == 1 && !classPodDefaultsFn.contains(*decl))
             {
                 if (AstExprTable* fields = expr->args.data[0]->as<AstExprTable>();
                     fields && tryCompileNewObjectTableConstructor(expr, *decl, fields, target))
                     return true;
             }
 
-            // NEWOBJECT writes the instance to its first operand and reads the single argument, when
-            // there is one, from the register above it. With no argument that can be the destination
-            // itself; otherwise the pair has to be allocated together and copied out.
-            uint8_t base;
-
-            if (expr->args.size == 0)
-            {
-                base = target;
-            }
-            else
-            {
-                base = allocReg(expr, 2u);
-                compileExprTemp(expr->args.data[0], uint8_t(base + 1));
-            }
-
-            uint8_t classReg = compileClassOperand(callee, rs);
-
-            bytecode.emitABC(LOP_NEWOBJECT, base, classReg, LBC_NEWOBJECT_DEFAULT);
-            bytecode.emitAux(uint32_t(expr->args.size));
-
-            if (base != target)
-                bytecode.emitABC(LOP_MOVE, target, base, 0);
-
-            return true;
+            return tryCompileNewObjectPod(expr, *decl, target);
         }
+
+        compileNewObjectInit(expr, target);
+        return true;
+    }
+
+    // Luwu Classes (rfcs/classes): `Class(args)` through NEWOBJECT's INIT form. NEWOBJECT lays out `__init`'s frame above
+    // the instance, and the CALL after it runs `__init` and drops its results. A multret last argument, which only a
+    // constructor's `...` passes here, is evaluated after NEWOBJECT so that nothing comes between it and the CALL.
+    void compileNewObjectInit(AstExprCall* expr, uint8_t target)
+    {
+        RegScope rs(this);
+
+        size_t argCount = expr->args.size;
+        bool multRetLast = argCount > 0 && isExprMultRet(expr->args.data[argCount - 1]);
+        size_t fixedCount = multRetLast ? argCount - 1 : argCount;
 
         // base holds the instance and survives the call; `__init` and `self` sit above it, followed by
         // the arguments, which is exactly the frame CALL expects at base + 1
-        uint8_t base = allocReg(expr, unsigned(3 + expr->args.size));
+        uint8_t base = allocReg(expr, unsigned(3 + argCount));
 
-        for (size_t i = 0; i < expr->args.size; ++i)
+        for (size_t i = 0; i < fixedCount; ++i)
             compileExprTemp(expr->args.data[i], uint8_t(base + 3 + i));
 
-        uint8_t classReg = compileClassOperand(callee, rs);
+        uint8_t classReg = compileClassOperand(unwrapGroup(expr->func), rs);
 
+        setDebugLine(expr);
         bytecode.emitABC(LOP_NEWOBJECT, base, classReg, LBC_NEWOBJECT_INIT);
-        bytecode.emitAux(uint32_t(expr->args.size));
+        bytecode.emitAux(uint32_t(fixedCount));
+
+        bool multCall = multRetLast && compileExprTempMultRet(expr->args.data[argCount - 1], uint8_t(base + 3 + fixedCount));
 
         // `__init` takes no results; the instance is already in base
-        bytecode.emitABC(LOP_CALL, uint8_t(base + 1), uint8_t(expr->args.size + 2), 1);
+        setDebugLine(expr);
+        bytecode.emitABC(LOP_CALL, uint8_t(base + 1), multCall ? 0 : uint8_t(argCount + 2), 1);
 
         if (base != target)
             bytecode.emitABC(LOP_MOVE, target, base, 0);
+    }
+
+    // Luwu Classes (rfcs/classes): whether `expr`, an initializer, field default or `implements` argument of `decl`, can
+    // be evaluated by construction code in the current function (see PrimaryInitInlineCheck), whose parameters
+    // `parameters` are bound to the construction's arguments
+    bool constructionCanEvaluate(AstStatClass* decl, AstExpr* expr, const DenseHashSet<AstLocal*>& parameters)
+    {
+        return initializerMovable(decl, lexicalClassOf(currentFunction), expr, parameters);
+    }
+
+    // Luwu Classes (rfcs/classes): `Class()` or `Class(fields)` for a class without `__init`. With no traits and only
+    // constant defaults, NEWOBJECT's DEFAULT form does all of it. Otherwise the construction does the POD constructor's
+    // steps itself, in its order: allocate (ALLOC), initialize the trait fields, store every field default, then apply
+    // the argument's fields (APPLY). Returns false without emitting anything when an `implements` argument or a default
+    // can't be evaluated here.
+    bool tryCompileNewObjectPod(AstExprCall* expr, AstStatClass* decl, uint8_t target)
+    {
+        LUAU_ASSERT(expr->args.size <= 1);
+
+        AstExpr* callee = unwrapGroup(expr->func);
+        bool computedDefaults = classPodDefaultsFn.contains(decl);
+        bool hasTraits = decl->implements.size > 0;
+
+        // the class's own fields with their slots, in declaration order: its named fields come first in its layout, and its
+        // per-object scoped values (Luwu Traits, rfcs/classes/traits.md) have the slots after them
+        std::vector<std::pair<const AstClassProperty*, uint32_t>> fields;
+        uint32_t namedSlot = 0;
+        for (const AstClassMember& member : decl->members)
+        {
+            const AstClassProperty* prop = member.get_if<AstClassProperty>();
+            if (prop && isObjectField(*prop))
+                fields.emplace_back(prop, namedSlot++);
+            else if (prop && isScopedObjectValue(*prop))
+                fields.emplace_back(prop, classScopedValueSlot(decl, prop));
+        }
+
+        DenseHashSet<AstLocal*> noParameters{nullptr};
+
+        if (hasTraits && !implementsArgsMovable(decl, noParameters, lexicalClassOf(currentFunction)))
+            return false;
+
+        if (computedDefaults)
+        {
+            for (const auto& [prop, slot] : fields)
+                if (prop->defaultValue && !constructionCanEvaluate(decl, prop->defaultValue, noParameters))
+                    return false;
+        }
+
+        RegScope rs(this);
+
+        bool hasArgument = expr->args.size == 1;
+        bool defaultForm = !computedDefaults && !hasTraits;
+
+        // DEFAULT and APPLY read the argument from the register above the instance. DEFAULT without an argument can
+        // write straight to `target`; otherwise the instance reaches `target` only once it is complete, since
+        // initializing it can raise or yield and `target` may be a variable other code reads.
+        uint8_t object = defaultForm && !hasArgument ? target : allocReg(expr, 2u);
+
+        if (hasArgument)
+            compileExprTemp(expr->args.data[0], uint8_t(object + 1));
+
+        uint8_t classReg = compileClassOperand(callee, rs);
+
+        setDebugLine(expr);
+
+        if (defaultForm)
+        {
+            bytecode.emitABC(LOP_NEWOBJECT, object, classReg, LBC_NEWOBJECT_DEFAULT);
+            bytecode.emitAux(uint32_t(hasArgument));
+        }
+        else
+        {
+            bytecode.emitABC(LOP_NEWOBJECT, object, classReg, LBC_NEWOBJECT_ALLOC);
+            bytecode.emitAux(0);
+
+            compileTraitInit(decl, object);
+
+            if (computedDefaults)
+            {
+                for (const auto& [prop, slot] : fields)
+                {
+                    AstExpr* value = prop->defaultValue;
+                    if (!value)
+                        continue;
+
+                    RegScope rsValue(this);
+                    setDebugLine(value);
+                    uint8_t valueReg = compileExprAuto(value, rsValue);
+
+                    bytecode.emitABC(LOP_SETOBJECTMEMBER, valueReg, object, 0);
+                    bytecode.emitAux(slot);
+                }
+            }
+
+            if (hasArgument)
+            {
+                setDebugLine(expr);
+                bytecode.emitABC(LOP_NEWOBJECT, object, classReg, LBC_NEWOBJECT_APPLY);
+                bytecode.emitAux(1);
+            }
+        }
+
+        if (object != target)
+            bytecode.emitABC(LOP_MOVE, target, object, 0);
 
         return true;
+    }
+
+    // Luwu Classes (rfcs/classes): sets the class whose constructor is being compiled, for the rest of the scope
+    struct ConstructorScope
+    {
+        Compiler* self;
+        AstStatClass* previous;
+
+        ConstructorScope(Compiler* self, AstStatClass* decl)
+            : self(self)
+            , previous(self->constructorBeingCompiled)
+        {
+            self->constructorBeingCompiled = decl;
+        }
+
+        ~ConstructorScope()
+        {
+            self->constructorBeingCompiled = previous;
+        }
+    };
+
+    // Luwu Classes (rfcs/classes): the body of `decl`'s constructor (see Class::constructor). It constructs the class
+    // the way a call site in the class's module does, and never by calling the class, which would run the constructor
+    // again. The constructor is in the class's scope, so initializers and defaults that read other locals can be
+    // evaluated in it, which a call site elsewhere can't do (constructorBeingCompiled).
+    // - A primary constructor stores its fields directly (FIELDS, or ALLOC for a class with traits), or calls the
+    //   `__init` synthesized from it when an initializer can't move (a function literal).
+    // - An explicit `__init` is called with the constructor's arguments (INIT).
+    // - A class without `__init` takes the POD constructor's steps (tryCompileNewObjectPod).
+    void compileClassConstructor(AstStatClass* decl)
+    {
+        const ClassConstructor* constructor = classConstructors.find(decl);
+        LUAU_ASSERT(constructor);
+        AstExprCall* construction = constructor->construction;
+
+        ConstructorScope scope(this, decl);
+        RegScope rs(this);
+        uint8_t object = allocReg(construction, 1u);
+
+        bool hasInit = decl->primaryConstructor || findClassInit(decl);
+        bool expanded = decl->primaryConstructor && tryCompileNewObjectFieldParameters(construction, decl, object);
+
+        if (!expanded && hasInit)
+        {
+            compileNewObjectInit(construction, object);
+        }
+        else if (!expanded)
+        {
+            [[maybe_unused]] bool compiled = tryCompileNewObjectPod(construction, decl, object);
+            LUAU_ASSERT(compiled);
+        }
+
+        setDebugLine(construction);
+        bytecode.emitABC(LOP_RETURN, object, 2, 0);
     }
 
     void compileExprCall(AstExprCall* expr, uint8_t target, uint8_t targetCount, bool targetTop = false, bool multRet = false)
@@ -4090,6 +4882,13 @@ struct Compiler
             {
                 selfreg = uint8_t(reg);
             }
+            else if (fi->qualifiedTrait)
+            {
+                // Luwu Traits (rfcs/classes/traits.md): GETQUALIFIED reads the trait from `regs`, so the receiver goes
+                // where the call takes it
+                selfreg = uint8_t(regs + 1);
+                compileExprTempTop(fi->expr, selfreg);
+            }
             else
             {
                 // Note: to be able to compile very deeply nested self call chains (obj:method1():method2():...), we need to be able to do this in
@@ -4099,6 +4898,12 @@ struct Compiler
 
                 compileExprTempTop(fi->expr, selfreg);
             }
+
+            // Luwu Traits (rfcs/classes/traits.md): the trait of `obj:Trait:name(...)` goes in the function's register
+            if (fi->selfQualified)
+                bytecode.emitABC(LOP_MOVE, regs, selfreg, 0);
+            else if (fi->qualifiedTrait)
+                compileExprTemp(fi->qualifiedTrait, regs);
         }
         else if (bfid < 0)
         {
@@ -4127,10 +4932,22 @@ struct Compiler
             if (cid < 0)
                 CompileError::raise(fi->location, "Exceeded constant limit; simplify the code to compile");
 
-            bytecode.emitABC(LOP_NAMECALL, regs, selfreg, uint8_t(BytecodeBuilder::getStringHash(iname)));
-            bytecode.emitAux(cid);
+            if (fi->qualifiedTrait)
+            {
+                // Luwu Traits (rfcs/classes/traits.md): `obj:Trait:name(...)`; the trait is in `regs`
+                bytecode.emitABC(LOP_GETQUALIFIED, regs, selfreg, regs);
+                bytecode.emitAux(cid);
 
-            hintTemporaryExprRegType(fi->expr, selfreg, LBC_TYPE_TABLE, /* instLength */ 2);
+                if (selfreg != regs + 1)
+                    bytecode.emitABC(LOP_MOVE, uint8_t(regs + 1), selfreg, 0);
+            }
+            else
+            {
+                bytecode.emitABC(LOP_NAMECALL, regs, selfreg, uint8_t(BytecodeBuilder::getStringHash(iname)));
+                bytecode.emitAux(cid);
+
+                hintTemporaryExprRegType(fi->expr, selfreg, LBC_TYPE_TABLE, /* instLength */ 2);
+            }
         }
         else if (bfid >= 0)
         {
@@ -4227,6 +5044,10 @@ struct Compiler
     {
         RegScope rs(this);
 
+        if (activeFunctionCopies)
+            if (AstExprFunction* const* copy = activeFunctionCopies->find(expr))
+                expr = *copy;
+
         const Function* f = functions.find(expr);
         LUAU_ASSERT(f);
 
@@ -4310,6 +5131,874 @@ struct Compiler
         return closureEdges.size() - 1;
     }
 
+    // Luwu Traits (rfcs/classes/traits.md): if `expr` (an `implements` or `needs` entry) names a trait declared earlier
+    // in this file, returns that trait's declaration; otherwise nullptr. Trait names parse as globals but compile to
+    // reads of the declaration's const binding (classLocals), so a name bound to the trait always evaluates to it.
+    AstStatClass* sameFileTrait(AstExpr* expr)
+    {
+        AstExprGlobal* global = expr->as<AstExprGlobal>();
+        AstStatClass* const* trait = global ? traitByName.find(global->name) : nullptr;
+        if (!trait)
+            return nullptr;
+
+        AstLocal* const* binding = classLocals.find(global->name);
+        bool namesTheTrait = binding && *binding == (*trait)->name;
+
+        return namesTheTrait ? *trait : nullptr;
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): the same-file traits `cls` implements, in the order luaR_collecttraits
+    // attaches them at runtime: the traits in `cls`'s `implements` list first, then the traits they need, breadth
+    // first, without duplicates.
+    // - A needed trait with parameters is skipped: only the class's own `implements` entry can pass its arguments.
+    // - Traits from other modules are skipped. The compiler can't see which traits those need. `complete` is false then.
+    //   It's also false for a trait listed twice. The runtime refuses that.
+    std::vector<AstStatClass*> sameFileTraits(AstStatClass* cls, bool& complete)
+    {
+        std::vector<AstStatClass*> traits;
+        DenseHashSet<AstStatClass*> seen{nullptr};
+        complete = true;
+
+        for (const AstClassTraitRef& ref : cls->implements)
+        {
+            AstStatClass* trait = sameFileTrait(ref.trait);
+            complete &= trait && !seen.contains(trait);
+
+            if (trait && !seen.contains(trait))
+            {
+                seen.insert(trait);
+                traits.push_back(trait);
+            }
+        }
+
+        for (size_t i = 0; i < traits.size(); ++i)
+        {
+            for (const AstClassTraitRef& ref : traits[i]->needs)
+            {
+                AstStatClass* needed = sameFileTrait(ref.trait);
+                complete &= needed != nullptr;
+
+                if (needed && !traitHasParameters(needed) && !seen.contains(needed))
+                {
+                    seen.insert(needed);
+                    traits.push_back(needed);
+                }
+            }
+        }
+
+        return traits;
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): what the compiler knows about how `cls` initializes its trait fields when every
+    // trait it gets is declared in this file, so construction can do that work inline instead of running INITTRAITS
+    // (compileInlinedTraitInit). It mirrors the runtime, which builds the same layout and order at implement time.
+    struct TraitInitPlan
+    {
+        // The traits in the order INITTRAITS runs their initializers: a trait's needed traits before it
+        // (luaR_pushtraitinitorder), so an overriding trait writes a field last
+        std::vector<AstStatClass*> initOrder;
+        // Where each field a trait provides lives in the class's layout: the class's own slot when the class overrides
+        // it, otherwise the slot luaR_implementtraits appends for it after the class's own fields
+        DenseHashMap<AstName, uint32_t> fieldSlots{AstName()};
+        // The fields declared more than once: by the class and a trait, or by traits that need each other
+        DenseHashSet<AstName> overridden{AstName()};
+        // Where each per-object scoped field of a trait lives, keyed by the trait's property: the class's own slot when the
+        // class gives it a value, otherwise the unnamed slot luaR_implementtraits appends after every named field
+        DenseHashMap<const AstClassProperty*, uint32_t> scopedSlots{nullptr};
+    };
+
+    // Luwu Traits (rfcs/classes/traits.md): a trait's fields in its shape's order (compileClassDeclaration):
+    // the body's provided fields, then the parameters the body doesn't restate. A parameter's entry has no property.
+    // An `expect` field restates a parameter too, so the parameter provides no field, as in luaR_implementtraits.
+    static std::vector<std::pair<AstName, const AstClassProperty*>> traitProvidedFields(AstStatClass* trait)
+    {
+        std::vector<std::pair<AstName, const AstClassProperty*>> fields;
+
+        for (const AstClassMember& member : trait->members)
+            if (const AstClassProperty* prop = member.get_if<AstClassProperty>(); prop && !prop->expectLocation && isObjectField(*prop))
+                fields.emplace_back(prop->name, prop);
+
+        if (trait->primaryConstructor)
+        {
+            for (AstLocal* param : trait->primaryConstructor->args)
+            {
+                if (!classBodyDeclaresProperty(trait, param->name))
+                    fields.emplace_back(param->name, nullptr);
+            }
+        }
+
+        return fields;
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): a trait with parameters is only implemented when the class lists it with its
+    // arguments; one that is only needed is skipped (luaR_collecttraits)
+    static bool traitHasParameters(AstStatClass* trait)
+    {
+        return trait->primaryConstructor && trait->primaryConstructor->args.size > 0;
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): whether same-file trait `from` needs `to`, directly or through others
+    bool sameFileTraitNeeds(AstStatClass* from, AstStatClass* to)
+    {
+        std::vector<AstStatClass*> pending{from};
+        DenseHashSet<AstStatClass*> seen{nullptr};
+
+        while (!pending.empty())
+        {
+            AstStatClass* trait = pending.back();
+            pending.pop_back();
+
+            if (seen.contains(trait))
+                continue;
+
+            seen.insert(trait);
+
+            for (const AstClassTraitRef& ref : trait->needs)
+            {
+                AstStatClass* needed = sameFileTrait(ref.trait);
+                if (needed == to)
+                    return true;
+
+                if (needed)
+                    pending.push_back(needed);
+            }
+        }
+
+        return false;
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): the trait in `providers` that needs every other one. When they all provide a
+    // member, the class gets the one from this trait (luaR_overridingtrait). The class statement raises when this is null.
+    AstStatClass* overridingTrait(const std::vector<AstStatClass*>& providers)
+    {
+        for (AstStatClass* candidate : providers)
+        {
+            bool needsAll = std::all_of(
+                providers.begin(),
+                providers.end(),
+                [&](AstStatClass* other)
+                {
+                    return other == candidate || sameFileTraitNeeds(candidate, other);
+                }
+            );
+
+            if (needsAll)
+                return candidate;
+        }
+
+        return nullptr;
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): appends `trait` to `order` after the traits it needs, as luaR_pushtraitinitorder
+    // does at runtime
+    void appendTraitInitOrder(AstStatClass* trait, DenseHashSet<AstStatClass*>& done, std::vector<AstStatClass*>& order)
+    {
+        done.insert(trait);
+
+        for (const AstClassTraitRef& ref : trait->needs)
+        {
+            AstStatClass* needed = sameFileTrait(ref.trait);
+            bool pending = needed && !traitHasParameters(needed) && !done.contains(needed);
+
+            if (pending)
+                appendTraitInitOrder(needed, done, order);
+        }
+
+        order.push_back(trait);
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): `cls`'s TraitInitPlan, or nullptr when the compiler can't know it: a trait comes
+    // from another module, or the class statement raises when it implements its traits (a trait listed twice, a field
+    // provided by two traits neither of which needs the other, a field the class declares as a function).
+    std::unique_ptr<TraitInitPlan> buildTraitInitPlan(AstStatClass* cls)
+    {
+        // The fields of the first trait here come first in an object. The fields of the next trait follow.
+        std::vector<AstStatClass*> attached;
+        if (cls->implements.size > 0)
+        {
+            const ClassTraits* known = classTraits.find(cls);
+            if (!known || !known->complete)
+                return nullptr;
+
+            attached = known->traits;
+        }
+
+        auto plan = std::make_unique<TraitInitPlan>();
+
+        // the class's own fields keep the first slots: its body's fields, then the parameters the body doesn't restate
+        DenseHashSet<AstName> ownMethods{AstName()};
+        uint32_t ownFields = 0;
+
+        for (const AstClassMember& member : cls->members)
+        {
+            if (const AstClassProperty* prop = member.get_if<AstClassProperty>(); prop && isObjectField(*prop))
+                plan->fieldSlots[prop->name] = ownFields++;
+            else if (prop)
+                ownMethods.insert(prop->name);
+            else if (const AstClassMethod* method = member.get_if<AstClassMethod>(); method && !method->qualifiedTrait)
+                ownMethods.insert(method->functionName);
+        }
+
+        if (cls->primaryConstructor)
+        {
+            for (AstLocal* param : cls->primaryConstructor->args)
+                if (!plan->fieldSlots.contains(param->name))
+                    plan->fieldSlots[param->name] = ownFields++;
+        }
+
+        // every trait that provides each field the class doesn't declare, in attach order
+        std::vector<AstName> providedNames;
+        DenseHashMap<AstName, std::vector<AstStatClass*>> providers{AstName()};
+
+        for (AstStatClass* trait : attached)
+        {
+            for (const auto& [name, prop] : traitProvidedFields(trait))
+            {
+                if (ownMethods.contains(name))
+                    return nullptr;
+
+                if (plan->fieldSlots.contains(name) && !providers.contains(name))
+                {
+                    // the class's own field overrides it
+                    plan->overridden.insert(name);
+                    continue;
+                }
+
+                std::vector<AstStatClass*>& list = providers[name];
+                if (list.empty())
+                    providedNames.push_back(name);
+                list.push_back(trait);
+            }
+        }
+
+        // the provider that needs every other one places the field (luaR_overridingtrait)
+        DenseHashMap<AstName, AstStatClass*> winners{AstName()};
+
+        for (AstName name : providedNames)
+        {
+            const std::vector<AstStatClass*>& list = providers[name];
+            AstStatClass* winner = overridingTrait(list);
+            if (!winner)
+                return nullptr;
+
+            winners[name] = winner;
+            if (list.size() > 1)
+                plan->overridden.insert(name);
+        }
+
+        // each winner's fields are appended when the runtime reaches that trait (luaR_implementtraits), after the class's own
+        // unnamed slots for its scoped values
+        std::vector<std::pair<const AstClassProperty*, uint32_t>> ownScoped = classScopedValueSlots(cls);
+        uint32_t nextSlot = ownFields + uint32_t(ownScoped.size());
+
+        for (AstStatClass* trait : attached)
+        {
+            for (const auto& [name, prop] : traitProvidedFields(trait))
+            {
+                AstStatClass* const* winner = winners.find(name);
+                if (winner && *winner == trait)
+                    plan->fieldSlots[name] = nextSlot++;
+            }
+        }
+
+        // Luwu Traits (rfcs/classes/traits.md): the per-object scoped fields, in the order luaR_implementqualified places them.
+        // The class's scoped values name their traits, which have to be ones the plan knows.
+        for (const auto& [value, slot] : ownScoped)
+        {
+            AstStatClass* trait = sameFileTrait(value->qualifiedTrait);
+            const AstClassProperty* field = trait ? findScopedField(trait, value->name) : nullptr;
+            bool perObject = field && isScopedPerObject(*field);
+            bool known = perObject && std::find(attached.begin(), attached.end(), trait) != attached.end();
+            if (!known)
+                return nullptr;
+
+            plan->scopedSlots[field] = slot;
+        }
+
+        for (AstStatClass* trait : attached)
+        {
+            for (const AstClassMember& member : trait->members)
+            {
+                const AstClassProperty* prop = member.get_if<AstClassProperty>();
+                bool perObject = prop && prop->scopedLocation && isScopedPerObject(*prop);
+                if (perObject && !plan->scopedSlots.contains(prop))
+                    plan->scopedSlots[prop] = nextSlot++;
+            }
+        }
+
+        DenseHashSet<AstStatClass*> done{nullptr};
+        for (const AstClassTraitRef& ref : cls->implements)
+        {
+            AstStatClass* trait = sameFileTrait(ref.trait);
+            if (!done.contains(trait))
+                appendTraitInitOrder(trait, done, plan->initOrder);
+        }
+
+        return plan;
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): `cls`'s TraitInitPlan, computed once
+    const TraitInitPlan* traitInitPlan(AstStatClass* cls)
+    {
+        auto it = traitInitPlans.find(cls);
+        if (it == traitInitPlans.end())
+            it = traitInitPlans.emplace(cls, buildTraitInitPlan(cls)).first;
+
+        return it->second.get();
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): whether the traits' initializers can be compiled where construction runs, with
+    // the same meaning they have in the trait: the rules of a primary constructor's initializers (PrimaryInitInlineCheck),
+    // with the trait's parameters as the names it binds
+    bool traitInitInlinable(const TraitInitPlan& plan)
+    {
+        AstStatClass* siteClass = lexicalClassOf(currentFunction);
+
+        for (AstStatClass* trait : plan.initOrder)
+        {
+            DenseHashSet<AstLocal*> parameters{nullptr};
+            if (trait->primaryConstructor)
+            {
+                for (AstLocal* param : trait->primaryConstructor->args)
+                    parameters.insert(param);
+            }
+
+            auto movable = [&](AstExpr* expr)
+            {
+                return initializerMovable(trait, siteClass, expr, parameters);
+            };
+
+            if (trait->primaryConstructor)
+            {
+                for (AstExpr* paramDefault : trait->primaryConstructor->argsDefaults)
+                    if (paramDefault && !movable(paramDefault))
+                        return false;
+            }
+
+            for (const auto& [name, prop] : traitProvidedFields(trait))
+                if (prop && prop->defaultValue && !movable(prop->defaultValue))
+                    return false;
+
+            for (const AstClassMember& member : trait->members)
+            {
+                const AstClassProperty* prop = member.get_if<AstClassProperty>();
+                if (prop && isComputedScopedObjectField(*prop) && !movable(prop->defaultValue))
+                    return false;
+            }
+        }
+
+        return true;
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): what INITTRAITS does, compiled inline. Each trait in
+    // dependency order binds its parameters to its `implements` arguments (evaluated from `argBase`, in list order) and its
+    // parameter defaults, then stores its computed fields at their slots. Its constant fields are already in place from
+    // allocation, except an overridden one, which is stored again so the overriding value lands last. For a class with
+    // no `__init`, whose own constant defaults come only from allocation, an overriding constant is stored once more after
+    // the traits, which INITTRAITS does with Class::constantoverrides.
+    void compileInlinedTraitInit(AstStatClass* cls, const TraitInitPlan& plan, uint8_t objectReg, uint8_t argBase)
+    {
+        auto storeRegister = [&](AstName name, uint8_t reg)
+        {
+            const uint32_t* slot = plan.fieldSlots.find(name);
+            LUAU_ASSERT(slot);
+
+            bytecode.emitABC(LOP_SETOBJECTMEMBER, reg, objectReg, 0);
+            bytecode.emitAux(*slot);
+        };
+
+        auto storeSlot = [&](uint32_t slot, AstExpr* value)
+        {
+            RegScope rsValue(this);
+            uint8_t reg = allocReg(value, 1u);
+            compileExprTemp(value, reg);
+
+            bytecode.emitABC(LOP_SETOBJECTMEMBER, reg, objectReg, 0);
+            bytecode.emitAux(slot);
+        };
+
+        auto storeField = [&](AstName name, AstExpr* value)
+        {
+            const uint32_t* slot = plan.fieldSlots.find(name);
+            LUAU_ASSERT(slot);
+            storeSlot(*slot, value);
+        };
+
+        for (AstStatClass* trait : plan.initOrder)
+        {
+            // the trait's own `implements` entry's arguments, if the class lists it with any
+            size_t argOffset = 0;
+            size_t argCount = 0;
+
+            for (const AstClassTraitRef& ref : cls->implements)
+            {
+                if (sameFileTrait(ref.trait) == trait)
+                {
+                    argCount = ref.args.size;
+                    break;
+                }
+
+                argOffset += ref.args.size;
+            }
+
+            RegScope rsTrait(this);
+            size_t oldLocals = localStack.size();
+
+            if (AstClassPrimaryConstructor* params = trait->primaryConstructor)
+            {
+                for (size_t i = 0; i < params->args.size; ++i)
+                {
+                    AstExpr* paramDefault = params->argsDefaults.data[i];
+                    uint8_t reg = allocReg(trait, 1u);
+
+                    if (i < argCount)
+                    {
+                        bytecode.emitABC(LOP_MOVE, reg, uint8_t(argBase + argOffset + i), 0);
+
+                        // a nil argument still takes the parameter's default, as the copy's prologue would
+                        if (paramDefault)
+                            compileDefaultIfNil(paramDefault, reg);
+                    }
+                    else if (paramDefault)
+                    {
+                        compileExprTemp(paramDefault, reg);
+                    }
+                    else
+                    {
+                        bytecode.emitABC(LOP_LOADNIL, reg, 0, 0);
+                    }
+
+                    pushLocal(params->args.data[i], reg, kDefaultAllocPc);
+                }
+            }
+
+            auto initField = [&](AstName name, const AstClassProperty* prop)
+            {
+                bool constant = prop && isTraitConstantField(*prop);
+                if (constant && !plan.overridden.contains(name))
+                    return;
+
+                if (prop && prop->defaultValue)
+                {
+                    storeField(name, prop->defaultValue);
+                    return;
+                }
+
+                // a body field without a default restates the parameter it is named after, as does a parameter's own field
+                AstLocal* param = primaryConstructorParam(trait, name);
+                LUAU_ASSERT(param);
+                storeRegister(name, uint8_t(getLocalReg(param)));
+            };
+
+            // in `__traitinit`'s order: the body's fields with the computed per-object scoped fields among them, then the
+            // parameters the body doesn't restate
+            std::vector<std::pair<AstName, const AstClassProperty*>> fields = traitProvidedFields(trait);
+            size_t nextField = 0;
+
+            for (const AstClassMember& member : trait->members)
+            {
+                const AstClassProperty* prop = member.get_if<AstClassProperty>();
+                if (prop && isComputedScopedObjectField(*prop))
+                {
+                    const uint32_t* slot = plan.scopedSlots.find(prop);
+                    LUAU_ASSERT(slot);
+                    storeSlot(*slot, prop->defaultValue);
+                }
+                else if (prop && nextField < fields.size() && fields[nextField].second == prop)
+                {
+                    initField(fields[nextField].first, prop);
+                    nextField++;
+                }
+            }
+
+            for (; nextField < fields.size(); nextField++)
+                initField(fields[nextField].first, fields[nextField].second);
+
+            popLocals(oldLocals);
+        }
+
+        // see above: an overriding constant of a class without `__init`
+        bool ownDefaultsOnlyAtAllocation = !cls->primaryConstructor && !findClassInit(cls) && !classPodDefaultsFn.contains(cls);
+        if (!ownDefaultsOnlyAtAllocation)
+            return;
+
+        for (const AstClassMember& member : cls->members)
+        {
+            const AstClassProperty* prop = member.get_if<AstClassProperty>();
+            if (prop && isObjectField(*prop) && prop->defaultValue && plan.overridden.contains(prop->name))
+                storeField(prop->name, prop->defaultValue);
+        }
+
+        // ...and so is a constant scoped value whose trait computed its own default above
+        for (const auto& [value, slot] : classScopedValueSlots(cls))
+        {
+            const AstClassProperty* field = findScopedField(sameFileTrait(value->qualifiedTrait), value->name);
+            if (isComputedScopedObjectField(*field))
+                storeSlot(slot, value->defaultValue);
+        }
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): the scoped field `name` of `trait`, if it declares one
+    static const AstClassProperty* findScopedField(AstStatClass* trait, AstName name)
+    {
+        for (const AstClassMember& member : trait->members)
+        {
+            const AstClassProperty* prop = member.get_if<AstClassProperty>();
+            if (prop && prop->scopedLocation && prop->name == name)
+                return prop;
+        }
+
+        return nullptr;
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): whether constructing `cls` has no trait fields to initialize, so construction
+    // can leave out INITTRAITS. That takes knowing every trait it gets (traitInitPlan): a trait from another module could
+    // have anything.
+    bool traitsNeedNoInit(AstStatClass* cls)
+    {
+        const TraitInitPlan* plan = traitInitPlan(cls);
+        if (!plan)
+            return false;
+
+        return std::none_of(
+            plan->initOrder.begin(),
+            plan->initOrder.end(),
+            [&](AstStatClass* trait)
+            {
+                return traitInitFn.contains(trait);
+            }
+        );
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): how many `implements` arguments `cls` passes, over all its entries
+    static size_t implementsArgCount(AstStatClass* cls)
+    {
+        size_t count = 0;
+        for (const AstClassTraitRef& ref : cls->implements)
+            count += ref.args.size;
+
+        return count;
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): whether compileTraitInit has nothing to emit for `cls`: no `implements`
+    // argument to evaluate, and no trait field to initialize
+    bool traitInitDoesNothing(AstStatClass* cls)
+    {
+        return implementsArgCount(cls) == 0 && traitsNeedNoInit(cls);
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): initializes the trait fields of the object in `objectReg`, an instance of
+    // `cls` under construction. Evaluates every `implements` argument, one value each and in list order, then runs the
+    // traits' initializers with them: inline when the compiler knows them (compileInlinedTraitInit), otherwise in a loop
+    // that calls each one (INITTRAITS). Construction code calls this between allocating the object and initializing the
+    // class's own fields, which come later so they can override the traits'.
+    void compileTraitInit(AstStatClass* cls, uint8_t objectReg)
+    {
+        if (traitInitDoesNothing(cls))
+            return;
+
+        size_t argCount = implementsArgCount(cls);
+        const TraitInitPlan* plan = traitInitPlan(cls);
+        bool inlined = plan && traitInitInlinable(*plan);
+
+        RegScope rs(this);
+
+        // the loop's state: how many initializers have run, the object, then the arguments (see LOP_INITTRAITS)
+        uint8_t state = inlined ? 0 : allocReg(cls, unsigned(2 + argCount));
+        uint8_t argBase = inlined ? 0 : uint8_t(state + 2);
+
+        if (inlined && argCount > 0)
+            argBase = allocReg(cls, unsigned(argCount));
+
+        size_t next = 0;
+        for (const AstClassTraitRef& ref : cls->implements)
+            for (AstExpr* arg : ref.args)
+                compileExprTemp(arg, uint8_t(argBase + next++));
+
+        if (inlined)
+        {
+            compileInlinedTraitInit(cls, *plan, objectReg, argBase);
+            return;
+        }
+
+        // each initializer's call frame: the initializer, the object, then its arguments
+        uint8_t frame = allocReg(cls, unsigned(2 + argCount));
+
+        bytecode.emitABC(LOP_MOVE, uint8_t(state + 1), objectReg, 0);
+        bytecode.emitAD(LOP_LOADN, state, 0);
+
+        setDebugLine(cls);
+        size_t loopLabel = bytecode.emitLabel();
+        bytecode.emitAD(LOP_INITTRAITS, state, 0);
+        bytecode.emitABC(LOP_CALL, frame, uint8_t(argCount + 2), 1);
+
+        size_t backLabel = bytecode.emitLabel();
+        bytecode.emitAD(LOP_JUMPBACK, 0, 0);
+
+        size_t exitLabel = bytecode.emitLabel();
+        patchJump(cls, loopLabel, exitLabel);
+        patchJump(cls, backLabel, loopLabel);
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): `cls`'s copy of the trait function `function`, whose name is at `nameLocation`.
+    // - The copy is a second AstExprFunction over the same body. Every analysis of the body applies to it unchanged,
+    //   and its line info points into the trait, where the code is written, so errors and breakpoints do too.
+    // - It compiles as a method of `cls`, which is what it is at runtime: the VM stamps it with the class
+    //   (luaR_addclassmember). Its `self` check is against the class, and the fields the class declares itself are at
+    //   offsets the compiler knows.
+    // - The functions nested in it are copied as well (see FunctionCopies). The copies go in `functionsToCompile` in
+    //   the order gatherFunctionsIn gives, nested functions first.
+    AstExprFunction* copyTraitFunction(
+        AstStatClass* cls,
+        AstExprFunction* function,
+        const Location& nameLocation,
+        Allocator& allocator,
+        std::vector<AstExprFunction*>& functionsToCompile
+    )
+    {
+        std::vector<AstExprFunction*> originals;
+        gatherFunctionsIn(function, originals);
+
+        functionCopySets.push_back(std::make_unique<FunctionCopies>(nullptr));
+        FunctionCopies& copies = *functionCopySets.back();
+
+        for (AstExprFunction* original : originals)
+        {
+            AstExprFunction* copy = allocator.alloc<AstExprFunction>(*original);
+
+            copies[original] = copy;
+            functionCopiesOf[copy] = &copies;
+            copiedFunctionOriginal[copy] = original;
+            classLexicalOwner[copy] = cls;
+            functionsToCompile.push_back(copy);
+        }
+
+        AstExprFunction* copy = copies[function];
+
+        if (const SelfClassCheck* check = classMethodSelfChecks.find(function))
+        {
+            // read before inserting, which may move the entry `check` points to
+            AstName methodName = check->methodName;
+            AstExpr* classExpr = allocator.alloc<AstExprLocal>(nameLocation, cls->name, /* upvalue= */ true);
+
+            classMethodSelfChecks[copy] = SelfClassCheck{classExpr, methodName};
+            classMethodOwner[copy] = cls;
+        }
+
+        return copy;
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): for each class, creates its copy of every function it gets from a trait declared
+    // earlier in this file (ClassTraits::copies). Those copies are compiled ahead of time and can run natively.
+    // - Why: each class implementing a trait runs its own copy of the trait's functions, as a method of that class. Without
+    //   this, the VM makes those copies at runtime (luaR_copytraitfunction), and a VM-made copy is never natively compiled.
+    //   A copy made here is an ordinary proto of this module, compiled as a method of its class: `self` is checked against
+    //   that class, and the class's own fields are at offsets the compiler knows.
+    // - The VM still decides which member each copy becomes (LBC_NEWCLASSMEMBER_TRAITCOPY), so overriding, `final` and
+    //   name clashes behave exactly as they do for a trait from another module.
+    // - Copies every function with a body, including defaults the class overrides: an override can still call the trait's
+    //   version with `Trait.method(self)`, and that runs the trait's code through this copy. Skips `expect` functions
+    //   (no body), and `own` functions (a factory's `__create` and the `__implemented` hook among them), which belong
+    //   to the trait, not the class.
+    // - Also copies each trait's `__traitinit`, which construction runs for every object (LOP_INITTRAITS), so the trait's
+    //   fields are computed natively too.
+    // Luwu Traits (rfcs/classes/traits.md): whether a trait has a member that the traits needing it get a copy of, or have to
+    // define as their own (`expect trait to implement own`)
+    static bool hasMembersForTraits(AstStatClass* trait)
+    {
+        for (const AstClassMember& member : trait->members)
+        {
+            const AstClassMemberModifiers& modifiers = member.modifiers();
+            bool ownExpectation = modifiers.expectTarget == AstClassExpectTarget::Trait && modifiers.placement == kOwnPlacement;
+            if (modifiers.placement.isPlacedOn(PlacementWord::Traits) || ownExpectation)
+                return true;
+        }
+
+        return false;
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): where each trait that needs others gets its copies of their `inherit(traits)`
+    // members (LBC_NEWCLASSMEMBER_RESOLVETRAITCOPIES): right after the last statement among its own and those of the
+    // same-file traits it needs, directly or through others, once they all exist. A trait needing one from another
+    // module, through an expression the compiler can't follow, is resolved there too, since that module's traits exist by
+    // then. Traits whose needs have nothing to copy are left to resolve when first read.
+    void planTraitCopyResolution(AstStatBlock* root)
+    {
+        DenseHashMap<AstStatClass*, size_t> position{nullptr};
+        for (size_t i = 0; i < root->body.size; ++i)
+            if (AstStatClass* decl = root->body.data[i]->as<AstStatClass>())
+                position[decl] = i;
+
+        for (size_t i = 0; i < root->body.size; ++i)
+        {
+            AstStatClass* trait = root->body.data[i]->as<AstStatClass>();
+            if (!trait || !trait->isTrait || trait->needs.size == 0)
+                continue;
+
+            std::vector<AstStatClass*> closure{trait};
+            DenseHashSet<AstStatClass*> seen{nullptr};
+            seen.insert(trait);
+            bool reachesElsewhere = false;
+            bool anyCopies = false;
+            AstStatClass* last = trait;
+
+            for (size_t c = 0; c < closure.size(); ++c)
+            {
+                for (const AstClassTraitRef& ref : closure[c]->needs)
+                {
+                    AstStatClass* needed = sameFileTrait(ref.trait);
+                    reachesElsewhere |= !needed;
+
+                    if (!needed || seen.contains(needed))
+                        continue;
+
+                    seen.insert(needed);
+                    closure.push_back(needed);
+                    anyCopies |= hasMembersForTraits(needed);
+
+                    const size_t* at = position.find(needed);
+                    if (at && *at > *position.find(last))
+                        last = needed;
+                }
+            }
+
+            if (anyCopies || reachesElsewhere)
+                traitCopyResolution[last].push_back(trait);
+        }
+    }
+
+    // - The first `written` entries of `functionsToCompile` are the functions in the source, sorted by where they end. The
+    //   copies of a class go before the first function that ends after the class. A call can only inline a function that is
+    //   already compiled.
+    void buildTraitFunctionCopies(
+        AstStatBlock* root,
+        Allocator& allocator,
+        std::vector<AstExprFunction*>& functionsToCompile,
+        size_t written
+    )
+    {
+        std::vector<AstExprFunction*> ordered;
+        ordered.reserve(functionsToCompile.size());
+        size_t next = 0;
+
+        for (AstStat* stat : root->body)
+        {
+            AstStatClass* decl = stat->as<AstStatClass>();
+
+            if (!decl)
+                continue;
+
+            if (decl->isTrait)
+            {
+                traitByName[decl->name->name] = decl;
+                continue;
+            }
+
+            if (decl->implements.size == 0)
+                continue;
+
+            for (; next < written && functionsToCompile[next]->location.end <= decl->location.end; ++next)
+                ordered.push_back(functionsToCompile[next]);
+
+            ClassTraits known;
+            known.traits = sameFileTraits(decl, known.complete);
+
+            for (AstStatClass* trait : known.traits)
+            {
+                for (const AstClassMember& member : trait->members)
+                {
+                    const AstClassMethod* method = member.get_if<AstClassMethod>();
+
+                    // a version of a needed trait's scoped member (`function Json.detect`) is copied by the VM, which
+                    // picks which trait's version a class gets
+                    if (!method || method->expectLocation || method->placement.isTraitAlone() || method->qualifiedTrait)
+                        continue;
+
+                    AstExprFunction* copy = copyTraitFunction(decl, method->function, method->nameLocation, allocator, ordered);
+                    known.copies.push_back({trait, method->functionName, copy, method->scopedLocation.has_value(), method->placement.isObjectsOnly()});
+                }
+
+                // the trait's initializer too, which construction runs (LOP_INITTRAITS)
+                if (AstExprFunction* const* init = traitInitFn.find(trait))
+                {
+                    AstExprFunction* copy = copyTraitFunction(decl, *init, trait->name->location, allocator, ordered);
+                    known.copies.push_back({trait, names.getOrAdd("__traitinit"), copy});
+                }
+            }
+
+            classTraits[decl] = std::move(known);
+        }
+
+        ordered.insert(ordered.end(), functionsToCompile.begin() + next, functionsToCompile.end());
+        functionsToCompile = std::move(ordered);
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): the placement bits of a class's or trait's function
+    static uint32_t classFunctionPlacementFlags(const AstClassMethod& method)
+    {
+        uint32_t flags = method.placement.memberFlags();
+
+        // a scoped function is placed like any other, in the trait's slot of the class
+        if (method.scopedLocation && method.placement != kOwnPlacement)
+            flags |= LBC_CLASSMEMBER_SCOPED;
+
+        return flags;
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): who may provide an expected member, a LuauClassExpectTarget or 0 for anyone
+    static uint8_t expectTargetOf(AstClassExpectTarget target)
+    {
+        switch (target)
+        {
+        case AstClassExpectTarget::Class:
+            return LBC_EXPECTTARGET_CLASS;
+        case AstClassExpectTarget::Trait:
+            return LBC_EXPECTTARGET_TRAIT;
+        case AstClassExpectTarget::Any:
+            break;
+        }
+
+        return 0;
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): the bits of a field on the class value
+    static uint32_t classFieldFlags(AstStatClass* decl, const AstClassProperty& prop)
+    {
+        uint32_t flags = LBC_CLASSMEMBER_FIELD | prop.placement.memberFlags();
+        if (prop.scopedLocation)
+            flags |= LBC_CLASSMEMBER_SCOPED;
+        if (prop.visibility == AstClassMemberVisibility::Private)
+            flags |= LBC_CLASSMEMBER_PRIVATE;
+        if (prop.isConst)
+            flags |= LBC_CLASSMEMBER_CONST;
+        if (prop.defaultValue)
+            flags |= LBC_CLASSMEMBER_HASDEFAULT;
+        if (prop.expectLocation)
+            flags |= LBC_CLASSMEMBER_EXPECTED;
+        if (decl->isTrait && prop.finalLocation)
+            flags |= LBC_CLASSMEMBER_FINAL | LBC_CLASSMEMBER_CONST;
+        return flags;
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): resolves the traits whose last needed trait `decl` is (planTraitCopyResolution)
+    void compileTraitCopyResolution(AstStatClass* decl)
+    {
+        const std::vector<AstStatClass*>* traits = traitCopyResolution.find(decl);
+        if (!traits)
+            return;
+
+        for (AstStatClass* trait : *traits)
+        {
+            AstLocal* const* binding = classLocals.find(trait->name->name);
+            LUAU_ASSERT(binding);
+            int reg = getLocalReg(*binding);
+            LUAU_ASSERT(reg >= 0);
+
+            bytecode.emitABC(LOP_NEWCLASSMEMBER, uint8_t(reg), LBC_NEWCLASSMEMBER_RESOLVETRAITCOPIES, uint8_t(reg));
+            bytecode.emitAux(0);
+        }
+    }
+
     void compileClassDeclaration(AstStatClass* decl)
     {
         LUAU_ASSERT(FFlag::LuwuClasses);
@@ -4359,6 +6048,8 @@ struct Compiler
         BytecodeBuilder::ClassShape shape;
         shape.className = bytecode.addConstantString(sref(decl->name->name));
         checkConstant(shape.className, decl->name->location);
+        shape.isTrait = decl->isTrait;
+        shape.implementsTraits = decl->implements.size > 0;
 
         // non-null when this class's field defaults are all compile-time constants (see below)
         const std::vector<AstExpr*>* podConstDefaults = classPodConstDefaults.find(decl);
@@ -4369,6 +6060,55 @@ struct Compiler
         // N registers.
         auto temp = allocReg(decl, 1u);
 
+        // Luwu Traits (rfcs/classes/traits.md): the members read through the class value only (Placement::isValueOnly)
+        // take the last static slots, so they are collected here and added to the shape after every other member
+        std::vector<int32_t> staticOnlyNames;
+        std::vector<uint32_t> staticOnlyFlags;
+
+        // Luwu Traits (rfcs/classes/traits.md): the expected members that name who may provide them (`expect class to
+        // override`), each by the list it went in and its index there. Their indices in the shape are only known once
+        // every list is complete.
+        enum class ShapeList
+        {
+            Properties,
+            Methods,
+            StaticOnly,
+        };
+
+        struct ExpectTargetAt
+        {
+            ShapeList list;
+            size_t index;
+            uint8_t target;
+        };
+
+        std::vector<ExpectTargetAt> expectTargets;
+
+        // The fields on the class value whose values are computed once the class is complete, in declaration order.
+        // A value like `static empty = Box(0)` constructs the class, so it needs `__init`, the constructor and the
+        // implemented traits. `trait` is set for a class's value of a trait's scoped field (`static Animal.kind = v`).
+        struct StaticFieldValue
+        {
+            const AstClassProperty* prop;
+            int32_t nameCid;
+            AstExpr* trait = nullptr;
+        };
+
+        std::vector<StaticFieldValue> staticFieldValues;
+
+        auto addStaticSlot = [&](int32_t nameCid, uint32_t flags, uint8_t expectTarget)
+        {
+            bool classOnly = Placement::fromMemberFlags(flags).isValueOnly();
+            std::vector<int32_t>& names = classOnly ? staticOnlyNames : shape.methodNames;
+            std::vector<uint32_t>& flagList = classOnly ? staticOnlyFlags : shape.methodFlags;
+
+            if (expectTarget != 0)
+                expectTargets.push_back({classOnly ? ShapeList::StaticOnly : ShapeList::Methods, names.size(), expectTarget});
+
+            names.push_back(nameCid);
+            flagList.push_back(flags);
+        };
+
         for (const auto& member : decl->members)
         {
 
@@ -4376,25 +6116,75 @@ struct Compiler
                 overloaded{
                     [&](const AstClassProperty& prop)
                     {
-                        // Properties we only need to store the name, for now.
+                        // Luwu Traits (rfcs/classes/traits.md): `Animal.species = value` isn't a member of the class; it is
+                        // registered with its trait below
+                        if (prop.qualifiedTrait)
+                            return;
+
                         int propNameCid = bytecode.addConstantString(sref(prop.name));
                         checkConstant(propNameCid, prop.nameLocation);
+
+                        // Luwu Traits (rfcs/classes/traits.md): a field on the class value has a static slot, which
+                        // gets its value now, as the class statement runs. A scoped field's slot holds the value each
+                        // object starts with when that's a constant, and `__traitinit` computes the others.
+                        if (!isObjectField(prop))
+                        {
+                            addStaticSlot(propNameCid, classFieldFlags(decl, prop), prop.expectLocation ? expectTargetOf(prop.expectTarget) : 0);
+
+                            if (prop.defaultValue && !prop.expectLocation && !isComputedScopedObjectField(prop))
+                            {
+                                if (!prop.scopedLocation)
+                                {
+                                    staticFieldValues.push_back({&prop, propNameCid});
+                                    return;
+                                }
+
+                                compileExprTemp(prop.defaultValue, temp);
+                                bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, LBC_NEWCLASSMEMBER_SCOPEDFIELD, temp);
+                                bytecode.emitAux(propNameCid);
+                            }
+                            return;
+                        }
+
                         shape.propertyNames.emplace_back(propNameCid);
 
-                        uint8_t flags = 0;
+                        uint32_t flags = LBC_CLASSMEMBER_FIELD | prop.placement.memberFlags();
                         if (prop.visibility == AstClassMemberVisibility::Private)
                             flags |= LBC_CLASSMEMBER_PRIVATE;
                         if (prop.isConst)
                             flags |= LBC_CLASSMEMBER_CONST;
-                        if (prop.defaultValue)
+                        if (prop.defaultValue || primaryConstructorParam(decl, prop.name))
                             flags |= LBC_CLASSMEMBER_HASDEFAULT;
+                        if (prop.expectLocation)
+                        {
+                            flags |= LBC_CLASSMEMBER_EXPECTED;
+
+                            if (uint8_t target = expectTargetOf(prop.expectTarget))
+                                expectTargets.push_back({ShapeList::Properties, shape.propertyNames.size() - 1, target});
+                        }
+                        // Luwu Traits (rfcs/classes/traits.md): a final field is const, and only the trait's own initializer writes it
+                        if (decl->isTrait && prop.finalLocation)
+                            flags |= LBC_CLASSMEMBER_FINAL | LBC_CLASSMEMBER_CONST;
 
                         // A POD class whose defaults are all constants carries them in its own shape
                         // (see classPodConstDefaults), so the VM copies them into each instance rather
                         // than calling a `__defaults` closure once per construction.
                         int32_t defaultCid = -1;
 
-                        if (podConstDefaults && prop.defaultValue)
+                        bool constantDefault = decl->isTrait ? isTraitConstantField(prop) : podConstDefaults && prop.defaultValue;
+
+                        // Luwu Traits (rfcs/classes/traits.md): a needing trait's copy of a field of each object is its
+                        // default, which only a constant gives without running construction
+                        bool copiedForTraits = prop.placement.isPlacedOn(PlacementWord::Traits) && !prop.expectLocation;
+                        if (copiedForTraits && !constantDefault)
+                            CompileError::raise(
+                                prop.nameLocation,
+                                "'%s' needs a constant default: the traits that need '%s' get a copy of it",
+                                prop.name.value,
+                                decl->name->name.value
+                            );
+
+                        if (constantDefault)
                         {
                             defaultCid = addClassDefaultConstant(prop.defaultValue);
                             checkConstant(defaultCid, prop.nameLocation);
@@ -4406,6 +6196,42 @@ struct Compiler
                     },
                     [&](const AstClassMethod& method)
                     {
+                        // Luwu Traits (rfcs/classes/traits.md): a qualified implementation isn't a member of the class; it
+                        // is registered with its trait below
+                        if (method.qualifiedTrait)
+                            return;
+
+                        // Luwu Traits (rfcs/classes/traits.md): an expected function has a slot in the trait's shape, so
+                        // the VM knows what implementing classes must define, but no value.
+                        if (method.expectLocation)
+                        {
+                            int methodNameCid = bytecode.addConstantString(sref(method.functionName));
+                            checkConstant(methodNameCid, method.nameLocation);
+
+                            uint32_t flags = LBC_CLASSMEMBER_EXPECTED | classFunctionPlacementFlags(method);
+                            if (method.visibility == AstClassMemberVisibility::Private)
+                                flags |= LBC_CLASSMEMBER_PRIVATE;
+                            if (method.isOptional)
+                                flags |= LBC_CLASSMEMBER_OPTIONAL;
+                            addStaticSlot(methodNameCid, flags, expectTargetOf(method.expectTarget));
+                            return;
+                        }
+
+                        // Luwu Traits (rfcs/classes/traits.md): the class or trait value's own metamethod has no member slot; it
+                        // goes in the value's metatable
+                        if (isValueMetamethod(method, decl->isTrait))
+                        {
+                            compileExprFunction(method.function, temp);
+                            int nameCid = bytecode.addConstantString(sref(method.functionName));
+                            checkConstant(nameCid, method.nameLocation);
+
+                            bool isPrivate = method.visibility == AstClassMemberVisibility::Private;
+                            uint8_t form = isPrivate ? LBC_NEWCLASSMEMBER_PRIVATEVALUEMETAMETHOD : LBC_NEWCLASSMEMBER_VALUEMETAMETHOD;
+                            bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, form, temp);
+                            bytecode.emitAux(nameCid);
+                            return;
+                        }
+
                         // For a method:
                         //
                         //  function foobar(a, b, c)
@@ -4418,14 +6244,28 @@ struct Compiler
                         compileExprFunction(method.function, temp);
                         int methodNameCid = bytecode.addConstantString(sref(method.functionName));
                         checkConstant(methodNameCid, method.function->location);
-                        shape.methodNames.emplace_back(methodNameCid);
 
-                        uint8_t flags = 0;
+                        uint32_t flags = classFunctionPlacementFlags(method);
                         if (method.visibility == AstClassMemberVisibility::Private)
                             flags |= LBC_CLASSMEMBER_PRIVATE;
-                        shape.methodFlags.emplace_back(flags);
+                        if (method.finalLocation)
+                            flags |= LBC_CLASSMEMBER_FINAL;
+                        if (!valueMetamethodPlacement(method).empty())
+                            flags |= LBC_CLASSMEMBER_VALUEMETAMETHOD;
 
-                        bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, 0, temp);
+                        bool takesSelf = method.function->args.size > 0 && method.function->args.data[0]->name == "self";
+                        if (decl->isTrait && takesSelf)
+                            flags |= LBC_CLASSMEMBER_TAKESSELF;
+                        if (decl->isTrait && classMethodOf(method.function))
+                            flags |= LBC_CLASSMEMBER_TAKESCLASS;
+                        addStaticSlot(methodNameCid, flags, 0);
+
+                        uint8_t form = 0;
+                        if (method.scopedLocation)
+                            form = LBC_NEWCLASSMEMBER_SCOPED;
+                        else if (method.placement.isObjectsOnly())
+                            form = LBC_NEWCLASSMEMBER_OBJECTS;
+                        bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, form, temp);
                         bytecode.emitAux(methodNameCid);
                     }
                 },
@@ -4445,7 +6285,7 @@ struct Compiler
                 bool restated = false;
 
                 for (const AstClassMember& member : decl->members)
-                    if (const AstClassProperty* prop = member.get_if<AstClassProperty>(); prop && prop->name == arg->name)
+                    if (const AstClassProperty* prop = member.get_if<AstClassProperty>(); prop && prop->name == arg->name && isObjectField(*prop))
                     {
                         restated = true;
                         break;
@@ -4461,9 +6301,9 @@ struct Compiler
                 checkConstant(propNameCid, arg->location);
                 shape.propertyNames.emplace_back(propNameCid);
 
-                // a parameter's field is initialized by the synthesized `__init` rather than by a
-                // default in the class shape, so it never carries HASDEFAULT
-                uint8_t flags = 0;
+                // the parameter gives its field a value (LBC_CLASSMEMBER_HASDEFAULT), through the synthesized
+                // `__init` rather than a default in the class shape
+                uint32_t flags = LBC_CLASSMEMBER_FIELD | LBC_CLASSMEMBER_OBJECTS | LBC_CLASSMEMBER_HASDEFAULT;
                 if (qualifiers.visibility == AstClassMemberVisibility::Private)
                     flags |= LBC_CLASSMEMBER_PRIVATE;
                 if (qualifiers.isConst)
@@ -4472,6 +6312,31 @@ struct Compiler
                 shape.propertyFlags.emplace_back(flags);
                 shape.propertyDefaults.emplace_back(-1);
             }
+        }
+
+        // Luwu Traits (rfcs/classes/traits.md): an unnamed slot for each of the class's per-object scoped values, after its
+        // named fields. The name is only for reading the shape; the trait's field gives the slot its access and constness
+        // once the class implements its traits.
+        for (const auto& [prop, slot] : classScopedValueSlots(decl))
+        {
+            LUAU_ASSERT(slot == shape.propertyNames.size());
+
+            int propNameCid = bytecode.addConstantString(sref(prop->name));
+            checkConstant(propNameCid, prop->nameLocation);
+            shape.propertyNames.emplace_back(propNameCid);
+
+            uint32_t flags = LBC_CLASSMEMBER_SCOPED | LBC_CLASSMEMBER_FIELD | LBC_CLASSMEMBER_OBJECTS | LBC_CLASSMEMBER_HASDEFAULT;
+            int32_t defaultCid = -1;
+
+            if (podConstDefaults)
+            {
+                defaultCid = addClassDefaultConstant(prop->defaultValue);
+                checkConstant(defaultCid, prop->nameLocation);
+                flags |= LBC_CLASSMEMBER_CONSTDEFAULT;
+            }
+
+            shape.propertyFlags.emplace_back(flags);
+            shape.propertyDefaults.emplace_back(defaultCid);
         }
 
         if (AstExprFunction* const* primaryInitFn = classPrimaryInitFn.find(decl))
@@ -4484,7 +6349,7 @@ struct Compiler
             int initNameCid = bytecode.addConstantString(sref(initName));
             checkConstant(initNameCid, decl->location);
             shape.methodNames.emplace_back(initNameCid);
-            uint8_t initFlags = LBC_CLASSMEMBER_PRIMARYINIT;
+            uint32_t initFlags = LBC_CLASSMEMBER_PRIMARYINIT;
             if (decl->primaryConstructor->visibility == AstClassMemberVisibility::Private)
                 initFlags |= LBC_CLASSMEMBER_PRIVATE;
             shape.methodFlags.emplace_back(initFlags);
@@ -4506,6 +6371,212 @@ struct Compiler
             bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, 0, temp);
             bytecode.emitAux(defaultsNameCid);
         }
+
+        // Luwu Classes (rfcs/classes): the function a call on the class runs, which isn't a member
+        if (const ClassConstructor* constructor = classConstructors.find(decl))
+        {
+            compileExprFunction(constructor->function, temp);
+
+            bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, LBC_NEWCLASSMEMBER_CONSTRUCTOR, temp);
+            bytecode.emitAux(0);
+        }
+
+        // Luwu Traits (rfcs/classes/traits.md): the synthesized functions the VM calls by name, private like `__defaults`
+        auto registerSynthesizedMember = [&](DenseHashMap<AstStatClass*, AstExprFunction*>& fns, const char* memberName)
+        {
+            AstExprFunction* const* fn = fns.find(decl);
+            if (!fn)
+                return;
+
+            compileExprFunction(*fn, temp);
+
+            int nameCid = bytecode.addConstantString(sref(names.getOrAdd(memberName)));
+            checkConstant(nameCid, decl->location);
+            shape.methodNames.emplace_back(nameCid);
+            shape.methodFlags.emplace_back(LBC_CLASSMEMBER_PRIVATE);
+
+            bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, 0, temp);
+            bytecode.emitAux(nameCid);
+        };
+
+        registerSynthesizedMember(traitInitFn, "__traitinit");
+        registerSynthesizedMember(traitNeedsFn, "__needs");
+        // a class without an `__init` whose traits initialize nothing has no `__implements` for the constructor to call
+        if (!traitInitDoesNothing(decl))
+            registerSynthesizedMember(classImplementsFn, "__implements");
+
+        // Luwu Traits (rfcs/classes/traits.md): the class's copies of the functions of its same-file traits, which
+        // implementing uses instead of copying those functions at runtime
+        if (const ClassTraits* known = classTraits.find(decl); known && !known->copies.empty())
+        {
+            RegScope rsCopies(this);
+            uint8_t copyRegs = allocReg(decl, 2u);
+
+            for (const TraitFunctionCopy& copy : known->copies)
+            {
+                int traitReg = getLocalReg(copy.trait->name);
+                LUAU_ASSERT(traitReg >= 0);
+
+                compileExprFunction(copy.function, copyRegs);
+                bytecode.emitABC(LOP_MOVE, uint8_t(copyRegs + 1), uint8_t(traitReg), 0);
+
+                int nameCid = bytecode.addConstantString(sref(copy.name));
+                checkConstant(nameCid, copy.function->location);
+
+                uint8_t form = LBC_NEWCLASSMEMBER_TRAITCOPY;
+                if (copy.scoped)
+                    form = LBC_NEWCLASSMEMBER_SCOPEDTRAITCOPY;
+                else if (copy.objectsOnly)
+                    form = LBC_NEWCLASSMEMBER_OBJECTSTRAITCOPY;
+                bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, form, copyRegs);
+                bytecode.emitAux(nameCid);
+            }
+        }
+
+        // Luwu Traits (rfcs/classes/traits.md): the class's qualified implementations, `function Json.name`, and its values of
+        // scoped fields, each with its trait. A per-object value is computed by the class's constructors, so the class
+        // statement only says which slot holds it. A trait's value on the class (`shared Animal.kind = v`) is computed here,
+        // once, and a class's with its other fields on the class value.
+        {
+            RegScope rsQualified(this);
+            uint8_t qualifiedRegs = allocReg(decl, 2u);
+            for (const AstClassMember& member : decl->members)
+            {
+                const AstClassMethod* method = member.get_if<AstClassMethod>();
+                const AstClassProperty* prop = member.get_if<AstClassProperty>();
+                AstExpr* trait = member.modifiers().qualifiedTrait;
+                if (!trait)
+                    continue;
+
+                // the parser refuses a qualified field without a value
+                LUAU_ASSERT(method || prop->defaultValue);
+                uint8_t form = LBC_NEWCLASSMEMBER_QUALIFIEDFIELD;
+
+                if (method)
+                {
+                    compileExprFunction(method->function, qualifiedRegs);
+                    form = LBC_NEWCLASSMEMBER_QUALIFIED;
+                }
+                else if (isScopedObjectValue(*prop))
+                {
+                    uint32_t slot = classScopedValueSlot(decl, prop);
+                    if (slot <= uint32_t(std::numeric_limits<int16_t>::max()))
+                    {
+                        bytecode.emitAD(LOP_LOADN, qualifiedRegs, int16_t(slot));
+                    }
+                    else
+                    {
+                        int32_t cid = bytecode.addConstantNumber(double(slot));
+                        checkConstant(cid, prop->nameLocation);
+                        emitLoadK(qualifiedRegs, cid);
+                    }
+                }
+                else
+                {
+                    // A class's value is computed with its other fields on the class value, once it implements its traits.
+                    // Until then a placeholder says the class gives the field a value.
+                    if (decl->isTrait)
+                        compileExprTemp(prop->defaultValue, qualifiedRegs);
+                    else
+                        bytecode.emitABC(LOP_LOADB, qualifiedRegs, 1, 0);
+
+                    bool isStatic = prop->placement.ofScopedField() == kStaticPlacement;
+                    form = isStatic ? LBC_NEWCLASSMEMBER_QUALIFIEDSTATIC : LBC_NEWCLASSMEMBER_QUALIFIEDSHARED;
+                }
+
+                compileExprTemp(trait, uint8_t(qualifiedRegs + 1));
+
+                int nameCid = bytecode.addConstantString(sref(member.name()));
+                checkConstant(nameCid, member.nameLocation());
+
+                if (form != LBC_NEWCLASSMEMBER_QUALIFIEDFIELD && form != LBC_NEWCLASSMEMBER_QUALIFIED && !decl->isTrait)
+                    staticFieldValues.push_back({prop, nameCid, trait});
+
+                bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, form, qualifiedRegs);
+                bytecode.emitAux(nameCid);
+            }
+        }
+
+        // Luwu Traits (rfcs/classes/traits.md): implementing the listed traits is the last step of creating the class, since
+        // it checks what the class defines. The traits go in consecutive registers, followed by how many arguments
+        // each entry passes (see LBC_NEWCLASSMEMBER_IMPLEMENTS).
+        if (decl->implements.size > 0)
+        {
+            size_t count = decl->implements.size;
+            // each entry takes two registers (the trait and its argument count), and the parser doesn't limit the list
+            if (count * 2 > kMaxRegisterCount)
+                CompileError::raise(decl->location, "Class '%s' implements more than %d traits", decl->name->name.value, int(kMaxRegisterCount / 2));
+
+            uint8_t traitRegs = allocReg(decl, unsigned(count * 2));
+
+            for (size_t i = 0; i < count; ++i)
+                compileExprTemp(decl->implements.data[i].trait, uint8_t(traitRegs + i));
+
+            for (size_t i = 0; i < count; ++i)
+                bytecode.emitAD(LOP_LOADN, uint8_t(traitRegs + count + i), int16_t(decl->implements.data[i].args.size));
+
+            bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, LBC_NEWCLASSMEMBER_IMPLEMENTS, traitRegs);
+            bytecode.emitAux(uint32_t(count));
+        }
+
+        std::stable_sort(
+            staticFieldValues.begin(),
+            staticFieldValues.end(),
+            [](const StaticFieldValue& a, const StaticFieldValue& b)
+            {
+                return a.prop->nameLocation.begin < b.prop->nameLocation.begin;
+            }
+        );
+
+        for (const StaticFieldValue& field : staticFieldValues)
+        {
+            if (field.trait)
+            {
+                RegScope rsValue(this);
+                uint8_t valueRegs = allocReg(decl, 2u);
+                compileExprTemp(field.prop->defaultValue, valueRegs);
+                compileExprTemp(field.trait, uint8_t(valueRegs + 1));
+                bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, LBC_NEWCLASSMEMBER_QUALIFIEDVALUE, valueRegs);
+                bytecode.emitAux(field.nameCid);
+                continue;
+            }
+
+            compileExprTemp(field.prop->defaultValue, temp);
+            bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, LBC_NEWCLASSMEMBER_FIELD, temp);
+            bytecode.emitAux(field.nameCid);
+        }
+
+        // Luwu Traits (rfcs/classes/traits.md): the traits' `__implemented` hooks run last, once the fields on the class
+        // value have their values
+        if (decl->implements.size > 0)
+        {
+            bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, LBC_NEWCLASSMEMBER_IMPLEMENTED, dest);
+            bytecode.emitAux(0);
+        }
+
+        for (const ExpectTargetAt& at : expectTargets)
+        {
+            size_t index = at.index;
+            if (at.list != ShapeList::Properties)
+                index += shape.propertyNames.size();
+            if (at.list == ShapeList::StaticOnly)
+                index += shape.methodNames.size();
+
+            shape.expectTargets.emplace_back(uint32_t(index), at.target);
+        }
+
+        shape.methodNames.insert(shape.methodNames.end(), staticOnlyNames.begin(), staticOnlyNames.end());
+        shape.methodFlags.insert(shape.methodFlags.end(), staticOnlyFlags.begin(), staticOnlyFlags.end());
+
+        // the loader adds a slot for `__init` to a class without one
+        if (shape.propertyNames.size() + shape.methodNames.size() >= LBC_CLASS_MEMBER_LIMIT)
+            CompileError::raise(
+                decl->location,
+                "%s '%s' has too many members: the limit is %d",
+                decl->isTrait ? "Trait" : "Class",
+                decl->name->name.value,
+                LBC_CLASS_MEMBER_LIMIT - 1
+            );
 
         // Finally, we create the class constant and patch the AUX slot
         // from before.
@@ -5909,9 +7980,29 @@ struct Compiler
         return options.optimizationLevel >= 1 && getGlobalState(globals, expr->name) == Global::Default;
     }
 
+    // Luwu Traits (rfcs/classes/traits.md): `Class:Trait.name`
+    void compileExprQualifiedIndex(AstExprIndexName* expr, uint8_t target)
+    {
+        RegScope rs(this);
+        uint8_t receiver = compileExprAuto(expr->expr, rs);
+        // `Trait:Self.name` reads the receiver's own version
+        uint8_t trait = expr->selfQualified ? receiver : compileExprAuto(expr->qualifiedTrait, rs);
+
+        int32_t cid = bytecode.addConstantString(sref(expr->index));
+        if (cid < 0)
+            CompileError::raise(expr->location, "Exceeded constant limit; simplify the code to compile");
+
+        setDebugLine(expr->indexLocation);
+        bytecode.emitABC(LOP_GETQUALIFIED, target, receiver, trait);
+        bytecode.emitAux(cid);
+    }
+
     void compileExprIndexName(AstExprIndexName* expr, uint8_t target, bool targetTemp = false)
     {
         setDebugLine(expr); // normally compileExpr sets up line info, but compileExprIndexName can be called directly
+
+        if (expr->qualifiedTrait)
+            return compileExprQualifiedIndex(expr, target);
 
         // Optimization: index chains that start from global variables can be compiled into GETIMPORT statement
         AstExprGlobal* importRoot = 0;
@@ -5920,7 +8011,8 @@ struct Compiler
 
         if (AstExprIndexName* index = expr->expr->as<AstExprIndexName>())
         {
-            importRoot = index->expr->as<AstExprGlobal>();
+            // Luwu Traits (rfcs/classes/traits.md): `(Class:Trait.name).x` is no import chain
+            importRoot = index->qualifiedTrait ? nullptr : index->expr->as<AstExprGlobal>();
             import1 = index;
             import2 = expr;
         }
@@ -6315,6 +8407,11 @@ struct Compiler
         {
             compileExpr(expr->expr, target, targetTemp);
         }
+        // Luwu Traits (rfcs/classes/traits.md): `Self` in a trait method is its `class.of(self)` call
+        else if (AstExprSelfClass* expr = node->as<AstExprSelfClass>())
+        {
+            compileExpr(expr->classOf, target, targetTemp);
+        }
         else
         {
             LUAU_ASSERT(!"Unknown expression type");
@@ -6465,12 +8562,14 @@ struct Compiler
             Kind_IndexName,
             Kind_IndexNumber,
             Kind_IndexExpr,
+            // Luwu Traits (rfcs/classes/traits.md): `obj:Trait.name`, a trait's scoped field
+            Kind_Qualified,
         };
 
         Kind kind;
-        uint8_t reg; // register for local (Local) or table (Index*)
+        uint8_t reg; // register for local (Local), table (Index*) or object or class (Qualified)
         uint8_t upval;
-        uint8_t index;  // register for index in IndexExpr
+        uint8_t index;  // register for index in IndexExpr, or the trait in Qualified
         uint8_t number; // index-1 (0-255) in IndexNumber
         BytecodeBuilder::StringRef name;
         Location location;
@@ -6570,6 +8669,28 @@ struct Compiler
 
             return result;
         }
+        else if (AstExprIndexName* expr = node->as<AstExprIndexName>(); expr && scopedValueTargets.contains(expr))
+        {
+            // Luwu Traits (rfcs/classes/traits.md): a primary constructor storing a per-object scoped value. Its prologue's
+            // CHECKSELFCLASS proved `self` is an object of the class, whose own slots are where the compiler put them.
+            LValue result = {LValue::Kind_IndexName};
+            result.reg = compileExprAuto(expr->expr, rs);
+            result.name = sref(expr->index);
+            result.location = node->location;
+            result.objectMember = int(scopedValueTargets[expr]);
+
+            return result;
+        }
+        else if (AstExprIndexName* expr = node->as<AstExprIndexName>(); expr && expr->qualifiedTrait)
+        {
+            LValue result = {LValue::Kind_Qualified};
+            result.reg = compileExprAuto(expr->expr, rs);
+            result.index = expr->selfQualified ? result.reg : compileExprAuto(expr->qualifiedTrait, rs);
+            result.name = sref(expr->index);
+            result.location = node->location;
+
+            return result;
+        }
         else if (AstExprIndexName* expr = node->as<AstExprIndexName>())
         {
             LValue result = {LValue::Kind_IndexName};
@@ -6644,6 +8765,17 @@ struct Compiler
                 if (AstExprIndexName* targetExprIndexName = targetExpr->as<AstExprIndexName>())
                     hintTemporaryExprRegType(targetExprIndexName->expr, lv.reg, LBC_TYPE_TABLE, /* instLength */ 2);
             }
+        }
+        break;
+
+        case LValue::Kind_Qualified:
+        {
+            int32_t cid = bytecode.addConstantString(lv.name);
+            if (cid < 0)
+                CompileError::raise(lv.location, "Exceeded constant limit; simplify the code to compile");
+
+            bytecode.emitABC(set ? LOP_SETQUALIFIED : LOP_GETQUALIFIED, reg, lv.reg, lv.index);
+            bytecode.emitAux(cid);
         }
         break;
 
@@ -7490,11 +9622,13 @@ struct Compiler
         {
             const LValue& li = var.lvalue;
 
-            if ((li.kind == LValue::Kind_IndexName || li.kind == LValue::Kind_IndexNumber || li.kind == LValue::Kind_IndexExpr) &&
-                assigned[li.reg])
+            bool indexed = li.kind == LValue::Kind_IndexName || li.kind == LValue::Kind_IndexNumber || li.kind == LValue::Kind_IndexExpr ||
+                           li.kind == LValue::Kind_Qualified;
+            if (indexed && assigned[li.reg])
                 conflict[li.reg] = true;
 
-            if (li.kind == LValue::Kind_IndexExpr && assigned[li.index])
+            bool usesIndexReg = li.kind == LValue::Kind_IndexExpr || li.kind == LValue::Kind_Qualified;
+            if (usesIndexReg && assigned[li.index])
                 conflict[li.index] = true;
         }
 
@@ -7910,6 +10044,7 @@ struct Compiler
         else if (FFlag::LuwuClasses && node->is<AstStatClass>())
         {
             compileClassDeclaration(node->as<AstStatClass>());
+            compileTraitCopyResolution(node->as<AstStatClass>());
         }
         else
         {
@@ -8288,11 +10423,23 @@ struct Compiler
             hintTemporaryRegType(expr, reg, expectedType, instLength);
     }
 
+    // Luwu Classes (rfcs/classes): a class's constructor, the function a call on the class runs, and the call to the
+    // class its body compiles: `Class(params...)` for a primary constructor, `Class(...)` for an explicit `__init`, and
+    // `Class(fields)` for a class without one
+    struct ClassConstructor
+    {
+        AstExprFunction* function = nullptr;
+        AstExprCall* construction = nullptr;
+    };
+
     // A single `field = defaultExpr` to inline into a class's `__init` prologue.
     struct ClassFieldDefault
     {
         AstName name;
         AstExpr* value;
+        // Luwu Traits (rfcs/classes/traits.md): the object slot of a per-object scoped value, which has no name to write it
+        // by; -1 for a named field
+        int slot = -1;
     };
 
     // Finds each class's user-defined `__init`, if any, together with the default value expressions
@@ -8315,11 +10462,16 @@ struct Compiler
         DenseHashMap<AstExprFunction*, std::vector<ClassFieldDefault>>& initDefaults;
         DenseHashMap<AstStatClass*, AstExprFunction*>& podDefaultsFn;
         DenseHashMap<AstStatClass*, AstExprFunction*>& primaryInitFn;
+        DenseHashMap<AstStatClass*, AstExprFunction*>& traitInitFn;
+        DenseHashMap<AstStatClass*, AstExprFunction*>& traitNeedsFn;
+        DenseHashMap<AstStatClass*, AstExprFunction*>& classImplementsFn;
+        DenseHashMap<AstStatClass*, ClassConstructor>& classConstructors;
         DenseHashMap<AstStatClass*, std::vector<AstExpr*>>& podConstDefaults;
         DenseHashMap<AstExprFunction*, SelfClassCheck>& methodSelfChecks;
         DenseHashMap<AstExprFunction*, AstStatClass*>& methodOwner;
         DenseHashMap<AstName, AstStatClass*>& classByName;
         DenseHashSet<AstStatClass*>& classesWithPrivateMembers;
+        DenseHashMap<AstExprIndexName*, uint32_t>& scopedValueTargets;
         std::vector<AstExprFunction*>& functionsToCompile;
 
         ClassMemberSynthesis(
@@ -8328,11 +10480,16 @@ struct Compiler
             DenseHashMap<AstExprFunction*, std::vector<ClassFieldDefault>>& initDefaults,
             DenseHashMap<AstStatClass*, AstExprFunction*>& podDefaultsFn,
             DenseHashMap<AstStatClass*, AstExprFunction*>& primaryInitFn,
+            DenseHashMap<AstStatClass*, AstExprFunction*>& traitInitFn,
+            DenseHashMap<AstStatClass*, AstExprFunction*>& traitNeedsFn,
+            DenseHashMap<AstStatClass*, AstExprFunction*>& classImplementsFn,
+            DenseHashMap<AstStatClass*, ClassConstructor>& classConstructors,
             DenseHashMap<AstStatClass*, std::vector<AstExpr*>>& podConstDefaults,
             DenseHashMap<AstExprFunction*, SelfClassCheck>& methodSelfChecks,
             DenseHashMap<AstExprFunction*, AstStatClass*>& methodOwner,
             DenseHashMap<AstName, AstStatClass*>& classByName,
             DenseHashSet<AstStatClass*>& classesWithPrivateMembers,
+            DenseHashMap<AstExprIndexName*, uint32_t>& scopedValueTargets,
             std::vector<AstExprFunction*>& functionsToCompile
         )
             : allocator(allocator)
@@ -8340,11 +10497,16 @@ struct Compiler
             , initDefaults(initDefaults)
             , podDefaultsFn(podDefaultsFn)
             , primaryInitFn(primaryInitFn)
+            , traitInitFn(traitInitFn)
+            , traitNeedsFn(traitNeedsFn)
+            , classImplementsFn(classImplementsFn)
+            , classConstructors(classConstructors)
             , podConstDefaults(podConstDefaults)
             , methodSelfChecks(methodSelfChecks)
             , methodOwner(methodOwner)
             , classByName(classByName)
             , classesWithPrivateMembers(classesWithPrivateMembers)
+            , scopedValueTargets(scopedValueTargets)
             , functionsToCompile(functionsToCompile)
         {
         }
@@ -8397,6 +10559,26 @@ struct Compiler
             return nullptr;
         }
 
+        // Luwu Traits (rfcs/classes/traits.md): whether `param` is itself a trait argument of `cls`, as `status` is in
+        // `class Task(status: Status?) implements Approval(status)`. The trait replaces a nil one with
+        // its default. The class must not store the nil over that value.
+        static bool isTraitArgument(AstStatClass* cls, AstLocal* param)
+        {
+            for (const AstClassTraitRef& ref : cls->implements)
+            {
+                for (AstExpr* arg : ref.args)
+                {
+                    while (AstExprGroup* group = arg->as<AstExprGroup>())
+                        arg = group->expr;
+
+                    if (AstExprLocal* local = arg->as<AstExprLocal>(); local && local->local == param)
+                        return true;
+                }
+            }
+
+            return false;
+        }
+
         // Luwu Classes (rfcs/classes): synthesize the `__init` a primary constructor implies. It is
         // an ordinary function taking `self` followed by the constructor's own parameters, so
         //
@@ -8419,28 +10601,33 @@ struct Compiler
             Location loc = primaryConstructor->argLocation;
             size_t functionDepth = node->name->functionDepth + 1;
 
-            AstLocal* self = allocator.alloc<AstLocal>(
-                names.getOrAdd("self"), loc, /* shadow= */ nullptr, functionDepth, /* loopDepth= */ 0, /* annotation= */ nullptr, /* isConst= */ true
-            );
+            AstLocal* self = buildSynthesizedLocal("self", loc, functionDepth);
 
             std::vector<AstStat*> body;
 
             auto pushAssign = [&](const AstName& name, const Location& nameLocation, AstExpr* value)
             {
-                AstExpr* selfExpr = allocator.alloc<AstExprLocal>(nameLocation, self, /* upvalue= */ false);
-                AstExpr* target = allocator.alloc<AstExprIndexName>(nameLocation, selfExpr, name, nameLocation, nameLocation.begin, '.');
+                body.push_back(buildFieldAssign(self, name, nameLocation, value));
+            };
 
-                AstExpr** vars = static_cast<AstExpr**>(allocator.allocate(sizeof(AstExpr*)));
-                vars[0] = target;
+            // `self.name = param`, under `if param ~= nil then` for a trait argument (isTraitArgument)
+            auto pushParameterAssign = [&](const AstName& name, const Location& nameLocation, AstLocal* param)
+            {
+                AstStat* assign = buildFieldAssign(self, name, nameLocation, allocator.alloc<AstExprLocal>(nameLocation, param, /* upvalue= */ false));
+                if (!isTraitArgument(node, param))
+                {
+                    body.push_back(assign);
+                    return;
+                }
 
-                AstExpr** values = static_cast<AstExpr**>(allocator.allocate(sizeof(AstExpr*)));
-                values[0] = value;
-
-                body.push_back(
-                    allocator.alloc<AstStatAssign>(
-                        Location(nameLocation, value->location), AstArray<AstExpr*>{vars, 1}, AstArray<AstExpr*>{values, 1}
-                    )
+                AstExpr* condition = allocator.alloc<AstExprBinary>(
+                    nameLocation,
+                    AstExprBinary::CompareNe,
+                    allocator.alloc<AstExprLocal>(nameLocation, param, /* upvalue= */ false),
+                    allocator.alloc<AstExprConstantNil>(nameLocation)
                 );
+                AstStatBlock* block = allocator.alloc<AstStatBlock>(nameLocation, copyToAst(std::vector<AstStat*>{assign}), /* hasEnd= */ true);
+                body.push_back(allocator.alloc<AstStatIf>(nameLocation, condition, block, nullptr, std::nullopt, std::nullopt, nameLocation));
             };
 
             DenseHashSet<AstName> restated{AstName()};
@@ -8449,7 +10636,18 @@ struct Compiler
             {
                 const AstClassProperty* prop = member.get_if<AstClassProperty>();
 
-                if (!prop)
+                // Luwu Traits (rfcs/classes/traits.md): a per-object scoped value, stored at its slot. The target names no
+                // trait: the slot says which field it is, and the trait isn't evaluated per construction.
+                if (prop && isScopedObjectValue(*prop))
+                {
+                    AstStat* assign = buildFieldAssign(self, prop->name, prop->nameLocation, prop->defaultValue);
+                    AstExprIndexName* target = assign->as<AstStatAssign>()->vars.data[0]->as<AstExprIndexName>();
+                    scopedValueTargets[target] = classScopedValueSlot(node, prop);
+                    body.push_back(assign);
+                    continue;
+                }
+
+                if (!prop || !isObjectField(*prop))
                     continue;
 
                 AstLocal* param = findPrimaryConstructorParam(primaryConstructor, prop->name);
@@ -8463,10 +10661,9 @@ struct Compiler
                     // a bare restatement (`private const hash`) initializes the field from the
                     // parameter it names; a property naming no parameter and carrying no default is
                     // simply left nil, which static analysis flags separately
-                    if (!param)
-                        continue;
-
-                    value = allocator.alloc<AstExprLocal>(prop->nameLocation, param, /* upvalue= */ false);
+                    if (param)
+                        pushParameterAssign(prop->name, prop->nameLocation, param);
+                    continue;
                 }
 
                 pushAssign(prop->name, prop->nameLocation, value);
@@ -8477,7 +10674,7 @@ struct Compiler
                 if (restated.contains(arg->name))
                     continue;
 
-                pushAssign(arg->name, arg->location, allocator.alloc<AstExprLocal>(arg->location, arg, /* upvalue= */ false));
+                pushParameterAssign(arg->name, arg->location, arg);
             }
 
             size_t argCount = 1 + primaryConstructor->args.size;
@@ -8522,13 +10719,267 @@ struct Compiler
             );
         }
 
+        // A parameter or local of a synthesized function, `functionDepth` deep
+        AstLocal* buildSynthesizedLocal(const char* name, const Location& loc, size_t functionDepth)
+        {
+            return allocator.alloc<AstLocal>(
+                names.getOrAdd(name), loc, /* shadow= */ nullptr, functionDepth, /* loopDepth= */ 0, /* annotation= */ nullptr, /* isConst= */ true
+            );
+        }
+
+        // `self.name = value`
+        AstStat* buildFieldAssign(AstLocal* self, const AstName& name, const Location& nameLocation, AstExpr* value)
+        {
+            AstExpr* selfExpr = allocator.alloc<AstExprLocal>(nameLocation, self, /* upvalue= */ false);
+            AstExpr* target = allocator.alloc<AstExprIndexName>(nameLocation, selfExpr, name, nameLocation, nameLocation.begin, '.');
+
+            AstExpr** vars = static_cast<AstExpr**>(allocator.allocate(sizeof(AstExpr*)));
+            vars[0] = target;
+
+            AstExpr** values = static_cast<AstExpr**>(allocator.allocate(sizeof(AstExpr*)));
+            values[0] = value;
+
+            return allocator.alloc<AstStatAssign>(Location(nameLocation, value->location), AstArray<AstExpr*>{vars, 1}, AstArray<AstExpr*>{values, 1});
+        }
+
+        // Luwu Traits (rfcs/classes/traits.md): `self:Trait.name = value` in a function of the trait `trait`
+        AstStat* buildScopedFieldAssign(AstLocal* self, AstStatClass* trait, const AstClassProperty& prop)
+        {
+            AstStat* assign = buildFieldAssign(self, prop.name, prop.nameLocation, prop.defaultValue);
+            AstExprIndexName* target = assign->as<AstStatAssign>()->vars.data[0]->as<AstExprIndexName>();
+            target->qualifiedTrait = allocator.alloc<AstExprLocal>(prop.nameLocation, trait->name, /* upvalue= */ true);
+            return assign;
+        }
+
+        template<typename T>
+        AstArray<T> copyToAst(const std::vector<T>& items)
+        {
+            if (items.empty())
+                return {nullptr, 0};
+
+            T* data = static_cast<T*>(allocator.allocate(sizeof(T) * items.size()));
+            for (size_t i = 0; i < items.size(); ++i)
+                data[i] = items[i];
+
+            return {data, items.size()};
+        }
+
+        // Luwu Traits (rfcs/classes/traits.md): a function synthesized one function scope below the class or trait `node`,
+        // which is the depth its parameters and expressions were parsed at
+        AstExprFunction* buildSynthesizedFunction(
+            AstStatClass* node,
+            const Location& loc,
+            const AstArray<AstLocal*>& args,
+            const AstArray<AstExpr*>& argsDefaults,
+            const std::vector<AstStat*>& body,
+            const char* debugName
+        )
+        {
+            AstStatBlock* block = allocator.alloc<AstStatBlock>(loc, copyToAst(body), /* hasEnd= */ true);
+
+            return allocator.alloc<AstExprFunction>(
+                loc,
+                AstArray<AstAttr*>(),
+                AstArray<AstGenericType*>(),
+                AstArray<AstGenericTypePack*>(),
+                /* self= */ nullptr,
+                args,
+                argsDefaults,
+                /* vararg= */ false,
+                Location(),
+                block,
+                node->name->functionDepth + 1,
+                names.getOrAdd(debugName),
+                /* returnAnnotation= */ nullptr
+            );
+        }
+
+        // Luwu Traits (rfcs/classes/traits.md): `function() return values end`
+        AstExprFunction* buildReturningFunction(AstStatClass* node, const Location& loc, const std::vector<AstExpr*>& values, const char* debugName)
+        {
+            AstStat* ret = allocator.alloc<AstStatReturn>(loc, copyToAst(values), loc);
+            return buildSynthesizedFunction(node, loc, {nullptr, 0}, {nullptr, 0}, {ret}, debugName);
+        }
+
+        // Luwu Traits (rfcs/classes/traits.md): a trait's `__traitinit(self, params...)` assigns every field of `self` the
+        // trait provides that isn't a constant (those are in the trait's shape, see isTraitConstantField): a default, or
+        // the parameter a field restates, then the parameters the body doesn't restate. A per-object scoped field whose
+        // default isn't a constant is written qualified, in its place among the fields. It writes by name, and the VM
+        // only ever runs an implementing class's copy of it, so its slot caches learn that class's layout. The VM calls a
+        // class's copy on every construction, with the arguments of the class's `implements` entry.
+        void visitTrait(AstStatClass* node)
+        {
+            AstClassPrimaryConstructor* params = node->primaryConstructor;
+            size_t functionDepth = node->name->functionDepth + 1;
+            // `Self` in a default reads the parser's initSelf
+            AstLocal* self = node->initSelf ? node->initSelf : buildSynthesizedLocal("self", node->location, functionDepth);
+            std::vector<AstStat*> body;
+            DenseHashSet<AstName> restated{AstName()};
+
+            for (const AstClassMember& member : node->members)
+            {
+                if (const AstClassProperty* prop = member.get_if<AstClassProperty>(); prop && isObjectField(*prop))
+                {
+                    AstLocal* param = params ? findPrimaryConstructorParam(params, prop->name) : nullptr;
+
+                    if (param)
+                        restated.insert(prop->name);
+
+                    if (prop->expectLocation || isTraitConstantField(*prop))
+                        continue;
+
+                    AstExpr* value = prop->defaultValue;
+                    if (!value && param)
+                        value = allocator.alloc<AstExprLocal>(prop->nameLocation, param, /* upvalue= */ false);
+
+                    // a field with neither starts out nil, as every member does
+                    if (value)
+                        body.push_back(buildFieldAssign(self, prop->name, prop->nameLocation, value));
+                }
+                else if (prop && isComputedScopedObjectField(*prop))
+                {
+                    body.push_back(buildScopedFieldAssign(self, node, *prop));
+                }
+                else if (const AstClassMethod* method = member.get_if<AstClassMethod>())
+                {
+                    // A default is checked against the class it is copied into (see luaR_implementtraits), which is
+                    // why it gets a prologue check but no owner: its `self` has a different layout in every class.
+                    bool isInstanceMethod = method->function->args.size > 0 && method->function->args.data[0]->name == "self";
+
+                    if (!method->expectLocation && isInstanceMethod)
+                        methodSelfChecks[method->function] = buildSelfCheckStat(node, *method);
+                }
+            }
+
+            if (params)
+            {
+                for (AstLocal* arg : params->args)
+                    if (!restated.contains(arg->name))
+                        body.push_back(buildFieldAssign(self, arg->name, arg->location, allocator.alloc<AstExprLocal>(arg->location, arg, false)));
+            }
+
+            if (!body.empty())
+            {
+                std::vector<AstLocal*> args{self};
+                std::vector<AstExpr*> argsDefaults{nullptr};
+
+                if (params)
+                {
+                    for (size_t i = 0; i < params->args.size; ++i)
+                    {
+                        args.push_back(params->args.data[i]);
+                        argsDefaults.push_back(params->argsDefaults.data[i]);
+                    }
+                }
+
+                AstExprFunction* fn = buildSynthesizedFunction(node, node->location, copyToAst(args), copyToAst(argsDefaults), body, "__traitinit");
+
+                traitInitFn[node] = fn;
+                functionsToCompile.push_back(fn);
+            }
+
+            // `needs` is resolved when a class implementing the trait is created, not when the trait is, so a trait
+            // can need one declared after it.
+            if (node->needs.size > 0)
+            {
+                std::vector<AstExpr*> needed;
+                for (const AstClassTraitRef& ref : node->needs)
+                    needed.push_back(allocator.alloc<AstExprGroup>(ref.location, ref.trait));
+
+                AstExprFunction* fn = buildReturningFunction(node, node->location, needed, "__needs");
+
+                traitNeedsFn[node] = fn;
+                functionsToCompile.push_back(fn);
+            }
+        }
+
+        // Luwu Traits (rfcs/classes/traits.md): construction initializes a class's trait fields inside the class's own
+        // code (compileTraitInit), and a class with no `__init` has none to do it in. So it gets `__implements(self)`, which
+        // the constructor calls before the class's own field defaults. Its body is empty here; compileFunction emits the
+        // work.
+        void visitPodImplements(AstStatClass* node)
+        {
+            size_t functionDepth = node->name->functionDepth + 1;
+            AstLocal* self = buildSynthesizedLocal("self", node->location, functionDepth);
+
+            std::vector<AstLocal*> args{self};
+            std::vector<AstExpr*> argsDefaults{nullptr};
+            AstExprFunction* fn = buildSynthesizedFunction(node, node->location, copyToAst(args), copyToAst(argsDefaults), {}, "__implements");
+
+            classImplementsFn[node] = fn;
+            functionsToCompile.push_back(fn);
+        }
+
+        // Luwu Classes (rfcs/classes): the constructor of the class `node`, the function a call on the class runs. Its
+        // parameters are the primary constructor's, an explicit `__init`'s (`...` when `__init` takes `...`), or the POD
+        // constructor's argument table. Its body is empty here: compileClassConstructor compiles `construction`, a call
+        // of the class with those parameters, the way a call site in the class's module would.
+        void buildConstructor(AstStatClass* node, AstExprFunction* init)
+        {
+            size_t functionDepth = node->name->functionDepth + 1;
+            const Location& loc = node->location;
+
+            std::vector<AstLocal*> params;
+            bool vararg = false;
+
+            // The construction binds the primary constructor's parameters to the arguments, so the constructor's are
+            // separate locals with the same names. A fixed `__init` gets its parameters (after `self`) the same way:
+            // `__init` drops extra arguments and reads missing ones as nil either way.
+            auto addParams = [&](const AstArray<AstLocal*>& source, size_t skip)
+            {
+                for (size_t i = skip; i < source.size; ++i)
+                    params.push_back(buildSynthesizedLocal(source.data[i]->name.value, source.data[i]->location, functionDepth));
+            };
+
+            if (node->primaryConstructor)
+                addParams(node->primaryConstructor->args, 0);
+            else if (init && init->vararg)
+                vararg = true;
+            else if (init)
+                addParams(init->args, init->self ? 0 : 1);
+            else
+                params.push_back(buildSynthesizedLocal("fields", loc, functionDepth));
+
+            std::vector<AstExpr*> args;
+            for (AstLocal* param : params)
+                args.push_back(allocator.alloc<AstExprLocal>(loc, param, /* upvalue= */ false));
+
+            if (vararg)
+                args.push_back(allocator.alloc<AstExprVarargs>(loc));
+
+            // parameter defaults are the construction's to apply (tryCompileNewObjectFieldParameters), not a prologue's
+            std::vector<AstExpr*> argsDefaults(params.size(), nullptr);
+
+            AstExprFunction* fn = buildSynthesizedFunction(node, loc, copyToAst(params), copyToAst(argsDefaults), {}, node->name->name.value);
+            fn->vararg = vararg;
+
+            AstExpr* callee = allocator.alloc<AstExprGlobal>(loc, node->name->name);
+            AstExprCall* construction = allocator.alloc<AstExprCall>(loc, callee, copyToAst(args), /* self= */ false, AstArray<AstTypeOrPack>{}, loc);
+
+            classConstructors[node] = ClassConstructor{fn, construction};
+            functionsToCompile.push_back(fn);
+        }
+
         void add(AstStatClass* node)
         {
+            // Luwu Traits (rfcs/classes/traits.md): a trait is never constructed and its members are copied into classes at
+            // runtime, so none of the class paths below apply, and it is not a class for construction or isinstance.
+            if (node->isTrait)
+            {
+                visitTrait(node);
+                return;
+            }
+
+            // Luwu Traits (rfcs/classes/traits.md): the traits may bring private members (see classMemberIsPrivate)
+            if (node->implements.size > 0)
+                classesWithPrivateMembers.insert(node);
+
             std::vector<ClassFieldDefault> defaults;
             std::vector<AstExpr*> propertyDefaultsInOrder; // parallel to property declaration order
             AstExprFunction* init = nullptr;
             bool anyPropertyDefault = false;
             bool allPropertyDefaultsConstant = true;
+
 
             classByName[node->name->name] = node;
 
@@ -8558,6 +11009,20 @@ struct Compiler
                         {
                             if (prop.visibility == AstClassMemberVisibility::Private)
                                 classesWithPrivateMembers.insert(node);
+
+                            // Luwu Traits (rfcs/classes/traits.md): a per-object scoped value is a default of one of the class's
+                            // unnamed slots
+                            if (isScopedObjectValue(prop))
+                            {
+                                defaults.push_back({prop.name, prop.defaultValue, int(classScopedValueSlot(node, &prop))});
+                                anyPropertyDefault = true;
+                                allPropertyDefaultsConstant &= isConstantClassDefault(prop.defaultValue);
+                                return;
+                            }
+
+                            // Luwu Traits (rfcs/classes/traits.md): a field on the class value isn't part of an object
+                            if (!isObjectField(prop))
+                                return;
 
                             if (prop.defaultValue)
                             {
@@ -8592,6 +11057,14 @@ struct Compiler
                     member
                 );
             }
+
+            if (node->implements.size > 0 && !node->primaryConstructor && !init)
+                visitPodImplements(node);
+
+            // a class without a constructor returns the scoped values from `__defaults` or keeps them in its shape, after
+            // the named fields
+            for (const auto& [prop, slot] : classScopedValueSlots(node))
+                propertyDefaultsInOrder.push_back(prop->defaultValue);
 
             if (node->primaryConstructor)
             {
@@ -8653,8 +11126,11 @@ struct Compiler
                 podDefaultsFn[node] = fn;
                 functionsToCompile.push_back(fn);
             }
+
+            buildConstructor(node, init);
         }
     };
+
 
     enum class ReturnKind
     {
@@ -8866,6 +11342,27 @@ struct Compiler
     // Populated by ClassMemberSynthesis; maps a class with a primary constructor to the `__init`
     // synthesized from it. See ClassMemberSynthesis::buildPrimaryConstructorInit.
     DenseHashMap<AstStatClass*, AstExprFunction*> classPrimaryInitFn;
+    // Luwu Traits (rfcs/classes/traits.md): populated by ClassMemberSynthesis. A trait with a field or parameter to
+    // compute per construction maps to its synthesized `__traitinit`, a trait with a `needs` list to its `__needs`, and
+    // a class with an `implements` list but no `__init` to its `__implements`. See ClassMemberSynthesis::visitTrait
+    // and visitPodImplements.
+    DenseHashMap<AstStatClass*, AstExprFunction*> traitInitFn;
+    DenseHashMap<AstStatClass*, AstExprFunction*> traitNeedsFn;
+    DenseHashMap<AstStatClass*, AstExprFunction*> classImplementsFn;
+    // Luwu Classes (rfcs/classes): populated by ClassMemberSynthesis. Each class's constructor, the function a call
+    // on the class runs (Class::constructor), and the construction its body compiles (compileClassConstructor).
+    // constructorClass maps the function back to its class.
+    DenseHashMap<AstStatClass*, ClassConstructor> classConstructors;
+    DenseHashMap<AstExprFunction*, AstStatClass*> constructorClass;
+    // The class whose constructor is being compiled, whose initializers can read any local (see PrimaryInitInlineCheck)
+    AstStatClass* constructorBeingCompiled = nullptr;
+    // Luwu Traits (rfcs/classes/traits.md): the function that initializes each implementing class's trait fields
+    // (compileTraitInit): its `__init`, explicit or synthesized from a primary constructor, or its `__implements`.
+    // Maps the function to its class.
+    DenseHashMap<AstExprFunction*, AstStatClass*> traitInitHosts;
+    // Luwu Traits (rfcs/classes/traits.md): each implementing class's TraitInitPlan, computed on first use; nullptr when
+    // the compiler can't know it (see buildTraitInitPlan)
+    std::unordered_map<AstStatClass*, std::unique_ptr<TraitInitPlan>> traitInitPlans;
     // Cost of each primary constructor's `__init` body, computed on first use by
     // tryCompileNewObjectFieldParameters and reused by every other construction site of that class.
     DenseHashMap<AstStatClass*, int> classPrimaryInitCost;
@@ -8888,6 +11385,26 @@ struct Compiler
     // class (methods, statics, synthesized `__init`/`__defaults`, and anything nested in them; innermost class wins).
     DenseHashMap<AstExprFunction*, AstStatClass*> classLexicalOwner{nullptr};
 
+
+    // Luwu Traits (rfcs/classes/traits.md): every trait declared so far, by name, while buildTraitFunctionCopies runs
+    DenseHashMap<AstName, AstStatClass*> traitByName{AstName()};
+    // Luwu Traits (rfcs/classes/traits.md): the traits to resolve right after each class or trait statement
+    // (planTraitCopyResolution)
+    DenseHashMap<AstStatClass*, std::vector<AstStatClass*>> traitCopyResolution{nullptr};
+    // Luwu Traits (rfcs/classes/traits.md): filled by buildTraitFunctionCopies for each class that lists traits
+    DenseHashMap<AstStatClass*, ClassTraits> classTraits{nullptr};
+
+    // Luwu Traits (rfcs/classes/traits.md): a copy shares the trait function's body, so every function nested in it is copied too: otherwise the class's copy
+    // would create closures from the trait's own protos, and luaR_stampownerclass would stamp those with the class. Each
+    // function of a copy maps to the full set of copies made for it, by original, and compileExprFunction compiles the
+    // copy in place of the original while one of them is being compiled (activeFunctionCopies).
+    typedef DenseHashMap<AstExprFunction*, AstExprFunction*> FunctionCopies;
+    std::vector<std::unique_ptr<FunctionCopies>> functionCopySets;
+    DenseHashMap<AstExprFunction*, const FunctionCopies*> functionCopiesOf{nullptr};
+    const FunctionCopies* activeFunctionCopies = nullptr;
+    // Each copy's original, for the analyses keyed by function that only see the parsed tree (buildTypeMap)
+    DenseHashMap<AstExprFunction*, AstExprFunction*> copiedFunctionOriginal{nullptr};
+
     // What each function's body has, for gatherConstUpvals and the return analysis; compileOrThrow points it at the module
     FunctionContents functionContents{nullptr};
 
@@ -8903,10 +11420,11 @@ struct Compiler
     {
         AstExprFunction* method;
         AstStatClass* accessClass;
+        bool sameClass;
 
         bool operator==(const InlineAccessKey& other) const
         {
-            return method == other.method && accessClass == other.accessClass;
+            return method == other.method && accessClass == other.accessClass && sameClass == other.sameClass;
         }
     };
 
@@ -8914,11 +11432,11 @@ struct Compiler
     {
         size_t operator()(const InlineAccessKey& key) const
         {
-            return std::hash<AstExprFunction*>()(key.method) ^ (std::hash<AstStatClass*>()(key.accessClass) * 31);
+            return std::hash<AstExprFunction*>()(key.method) ^ (std::hash<AstStatClass*>()(key.accessClass) * 31) ^ size_t(key.sameClass);
         }
     };
 
-    DenseHashMap<InlineAccessKey, bool, InlineAccessKeyHash> classInlineKeepsPrivateAccess{InlineAccessKey{nullptr, nullptr}};
+    DenseHashMap<InlineAccessKey, bool, InlineAccessKeyHash> classInlineKeepsPrivateAccess{InlineAccessKey{nullptr, nullptr, false}};
     // Populated by ClassMemberSynthesis: class name -> declaration, so a type annotation naming a
     // class (`p: Particle`, a field `velocity: Vector2`) can be resolved to its AstStatClass for
     // typed-receiver method inlining (see tryResolveMethodCall).
@@ -8931,6 +11449,9 @@ struct Compiler
     // Classes that declare at least one private member. Their methods inline into outside code only when
     // classInlinedBodyKeepsPrivateAccess holds (see tryResolveMethodCall).
     DenseHashSet<AstStatClass*> classesWithPrivateMembers{nullptr};
+    // Luwu Traits (rfcs/classes/traits.md): populated by ClassMemberSynthesis. The targets of the stores a primary
+    // constructor's `__init` makes of the class's per-object scoped values, each with its object slot (classScopedValueSlots).
+    DenseHashMap<AstExprIndexName*, uint32_t> scopedValueTargets{nullptr};
     // Seeded false for every hoisted (top-level) class by preallocateHoistedClasses, flipped to
     // true by compileClassDeclaration right after that class's real LOADKX write is emitted, ahead
     // of compiling its methods. A class local is only safe to capture immutably once this is true:
@@ -9103,6 +11624,30 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
     FactsWalk<ErasedFacts> moduleWalk{compiler.moduleIndex, moduleFacts};
     moduleWalk.run(root);
 
+    // Luwu Traits (rfcs/classes/traits.md): a field on the class value gets its value in the enclosing function, not in
+    // the class's code, so the functions in its default have no class
+    compiler.moduleIndex.forEachIn<AstStatClass>(
+        root,
+        [&](AstStatClass* decl)
+        {
+            for (const AstClassMember& member : decl->members)
+            {
+                const AstClassProperty* prop = member.get_if<AstClassProperty>();
+                bool classValueDefault = prop && prop->defaultValue && !isObjectField(*prop) && !isScopedObjectValue(*prop);
+                if (!classValueDefault)
+                    continue;
+
+                compiler.moduleIndex.forEachIn<AstExprFunction>(
+                    prop->defaultValue,
+                    [&](AstExprFunction* func)
+                    {
+                        compiler.classLexicalOwner[func] = nullptr;
+                    }
+                );
+            }
+        }
+    );
+
     if (hasNativeFunction)
     {
         setCompileOptionsForNativeCompilation(options);
@@ -9116,17 +11661,24 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
 
     if (FFlag::LuwuClasses)
     {
+        // the synthesized functions go after these
+        size_t writtenFunctions = functions.size();
         Compiler::ClassMemberSynthesis classMemberSynthesis(
             classSynthesisAllocator,
             names,
             compiler.classInitFieldDefaults,
             compiler.classPodDefaultsFn,
             compiler.classPrimaryInitFn,
+            compiler.traitInitFn,
+            compiler.traitNeedsFn,
+            compiler.classImplementsFn,
+            compiler.classConstructors,
             compiler.classPodConstDefaults,
             compiler.classMethodSelfChecks,
             compiler.classMethodOwner,
             compiler.classByName,
             compiler.classesWithPrivateMembers,
+            compiler.scopedValueTargets,
             functions
         );
         compiler.moduleIndex.forEachIn<AstStatClass>(
@@ -9144,9 +11696,41 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
         for (auto [decl, fn] : compiler.classPodDefaultsFn)
             compiler.classLexicalOwner[fn] = decl;
 
+        for (auto [decl, fn] : compiler.traitInitFn)
+            compiler.classLexicalOwner[fn] = decl;
+
+        for (auto [decl, fn] : compiler.traitNeedsFn)
+            compiler.classLexicalOwner[fn] = decl;
+
+        for (auto [decl, fn] : compiler.classImplementsFn)
+            compiler.classLexicalOwner[fn] = decl;
+
+        for (auto [decl, constructor] : compiler.classConstructors)
+        {
+            compiler.classLexicalOwner[constructor.function] = decl;
+            compiler.constructorClass[constructor.function] = decl;
+        }
+
+        for (auto [name, decl] : compiler.classByName)
+        {
+            if (decl->implements.size == 0)
+                continue;
+
+            if (AstExprFunction** primaryInit = compiler.classPrimaryInitFn.find(decl))
+                compiler.traitInitHosts[*primaryInit] = decl;
+            else if (const AstClassMethod* init = compiler.findClassInit(decl))
+                compiler.traitInitHosts[init->function] = decl;
+            else if (AstExprFunction** implementsFn = compiler.classImplementsFn.find(decl))
+                compiler.traitInitHosts[*implementsFn] = decl;
+        }
+
         // a class named by an annotation matters only when annotations are acted on
         if (compiler.trustsTypeAnnotations())
             compiler.typeNamesShadowingClasses = std::move(shadowingTypeNames);
+
+        // Luwu Traits (rfcs/classes/traits.md): needs classLocals, from the module walk
+        compiler.buildTraitFunctionCopies(root, classSynthesisAllocator, functions, writtenFunctions);
+        compiler.planTraitCopyResolution(root);
     }
 
     // calls to getfenv/setfenv disable some optimizations
@@ -9242,6 +11826,16 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
             &compiler.variables,
             compiler.trustsTypeAnnotations()
         );
+
+    // Luwu Traits (rfcs/classes/traits.md): a trait function's copy has its original's signature (see copyTraitFunction)
+    for (auto [copy, original] : compiler.copiedFunctionOriginal)
+    {
+        if (const std::string* type = compiler.functionTypes.find(original))
+        {
+            std::string copied = *type;
+            compiler.functionTypes[copy] = std::move(copied);
+        }
+    }
 
     for (AstExprFunction* expr : functions)
     {
