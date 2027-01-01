@@ -63,7 +63,7 @@ inline bool isLuwuOnlyGlobal(std::string_view name)
     // Luwu try expressions: `pcall` with the error's object and traceback
     if (name == "rawpcall")
         return true;
-    return name == "collections" || name == "bundle";
+    return name == "collections" || name == "bundle" || name == "serialization";
 }
 
 } // namespace Luau

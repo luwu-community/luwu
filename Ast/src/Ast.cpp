@@ -2813,12 +2813,12 @@ bool isLiteralTable(const AstExpr* expr)
     return true;
 }
 
-AstName getIdentifier(AstExpr* node)
+AstName getIdentifier(const AstExpr* node)
 {
-    if (AstExprGlobal* expr = node->as<AstExprGlobal>())
+    if (const AstExprGlobal* expr = node->as<AstExprGlobal>())
         return expr->name;
 
-    if (AstExprLocal* expr = node->as<AstExprLocal>())
+    if (const AstExprLocal* expr = node->as<AstExprLocal>())
         return expr->local->name;
 
     return AstName();
