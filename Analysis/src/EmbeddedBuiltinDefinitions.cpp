@@ -417,7 +417,7 @@ static std::string nestedDeclarationEntries()
         return "";
 
     std::string entries = "    parent: @checked (c: class | trait) -> (class | trait)?,\n"
-                          "    children: @checked (c: class | trait, include_private: boolean?) -> { class | trait },\n";
+                          "    children: @checked (c: class | trait, private: boolean?) -> { class | trait },\n";
     if (classPathEnabled())
         entries += "    path: @checked (c: class | trait) -> Path,\n"
                    "    Path: class<Path>,\n";

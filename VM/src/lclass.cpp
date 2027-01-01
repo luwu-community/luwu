@@ -2102,6 +2102,28 @@ static bool luaR_isqualifiable(lua_State* L, const Class* trait, uint32_t off, T
     return !(trait->members[off].flags & LBC_CLASSMEMBER_FIELD) || luaR_isscoped(trait, off);
 }
 
+// Raises for `function Trait.name` in `implementer` (a class or trait) when `trait` has no function of that name
+static l_noret luaR_noqualifiedfunctionerror(
+    lua_State* L,
+    const Class* trait,
+    const TString* name,
+    const Class* implementer
+)
+{
+    luaG_contracterror(
+        L,
+        implementer,
+        luaG_errortext(
+            L,
+            "trait '%s' has no function '%s' for %s '%s' to implement",
+            getstr(trait->name),
+            getstr(name),
+            implementer->istrait ? "trait" : "class",
+            getstr(implementer->name)
+        )
+    );
+}
+
 static const char* luaR_memberkind(bool isfield)
 {
     return isfield ? "field" : "function";
@@ -3295,8 +3317,14 @@ void luaR_addqualified(lua_State* L, Class* classdef, const TValue* trait, TStri
     }
 
     // A trait's version is checked here, since nothing checks it later against the trait's own declaration
-    if (classdef->istrait && (traitdef->members[offset].flags & LBC_CLASSMEMBER_FINAL))
-        luaR_finalmembererror(L, classdef, name, traitdef);
+    if (classdef->istrait)
+    {
+        if (!luaR_isqualifiable(L, traitdef, offset, name))
+            luaR_noqualifiedfunctionerror(L, traitdef, name, classdef);
+
+        if (traitdef->members[offset].flags & LBC_CLASSMEMBER_FINAL)
+            luaR_finalmembererror(L, classdef, name, traitdef);
+    }
 
     // the compiler gives each per-object value an unnamed slot of the class's own fields
     LUAU_ASSERT(form != LBC_NEWCLASSMEMBER_QUALIFIEDFIELD || (uint32_t(nvalue(value)) < classdef->fieldcount &&
@@ -3510,10 +3538,7 @@ static void luaR_implementqualified(lua_State* L, Class* classdef, int first, in
             // luaR_addqualified checked that a function implements a function and a scoped field gets a value
             uint32_t offset = luaR_qualifiedoffset(trait, name);
             if (!luaR_isqualifiable(L, trait, offset, name))
-                luaG_contracterror(
-                    L, classdef,
-                    luaG_errortext(L, "trait '%s' has no function '%s' for class '%s' to implement", getstr(trait->name), getstr(name), getstr(classdef->name))
-                );
+                luaR_noqualifiedfunctionerror(L, trait, name, classdef);
 
             if (trait->members[offset].flags & LBC_CLASSMEMBER_FINAL)
                 luaR_finalmembererror(L, classdef, name, trait);

@@ -1188,7 +1188,10 @@ void AstStatTypeFunction::visit(AstVisitor* visitor)
 {
     AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
+    {
+        visitAttributes(attributes, visitor);
         body->visit(visitor);
+    }
 }
 
 AstStatDeclareGlobal::AstStatDeclareGlobal(
@@ -1782,6 +1785,8 @@ void AstStatDeclareFunction::visit(AstVisitor* visitor)
     {
         visitAttributes(attributes, visitor);
         visitGenerics(generics, genericPacks, visitor);
+        for (const AstArray<AstAttr*>& parameter : paramAttributes)
+            visitAttributes(parameter, visitor);
 
         visitTypeList(visitor, params);
         retTypes->visit(visitor);
@@ -2105,6 +2110,8 @@ void AstTypeFunction::visit(AstVisitor* visitor)
     {
         visitAttributes(attributes, visitor);
         visitGenerics(generics, genericPacks, visitor);
+        for (const AstArray<AstAttr*>& argument : argAttributes)
+            visitAttributes(argument, visitor);
 
         visitTypeList(visitor, argTypes);
         returnTypes->visit(visitor);

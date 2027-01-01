@@ -8482,6 +8482,64 @@ static int newClassWithNumberMethod(lua_State* L)
     return 1;
 }
 
+// Gives the native class `Copy` the method `get` of the Luwu class at index 1
+static int newClassWithLuwuMethod(lua_State* L)
+{
+    const lua_ClassMember members[] = {{"get", LUA_CLASSMEMBER_METHOD}};
+    lua_getfield(L, 1, "get");
+    lua_newclass(L, "@test/native", "Copy", members, 1, 0);
+    return 1;
+}
+
+// Implements `get` of a native trait with the method `get` of the Luwu class at index 1
+static int implementWithLuwuMethod(lua_State* L)
+{
+    const lua_ClassMember members[] = {{"get", LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_EXPECTED}};
+    lua_newtrait(L, "@test/native", "Getter", members, 1);
+    lua_newclass(L, "@test/native", "Implementer", NULL, 0, 0);
+    lua_getfield(L, 1, "get");
+    lua_setqualified(L, -2, -3, "get");
+    return 1;
+}
+
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): a method is compiled for the class that declares it
+TEST_CASE("NativeClassesRefuseMethodsOfLuwuClasses")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    lua_pushcfunction(L, newClassWithLuwuMethod, "newClassWithLuwuMethod");
+    lua_setglobal(L, "copy");
+    lua_pushcfunction(L, implementWithLuwuMethod, "implementWithLuwuMethod");
+    lua_setglobal(L, "implement");
+
+    const char* source = R"(
+        class Point
+            private x = 1
+            public function get(self)
+                return self.x
+            end
+        end
+
+        const copied, copyerror = pcall(copy, Point)
+        assert(not copied and string.find(tostring(copyerror), "'Point'", 1, true))
+        const implemented, implementerror = pcall(implement, Point)
+        assert(not implemented and string.find(tostring(implementerror), "'Point'", 1, true))
+
+        -- the refused calls left the method with its class
+        assert(Point():get() == 1)
+    )";
+    int status = runNativeClassSource(L, source, 0);
+    INFO(std::string(status == LUA_OK ? "" : lua_tostring(L, -1)));
+    CHECK(status == LUA_OK);
+}
+
 TEST_CASE("NativeClassMembersMustBeFunctions")
 {
     ScopedFastFlag sffs[] = {
