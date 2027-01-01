@@ -5254,16 +5254,6 @@ do
     end
 end
 
--- AstExprMatch::subject.value: AstExprTry
-do
-    local function _(...)
-        local l = {}
-        while true do
-            local _ = match try f() case is 1 then 1 else 2
-        end
-    end
-end
-
 -- AstExprMatch::subject.value: AstExprTypeAssertion
 do
     local function _(...)
@@ -14875,18 +14865,6 @@ do
         local l = {}
         while true do
             match { for i = 1, 2 give i }
-            case is 1 then
-            end
-        end
-    end
-end
-
--- AstStatMatch::subject.value: AstExprTry
-do
-    local function _(...)
-        local l = {}
-        while true do
-            match try f()
             case is 1 then
             end
         end

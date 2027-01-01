@@ -346,7 +346,7 @@ end
     becomes
 
     ```luwu
-    const text = match try fs.file.read(p)
+    const text = match (try fs.file.read(p))
         case is Ok(text) then text
         case is Err(result) then do
             ...
@@ -377,7 +377,7 @@ const function rewrite_try_read(plan: Plan, call: ast.Call, root: ast.Expr): boo
     return false if not leaves
 
     const rewritten = ast.stat(table.concat({
-        `const {value.name} = match try {root}.file.read({call.args:at(1)})`,
+        `const {value.name} = match (try {root}.file.read({call.args:at(1)}))`,
         `    case is Ok({value.name}) then {value.name}`,
         `    case is Err({result.name}) then do {guard.body}`,
     }, "\n")):expect(BUILT)
