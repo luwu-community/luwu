@@ -16,6 +16,7 @@
 #include <memory>
 #include <optional>
 #include <tuple>
+#include <vector>
 
 namespace Luau
 {
@@ -91,6 +92,10 @@ struct WrittenClassModifier
     const char* text;
     Location location;
 };
+
+// Whether most of the module's local names with several words are camelCase rather than snake_case. Names the parser and
+// quick fixes make up follow it.
+bool prefersCamelCase(AstStatBlock* root);
 
 class Parser
 {
@@ -261,9 +266,6 @@ private:
     // no attribute applies to.
     void reportStatementAttributes(const AstArray<AstAttr*>& attributes);
 
-    // False for an attribute from a `--@[...]` comment when a compiler is parsing: valid Luau has to keep compiling.
-    bool reportsAttributeErrors(const AstAttr* attr) const;
-
     // "Attribute '@x' can only be applied to ..." / "... cannot be applied to ...".
     void reportAttributeNotAllowed(const Location& location, const char* attributeName, const char* allowedPositionsHint, AstAttr::Context context);
 
@@ -287,7 +289,7 @@ private:
 
     // Reports an attribute written as `@...` in a Luau or Lua module on a position upstream can't parse attributes on.
     void checkAttributeLanguage(const Location& location, const char* attributeName, bool hasArguments, AstAttr::Context context);
-    void addCommentAttributeFix(const Location& location);
+    std::optional<ParseError::Fix> commentAttributeFix(const Location& location) const;
 
     // attributes local function Name funcbody
     // attributes function funcname funcbody
@@ -335,7 +337,14 @@ private:
     bool destructuringAssignmentFollows();
     bool dotTableMissingBraceFollows();
     bool destructuringAvailable();
-    AstStat* parseDestructuring(const Location& start, const Location& keywordLocation, bool isConst, std::optional<Name> name = {});
+    AstStat* parseDestructuring(
+        const Location& start,
+        const Location& keywordLocation,
+        bool isConst,
+        std::optional<Name> name = {},
+        bool isFinal = false
+    );
+    void makeFinal(DestructureTarget& target);
     std::vector<AstStat*> declareDestructured(
         const DestructureTarget& target,
         AstExpr* value,
@@ -414,6 +423,14 @@ private:
     // Called with the `type` keyword parsed; returns the declared type.
     bool misplacedTypeDeclarationFollows(const Location& typeKeywordLocation);
     AstType* parseMisplacedTypeDeclaration(const Location& typeKeywordLocation);
+    void reportMisplacedTypeDeclaration(const AstStatTypeAlias* alias, const Location& typeKeywordLocation);
+    void addMisplacedParameterTypeFixes();
+
+    // Checks the attributes of a type declaration. The current token is the one after `type`.
+    void validateTypeAttributes(const AstArray<AstAttr*>& attributes);
+
+    // Parses `export type ...` from `type` on. `start` is where the statement or its first attribute begins.
+    AstStat* parseExportedType(const Location& start, const Location& exportLocation, const AstArray<AstAttr*>& attributes);
 
     // type Name `=' Type
     AstStat* parseTypeAlias(
@@ -549,7 +566,8 @@ private:
         const std::optional<Location>& qualifierLocation,
         AstClassMemberVisibility visibility,
         bool declared,
-        bool isTrait
+        bool isTrait,
+        const char* kind
     );
 
     // Luwu Classes (rfcs/classes): skips what follows a parameter that didn't end at a `,` or `)`, up to the one after it
@@ -561,7 +579,12 @@ private:
     void pushClassPrimaryConstructorParams(AstClassPrimaryConstructor* primaryConstructor);
 
     // type function Name ... end
-    AstStat* parseTypeFunction(const Location& start, bool exported, Position typeKeywordPosition);
+    AstStat* parseTypeFunction(
+        const Location& start,
+        bool exported,
+        Position typeKeywordPosition,
+        const AstArray<AstAttr*>& attributes
+    );
 
     AstDeclaredExternTypeProperty parseDeclaredExternTypeMethod(const AstArray<AstAttr*>& attributes);
     AstDeclaredExternTypeProperty parseDeclaredExternTypeMethod_DEPRECATED();
@@ -680,6 +703,9 @@ private:
         bool allowAttributes = false
     );
 
+    // Parses the parameters of a declared function or method, up to the closing parenthesis.
+    std::tuple<bool, Location, AstTypePack*> parseDeclaredParameters(TempVector<Binding>& result);
+
     AstType* parseOptionalType();
 
     // TypeList ::= Type [`,' TypeList]
@@ -693,13 +719,16 @@ private:
     //      |   `{' [PropList] `}'
     //      |   `(' [TypeList] `)' `->` ReturnType
 
-    // Returns the variadic annotation, if it exists.
+    // Returns the variadic annotation, if it exists. `resultAttributes` ends at the last parameter with attributes.
     AstTypePack* parseTypeList(
         TempVector<AstType*>& result,
         TempVector<std::optional<AstArgumentName>>& resultNames,
+        std::vector<AstArray<AstAttr*>>& resultAttributes,
         TempVector<Position>* commaPositions = nullptr,
         TempVector<Position>* nameColonPositions = nullptr
     );
+
+    AstArray<AstAttr*> parseTypeParameterAttributes();
 
     AstTypePack* parseOptionalReturnType(Position* returnSpecifierPosition = nullptr);
     AstTypePack* parseReturnType();
@@ -861,6 +890,10 @@ private:
         bool isTrait = false;
         // The name `type(value)` (or `typeof(value)` for a builtin class) gives
         std::optional<std::string> tag;
+        // The name of a builtin type or `none`, when the alternative is only that name. It needs an `is` before it.
+        AstName builtin;
+        // What `builtin` needs before it after the `is`: `integer.` for `u8`
+        const char* library = "";
         bool tagIsTypeof = false;
         // `{ kind is "Join" }`, whose keys are in `destructure`
         bool isTable = false;
@@ -892,9 +925,16 @@ private:
     bool testWithoutNameFollows();
     void parsePatternBindingName(DestructureTarget& target);
     AstExpr* parsePatternWithoutValue();
-    AstExpr* parseMatchPatternExpr(AstExpr* value, AstLocal* subject, const Location& start, const std::string& written);
+    AstExpr* parseMatchPatternExpr(
+        AstExpr* value,
+        AstLocal* subject,
+        const Location& start,
+        const std::string& written,
+        const char* arm
+    );
     Pattern parsePattern(const std::string& subject, bool ofExpression);
     void parsePatternAlternatives(Pattern& pattern, const std::string& subject);
+    void reportBuiltinWithoutIs(const Pattern& pattern, const char* arm);
     PatternAlternative parsePatternAlternative(const std::optional<std::string>& subject);
     PatternAlternative parseTraitAlternative();
     bool patternAlternativeFollows(const Pattern& pattern, bool& implements);
@@ -1014,11 +1054,37 @@ private:
     // to the `match`. A `try` inside brackets in the subject takes its own arms.
     std::optional<unsigned int> matchSubjectBracketDepth;
     bool inMatchSubject() const;
+    // Luwu try expressions: the openBracketDepth of the condition, loop header, or arm head being parsed. A `when` after a
+    // `try` at that depth is its next clause. A `try` inside brackets there takes the `when` as an arm.
+    std::optional<unsigned int> whenClauseBracketDepth;
+
+    // Sets one of the depths above and restores it at the end of the scope
+    struct BracketDepthScope
+    {
+        BracketDepthScope(std::optional<unsigned int>& depth, std::optional<unsigned int> value)
+            : depth(depth)
+            , outer(depth)
+        {
+            depth = value;
+        }
+
+        ~BracketDepthScope()
+        {
+            depth = outer;
+        }
+
+        BracketDepthScope(const BracketDepthScope&) = delete;
+        BracketDepthScope& operator=(const BracketDepthScope&) = delete;
+
+        std::optional<unsigned int>& depth;
+        std::optional<unsigned int> outer;
+    };
     bool isUnfinished(const TryBinding& binding);
     AstStat* parseMatchStat(AstExprTry* tried = nullptr, const TryBinding* binding = nullptr, bool writtenAsMatch = false);
     bool matchStatementFollows();
     bool matchArmFollows();
     AstMatchSubject parseMatchSubject(const Location& start, AstExprTry* tried = nullptr, AstExpr* okSubject = nullptr);
+    std::optional<size_t> reportMatchTry(const Location& start, const AstMatchSubject& subject, bool isStatement);
     AstMatchArm parseMatchArmHead(const AstMatchSubject& subject);
     void parseWhenClauses(std::vector<AstIfClause>& chain);
     void storeArmClauses(AstMatchArm& arm, const std::vector<AstIfClause>& chain, bool tried);
@@ -1028,6 +1094,7 @@ private:
     void recordArmContinues(AstArray<AstMatchArm>& arms, const std::vector<size_t>& continues);
     bool parseCaseHead(AstLocal* subject, std::vector<AstIfClause>& chain, const char* arm);
     bool patternWithoutKeywordFollows();
+    bool bareIntegerTypeFollows();
     bool patternBindingKeywordFollows();
     Name parsePatternBindingAfterKeyword();
     void reportAlternativesOfBinding(const Name& name, bool hasKeyword, const char* arm);
@@ -1238,6 +1305,11 @@ private:
     void addEditToReported(const Location& location, const Location& range, std::string replacement);
     // Luwu: the source code at `location`. It counts lines, so call it only for errors.
     std::string sourceAt(const Location& location) const;
+    // Luwu: the spaces and tabs that `line` starts with
+    std::string indentationOf(unsigned int line) const;
+    // Luwu: `start`, or the start of the comments on the lines right above it, for a fix that inserts code before a declaration.
+    // The parser only knows comments when options.captureComments is set.
+    Position startWithComments(Position start) const;
     void addConfusableFix();
     void reportDestructuringNeedsKeyword(const Location& location);
 
@@ -1335,6 +1407,8 @@ private:
         const char* arm;
         // `name is <pattern>`
         bool tested;
+        // What a test of the name needs before it: `integer.` for `u8`
+        const char* library = "";
     };
 
     struct Binding
@@ -1374,6 +1448,8 @@ private:
         // `: Type` after the binding, typing the local it binds.
         AstType* annotation = nullptr;
         bool closed = true;
+        // Luwu Final Bindings (rfcs/final-bindings.md): `final .{x} = t` and `export .{x} = t` (makeFinal)
+        bool isFinal = false;
         // `.(a, b)`: `fields` are elements read by position, with empty keys
         bool positional = false;
         // `.[a, b]`: `fields` are elements read by index, `value[1]` on, with empty keys
@@ -1719,13 +1795,44 @@ private:
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): what the type being parsed is the type of, which says
     // where to move a `type X = T` written there instead (parseMisplacedTypeDeclaration)
-    enum class TypeDeclarationSite
+    struct TypeDeclarationSite
     {
-        Statement,
-        TableField,
-        ConstructorParameter,
+        enum class Kind
+        {
+            Statement,
+            TableProperty,
+            ConstructorParameter,
+            ClassField,
+        };
+        Kind kind = Kind::Statement;
+        // where the table property or class field starts. Attributes and modifiers are part of it.
+        Position start = Position::missing();
+        // "class", "trait", or "enum", for a parameter or a field
+        const char* bodyKind = "";
+        // the access specifier written on the parameter or field, or nothing
+        const char* specifier = "";
+        // what the type's `:` follows: the name of the property, parameter or field, or a table indexer's brackets
+        std::optional<Location> name = std::nullopt;
     };
-    TypeDeclarationSite typeDeclarationSite = TypeDeclarationSite::Statement;
+
+    // A type declared at a constructor parameter's type. The error is reported before the class body starts.
+    // addMisplacedParameterTypeFixes adds the quick fix once the parser knows where the body is.
+    struct MisplacedParameterType
+    {
+        size_t errorIndex;
+        // from the `type` keyword to the end of the declared type
+        Location declaration;
+        std::string name;
+        const char* specifier;
+        const char* bodyKind;
+    };
+
+    struct MisplacedTypes
+    {
+        TypeDeclarationSite site;
+        std::vector<MisplacedParameterType> atParameters;
+    };
+    MisplacedTypes misplacedTypes;
 
     struct TypeDeclarationSiteGuard
     {
@@ -1734,14 +1841,14 @@ private:
 
         TypeDeclarationSiteGuard(Parser& parser, TypeDeclarationSite site)
             : parser(parser)
-            , enclosing(parser.typeDeclarationSite)
+            , enclosing(parser.misplacedTypes.site)
         {
-            parser.typeDeclarationSite = site;
+            parser.misplacedTypes.site = site;
         }
 
         ~TypeDeclarationSiteGuard()
         {
-            parser.typeDeclarationSite = enclosing;
+            parser.misplacedTypes.site = enclosing;
         }
     };
 

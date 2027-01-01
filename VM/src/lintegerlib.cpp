@@ -293,6 +293,37 @@ static l_noret cannotbeparsed(lua_State* L, int text, const char* message)
     luaR_raisevariant(L, LUWU_BUILTIN_ERR_CANNOTBEPARSED, 0, text, 1);
 }
 
+// Replaces the string on top of the stack with the digits of the value it writes: `-1.4e3` becomes `-1400`.
+// Raises for a fraction what casting that number raises. `text` is the stack index of the string being parsed.
+static void expanddecimal(lua_State* L, int text, const char* expected)
+{
+    const char* clean = lua_tostring(L, -1);
+    bool negative = clean[0] == '-';
+
+    Luau::DecimalInteger decimal;
+    Luau::DecimalIntegerResult read = Luau::parseDecimalInteger(clean + (negative ? 1 : 0), decimal);
+    if (read == Luau::DecimalIntegerResult::Malformed)
+        cannotbeparsed(L, text, expected);
+    if (read == Luau::DecimalIntegerResult::TooLarge)
+        cannotbeparsed(L, text, "the exponent is too large for an integer");
+    if (read == Luau::DecimalIntegerResult::Fraction)
+    {
+        double n = 0;
+        luaO_str2d(clean, &n);
+        lua_pushnumber(L, n);
+        luaR_raisefailure(L, LUWU_BUILTIN_ERR_FRACTIONAL, text, lua_gettop(L));
+    }
+
+    size_t signlen = negative ? 1 : 0;
+    luaL_Strbuf digits;
+    char* out = luaL_buffinitsize(L, &digits, signlen + decimal.length);
+    if (negative)
+        out[0] = '-';
+    decimal.write(out + signlen);
+    luaL_pushresultsize(&digits, signlen + decimal.length);
+    lua_remove(L, -2);
+}
+
 // Parses the string at stack `text` and pushes it as an integer. Without a `mode` (-1) the integer has the string's
 // suffix, or is dynamically-sized.
 static void pushparsed(lua_State* L, int text, int mode)
@@ -338,6 +369,13 @@ static void pushparsed(lua_State* L, int text, int mode)
     }
     luaL_pushresult(&digits);
     const char* clean = lua_tostring(L, -1);
+
+    bool scientific = base == 10 && strpbrk(clean, ".eE") != nullptr;
+    if (scientific)
+    {
+        expanddecimal(L, text, kExpected);
+        clean = lua_tostring(L, -1);
+    }
 
     uint64_t magnitude = 0;
     Luau::ParseIntResult parsed = Luau::parseIntegerMagnitude(clean + (negative ? 1 : 0), base, magnitude);
@@ -399,12 +437,12 @@ static void pushfromnumber(lua_State* L, int idx, IntegerMode mode)
 {
     double n = lua_tonumber(L, idx);
     if (n != n)
-        invalidargument(L, idx, idx, "NaN isn't an integer");
+        luaR_raisefailure(L, LUWU_BUILTIN_ERR_NAN, idx, idx);
 
     bool fractional = !isinf(n) && n != floor(n);
     if (fractional)
     {
-        luaR_raisevariant(L, LUWU_BUILTIN_ERR_FRACTIONAL, idx, idx, 0);
+        luaR_raisefailure(L, LUWU_BUILTIN_ERR_FRACTIONAL, idx, idx);
     }
 
     TValue result;
@@ -1067,7 +1105,9 @@ static int mode_call(lua_State* L)
 {
     IntegerMode mode = luaZ_checkmode(L, 1);
     luaL_checkany(L, 2);
-    return castto(L, 2, int(mode));
+    // removes the mode so that errors about the value name it argument #1, as the caller passed it
+    lua_remove(L, 1);
+    return castto(L, 1, int(mode));
 }
 
 // `IntegerMode<u8>`, so a printed mode doesn't read like a string

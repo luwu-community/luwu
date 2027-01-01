@@ -14,6 +14,8 @@
 using namespace Luau;
 
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
+LUAU_FASTFLAG(LuauExportValueSyntax)
+LUAU_FASTFLAG(LuauExportValueTypecheck)
 LUAU_FASTFLAG(LuauSolverV2)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuDeclareStatements)
@@ -23,6 +25,7 @@ LUAU_FASTFLAG(LuwuDoExpr)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(LuwuIfLocal)
 LUAU_FASTFLAG(LuwuNonePrimitive)
+LUAU_FASTFLAG(LuwuTableComprehensions)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuwuMatchExpressions)
@@ -86,13 +89,23 @@ std::string applyFix(const std::string& source, const LintWarning& warning, cons
         if (fix.title != title)
             continue;
 
-        REQUIRE_EQ(fix.edits.size(), 1);
-        const LintWarning::Edit& edit = fix.edits[0];
-        size_t offset = 0;
-        for (unsigned int line = 0; line < edit.range.begin.line; line++)
-            offset = source.find('\n', offset) + 1;
-        REQUIRE_EQ(edit.range.begin, edit.range.end);
-        return source.substr(0, offset + edit.range.begin.column) + edit.replacement + source.substr(offset + edit.range.begin.column);
+        auto offsetOf = [&](Position position)
+        {
+            size_t offset = 0;
+            for (unsigned int line = 0; line < position.line; line++)
+                offset = source.find('\n', offset) + 1;
+            return offset + position.column;
+        };
+
+        // the edits are in source order, so the last goes first to keep the earlier offsets right
+        std::string result = source;
+        for (size_t i = fix.edits.size(); i > 0; --i)
+        {
+            const LintWarning::Edit& edit = fix.edits[i - 1];
+            size_t begin = offsetOf(edit.range.begin);
+            result.replace(begin, offsetOf(edit.range.end) - begin, edit.replacement);
+        }
+        return result;
     }
     return "no fix has this title";
 }
@@ -114,6 +127,34 @@ print(unrelated + 1)
 } // namespace
 
 TEST_SUITE_BEGIN("TryCatch");
+
+TEST_CASE_FIXTURE(TryFixture, "a_builtin_type_in_a_catch_arm_needs_is")
+{
+    auto errorsOf = [&](const std::string& arm)
+    {
+        return tryParse("local a = try f()\n    " + arm + " then 1\n    catch is boolean then 2\n").errors;
+    };
+
+    std::vector<ParseError> errors = errorsOf("catch string");
+    REQUIRE_EQ(errors.size(), 1);
+    CHECK_EQ(errors[0].getLocation(), Location{{1, 10}, {1, 16}});
+    CHECK_NE(errors[0].getMessage().find("'catch is string'"), std::string::npos);
+    CHECK_NE(errors[0].getMessage().find("'catch const string'"), std::string::npos);
+    REQUIRE_EQ(errors[0].getFixes().size(), 2);
+    CHECK_EQ(errors[0].getFixes()[0].replacement, "is ");
+    CHECK_EQ(errors[0].getFixes()[1].replacement, "const ");
+
+    for (const char* arm : {"case string", "case Ok(number)", "case Err(string)", "case nil | string", "catch string | nil"})
+    {
+        CAPTURE(arm);
+        CHECK_EQ(errorsOf(arm).size(), 1);
+    }
+    for (const char* arm : {"catch is string", "catch err is string", "case Ok(const string)", "case Err(is string)", "catch err when err is string"})
+    {
+        CAPTURE(arm);
+        CHECK(errorsOf(arm).empty());
+    }
+}
 
 TEST_CASE_FIXTURE(TryFixture, "catch_arms_belong_to_the_try")
 {
@@ -152,6 +193,122 @@ local c = match mode case is 1 then try f() catch err then 2 else 3
     CHECK(!outer->subject.tried);
     REQUIRE_EQ(outer->arms.size, 2);
     CHECK(outer->arms.data[0].value->is<AstExprMatch>());
+}
+
+TEST_CASE_FIXTURE(TryFixture, "a_when_after_a_try_is_its_arm")
+{
+    AstStatBlock* block = parse(R"(
+local a = try f() when c then 1
+local b = try f()
+    when c then 1
+    case is Ok(n) then n
+    catch err then 2
+local c = match mode case is 1 then try f() when c then 2 else 3
+local d = { try f() when c then 1 }
+)");
+    REQUIRE(block);
+    REQUIRE_EQ(block->body.size, 4);
+
+    for (size_t i = 0; i < 2; i++)
+    {
+        CAPTURE(i);
+        const AstExprMatch* match = matchOf(block, i);
+        CHECK(match->subject.tried);
+        REQUIRE_EQ(match->writtenArms().size, i == 0 ? 1 : 3);
+        CHECK_EQ(match->arms.data[0].kind, AstMatchArm::When);
+    }
+
+    // as with a `case`, the `try` in an arm takes the arms after it
+    const AstExprMatch* outer = matchOf(block, 2);
+    CHECK_EQ(outer->arms.size, 2);
+    const AstExprMatch* inner = outer->arms.data[0].value->as<AstExprMatch>();
+    REQUIRE(inner);
+    CHECK_EQ(inner->writtenArms().size, 1);
+
+    const AstExprTable* table = block->body.data[3]->as<AstStatLocal>()->values.data[0]->as<AstExprTable>();
+    REQUIRE(table);
+    CHECK(table->items.data[0].value->is<AstExprMatch>());
+}
+
+// Counts the `try` expressions of a program that have arms
+struct TryArmCounter : AstVisitor
+{
+    size_t withArms = 0;
+    size_t withoutArms = 0;
+
+    bool visit(AstExprTry* node) override
+    {
+        (node->hasArms ? withArms : withoutArms)++;
+        return true;
+    }
+
+    bool visit(AstStat*) override
+    {
+        return true;
+    }
+};
+
+TEST_CASE_FIXTURE(TryFixture, "a_when_after_a_try_in_a_condition_is_the_next_clause")
+{
+    ScopedFastFlag comprehensions{FFlag::LuwuTableComprehensions, true};
+
+    const char* const clauses[] = {
+        "if const r = try f() when c then end",
+        "if try f() when c then end",
+        "while const r = try f() when c do end",
+        "local a = if const r = try f() when c then 1 else 2",
+        "for _, v in try f() when v do end",
+        "for i = 1, try f() when i do end",
+        "for _, v in t when const r = try f(v) when c do end",
+        "local a = { for _, v in try f() when v give v }",
+        "local a = { for _, v in t when const r = try f(v) when c give v }",
+        "local a = match mode case is 1 when const r = try f() when c then 1 else 2",
+        "match mode when const r = try f() when c then end",
+        "local a = match const r = try f() when c then 1 else 2",
+    };
+    for (const char* source : clauses)
+    {
+        CAPTURE(source);
+        ParseResult result = tryParse(source);
+        CHECK(result.errors.empty());
+        TryArmCounter counter;
+        result.root->visit(&counter);
+        CHECK_EQ(counter.withArms, 0);
+        CHECK_EQ(counter.withoutArms, 1);
+    }
+
+    const char* const arms[] = {
+        "if const r = (try f() when c then 1) when c then end",
+        "if g(try f() when c then 1) when c then end",
+        "if const r = g(function() return try f() when c then 1 end) when c then end",
+        "if const r = do local a = try f() when c then 1; give a when c then end",
+        "local a = match do local b = try f() case is 1 then 1; give b case is 1 then 1 else 2",
+        "for _, v in t when v do local a = try f() when c then 1 end",
+        "local a = { for _, v in t when v give try f() when c then 1 }",
+        "local a = if c then try f() when c then 1 else 2",
+    };
+    for (const char* source : arms)
+    {
+        CAPTURE(source);
+        ParseResult result = tryParse(source);
+        CHECK(result.errors.empty());
+        TryArmCounter counter;
+        result.root->visit(&counter);
+        CHECK_EQ(counter.withArms, 1);
+        CHECK_EQ(counter.withoutArms, 0);
+    }
+}
+
+// A variable named `when` can still start the statement after a `try`
+TEST_CASE_FIXTURE(TryFixture, "when_stays_a_name_after_a_try")
+{
+    for (const char* statement : {"when = 1", "when.x = 1", "when[1] = 1", "when:m()", "when, x = 1, 2"})
+    {
+        CAPTURE(statement);
+        ParseResult result = tryParse(std::string("local a = try f()\n") + statement);
+        CHECK(result.errors.empty());
+        CHECK_EQ(result.root->body.size, 2);
+    }
 }
 
 TEST_CASE_FIXTURE(TryFixture, "only_a_class_name_makes_an_arm_take_interrupts")
@@ -347,6 +504,7 @@ TEST_CASE_FIXTURE(TryFixture, "typing_catch_arms")
 {
     checkTypewriting(*this, kRead, "local a = try read(\"\")\n    catch err is string then #err", kAfter, {"CatchNot"});
     checkTypewriting(*this, kRead, "local a = try read(\"\")\n    catch Error.NotFound(path) then path", kAfter);
+    checkTypewriting(*this, kRead, "local a = try read(\"\")\n    when 2 > 1 then 1", kAfter);
     checkTypewriting(*this, kRead, "try read(\"\")\ncatch err is string then\n    print(err)\nend", kAfter);
     checkTypewriting(*this, kRead, "try read(\"\")\ncatch const err implements Error then\n    print(err)\ncatch err then\n    print(err)\nend", kAfter);
 }
@@ -515,6 +673,165 @@ return f
 )", LintWarning::Code_CatchBug).empty());
 }
 
+TEST_CASE_FIXTURE(TryFixture, "a_when_that_tests_for_a_bug_is_reported_like_the_pattern")
+{
+    const std::string source = R"(
+local function f(): number
+    error(Error.NotFound("a"))
+end
+local ready = f() > 1
+local a = try f()
+    catch err when err is Error.NotIndexable then 1
+    catch err when ready and (err is string | Error.ReadOnly) then 2
+    catch err when ready when err is Error.NotCallable then 3
+    catch err when err is Error.Unreachable then 4
+    catch err when err is Error.NotFound then 5
+    catch err when err is not Error.NotIndexable then 6
+    catch err when ready or err is Error.NotIndexable then 7
+return a
+)";
+    std::vector<LintWarning> bugs = warnings(source, LintWarning::Code_CatchBug);
+    REQUIRE_EQ(bugs.size(), 3);
+    CHECK_EQ(bugs[0].location, Location{{6, 26}, {6, 44}});
+    CHECK(bugs[0].text.find("NotIndexable") != std::string::npos);
+    CHECK_EQ(bugs[1].location.begin.line, 7);
+    CHECK(bugs[1].text.find("ReadOnly") != std::string::npos);
+    CHECK_EQ(bugs[2].location.begin.line, 8);
+
+    std::vector<LintWarning> uncatchable = warnings(source, LintWarning::Code_CatchUncatchable);
+    REQUIRE_EQ(uncatchable.size(), 1);
+    CHECK_EQ(uncatchable[0].location.begin.line, 9);
+
+    CHECK(warnings(source, LintWarning::Code_CatchInterrupt).empty());
+}
+
+TEST_CASE_FIXTURE(TryFixture, "a_when_cannot_test_for_an_interrupt")
+{
+    const std::string declarations = std::string(kRead) + "local ready = #tostring(read) > 1\n";
+    auto withArm = [&](const std::string& arm)
+    {
+        return declarations + "local a = try read(\"\")\n    " + arm + " then 1\n    catch err then 2\nreturn a, ready\n";
+    };
+
+    struct Case
+    {
+        const char* arm;
+        const char* fixed;
+    };
+    const Case movable[] = {
+        {"catch err when err is Error.Interrupt", "catch err is Error.Interrupt"},
+        {"catch err when (err is Error.Interrupt)", "catch err is Error.Interrupt"},
+        {"catch err when err is Error.Interrupt and ready", "catch err is Error.Interrupt when ready"},
+        {"catch err when ready and err is Error.Interrupt", "catch err is Error.Interrupt when ready"},
+        {"catch err when err is Error.Interrupt when ready", "catch err is Error.Interrupt when ready"},
+        {"catch err when ready when err is Error.Interrupt", "catch err is Error.Interrupt when ready"},
+        {"catch err when err is string | Error.Interrupt", "catch err is string | Error.Interrupt"},
+    };
+    for (const Case& test : movable)
+    {
+        CAPTURE(test.arm);
+        const std::string source = withArm(test.arm);
+        std::vector<LintWarning> found = warnings(source, LintWarning::Code_CatchInterrupt);
+        REQUIRE_EQ(found.size(), 1);
+        CHECK_EQ(found[0].location.begin.column, 4 + std::string(test.arm).find("Error.Interrupt"));
+
+        const std::string fixed = applyFix(source, found[0], "Move the test before 'when'");
+        CHECK_EQ(fixed, withArm(test.fixed));
+        CHECK(warnings(fixed, LintWarning::Code_CatchInterrupt).empty());
+    }
+
+    // the rewrite would change which errors the arm takes
+    std::vector<LintWarning> mixed = warnings(withArm("catch err when err is Error.Unreachable | Error.Interrupt"), LintWarning::Code_CatchInterrupt);
+    REQUIRE_EQ(mixed.size(), 1);
+    CHECK(mixed[0].fixes.empty());
+
+    for (const char* arm :
+         {"catch err when err is Error.NotFound",
+          "catch err when err is string",
+          "catch err when err is 'closed'",
+          "catch err when err is not Error.Interrupt",
+          "catch err when ready or err is Error.Interrupt",
+          "catch err is Error.Interrupt when err is Error.Interrupt",
+          "catch err when (ready :: unknown) is Error.Interrupt"})
+    {
+        CAPTURE(arm);
+        CHECK(warnings(withArm(arm), LintWarning::Code_CatchInterrupt).empty());
+    }
+}
+
+// Whether an interrupt reaches the `when` depends on the class, not on its name
+TEST_CASE_FIXTURE(TryFixture, "a_when_that_tests_for_a_class_with_the_blame_of_an_interrupt")
+{
+    ScopedFastFlag exportValues[2]{{FFlag::LuauExportValueSyntax, true}, {FFlag::LuauExportValueTypecheck, true}};
+
+    fileResolver.source["game/stops"] = R"(
+export class Stopped implements Error
+    blame = Error.Blame.Interrupt()
+    function __tostring(self): string
+        return "stopped"
+    end
+end
+export class Interrupt implements Error
+    function __tostring(self): string
+        return "a failure"
+    end
+end
+)";
+    fileResolver.source["game/main"] = R"(--!strict
+local function read(path: string): number
+    error(path)
+end
+local stops = require(game.stops)
+local unknown: any = nil
+trait Stops needs Error
+    blame = Error.Blame.Interrupt()
+end
+class ByTrait implements Error, Stops
+    function __tostring(self): string
+        return "stopped"
+    end
+end
+class Chosen(blame: Error.Blame = Error.Blame.Interrupt()) implements Error
+    function __tostring(self): string
+        return "it depends"
+    end
+end
+class Fails implements Error, Stops
+    blame = Error.Blame.Failure()
+    function __tostring(self): string
+        return "failed"
+    end
+end
+local Alias = stops.Stopped
+local a = try read("")
+    catch err when err is stops.Stopped then 1
+    catch err when err is ByTrait then 2
+    catch err when err is Alias then 3
+    catch err when err is Chosen then 4
+    catch err when err is Fails then 5
+    catch err when err is stops.Interrupt then 6
+    catch err when err is unknown then 7
+    catch is unknown then 8
+do
+    local Real = Error
+    local Error = { Interrupt = stops.Interrupt, NotFound = Real.Interrupt }
+    local b = try read("")
+        catch err when err is Error.Interrupt then 1
+        catch err when err is Error.NotFound then 2
+        catch is unknown then 3
+    print(b)
+end
+return a
+)";
+    std::string lines;
+    for (const LintWarning& warning : lintModule("game/main").warnings)
+    {
+        if (warning.code == LintWarning::Code_CatchInterrupt)
+            lines += std::to_string(warning.location.begin.line) + " ";
+    }
+    CHECK_EQ(lines, "27 28 29 40 ");
+}
+
 TEST_CASE_FIXTURE(TryFixture, "an_arm_that_names_an_interrupt_is_not_reported")
 {
     const std::string source = std::string(kRead) + R"(
@@ -544,6 +861,7 @@ return after_named, after_broad, in_case
     for (LintWarning::Code code :
          {LintWarning::Code_CatchBug,
           LintWarning::Code_CatchUncatchable,
+          LintWarning::Code_CatchInterrupt,
           LintWarning::Code_CatchNotExhaustive,
           LintWarning::Code_UnreachableArm})
     {

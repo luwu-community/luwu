@@ -4,7 +4,7 @@
 > experimental features ([AI policy](https://luwu.org/development/ai-policy.html)). This RFC must be redesigned and rewritten primarily by humans
 > before it's accepted.
 
-Status: Proposed
+Status: Implemented (Flagged)
 
 FFlag: LuwuMathExtensions
 

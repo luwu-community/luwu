@@ -228,6 +228,21 @@ do
         return a
     end)
     assert(not string.find(err, "(destructured)", 1, true), err)
+
+    -- the error for a `*` lists the values of a bundle written right there
+    const all = message(function()
+        const .(*) = .(1, 2)
+    end)
+    assert(string.find(all, "const .(a, b) = .(1, 2)", 1, true), all)
+    const rest = message(function()
+        const .(x, *) = .(1, 2)
+    end)
+    assert(string.find(rest, "const .(x, b) = .(1, 2)", 1, true), rest)
+    const given = message(function()
+        const .(*) = do
+            give .(1, 2)
+    end)
+    assert(string.find(given, ".(a, b)", 1, true), given)
 end
 
 return "OK"

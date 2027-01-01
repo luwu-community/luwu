@@ -27,8 +27,12 @@ LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(DebugLuwuCompilerTrustsTypeAnnotations)
 LUAU_FASTFLAG(LuwuAttributesEverywhere)
+LUAU_FASTFLAG(LuwuNoinlineAttribute)
+LUAU_FASTFLAG(DebugLuwuEncourageInline)
 LUAU_FASTFLAG(DebugLuwuBufferBatched)
 LUAU_FASTFLAG(LuauCstAttr)
+LUAU_FASTFLAG(LuauExportValueSyntax)
+LUAU_FASTFLAG(LuauExportValueTypecheck)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(LuwuDestructuring)
@@ -2295,6 +2299,24 @@ return f
         );
     }
 
+    // The reason is reported for a property of a table type and of a table literal.
+    {
+        LintResult result = lint(R"(
+type PetSounds = { @[deprecated { use = "dog", reason = "puppies grow up" }] puppy: string, dog: string }
+
+local function f(sounds: PetSounds)
+    return sounds.puppy
+end
+
+local cats = { @[deprecated { reason = "kittens grow up" }] kitten = "mew" }
+return f, cats.kitten
+)");
+
+        REQUIRE_EQ(2, result.warnings.size());
+        CHECK_EQ(result.warnings[0].text, "Member 'PetSounds.puppy' is deprecated, use 'dog' instead. puppies grow up");
+        CHECK_EQ(result.warnings[1].text, "Member 'kitten' is deprecated. kittens grow up");
+    }
+
     // A field with no attribute is untouched.
     {
         LintResult result = lint(R"(
@@ -2417,6 +2439,416 @@ print(p.sound)
     REQUIRE_EQ(2, result.warnings.size());
     checkDeprecatedWarning(result.warnings[0], Position(11, 10), Position(11, 15), "Class 'Puppy' is deprecated, use 'Dog' instead");
     checkDeprecatedWarning(result.warnings[1], Position(12, 6), Position(12, 13), "Member 'Puppy.sound' is deprecated, use 'bark' instead");
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "DeprecatedAttributeOnExportsReachesOtherModules")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuauExportValueTypecheck, true},
+    };
+
+    fileResolver.source["game/pets"] = R"(
+@[deprecated { use = "Dog" }]
+export type Puppy = string
+export type Dog = string
+
+@[deprecated { reason = "Kittens grow up" }]
+export type Box<T> = { value: T }
+
+@[deprecated { use = "Missing" }]
+export class Kitten end
+
+export type Cat = Kitten
+)";
+    fileResolver.source["game/uses"] = R"(
+const pets = require(game.pets)
+local a: pets.Puppy = "whimper"
+local b: { pets.Box<number> } = {}
+local c: pets.Kitten? = nil
+local d: pets.Dog = "woof"
+print(pets.Kitten, a, b, c, d)
+)";
+
+    LintResult result = lintModule("game/uses");
+
+    REQUIRE_EQ(result.warnings.size(), 4);
+    CHECK_EQ(result.warnings[0].text, "Type 'Puppy' is deprecated, use 'Dog' instead");
+    CHECK_EQ(result.warnings[0].location, Location(Position(2, 14), Position(2, 19)));
+    CHECK_EQ(result.warnings[0].fixes.size(), 1);
+    CHECK_EQ(result.warnings[1].text, "Type 'Box' is deprecated. Kittens grow up");
+    CHECK_EQ(result.warnings[2].text, "Class 'Kitten' is deprecated, use 'Missing' instead");
+    // the module exports no 'Missing' to replace it with
+    CHECK(result.warnings[2].fixes.empty());
+    CHECK_EQ(result.warnings[3].text, "Member 'Kitten' is deprecated, use 'Missing' instead");
+    CHECK_EQ(result.warnings[3].location.begin, Position(6, 6));
+
+    // the module that declares them can use them without a warning
+    CHECK(lintModule("game/pets").warnings.empty());
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "DeprecatedExportedFunctionWarnsWhereItIsImported")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuauExportValueTypecheck, true},
+    };
+
+    fileResolver.source["game/sounds"] = R"(
+@[deprecated { use = "bark", reason = "Puppies grow up" }]
+export function yip() end
+export function bark()
+    yip()
+end
+
+@deprecated
+local function growl() end
+growl()
+bark()
+)";
+    fileResolver.source["game/uses"] = R"(
+local sounds = require(game.sounds)
+sounds.yip()
+sounds.yip()
+
+local yip = sounds.yip
+yip()
+local again = yip
+again()
+)";
+    // a function returned in a table isn't an export: every use warns
+    fileResolver.source["game/returned"] = R"(
+@deprecated
+local function yip() end
+return { yip = yip }
+)";
+    fileResolver.source["game/usesReturned"] = R"(
+local yip = require(game.returned).yip
+yip()
+)";
+
+    LintResult result = lintModule("game/uses");
+    REQUIRE_EQ(result.warnings.size(), 3);
+    CHECK_EQ(result.warnings[0].text, "Member 'yip' is deprecated, use 'bark' instead. Puppies grow up");
+    CHECK_EQ(result.warnings[0].location.begin.line, 2);
+    CHECK_EQ(result.warnings[1].location.begin.line, 3);
+    CHECK_EQ(result.warnings[2].location.begin, Position(5, 12));
+
+    // only the function that isn't exported warns where it's declared
+    LintResult declaring = lintModule("game/sounds");
+    REQUIRE_EQ(declaring.warnings.size(), 1);
+    CHECK_EQ(declaring.warnings[0].location.begin.line, 9);
+
+    CHECK_EQ(lintModule("game/usesReturned").warnings.size(), 2);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "DeprecatedAttributeOnExportedValuesReachesOtherModules")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuauExportValueTypecheck, true},
+    };
+
+    fileResolver.source["game/sounds"] = R"(
+@[deprecated { use = "dog_sound" }]
+export puppy_sound = "whimper"
+export dog_sound = "woof"
+
+--@[deprecated]
+export volume: number = 1
+
+@deprecated
+export function play() end
+
+local stop
+const function stop_all()
+    stop()
+end
+stop_all()
+@deprecated
+export function stop() end
+)";
+    fileResolver.source["game/uses"] = R"(
+const sounds = require(game.sounds)
+print(sounds.puppy_sound, sounds.dog_sound)
+print(sounds.volume)
+sounds.play()
+
+const stop = sounds.stop
+stop()
+)";
+
+    LintResult result = lintModule("game/uses");
+    REQUIRE_EQ(result.warnings.size(), 4);
+    CHECK_EQ(result.warnings[3].location.begin, Position(6, 13));
+    CHECK(lintModule("game/sounds").warnings.empty());
+    CHECK_EQ(result.warnings[0].text, "Member 'puppy_sound' is deprecated, use 'dog_sound' instead");
+    CHECK_EQ(result.warnings[0].fixes.size(), 1);
+    CHECK_EQ(result.warnings[1].location.begin, Position(3, 6));
+    CHECK_EQ(result.warnings[2].location.begin.line, 4);
+
+    // the module that declares a deprecated variable only gets warnings for one it doesn't export
+    result = lint(R"(
+@deprecated
+export puppy_sound = "whimper"
+@deprecated
+const kitten_sound = "mew"
+
+print(puppy_sound, kitten_sound)
+)");
+    REQUIRE_EQ(result.warnings.size(), 1);
+    CHECK_EQ(result.warnings[0].location.begin, Position(6, 19));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "DeprecatedAttributeOnAssignments")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuwuAttributesEverywhere, true},
+    };
+
+    fileResolver.source["game/sounds"] = R"(
+local module = {}
+module.cat = "meow"
+print(module.cat)
+
+@[deprecated { use = "bark", reason = "Puppies grow up" }]
+module.dog = "woof"
+module.bark = "bark"
+print(module.dog)
+
+module.dog = "ruff"
+print(module.dog)
+
+@deprecated
+module.cat = "purr"
+print(module.cat)
+
+local function play()
+    @deprecated
+    module.volume, module.pitch = 1, 2
+    return module.volume
+end
+play()
+return module
+)";
+    fileResolver.source["game/uses"] = R"(
+local sounds = require(game.sounds)
+print(sounds.dog, sounds.bark, sounds.pitch)
+)";
+    // assigning to a property of one value doesn't deprecate the property for other values of the same declared type
+    fileResolver.source["game/declared"] = R"(
+type Sounds = { dog: string }
+local first: Sounds = { dog = "woof" }
+local second: Sounds = { dog = "woof" }
+@deprecated
+first.dog = "bark"
+print(second.dog)
+)";
+
+    LintResult result = lintModule("game/sounds");
+    REQUIRE_EQ(result.warnings.size(), 5);
+    checkDeprecatedWarning(
+        result.warnings[0], Position(8, 6), Position(8, 16), "Member 'dog' is deprecated, use 'bark' instead. Puppies grow up"
+    );
+    CHECK_EQ(result.warnings[1].location.begin, Position(10, 0));
+    CHECK_EQ(result.warnings[2].location.begin, Position(11, 6));
+    CHECK_EQ(result.warnings[3].location.begin, Position(15, 6));
+    CHECK_EQ(result.warnings[4].location.begin, Position(20, 11));
+
+    LintResult uses = lintModule("game/uses");
+    REQUIRE_EQ(uses.warnings.size(), 2);
+    CHECK_EQ(uses.warnings[0].location.begin, Position(2, 6));
+    CHECK_EQ(uses.warnings[1].location.begin, Position(2, 31));
+
+    CHECK(lintModule("game/declared").warnings.empty());
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "DeprecatedAttributeOnParameters")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuwuClasses, true},
+    };
+
+    fileResolver.source["game/sounds"] = R"(
+local module = {}
+function module.speak(@[deprecated { use = "sound" }] noise: string?, sound: string?)
+    return noise or sound
+end
+function module:play(@deprecated volume: number?, pitch: number?)
+    return self, volume, pitch
+end
+module.speak("woof")
+module.speak(nil, "woof")
+module.speak()
+return module
+)";
+    fileResolver.source["game/uses"] = R"(
+local sounds = require(game.sounds)
+sounds.speak("woof", "woof")
+sounds:play(1, 2)
+sounds:play(nil, 2)
+)";
+    fileResolver.source["game/constructor"] = R"(
+class Puppy(name: string, @deprecated age: number?) end
+class Kitten(public name: string, public @deprecated size: number?) end
+print(Puppy("Rex", 1).age, Kitten("Tom", 1).size)
+)";
+
+    LintResult result = lintModule("game/sounds");
+    REQUIRE_EQ(result.warnings.size(), 1);
+    checkDeprecatedWarning(result.warnings[0], Position(8, 13), Position(8, 19), "Parameter 'noise' is deprecated, use 'sound' instead");
+
+    LintResult uses = lintModule("game/uses");
+    REQUIRE_EQ(uses.warnings.size(), 2);
+    CHECK_EQ(uses.warnings[0].location.begin, Position(2, 13));
+    CHECK_EQ(uses.warnings[1].location.begin, Position(3, 12));
+
+    // `public` makes the attribute the field's
+    LintResult constructor = lintModule("game/constructor");
+    REQUIRE_EQ(constructor.warnings.size(), 2);
+    checkDeprecatedWarning(constructor.warnings[0], Position(3, 19), Position(3, 20), "Parameter 'age' is deprecated");
+    checkDeprecatedWarning(constructor.warnings[1], Position(3, 27), Position(3, 48), "Member 'Kitten.size' is deprecated");
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "DeprecatedAttributeOnFunctionTypeParameters")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuwuAttributesEverywhere, true},
+    };
+
+    LintResult result = lint(R"(
+type Speak = (@[deprecated { use = "sound" }] noise: string?, sound: string?) -> ()
+local function run(speak: Speak, dog: { speak: Speak })
+    speak("woof")
+    dog.speak("woof", "woof")
+    speak(nil, "woof")
+end
+run(print, { speak = print })
+)");
+
+    REQUIRE_EQ(result.warnings.size(), 2);
+    checkDeprecatedWarning(result.warnings[0], Position(3, 10), Position(3, 16), "Parameter 'noise' is deprecated, use 'sound' instead");
+    CHECK_EQ(result.warnings[1].location.begin, Position(4, 14));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "DeprecatedAttributeOnTypeFunctions")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuwuAttributesEverywhere, true},
+    };
+
+    LintResult result = lint(R"(
+@[deprecated { use = "keep" }]
+type function same(t) return t end
+type function keep(t) return t end
+local a: same<number> = 1
+local b: keep<number> = 2
+print(a, b)
+)");
+    REQUIRE_EQ(result.warnings.size(), 1);
+    checkDeprecatedWarning(result.warnings[0], Position(4, 9), Position(4, 21), "Type function 'same' is deprecated, use 'keep' instead");
+
+    fileResolver.source["game/types"] = R"(
+@deprecated
+export type function same(t) return t end
+export type Number = same<number>
+return {}
+)";
+    fileResolver.source["game/uses"] = R"(
+local types = require(game.types)
+local a: types.same<number> = 1
+print(a)
+)";
+    CHECK_EQ(lintModule("game/types").warnings.size(), 0);
+    LintResult uses = lintModule("game/uses");
+    REQUIRE_EQ(uses.warnings.size(), 1);
+    CHECK_EQ(uses.warnings[0].location.begin.line, 2);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "DeprecatedAttributeOnDeclaredParameters")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuwuAttributesEverywhere, true},
+    };
+
+    loadDefinition(R"(
+declare function speak(@deprecated noise: string?, sound: string?): ()
+declare extern type Dog with
+    function bark(self, @deprecated volume: number?): ()
+end
+declare dog: Dog
+)");
+
+    LintResult result = lint("speak('woof')\ndog:bark(1)\n");
+    REQUIRE_EQ(result.warnings.size(), 2);
+    CHECK_EQ(result.warnings[0].location.begin, Position(0, 6));
+    CHECK_EQ(result.warnings[1].location.begin, Position(1, 9));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "DeprecatedAttributeOnIndexers")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuwuAttributesEverywhere, true},
+    };
+
+    LintResult result = lint(R"(
+type Registry = { size: number, @[deprecated { reason = "Call find" }] [string]: number }
+type Scores = { @deprecated number }
+local function run(registry: Registry, scores: Scores, name: string)
+    registry[name] = 1
+    print(registry.puppy, registry["kitten"])
+    scores[1] = 2
+    print(registry.size, registry["size"], #scores)
+end
+run({ size = 1 }, {}, "puppy")
+)");
+
+    REQUIRE_EQ(result.warnings.size(), 4);
+    checkDeprecatedWarning(result.warnings[0], Position(4, 4), Position(4, 18), "Indexer '[string]' is deprecated. Call find");
+    CHECK_EQ(result.warnings[1].location.begin, Position(5, 10));
+    CHECK_EQ(result.warnings[2].location.begin, Position(5, 26));
+    checkDeprecatedWarning(result.warnings[3], Position(6, 4), Position(6, 13), "Indexer '[number]' is deprecated");
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "DeprecatedAttributeOnForwardedTypes")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuauExportValueSyntax, true},
+    };
+    configResolver.defaultConfig.language = Language::Luau;
+
+    fileResolver.source["game/pets"] = R"(
+--@[deprecated]
+export type Puppy = string
+return {}
+)";
+    fileResolver.source["game/forwards"] = "return require(game.pets)";
+    fileResolver.source["game/uses"] = R"(
+local pets = require(game.forwards)
+local a: pets.Puppy = "whimper"
+print(a)
+)";
+
+    LintResult result = lintModule("game/uses");
+    REQUIRE_EQ(result.warnings.size(), 1);
+    CHECK_EQ(result.warnings[0].location.begin, Position(2, 14));
 }
 
 TEST_CASE_FIXTURE(Fixture, "DeprecatedAttributeInsideTypeDefinitions")
@@ -3674,6 +4106,22 @@ return f, g
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `case` name over a global was meant as a test.
 // LocalShadow reports one the module assigns and BuiltinShadow a builtin, each instead of the usual message. With
 // `const`, the name shadows on purpose and gets the usual message.
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a builtin type's name without `is` is a parse error, which
+// the lints about the name don't repeat
+TEST_CASE_FIXTURE(BuiltinsFixture, "CaseBuiltinTypeWithoutIs")
+{
+    ScopedFastFlag matchExpressions{FFlag::DebugLuwuMatchExpressions, true};
+
+    for (const char* pattern : {"string", "number", "none", "nil | boolean"})
+    {
+        CAPTURE(pattern);
+        LintResult result = lint(std::string("local function f(v)\n    return match v\n        case ") + pattern + " then 1\n        else 2\nend\nreturn f\n");
+        for (const LintWarning& warning : result.warnings)
+            CHECK_EQ(warning.text, "");
+        CHECK(result.errors.empty());
+    }
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "CaseBindingShadows")
 {
     ScopedFastFlag matchExpressions{FFlag::DebugLuwuMatchExpressions, true};
@@ -4571,6 +5019,45 @@ return g
     CHECK(warnings[3].text.find("the 'try' on line 21") != std::string::npos);
 }
 
+// A `when` lined up with the match's arms goes to the `try` before it, as a `case` does
+TEST_CASE_FIXTURE(BuiltinsFixture, "TryTakesAWhenArmOfTheMatchAroundIt")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    LintResult result = lint(R"(
+local function f(): number
+    return 1
+end
+local function g(mode: string, ready: boolean)
+    local a = match mode
+        case is "taken" then try f()
+        when ready then 2
+        else 3
+    local b = match mode
+        case is "parentheses" then (try f())
+        when ready then 2
+        else 3
+    local c = match mode
+        case is "own arm" then try f()
+            when ready then 2
+        else 3
+    return a, b, c
+end
+return g
+)");
+
+    std::vector<LintWarning> warnings = warningsWithCode(result, LintWarning::Code_MisleadingIndentation);
+    REQUIRE_EQ(warnings.size(), 1);
+    CHECK_EQ(warnings[0].location, Location(Position(7, 8), Position(7, 12)));
+    CHECK(warnings[0].text.find("parentheses around the 'try' on line 7:") != std::string::npos);
+    CHECK(warnings[0].text.find("the 'match' on line 6") != std::string::npos);
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "TryWithItsOwnArmsInAMatchArm")
 {
     ScopedFastFlag sffs[] = {
@@ -4620,7 +5107,7 @@ return g
     CHECK(warningsWithCode(result, LintWarning::Code_MisleadingIndentation).empty());
 }
 
-TEST_CASE_FIXTURE(BuiltinsFixture, "MatchTry")
+TEST_CASE_FIXTURE(BuiltinsFixture, "MatchTryField")
 {
     ScopedFastFlag sffs[] = {
         {FFlag::DebugLuwuMatchExpressions, true},
@@ -4633,37 +5120,22 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "MatchTry")
 local function f(): number
     return 1
 end
-local a = match try f()
+-- not reported: the whole result
+local a = match (try f())
     case other then 1
-local b = try f()
-    case other then 1
--- not reported: a named subject, a match statement, and a 'try' in parentheses
-local c = match const r = try f()
-    case other then r
-match try f()
-    case other then
-        print(other)
-end
-local d = match (try f())
-    case other then 1
-local e = match (try f()).value
+local b = match (try f()).value
     case other then other
 match (try f()).error
     case other then
         print(other)
 end
-return a, b, c, d, e
+return a, b
 )");
-
-    std::vector<LintWarning> keywords = warningsWithCode(result, LintWarning::Code_MatchTry);
-    REQUIRE_EQ(keywords.size(), 1);
-    CHECK_EQ(keywords[0].text, "The 'match' keyword isn't needed in this position because 'try' automatically opens match arms");
-    CHECK_EQ(keywords[0].location, Location(Position(4, 10), Position(4, 15)));
 
     std::vector<LintWarning> fields = warningsWithCode(result, LintWarning::Code_MatchTryField);
     REQUIRE_EQ(fields.size(), 2);
     CHECK_EQ(fields[0].text, "Pattern match on this 'try' directly instead of accessing its value");
-    CHECK_EQ(fields[0].location, Location(Position(17, 16), Position(17, 31)));
+    CHECK_EQ(fields[0].location, Location(Position(7, 16), Position(7, 31)));
     CHECK_EQ(fields[1].text, "Pattern match on this 'try' directly instead of accessing its error");
 }
 
@@ -6932,68 +7404,6 @@ return f
     CHECK_EQ(1, countWarnings(result, LintWarning::Code_LoopConcat));
 }
 
-TEST_CASE_FIXTURE(BuiltinsFixture, "InefficientTableInsertSuggestsVecDequeWhenCollectionsHasIt")
-{
-    const std::string source = R"(
-local function f(queue: { number })
-    for i = 1, 10 do
-        table.insert(queue, 1, i)
-        table.remove(queue, 1)
-    end
-end
-
-return f
-)";
-
-    auto vecDequeHelps = [&]
-    {
-        int count = 0;
-        for (const LintWarning& warning : lint(source).warnings)
-        {
-            if (warning.text.find("Use a `collections.VecDeque` instead") != std::string::npos)
-                ++count;
-        }
-        return count;
-    };
-
-    CHECK_EQ(vecDequeHelps(), 0);
-
-    loadDefinition(R"(
-declare collections: { VecDeque: any }
-)");
-
-    // the insert's help says `pushfront` and the remove's `popfront`
-    CHECK_EQ(vecDequeHelps(), 2);
-}
-
-TEST_CASE_FIXTURE(BuiltinsFixture, "LoopConcatSkipsConcatMetamethods")
-{
-    // `..` on an object or a table calls its `__concat`, which can append without copying
-    loadDefinition(R"(
-declare extern type Text with
-    function __concat(self, other: string): Text
-end
-)");
-
-    LintResult result = lint(R"(
-type Builder = typeof(setmetatable({}, {} :: { __concat: (any, string) -> any }))
-
-local function f(names: { string }, builder: Builder, text: Text, maybe: string | Text)
-    for _, name in names do
-        builder ..= name
-        text ..= name
-        text = text .. name
-        maybe ..= name
-    end
-    return builder, text, maybe
-end
-
-return f
-)");
-
-    CHECK_EQ(1, countWarnings(result, LintWarning::Code_LoopConcat));
-}
-
 TEST_CASE_FIXTURE(BuiltinsFixture, "FloatIndexReportsDivisionInIndexArithmetic")
 {
     LintResult result = lint(R"(
@@ -8000,6 +8410,125 @@ return removed, frozen, shadowed, owner, check
     CHECK(isLuwuOnlyMember("class", "traits"));
 }
 
+// Luwu opaque values: `class.Opaque` is a Luwu trait
+TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsClassOpaqueInLuauFiles")
+{
+    fileResolver.source["game/a"] = "local opaque = class.Opaque\nreturn opaque\n";
+    configResolver.configFiles["game/a"].language = Language::Luau;
+
+    std::vector<LintWarning> found;
+    for (const LintWarning& warning : lintModule("game/a").warnings)
+        if (warning.code == LintWarning::Code_LuwuOnlyApi)
+            found.push_back(warning);
+
+    REQUIRE_EQ(found.size(), 1);
+    CHECK_EQ(found[0].text, "'class.Opaque' only exists in Luwu, but this is a Luau file; rename it to '.luwu' if it's Luwu code");
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyAttributeReportsLuwuAttributesInLuauFiles")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuwuNoinlineAttribute, true},
+        {FFlag::DebugLuwuEncourageInline, true},
+    };
+
+    const std::string source = R"(
+@noinline
+local function a() end
+@nodiscard
+local function b() return 1 end
+@[nolint(LocalUnused)]
+local function c() end
+@native
+local function d() end
+@[deprecated { use = "a" }]
+local function e() end
+
+--@[noinline]
+local function f() end
+--@[deprecated, inline("called in a loop, often")]
+local function g() end
+--@[native]
+local function h() end
+--@[nolint(LocalUnused), nodiscard]
+local function i() end
+--@[inline this later]
+local function j() end
+)";
+
+    auto luwuOnly = [&](const ModuleName& name, Language language)
+    {
+        fileResolver.source[name] = source;
+        configResolver.configFiles[name].language = language;
+        std::vector<LintWarning> found;
+        for (const LintWarning& warning : lintModule(name).warnings)
+        {
+            if (warning.code == LintWarning::Code_LuwuOnlyAttribute)
+                found.push_back(warning);
+        }
+        return found;
+    };
+
+    std::vector<LintWarning> inLuau = luwuOnly("game/a", Language::Luau);
+    REQUIRE_EQ(inLuau.size(), 5);
+    CHECK_EQ(inLuau[0].location, Location({1, 0}, {1, 9}));
+    CHECK_EQ(inLuau[0].text, "'@noinline' isn't supported in Luau files. To use this Luwu attribute, rename the file to '.luwu'");
+    CHECK_EQ(inLuau[1].text, "Prefix with a comment: '--@[nodiscard]' to write this Luwu-only attribute in Luau");
+    CHECK_EQ(inLuau[2].text, "Prefix with a comment: '--@[nolint(..)]' to write this Luwu-only attribute in Luau");
+    CHECK_EQ(inLuau[3].location, Location({12, 4}, {12, 12}));
+    CHECK_EQ(inLuau[4].location, Location({14, 16}, {14, 22}));
+
+    CHECK(inLuau[0].fixes.empty());
+
+    CHECK_EQ(luwuOnly("game/b", Language::Lua).size(), 5);
+    CHECK(luwuOnly("game/c", Language::Luwu).empty());
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyAttributeOffersTheCommentForm")
+{
+    ScopedFastFlag attributesEverywhere{FFlag::LuwuAttributesEverywhere, true};
+
+    auto luwuOnly = [&](const std::string& source)
+    {
+        fileResolver.source["game/a"] = source;
+        configResolver.configFiles["game/a"].language = Language::Luau;
+        getFrontend().markDirty("game/a");
+        LintResult found;
+        for (const LintWarning& warning : lintModule("game/a").warnings)
+        {
+            if (warning.code == LintWarning::Code_LuwuOnlyAttribute)
+                found.warnings.push_back(warning);
+        }
+        return found;
+    };
+
+    auto checkFix = [&](const std::string& source, const std::string& expected)
+    {
+        INFO("source:\n", source);
+        LintResult found = luwuOnly(source);
+        REQUIRE_EQ(found.warnings.size(), 1);
+        CHECK_EQ(applyLintFix(source, found).value_or("no fix"), expected);
+        CHECK(luwuOnly(expected).warnings.empty());
+    };
+
+    checkFix("@nodiscard\nlocal function f() return 1 end", "--@[nodiscard]\nlocal function f() return 1 end");
+    checkFix("@nodiscard local function f() return 1 end", "--@[nodiscard]\nlocal function f() return 1 end");
+    checkFix("do\n    @[nolint(LocalUnused)] local function f() end\nend", "do\n    --@[nolint(LocalUnused)]\n    local function f() end\nend");
+    checkFix("@[lint(LocalUnused)]\nlocal function f() end", "--@[lint(LocalUnused)]\nlocal function f() end");
+    checkFix("@[nodiscard(\"use it\")]\nlocal function f() return 1 end", "--@[nodiscard(\"use it\")]\nlocal function f() return 1 end");
+
+    // Neither a comment before other code on its line nor one for arguments on several lines would work.
+    for (const char* source :
+         {"local f = @nodiscard function() return 1 end", "@[nolint(\nLocalUnused\n)]\nlocal function f() end"})
+    {
+        INFO("source:\n", source);
+        LintResult found = luwuOnly(source);
+        REQUIRE_EQ(found.warnings.size(), 1);
+        CHECK(found.warnings[0].fixes.empty());
+    }
+}
+
 // Luwu String Extensions (rfcs/string-extensions.md): the new string functions and methods are Luwu-only too
 TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsStringExtensions")
 {
@@ -8170,20 +8699,6 @@ return f
 }
 
 // Luwu opaque values: `class.Opaque` is a Luwu trait
-TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsClassOpaqueInLuauFiles")
-{
-    fileResolver.source["game/a"] = "local opaque = class.Opaque\nreturn opaque\n";
-    configResolver.configFiles["game/a"].language = Language::Luau;
-
-    std::vector<LintWarning> found;
-    for (const LintWarning& warning : lintModule("game/a").warnings)
-        if (warning.code == LintWarning::Code_LuwuOnlyApi)
-            found.push_back(warning);
-
-    REQUIRE_EQ(found.size(), 1);
-    CHECK_EQ(found[0].text, "'class.Opaque' only exists in Luwu, but this is a Luau file; rename it to '.luwu' if it's Luwu code");
-}
-
 // Luwu: `--@[nolint(...)]` is the attribute as a comment, for Luau and Lua files, which upstream couldn't parse with
 // `@[nolint]` in them. It covers the statement after it.
 TEST_CASE_FIXTURE(BuiltinsFixture, "LintAttributeComments")

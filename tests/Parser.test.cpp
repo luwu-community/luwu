@@ -1040,7 +1040,36 @@ TEST_CASE_FIXTURE(Fixture, "integer_literal_suffixes")
 
     // `n` was the dynamic suffix before `int`
     matchParseError("return 7n", "Malformed number");
-    matchParseError("return 1.5int", "Malformed integer");
+    matchParseError("return 1.5int", "'1.5int' isn't a whole number: integer literals can't have a fraction");
+}
+
+// Luwu Integers (rfcs/integers.md): a decimal literal can have a point and an exponent when its value is whole
+TEST_CASE_FIXTURE(Fixture, "integer_literals_with_exponents")
+{
+    ScopedFastFlag integers{FFlag::DebugLuwuIntegers, true};
+
+    ParseResult result = tryParse("return 1e8int, 1.4e3int, 100e-2u8, 0x1e8int, 1e23int");
+    REQUIRE(result.errors.empty());
+    AstStatReturn* ret = result.root->body.data[0]->as<AstStatReturn>();
+    REQUIRE(ret);
+
+    const int64_t expected[] = {100000000, 1400, 1, 0x1e8};
+    for (size_t i = 0; i < 4; i++)
+    {
+        AstExprConstantInteger* literal = ret->list.data[i]->as<AstExprConstantInteger>();
+        REQUIRE(literal);
+        CHECK_EQ(literal->value, expected[i]);
+    }
+
+    AstExprConstantInteger* big = ret->list.data[4]->as<AstExprConstantInteger>();
+    REQUIRE(big);
+    CHECK_EQ(std::string(big->stringValue), "100000000000000000000000");
+
+    matchParseError("return 1.4e0int", "'1.4e0int' isn't a whole number: integer literals can't have a fraction");
+    matchParseError("return 1e-3int", "'1e-3int' isn't a whole number: integer literals can't have a fraction");
+    matchParseError("return 1e3u8", "'1e3u8' is out of range for u8 (0 to 255)");
+    matchParseError("return 1e999999999int", "The exponent of '1e999999999int' is too large for an integer literal");
+    matchParseError("return 1eint", "Malformed integer");
 }
 
 // Luwu Integers (rfcs/integers.md): a negated literal can be the smallest value of its mode
@@ -2873,8 +2902,8 @@ TEST_CASE_FIXTURE(Fixture, "try_before_a_statement_stays_a_name_in_a_luau_module
     CHECK(!tryExprOf(result.root, 0));
 }
 
-// Luwu try expressions: `case` arms after a `try` expression match on its result, as after `match try e`. A `case`
-// that can't start an arm stays a statement, and in `match try e` the arms are the `match`'s.
+// Luwu try expressions: `case` arms after a `try` expression match on its result, as after `match (try e)`. A
+// `case` that can't start an arm stays a statement.
 TEST_CASE_FIXTURE(Fixture, "try_followed_by_case_arms_is_a_match")
 {
     ScopedFastFlag sffs[] = {
@@ -2887,7 +2916,7 @@ TEST_CASE_FIXTURE(Fixture, "try_followed_by_case_arms_is_a_match")
 local r = try f()
     case is 1 then "one"
     case other then "other"
-local s = match try f()
+local s = match (try f())
     case is 1 then "one"
     else "other"
 local t = try f()
@@ -2903,7 +2932,7 @@ case = 2
         REQUIRE(local);
         AstExprMatch* match = local->values.data[0]->as<AstExprMatch>();
         REQUIRE(match);
-        CHECK(match->subject.value->is<AstExprTry>());
+        CHECK_EQ(match->subject.value->is<AstExprTry>(), i == 0);
     }
 
     AstStatLocal* plain = result.root->body.data[2]->as<AstStatLocal>();
@@ -3057,7 +3086,7 @@ TEST_CASE_FIXTURE(Fixture, "typing_try_before_match")
     }
 }
 
-// Luwu try expressions: `try e` with arms is a statement that ends in `end`. `try match e` asks for `match try` and is
+// Luwu try expressions: `try e` with arms is a statement that ends in `end`. `try match e` asks for `try` and is
 // parsed as that to keep the arms' blocks from cascading. A `try` without arms is an incomplete statement.
 TEST_CASE_FIXTURE(Fixture, "try_statement_with_arms")
 {
@@ -3085,7 +3114,7 @@ try f()
     REQUIRE(result.root);
     REQUIRE_EQ(result.errors.size(), 2);
     CHECK_EQ(result.errors[0].getLocation(), Location(Position(7, 0), Position(7, 9)));
-    CHECK(result.errors[0].getMessage().find("Write 'match try' here") != std::string::npos);
+    CHECK(result.errors[0].getMessage().find("Replace both keywords with 'try'") != std::string::npos);
     CHECK_EQ(result.errors[1].getLocation().begin, Position(13, 0));
     REQUIRE_EQ(result.root->body.size, 3);
 
@@ -3105,7 +3134,7 @@ TEST_CASE("parse_error_fixes_try")
     ScopedFastFlag luwuMatchExpressions{FFlag::DebugLuwuMatchExpressions, true};
 
     checkParseFix(
-        "Replace 'try match' with 'match try'",
+        "Replace 'try match' with 'try'",
         R"(
         try match f()
         case is Err then
@@ -3113,13 +3142,72 @@ TEST_CASE("parse_error_fixes_try")
         end
     )",
         R"(
-        match try f()
+        try f()
         case is Err then
             print(1)
         end
     )"
     );
     checkParseFix("Replace 'try match' with 'try'", "local x = try match f() case is Err then 1", "local x = try f() case is Err then 1");
+}
+
+// Luwu try expressions: a `try` right after `match` is an error because both take arms. Its arms don't add more errors.
+// A `try` in parentheses, a named subject, and a variable named `try` are allowed.
+TEST_CASE_FIXTURE(Fixture, "match_try_is_an_error")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    ParseResult result = tryParse(R"(
+local a = match try f() case is 1 then 1 else 2
+match try f()
+case is 1 then
+    g()
+when h then
+    g()
+else
+    g()
+end
+print(a)
+)");
+    REQUIRE_EQ(result.errors.size(), 2);
+    CHECK_EQ(result.errors[0].getLocation(), Location(Position(1, 10), Position(1, 19)));
+    CHECK(result.errors[0].getMessage().find("Remove 'match'") != std::string::npos);
+    CHECK_EQ(result.errors[1].getLocation(), Location(Position(2, 0), Position(2, 9)));
+    CHECK(result.errors[1].getMessage().find("'try const value = ... then'") != std::string::npos);
+    CHECK_EQ(result.root->body.size, 3);
+
+    for (const char* source :
+         {"local a = match (try f()) case is 1 then 1 else 2",
+          "local a = match const r = try f() case is 1 then r else 2",
+          "match (try f())\ncase is 1 then\n    g()\nend",
+          "local a = match try.x case is 1 then 1 else 2"})
+    {
+        CAPTURE(source);
+        CHECK(tryParse(source).errors.empty());
+    }
+
+    checkParseFix(
+        "Put 'try f()' in parentheses",
+        "local a = match try f() case is 1 then 1 else 2",
+        "local a = match (try f()) case is 1 then 1 else 2"
+    );
+    checkParseFix("Remove 'match'", "local a = match try f() case v then v", "local a = try f() case v then v");
+    checkParseFix("Put 'try f()' in parentheses", "match try f()\ncase is 1 then\n    g()\nend", "match (try f())\ncase is 1 then\n    g()\nend");
+
+    for (const char* line : {"local a = match try f()\n    case is 1 then 1\n    else 2", "match try f()\ncase is 1 then\n    g()\nend"})
+    {
+        CAPTURE(line);
+        CHECK_EQ(
+            "",
+            typewrite(*this, "", line, "\nlocal unrelated = 1\nreturn unrelated + 1\n", /* autocompleteEnd= */ false, {"parentheses around the 'try'"})
+        );
+    }
 }
 
 TEST_CASE_FIXTURE(Fixture, "try_expressions_are_gated_and_luwu_only")
@@ -5455,6 +5543,31 @@ TEST_CASE_FIXTURE(Fixture, "class_method_attributes_cannot_straddle_access_speci
     CHECK(method->function->attributes.size == 2);
 }
 
+TEST_CASE_FIXTURE(Fixture, "class_field_attributes_go_before_const")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuAttributesEverywhere, true}};
+
+    ParseResult result = tryParse(R"(
+        class Foo
+            private const @deprecated x: string = "a"
+            private const @[deprecated { use = "x" }] y: string = "b"
+        end
+    )");
+
+    REQUIRE_EQ(result.errors.size(), 2);
+    CHECK_EQ(result.errors[0].getMessage(), "Attributes on a class field must be written before 'const'");
+    CHECK_EQ(result.errors[0].getLocation().begin, Position(2, 26));
+
+    REQUIRE_EQ(result.root->body.size, 1);
+    const AstStatClass* cls = result.root->body.data[0]->as<AstStatClass>();
+    REQUIRE(cls);
+    REQUIRE_EQ(cls->members.size, 2);
+    const AstClassProperty* field = cls->members.data[0].get_if<AstClassProperty>();
+    REQUIRE(field);
+    CHECK_EQ(field->name, "x");
+    CHECK_EQ(field->attributes.size, 1);
+}
+
 TEST_CASE_FIXTURE(Fixture, "class_recovery_invalid_body_token")
 {
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
@@ -7316,6 +7429,47 @@ TEST_CASE_FIXTURE(Fixture, "trait_value_and_object_metamethods_share_a_name")
     );
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a shared metamethod clashes with one that takes `Self`, in either order, because
+// both belong to the value that declares them
+TEST_CASE_FIXTURE(Fixture, "shared_metamethod_clashes_with_the_declaring_values")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    auto checkClash = [&](const std::string& kind, const std::string& valueForm, const std::string& sharedForm)
+    {
+        for (const std::string& members : {valueForm + sharedForm, sharedForm + valueForm})
+        {
+            CAPTURE(members);
+            ParseResult result = tryParse(kind + " K " + members + "end");
+            REQUIRE_EQ(result.errors.size(), 1);
+            CHECK(result.errors[0].getMessage().find("Duplicate " + kind + " member '__unm'") == 0);
+        }
+    };
+
+    for (const char* shared : {"shared", "inherit(own & objects)"})
+    {
+        std::string sharedForm = std::string(shared) + " function __unm(self) end ";
+        for (const char* placement : {"", "static ", "own ", "inherit(classes) "})
+            checkClash("class", std::string(placement) + "function __unm(Self) end ", sharedForm);
+        for (const char* placement : {"static ", "own "})
+            checkClash("trait", std::string(placement) + "function __unm(Self) end ", sharedForm);
+    }
+    checkClash("class", "function __unm(Self) end ", "inherit(classes & objects) function __unm(self) end ");
+
+    // the trait value has one of these, and implementing classes have the other
+    parse("trait K own function __unm(Self) end inherit(classes & objects) function __unm(self) end end");
+    // the value has one and objects have the other
+    parse("class K function __unm(Self) end function __unm(self) end end");
+    parse("class K inherit(objects) function __unm(self) end static function __unm(Self) end end");
+
+    checkTypewriting(
+        *this,
+        "class K\n    function __unm(Self) return 1 end\n",
+        "    inherit(objects) function __unm(self) return 2 end\n",
+        "end\nlocal _negated = -K\n"
+    );
+}
+
 // Luwu Traits (rfcs/classes/traits.md): an expected metamethod of the trait's value clashes with the metamethod the trait gives
 // classes, like two functions with an ordinary name do
 TEST_CASE_FIXTURE(Fixture, "expected_own_metamethod_clashes_with_the_one_for_classes")
@@ -8821,10 +8975,10 @@ TEST_CASE_FIXTURE(Fixture, "patterns_in_positions_without_is")
          {"Ok(c)",
           "Some(Cat(name))",
           "Some(Cat {name, age as Some(years)})",
-          "Some(string)",
+          "Some(is string)",
           "Some(function)",
-          "Some(none, nil, true, -1, 'text')",
-          "Some(1 | 2 | string)",
+          "Some(is none, nil, true, -1, 'text')",
+          "Some(is 1 | 2 | string)",
           "Some(Error.NotFound)",
           "Some(Error.NotFound(path) | Error.Denied(path))",
           "Box {cause as Error.NotFound}",
@@ -8906,6 +9060,57 @@ TEST_CASE_FIXTURE(Fixture, "a_taken_name_in_a_position_is_an_error")
     // a field is named after what it reads
     for (const char* pattern :
          {"Box {limit}", "Box {limit is number}", "Some(const limit)", "Some(local limit is number)", ".(a, .. as const limit)", "Some(_, _)"})
+    {
+        CAPTURE(pattern);
+        CHECK(errorsOf(pattern).empty());
+    }
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a builtin type's name in a position needs `is`. The name is
+// declared, so using it is no second error.
+TEST_CASE_FIXTURE(Fixture, "a_builtin_type_in_a_position_needs_is")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+    };
+
+    auto errorsOf = [&](const std::string& pattern)
+    {
+        return tryParse("local v, string = ...\nif v is " + pattern + " then\n    print(number)\nend\n").errors;
+    };
+
+    std::vector<ParseError> single = errorsOf("Some(number)");
+    REQUIRE_EQ(single.size(), 1);
+    CHECK_EQ(single[0].getLocation(), Location{{1, 13}, {1, 19}});
+    CHECK_NE(single[0].getMessage().find("'is number'"), std::string::npos);
+    CHECK_NE(single[0].getMessage().find("'const number'"), std::string::npos);
+    REQUIRE_EQ(single[0].getFixes().size(), 2);
+    CHECK_EQ(single[0].getFixes()[0].replacement, "is ");
+    CHECK_EQ(single[0].getFixes()[1].replacement, "const ");
+
+    // alternatives take one `is` before the first
+    for (const char* pattern : {"Some(nil | number)", "Some(number | 'text')", "Box {value as nil | number}"})
+    {
+        CAPTURE(pattern);
+        std::vector<ParseError> alternatives = errorsOf(pattern);
+        REQUIRE_EQ(alternatives.size(), 1);
+        REQUIRE_EQ(alternatives[0].getFixes().size(), 1);
+        CHECK_EQ(alternatives[0].getFixes()[0].replacement, "is ");
+    }
+
+    for (const char* pattern : {"Box {value as number}", "Some(Some(none))", ".(table, 1)", "Some(a, boolean)", "Some(_, buffer)"})
+    {
+        CAPTURE(pattern);
+        CHECK_EQ(errorsOf(pattern).size(), 1);
+    }
+
+    // a field is named after what it reads, and the rest can't be a name
+    for (const char* pattern :
+         {"Box {number}", "Box {number is 1}", "Some(const number)", "Some(local number)", "Some(is number | nil)", "Some(function)"})
     {
         CAPTURE(pattern);
         CHECK(errorsOf(pattern).empty());
@@ -10747,12 +10952,17 @@ local x = 10
 @checked
 export local x = 10
 )");
-    checkFirstErrorForAttributes(
-        pr7.errors,
-        1,
-        Location(Position(2, 7), Position(2, 12)),
-        "Expected 'function' after export declaration with attribute, but got 'local' instead"
-    );
+    if (FFlag::LuwuAttributesEverywhere)
+        checkFirstErrorForAttributes(
+            pr7.errors, 1, Location(Position(1, 0), Position(1, 8)), "Attribute '@checked' can only be applied to functions"
+        );
+    else
+        checkFirstErrorForAttributes(
+            pr7.errors,
+            1,
+            Location(Position(2, 7), Position(2, 12)),
+            "Expected 'function' after export declaration with attribute, but got 'local' instead"
+        );
 
     ParseResult pr8 = tryParse(R"(
 local i = 1
@@ -10809,7 +11019,12 @@ TEST_CASE_FIXTURE(Fixture, "parse_attributes_on_if_match_and_return")
         {FFlag::DebugLuwuMatchExpressions, true},
     };
 
-    AstStatBlock* block = parse(R"(
+    // only analysis reads attributes written as comments
+    ParseOptions options;
+    options.analysisErrors = true;
+
+    AstStatBlock* block = parse(
+        R"(
 @nonexhaustive
 if x then end
 @nonexhaustive
@@ -10822,7 +11037,9 @@ local a = @nonexhaustive if x then 1 else 2
 local b = @nonexhaustive match x case is 1 then 1 else 2
 @nonexhaustive
 return a, b
-)");
+)",
+        options
+    );
     REQUIRE_EQ(block->body.size, 6);
 
     AstStatIf* first = block->body.data[0]->as<AstStatIf>();
@@ -11211,20 +11428,169 @@ local t = {
     CHECK_EQ(keyedFunction->attributes.size, 0);
 }
 
-TEST_CASE_FIXTURE(Fixture, "attributes_on_a_type_function_are_an_error")
+TEST_CASE_FIXTURE(Fixture, "attributes_on_exported_types_and_classes")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuauExportValueSyntax, true},
+    };
+
+    ParseOptions options;
+    options.analysisErrors = true;
+
+    AstStatBlock* root = parse(
+        R"(
+@[deprecated { use = "Dog" }]
+export type Puppy = string
+
+@deprecated export class Kitten end
+
+--@[deprecated]
+export type Chick = string
+
+--@[deprecated]
+export class Duckling end
+)",
+        options
+    );
+    REQUIRE_EQ(root->body.size, 4);
+
+    AstStatTypeAlias* puppy = root->body.data[0]->as<AstStatTypeAlias>();
+    REQUIRE(puppy);
+    CHECK(puppy->exported);
+    CHECK(findDeprecatedInfo(puppy->attributes));
+    CHECK_EQ(puppy->location.begin.line, 1);
+    REQUIRE(puppy->exportLocation);
+    CHECK_EQ(puppy->exportLocation->begin, Position(2, 0));
+
+    AstStatClass* kitten = root->body.data[1]->as<AstStatClass>();
+    REQUIRE(kitten);
+    CHECK(kitten->exported);
+    CHECK(kitten->name->isExported);
+    CHECK(findDeprecatedInfo(kitten->attributes));
+    REQUIRE(kitten->exportLocation);
+    CHECK_EQ(kitten->exportLocation->begin, Position(4, 12));
+
+    AstStatTypeAlias* chick = root->body.data[2]->as<AstStatTypeAlias>();
+    REQUIRE(chick);
+    CHECK(findDeprecatedInfo(chick->attributes));
+
+    AstStatClass* duckling = root->body.data[3]->as<AstStatClass>();
+    REQUIRE(duckling);
+    CHECK(findDeprecatedInfo(duckling->attributes));
+}
+
+TEST_CASE_FIXTURE(Fixture, "attributes_an_exported_type_or_class_cannot_take")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuauExportValueSyntax, true},
+    };
+
+    ParseResult result = tryParse(R"(
+@native export type Puppy = string
+@native export class Kitten end
+@native export type function f(t) return t end
+)");
+
+    REQUIRE_EQ(result.errors.size(), 3);
+    CHECK_EQ(result.errors[0].getLocation(), Location(Position(1, 0), Position(1, 7)));
+    CHECK_EQ(result.errors[1].getLocation(), Location(Position(2, 0), Position(2, 7)));
+    CHECK_EQ(result.errors[2].getLocation().begin, Position(3, 0));
+
+    ParseOptions luau;
+    luau.language = Language::Luau;
+    result = tryParse("@deprecated export type Puppy = string", luau);
+    REQUIRE_EQ(result.errors.size(), 1);
+    CHECK(result.errors[0].getMessage().find("--@[deprecated]") != std::string::npos);
+
+    result = tryParse("--@[deprecated]\nexport type Puppy = string", luau);
+    CHECK(result.errors.empty());
+
+    ParseOptions analysis;
+    analysis.analysisErrors = true;
+    result = tryParse("--@[deprecated]\nexport type function f(t) return t end", analysis);
+    CHECK(result.errors.empty());
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "typing_attributes_on_exports_has_no_cascades")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuauExportValueSyntax, true},
+    };
+
+    checkTypewriting(*this, "", "@deprecated export type Puppy = string", "\nlocal _x = 1\n");
+    checkTypewriting(*this, "", "@deprecated ", "export type Puppy = string\nlocal _x = 1\n");
+    checkTypewriting(*this, "", "@deprecated export puppy = 1", "\nlocal _x = 1\n");
+    checkTypewriting(*this, "", "@deprecated", "\nexport puppy = 1\nlocal _x = 1\n");
+}
+
+TEST_CASE_FIXTURE(Fixture, "attributes_on_a_type_function")
 {
     ScopedFastFlag betterAttributes{FFlag::LuwuAttributesEverywhere, true};
 
-    ParseResult result = tryParse(R"(
+    AstStatBlock* block = parse(R"(
 @deprecated
 type function f(t)
     return t
 end
 )");
 
-    REQUIRE_EQ(result.errors.size(), 1);
-    CHECK_EQ(result.errors[0].getMessage(), "Attributes cannot be applied to a type function");
-    CHECK_EQ(result.errors[0].getLocation(), Location{{1, 0}, {2, 4}});
+    REQUIRE_EQ(block->body.size, 1);
+    AstStatTypeFunction* function = block->body.data[0]->as<AstStatTypeFunction>();
+    REQUIRE(function);
+    CHECK_EQ(function->location.begin, Position(1, 0));
+    REQUIRE_EQ(function->attributes.size, 1);
+    CHECK_EQ(function->attributes.data[0]->type, AstAttr::Type::Deprecated);
+}
+
+TEST_CASE_FIXTURE(Fixture, "attributes_on_function_type_parameters")
+{
+    ScopedFastFlag betterAttributes{FFlag::LuwuAttributesEverywhere, true};
+
+    AstStatBlock* block = parse("type Speak = (string, @deprecated volume: number, pitch: number) -> ()");
+    AstStatTypeAlias* alias = block->body.data[0]->as<AstStatTypeAlias>();
+    REQUIRE(alias);
+    AstTypeFunction* function = alias->type->as<AstTypeFunction>();
+    REQUIRE(function);
+    REQUIRE_EQ(function->argNames.size, 3);
+    REQUIRE_EQ(function->argAttributes.size, 2);
+    CHECK_EQ(function->argAttributes.data[0].size, 0);
+    REQUIRE_EQ(function->argAttributes.data[1].size, 1);
+    CHECK_EQ(function->argAttributes.data[1].data[0]->type, AstAttr::Type::Deprecated);
+
+    // a function type inside the return type of a function
+    ParseResult nested = tryParse("local function f(): (@deprecated volume: number) -> () return print end");
+    CHECK(nested.errors.empty());
+
+    for (const char* unnamed : {
+             "type Speak = (@deprecated number) -> ()",
+             "type Speak = (@deprecated ...number) -> ()",
+             "type Speak = (@deprecated (volume: number) -> ()) -> ()",
+             "local function f(): (@deprecated number, string) return 1, 'woof' end",
+         })
+    {
+        CAPTURE(unnamed);
+        ParseResult result = tryParse(unnamed);
+        REQUIRE_EQ(result.errors.size(), 1);
+        CHECK(result.errors[0].getMessage().find("a parameter with a name") != std::string::npos);
+    }
+
+    ParseResult wrongAttribute = tryParse("type Speak = (@native number) -> ()");
+    REQUIRE_EQ(wrongAttribute.errors.size(), 1);
+    CHECK_EQ(wrongAttribute.errors[0].getMessage(), "Attribute '@native' can only be applied to functions");
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "attributes_on_function_type_parameters_typewriting")
+{
+    ScopedFastFlag sffs[] = {{FFlag::DebugLuauForceOldSolver, false}, {FFlag::LuwuAttributesEverywhere, true}};
+
+    checkTypewriting(*this, "type Speak = (", "@deprecated volume: number", ") -> ()\n");
+    checkTypewriting(*this, "type Speak = (pitch: number", ", @deprecated volume: number", ") -> ()\n");
 }
 
 TEST_CASE_FIXTURE(Fixture, "attributes_are_rejected_in_positions_they_do_not_allow")
@@ -12020,6 +12386,52 @@ TEST_CASE("export_const_fix_removes_the_const")
 
     checkParseFix("Remove 'const'", "export const x = 1", "export x = 1");
     checkParseFix("Remove 'local'", "export local function f() end", "export function f() end");
+
+    ScopedFastFlag luwuAttributesEverywhere{FFlag::LuwuAttributesEverywhere, true};
+    checkParseFix("Remove 'const'", "@deprecated export const x = 1", "@deprecated export x = 1");
+}
+
+TEST_CASE_FIXTURE(Fixture, "attributes_on_exported_values")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuauExportValueSyntax, true}, {FFlag::LuwuAttributesEverywhere, true}};
+
+    // only static analysis reads an attribute written as a comment
+    ParseOptions analysis;
+    analysis.analysisErrors = true;
+    ParseResult result = tryParse(R"(
+@deprecated export x = 1
+
+--@[deprecated]
+export y, z = 2, 3
+)", analysis);
+    CHECK(result.errors.empty());
+    REQUIRE_EQ(result.root->body.size, 2);
+
+    for (AstStat* stat : result.root->body)
+    {
+        AstStatLocal* exported = stat->as<AstStatLocal>();
+        REQUIRE(exported);
+        CHECK(exported->isExported);
+        CHECK(findDeprecatedInfo(exported->attributes));
+        CHECK_FALSE(exported->keywordLocation);
+    }
+
+    AstStatLocal* x = result.root->body.data[0]->as<AstStatLocal>();
+    REQUIRE(x->exportLocation);
+    CHECK_EQ(x->exportLocation->begin, Position(1, 12));
+
+    // the redundant `const` is the only error, and the declaration keeps the attribute
+    result = tryParse("@deprecated export const x = 1");
+    REQUIRE_EQ(result.errors.size(), 1);
+    CHECK_EQ(result.errors[0].getLocation(), Location(Position(0, 19), Position(0, 24)));
+    REQUIRE_EQ(result.root->body.size, 1);
+    AstStatLocal* redundant = result.root->body.data[0]->as<AstStatLocal>();
+    REQUIRE(redundant);
+    CHECK(findDeprecatedInfo(redundant->attributes));
+
+    result = tryParse("@native export x = 1");
+    REQUIRE_EQ(result.errors.size(), 1);
+    CHECK_EQ(result.errors[0].getLocation(), Location(Position(0, 0), Position(0, 7)));
 }
 
 TEST_CASE_FIXTURE(Fixture, "extern_read_write_attributes")
@@ -15206,6 +15618,14 @@ TEST_CASE("parse_error_fixes_allow_attributes")
     )",
         luau
     );
+
+    // No fix is offered for arguments on several lines, because `--` only comments out the first one.
+    const std::string severalLines = "type T = {\n@[deprecated {\nuse = \"y\",\n}]\nx: number }";
+    Allocator allocator;
+    AstNameTable names(allocator);
+    ParseResult result = Parser::parse(severalLines.c_str(), severalLines.size(), names, allocator, luau);
+    REQUIRE_EQ(result.errors.size(), 1);
+    CHECK(result.errors[0].getFixes().empty());
 }
 
 TEST_CASE_FIXTURE(Fixture, "comment_attributes_mean_the_same_as_written_ones")
@@ -15214,6 +15634,7 @@ TEST_CASE_FIXTURE(Fixture, "comment_attributes_mean_the_same_as_written_ones")
 
     ParseOptions options;
     options.language = Language::Luau;
+    options.analysisErrors = true;
 
     ParseResult result = tryParse(
         R"(
@@ -15268,7 +15689,7 @@ TEST_CASE_FIXTURE(Fixture, "comment_attributes_are_checked_like_written_ones")
     ScopedFastFlag attributesEverywhere{FFlag::LuwuAttributesEverywhere, true};
 
     const char* source = R"(
---@[native]
+--@[deprecate]
 local x = 1
 
 --@[deprecated]
@@ -15286,13 +15707,11 @@ function g() end
     analysis.analysisErrors = true;
     ParseResult result = tryParse(source, analysis);
 
-    REQUIRE_EQ(result.errors.size(), 4);
-    CHECK_EQ(result.errors[0].getMessage(), "Attribute '@native' can only be applied to functions");
-    CHECK_EQ(result.errors[0].getLocation().begin, Position(1, 4));
-    CHECK_EQ(result.errors[1].getMessage(), "Attribute '@deprecated' cannot be applied to this statement");
-    CHECK_EQ(result.errors[1].getLocation().begin, Position(4, 4));
-    CHECK_EQ(result.errors[2].getMessage(), "@deprecated can be parametrized only by 1 argument");
-    CHECK_EQ(result.errors[3].getMessage(), "Cannot duplicate attribute '@deprecated'");
+    REQUIRE_EQ(result.errors.size(), 3);
+    CHECK_EQ(result.errors[0].getMessage(), "Attribute '@deprecated' cannot be applied to this statement");
+    CHECK_EQ(result.errors[0].getLocation().begin, Position(4, 4));
+    CHECK_EQ(result.errors[1].getMessage(), "@deprecated can be parametrized only by 1 argument");
+    CHECK_EQ(result.errors[2].getMessage(), "Cannot duplicate attribute '@deprecated'");
 
     // A compiler reports none of them: the source is valid Luau
     ParseOptions compiler;
@@ -15335,6 +15754,61 @@ local x = 1
     CHECK_EQ(result.errors.size(), 0);
     REQUIRE_EQ(result.root->body.size, 2);
     CHECK_EQ(result.root->body.data[1]->as<AstStatLocal>()->attributes.size, 0);
+}
+
+TEST_CASE_FIXTURE(Fixture, "commented_out_attributes_stay_off")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuwuNoinlineAttribute, true},
+        {FFlag::DebugLuwuEncourageInline, true},
+    };
+
+    const char* source = R"(
+--@[native]
+local function f() end
+
+--@[noinline]
+local function g() end
+
+--@[inline("hot")]
+local function h() end
+
+--@[native]
+local x = 1
+
+--@[some notes about y]
+local y = 1
+
+--@[deprecated, native]
+local z = 1
+
+--@[checked]
+local function k() end
+)";
+    auto attributeCounts = [](const ParseResult& result)
+    {
+        std::vector<size_t> counts;
+        for (AstStat* stat : result.root->body)
+        {
+            if (AstStatLocalFunction* function = stat->as<AstStatLocalFunction>())
+                counts.push_back(function->func->attributes.size);
+            else if (AstStatLocal* local = stat->as<AstStatLocal>())
+                counts.push_back(local->attributes.size);
+        }
+        return counts;
+    };
+
+    ParseOptions analysis;
+    analysis.analysisErrors = true;
+    ParseResult result = tryParse(source, analysis);
+    CHECK_EQ(result.errors.size(), 0);
+    CHECK(attributeCounts(result) == std::vector<size_t>{0, 0, 0, 0, 0, 1, 1});
+
+    // the compiler reads no comment at all
+    result = tryParse(source);
+    CHECK_EQ(result.errors.size(), 0);
+    CHECK(attributeCounts(result) == std::vector<size_t>{0, 0, 0, 0, 0, 0, 0});
 }
 
 TEST_CASE_FIXTURE(Fixture, "comment_attributes_are_comments_without_the_flag")
@@ -16253,18 +16727,6 @@ TEST_CASE_FIXTURE(Fixture, "nested_declaration_parse_errors")
 {
     ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
 
-    matchParseError(
-        "type T = { err: type Reason = string }",
-        "Declare 'Reason' as an entry in these braces and write 'Reason' here: types can't be declared at a field's type"
-    );
-    matchParseError(
-        "class P(gold: type Gold = number) end",
-        "Declare 'Gold' in the class body and write 'Gold' here: types can't be declared at a parameter's type"
-    );
-    matchParseError(
-        "local x: type X = number",
-        "Declare 'X' in a 'type' statement and write 'X' here: types can't be declared where a type is expected"
-    );
     matchParseError("class C const type X = number end", "Remove 'const': types are always immutable");
     matchParseError("class C type X.Y = number end", "Write 'type Y' here: a type in a class body declares a member of the class");
     matchParseError("class C inherit(traits) class D end end", "Remove 'traits': a class has no traits that need it, only a trait does");
@@ -16280,6 +16742,98 @@ TEST_CASE_FIXTURE(Fixture, "nested_declaration_parse_errors")
         "class C\n    private x = 1\n    class D end\nend",
         "This class contains non-public members; put the 'public' or 'private' keyword in front of this class to prevent ambiguity"
     );
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): `type X = T` where a type is expected
+TEST_CASE_FIXTURE(Fixture, "misplaced_type_declaration_errors")
+{
+    ScopedFastFlag flags[4]{
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuDefaultArguments, true},
+    };
+
+    const std::string tableError = "Did you mean 'type Reason = ..., err: Reason'? A type can't be declared after 'err:'";
+    matchParseError("type T = { err: type Reason = string }", tableError);
+    matchParseError("type T = { read err: type Reason = string }", tableError);
+    matchParseError(
+        "type T = { [string]: type Value = number }",
+        "Did you mean 'type Value = ..., [string]: Value'? A type can't be declared after '[string]:'"
+    );
+
+    const std::string unmarked = "Did you mean 'gold: Gold'? Declare 'type Gold = ...' in the class body";
+    matchParseError("class P(gold: type Gold = number) end", unmarked);
+    matchParseError("class P gold: type Gold = number end", unmarked);
+
+    const std::string isPrivate = "Did you mean 'private gold: Gold'? Declare 'private type Gold = ...' in the class body";
+    matchParseError("class P(private gold: type Gold = number) end", isPrivate);
+    matchParseError("class P(private const gold: type Gold = number) end", isPrivate);
+    matchParseError("class P private gold: type Gold = number end", isPrivate);
+    matchParseError(
+        "class P public gold: type Gold = number end", "Did you mean 'public gold: Gold'? Declare 'public type Gold = ...' in the class body"
+    );
+
+    matchParseError("trait P gold: type Gold = number end", "Did you mean 'gold: Gold'? Declare 'type Gold = ...' in the trait body");
+    matchParseError("enum P gold: type Gold = number end", "Did you mean 'gold: Gold'? Declare 'type Gold = ...' in the enum body");
+    matchParseError(
+        "class P(private gold: (type Gold = number)?) end", "Did you mean 'Gold'? Declare 'private type Gold = ...' in the class body"
+    );
+
+    const std::string statementError = "Did you mean 'X'? Declare 'type X = ...' in a separate statement";
+    matchParseError("local x: type X = number", statementError);
+    matchParseError("local x: { (type X = number)? }", statementError);
+    // a function in a parameter's default isn't the parameter
+    matchParseError("class P(f: unknown = function(x: type X = number) end) end", statementError);
+}
+
+TEST_CASE("misplaced_type_declaration_fixes")
+{
+    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+    ParseOptions comments;
+    comments.captureComments = true;
+
+    const std::string beforeErr = "Declare 'type Reason' before 'err'";
+    checkParseFix(beforeErr, "type T = { err: type Reason = string }", "type T = { type Reason = string, err: Reason }");
+    checkParseFix(
+        beforeErr,
+        "type T = {\n    ok: false,\n    -- why\n    read err: type Reason = | \"A\" | \"B\",\n}",
+        "type T = {\n    ok: false,\n    type Reason = | \"A\" | \"B\",\n    -- why\n    read err: Reason,\n}",
+        comments
+    );
+
+    const std::string unmarked = "Declare 'type Gold' in the class body";
+    const std::string isPrivate = "Declare 'private type Gold' in the class body";
+    checkParseFix(unmarked, "class P(gold: type Gold = number) end", "class P(gold: Gold) type Gold = number end");
+    checkParseFix(unmarked, "class P(gold: type Gold = number)end", "class P(gold: Gold) type Gold = number end");
+    checkParseFix(unmarked, "class P(gold: type Gold = number)\nend", "class P(gold: Gold)\n    type Gold = number\nend");
+    checkParseFix(
+        isPrivate,
+        "class P(private const gold: type Gold = number, private x: number) -- a player\n  private y = 1\nend",
+        "class P(private const gold: Gold, private x: number) -- a player\n  private type Gold = number\n  private y = 1\nend"
+    );
+    checkParseFix(
+        isPrivate,
+        "class P\n    --- coins\n    private gold: type Gold = number = 5\nend",
+        "class P\n    private type Gold = number\n    --- coins\n    private gold: Gold = 5\nend",
+        comments
+    );
+    checkParseFix(
+        "Declare 'type Gold' in the trait body", "trait P\n    expect gold: type Gold = number\nend", "trait P\n    type Gold = number\n    expect gold: Gold\nend"
+    );
+
+    const std::string statement = "Declare 'type X' in a separate statement";
+    checkParseFix(statement, "local x: type X = number", "type X = number\nlocal x: X");
+    checkParseFix(statement, "do local x: type X = number end", "do type X = number local x: X end");
+    checkParseFix(
+        statement,
+        "--!strict\n-- the x\nfunction f(x: (type X = number)?)\nend",
+        "--!strict\ntype X = number\n-- the x\nfunction f(x: (X)?)\nend",
+        comments
+    );
+
+    // a generic type has no fix: its use needs type arguments
+    CHECK(!applyParseFix("local x: type X<T> = { T }", statement));
 }
 
 // Luwu Enums (rfcs/nested-declarations.md): an enum's nested classes, traits and enums are its variants unless they're
@@ -18340,6 +18894,16 @@ TEST_CASE_FIXTURE(Fixture, "builtin_class_tags_test_typeof")
         AstExprGlobal* callee = call->func->as<AstExprGlobal>();
         REQUIRE(callee);
         CHECK_EQ(std::string(callee->name.value), "typeof");
+
+        // without `is` it's an ordinary name, which the arm reads
+        ParseResult bound = tryParse(std::string("local b = match x case ") + tag + " then " + tag);
+        REQUIRE(bound.errors.empty());
+        AstExprMatch* match = bound.root->body.data[0]->as<AstStatLocal>()->values.data[0]->as<AstExprMatch>();
+        REQUIRE(match);
+        AstExprLocal* value = match->arms.data[0].value->as<AstExprLocal>();
+        REQUIRE(value);
+        CHECK_EQ(value->local, match->arms.data[0].binding);
+        CHECK(tryParse(std::string("local b = match x case Ok(") + tag + ") then " + tag + " else 1").errors.empty());
     }
 }
 
@@ -18372,6 +18936,7 @@ TEST_CASE_FIXTURE(Fixture, "text_is_a_builtin_class_tag")
         CHECK(alternative->tagIsTypeof);
         CHECK_EQ(std::string(alternative->tag.value), "text");
     }
+    CHECK(tryParse("local b = match x case Ok(text) then text else 1").errors.empty());
 
     // without the Unicode text functions there is no Text, and `text` is a value like any other name
     ScopedFastFlag noText{FFlag::DebugLuwuUnicodeText, false};

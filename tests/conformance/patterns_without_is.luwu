@@ -7,7 +7,7 @@ const Shapes = { Box = Box }
 const function describe(value: unknown): string
     return match value
         case Box(Box(inner)) then `box of {inner}`
-        case Box(string) then "string"
+        case Box(is string) then "string"
         case Box(nil) then "nil"
         case Box(1 | 2) then "small"
         case Box(true) then "true"

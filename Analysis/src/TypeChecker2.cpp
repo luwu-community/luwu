@@ -56,6 +56,7 @@
 
 #include "Luau/Simplify.h"
 
+LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(DebugLuauMagicTypes)
 
 LUAU_FASTFLAGVARIABLE(LuauCheckFunctionStatementTypes)
@@ -2935,6 +2936,42 @@ static bool traitDefinesOwnMember(const ExternType* classType, const ExternType*
     return false;
 }
 
+void recordBlame(const Module& module, const AstStatClass* stat)
+{
+    const NotNull<Scope> scope = module.getModuleScope()->findNarrowestScopeContaining(stat->location);
+    std::optional<TypeFun> declared = scope->lookupType(stat->name->name.value);
+    ExternType* object = declared ? getMutable<ExternType>(follow(declared->type)) : nullptr;
+    if (!object)
+        return;
+
+    if (const AstClassPrimaryConstructor* constructor = stat->primaryConstructor)
+    {
+        for (const AstLocal* parameter : constructor->args)
+        {
+            // each object may be given another blame
+            if (parameter->name == "blame")
+                object->blamesInterrupt = false;
+        }
+    }
+
+    for (const auto& member : stat->members)
+    {
+        const AstClassProperty* field = member.get_if<AstClassProperty>();
+        if (!field || field->name != "blame" || field->qualifiedTrait || !field->defaultValue)
+            continue;
+
+        const Scope* root = scope.get();
+        while (root->parent)
+            root = root->parent.get();
+        std::optional<TypeFun> blames = root->lookupImportedType("Error", "Blame");
+        const TypeId* valueType = module.astTypes.find(field->defaultValue);
+        const ExternType* value = valueType ? get<ExternType>(follow(*valueType)) : nullptr;
+        bool isBlame = blames && value && value->isVariant && !value->implementedTraits.empty() &&
+                       follow(value->implementedTraits.front()) == follow(blames->type);
+        object->blamesInterrupt = isBlame && value->name == "Interrupt";
+    }
+}
+
 void TypeChecker2::checkTraitFieldExpectations(AstStatClass* stat, const AstClassMemberIndex& members)
 {
     NotNull<Scope> scope{findInnermostScope(stat->location)};
@@ -4119,6 +4156,9 @@ void TypeChecker2::visit(AstStatClass* stat)
         if (stat->isTrait && stat->needs.size > 0)
             checkTraitOverrides(stat, members);
     }
+
+    if (FFlag::DebugLuwuTryExpressions)
+        recordBlame(*module, stat);
 
     // Luwu Traits (rfcs/classes/traits.md): a member a trait expects has to fit the type the trait's functions assume. A
     // function's `self` differs by design (the trait's object type there, the class's here), so functions are compared
@@ -5686,7 +5726,7 @@ static std::optional<std::string> readPathName(const AstExpr* expr)
 // Luwu Destructuring (rfcs/destructuring.md): a position read (`x.1`, or an element of `.(a, b)`) from an object, or a
 // union of objects, reads the field each class's primary constructor takes at that position. Anything else has no
 // positions. Returns false only when the position isn't a number literal.
-bool TypeChecker2::checkPositionalElement(AstExprIndexExpr* indexExpr)
+bool TypeChecker2::checkPositionalElement(AstExprIndexExpr* indexExpr, ValueContext context)
 {
     const AstExprConstantNumber* number = indexExpr->index->as<AstExprConstantNumber>();
     if (!number || number->value < 0)
@@ -5725,6 +5765,15 @@ bool TypeChecker2::checkPositionalElement(AstExprIndexExpr* indexExpr)
 
     for (TypeId option : options)
     {
+        const ExternType* cls = get<ExternType>(option);
+
+        // Luwu bundles: no position of a bundle can be assigned
+        if (context == ValueContext::LValue && cls && isBundle(cls))
+        {
+            reportError(PropertyAccessViolation{option, "indexer", PropertyAccessViolation::CannotWrite}, indexExpr->location);
+            continue;
+        }
+
         // Luwu bundles: a bundle has a position for each of its values, and any past them when it has a rest
         if (std::optional<BundleShape> shape = bundleShapeOf(option))
         {
@@ -5737,7 +5786,6 @@ bool TypeChecker2::checkPositionalElement(AstExprIndexExpr* indexExpr)
             continue;
         }
 
-        const ExternType* cls = get<ExternType>(option);
         const ClassFieldUserData* data = getClassFieldUserData(option);
         if (!data)
         {
@@ -5771,7 +5819,9 @@ bool TypeChecker2::checkPositionalElement(AstExprIndexExpr* indexExpr)
         bool hasPosition = data->positionalFields && position < data->positionalFields->size();
         if (hasPosition)
         {
-            checkPrivatePropertyAccess(option, (*data->positionalFields)[position], indexExpr->location);
+            const std::string& field = (*data->positionalFields)[position];
+            checkPrivatePropertyAccess(option, field, indexExpr->location);
+            checkConstPropertyAssignment(option, indexExpr->expr, field, context, indexExpr->location);
             continue;
         }
 
@@ -6415,6 +6465,16 @@ void TypeChecker2::visit(AstExprIndexName* indexName, ValueContext context)
         return;
     }
 
+    // Luwu Integers (rfcs/integers.md): reading a function of Luau's integer library says what replaced it
+    if (FFlag::DebugLuwuIntegers)
+    {
+        if (std::optional<std::string> removed = removedLuauIntegerName(indexName))
+        {
+            reportError(LuaIntegerUse{*removed, module->language}, indexName->location);
+            return;
+        }
+    }
+
     // Luwu: `animal.name` after `for animal in animals` (or over a map) already has the loop's error
     if (AstExprLocal* local = indexName->expr->as<AstExprLocal>(); local && forgottenIndexLocals.contains(local->local))
         return;
@@ -6466,7 +6526,7 @@ void TypeChecker2::visit(AstExprIndexExpr* indexExpr, ValueContext context)
         return;
     }
 
-    if (indexExpr->positional && checkPositionalElement(indexExpr))
+    if (indexExpr->positional && checkPositionalElement(indexExpr, context))
         return;
 
     visit(indexExpr->expr, ValueContext::RValue);

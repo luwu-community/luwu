@@ -25,6 +25,7 @@ LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuDestructuring)
 LUAU_FASTFLAG(DebugLuwuClassesInFunctions)
 LUAU_FASTFLAG(DebugLuwuTags)
+LUAU_FASTFLAG(LuwuTableComprehensions)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(LuwuGenericNominals)
@@ -3317,6 +3318,64 @@ pos.2 = 13
     CHECK_EQ(toString(requireType("reason")), "string?");
     CHECK_EQ(toString(requireType("name")), "string");
     CHECK_EQ(toString(requireType("age")), "number");
+}
+
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a positional write is checked
+// like a write to the field's name
+TEST_CASE_FIXTURE(ClassesFixture, "positional_writes_check_the_value_and_const_fields")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuDestructuring, true}};
+    CheckResult result = check(R"(
+class Cat(public const name: string, public age: number | string) end
+const cat = Cat("Taz", 12)
+cat.1 = "Nanuk"
+cat.2 = true
+cat.2 = "twelve"
+function renumber(other: Cat)
+    while other.2 ~= 12 do end
+    other.2 = "thirteen"
+    return other.2
+end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    const ConstPropertyAssignment* constant = get<ConstPropertyAssignment>(result.errors[0]);
+    REQUIRE(constant);
+    CHECK_EQ(constant->key, "name");
+    CHECK_EQ(result.errors[0].location.begin.line, 3);
+    CHECK(get<TypeMismatch>(result.errors[1]));
+    CHECK_EQ(result.errors[1].location.begin.line, 4);
+    // the write ends what the test on `other.2` refined
+    CHECK(toString(requireType("renumber")).find("string") != std::string::npos);
+}
+
+// Luwu bundles: `b.1 = value` is reported like `b[1] = value`, once
+TEST_CASE_FIXTURE(BuiltinsFixture, "positional_writes_to_bundles_are_errors")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+    };
+    CheckResult result = check(R"(
+        --!strict
+        const b = bundle.pack(1, 2)
+        b.1 = 2
+        b[1] = 2
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    for (const TypeError& error : result.errors)
+    {
+        const PropertyAccessViolation* violation = get<PropertyAccessViolation>(error);
+        REQUIRE(violation);
+        CHECK_EQ(violation->context, PropertyAccessViolation::CannotWrite);
+    }
 }
 
 // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a class value's positions
@@ -7937,6 +7996,39 @@ TEST_CASE_FIXTURE(ClassesFixture, "empty_inherit_shares_a_name_with_another_memb
     }
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a shared metamethod next to one that takes `Self` is a syntax error, and the type
+// checker still runs on the class or trait. A metamethod that only objects have can be next to it. The two have separate types.
+TEST_CASE_FIXTURE(ClassesFixture, "shared_metamethod_next_to_the_values_metamethod")
+{
+    ScopedFastFlag sff{FFlag::LuwuTraits, true};
+
+    std::string valueForm = "    own function __unm(Self): string return \"value\" end\n";
+    for (const char* kind : {"class", "trait"})
+    {
+        for (const char* self : {"self", "Self"})
+        {
+            std::string sharedForm = std::string("    shared function __unm(") + self + "): number return 1 end\n";
+            for (const std::string& members : {sharedForm + valueForm, valueForm + sharedForm})
+            {
+                CAPTURE(kind);
+                CAPTURE(members);
+                CheckResult refused = check(std::string(kind) + " Box\n" + members + "end\nlocal a = -Box");
+                REQUIRE(!refused.errors.empty());
+                CHECK(get<SyntaxError>(refused.errors[0]));
+            }
+        }
+    }
+
+    std::string objectForm = "    inherit(objects) function __unm(self): number return 1 end\n";
+    for (const std::string& members : {objectForm + valueForm, valueForm + objectForm})
+    {
+        CAPTURE(members);
+        LUAU_REQUIRE_NO_ERRORS(check("class Box\n" + members + "end\nlocal a = -Box\nlocal b = -Box()"));
+        CHECK_EQ("string", toString(requireType("a")));
+        CHECK_EQ("number", toString(requireType("b")));
+    }
+}
+
 // Luwu Traits (rfcs/classes/traits.md): calling a trait has the generics `__create` ends up with. An unannotated parameter only
 // adds a generic when something else depends on its type.
 TEST_CASE_FIXTURE(ClassesFixture, "type_arguments_on_a_trait_with_create")
@@ -9337,7 +9429,6 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "class_member_has_the_members_type")
         {FFlag::LuwuClasses, true},
         {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
         {FFlag::LuwuTraits, true},
-        {FFlag::DebugLuwuBundles, true},
         {FFlag::DebugLuwuTryExpressions, true},
         {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::LuwuNonePrimitive, true},
@@ -9372,7 +9463,6 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "class_members_lists_members_of_classes_trait
         {FFlag::LuwuClasses, true},
         {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
         {FFlag::LuwuTraits, true},
-        {FFlag::DebugLuwuBundles, true},
         {FFlag::DebugLuwuTryExpressions, true},
         {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::LuwuNonePrimitive, true},
@@ -9391,12 +9481,396 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "class_members_lists_members_of_classes_trait
         local of_class = class.members(Point)
         local of_trait = class.members(Named)
         local kind = class.members(Point(1))[1].kind
+
+        enum Shape
+            variant class Circle(public const r: number) end
+        end
+
+        trait Made
+            expect static function make(): boolean
+            scoped tag = "made"
+        end
+        local trait_only = class.members(Made)
+
+        local trait_fields = class.fields(Named)
+        local enum_fields = class.fields(Shape)
     )");
 
     LUAU_REQUIRE_NO_ERRORS(result);
-    CHECK_EQ(toString(requireType("of_class")), "{Member<unknown>}");
-    CHECK_EQ(toString(requireType("of_trait")), "{Member<unknown>}");
+    CHECK_EQ(toString(requireType("trait_fields")), "{Member<string>}");
+    CHECK_EQ(toString(requireType("trait_only")), "{Member<(() -> boolean) | string>}");
+    CHECK_EQ(toString(requireType("enum_fields")), "{Member<never>}");
+    CHECK_EQ(toString(requireType("of_class")), "{Member<number | string>}");
+    CHECK_EQ(toString(requireType("of_trait")), "{Member<string>}");
     CHECK_EQ(toString(requireType("kind")), "\"field\" | \"function\"");
+}
+
+// Luwu Tags (rfcs/tags.md): `class.fields` takes a tag, a constructor, and the tags it makes
+TEST_CASE_FIXTURE(BuiltinsFixture, "class_fields_lists_the_field_of_a_tag")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::DebugLuwuTags, true},
+        {FFlag::LuwuTableComprehensions, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        tag Idle
+        tag Moving(speed: number)
+
+        local of_tag = class.fields(Idle)
+        local of_constructor = class.fields(Moving)
+        local of_value = class.fields(Moving(3))
+        local listed = class.fields(Moving(3), true)
+
+        enum Event
+            class Message(public const author: string, public const text: string)
+            end
+
+            tag Join(player: string)
+            tag Shutdown
+        end
+
+        const function log_line(event: object | tag): string
+            const fields = {
+                for _, field in class.fields(event)
+                give `{field.name}={field:get(event)}`
+            }
+            return `{class.name(event)} {table.concat(fields, " ")}`
+        end
+        print(log_line(Event.Message("ada", "hello")), log_line(Event.Join("taz")), log_line(Event.Shutdown))
+        local function of_any(t: tag)
+            return class.fields(t)
+        end
+        local any_tag = of_any(Idle)
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("of_tag")), "{Member<never>}");
+    CHECK_EQ(toString(requireType("of_constructor")), "{Member<number>}");
+    CHECK_EQ(toString(requireType("of_value")), "{Member<number>}");
+    CHECK_EQ(toString(requireType("listed")), "{Member<number>}");
+    CHECK_EQ(toString(requireType("any_tag")), "{Member<unknown>}");
+}
+
+// Luwu Tags (rfcs/tags.md): `class.member`, `class.members`, and `class.path` take tags too
+TEST_CASE_FIXTURE(BuiltinsFixture, "class_member_and_path_take_tags")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::DebugLuwuTags, true},
+    };
+
+    CheckResult result = check(R"(
+        enum Light
+            tag Off
+            tag Dim(level: number)
+        end
+
+        local through_value = class.member(Light.Dim(3), "level")
+        local through_constructor = class.member(Light.Dim, "level")
+        local listed = class.members(Light.Dim(3))
+        local path = class.path(Light.Dim)
+        local last = class.path(Light.Off).classes[2]
+
+        local function anytag(t: tag, name: string)
+            return class.member(t, name), class.members(t, true), class.path(t)
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("through_value")), "Member<number>");
+    CHECK_EQ(toString(requireType("through_constructor")), "Member<number>");
+    CHECK_EQ(toString(requireType("listed")), "{Member<number>}");
+    CHECK_EQ(toString(requireType("path")), "Path");
+    CHECK_EQ(toString(requireType("last")), "class | tag | trait");
+
+    // a tag says which members it has, so a name that none has is an error
+    result = check(R"(
+        tag Moving(speed: number)
+        local missing = class.member(Moving(3), "sped")
+        local also = class.member(Moving, "sped")
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK(get<UnknownProperty>(result.errors[0]));
+    CHECK(get<UnknownProperty>(result.errors[1]));
+}
+
+// Luwu class reflection (rfcs/classes): the lists of `class.fields` and `class.members` have the union of the types of the
+// members they list
+TEST_CASE_FIXTURE(BuiltinsFixture, "class_member_lists_have_the_types_of_their_members")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuDefaultArguments, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    CheckResult result = check(R"(
+        class Account(public const owner: string, private pin: boolean = true)
+            public balance = 0
+            public static limit: vector = vector.zero
+            public function rename(self, name: string) end
+
+            public function all(self): number
+                local inside = class.fields(self, true)
+                return #inside
+            end
+        end
+
+        local ada = Account("Ada")
+        local fields = class.fields(ada)
+        local of_class = class.fields(Account)
+        local without_private = class.fields(ada, false)
+        local with_private = class.fields(ada, true)
+        local members = class.members(ada)
+        local class_members = class.members(Account)
+        local function maybe_private(private: boolean)
+            return class.fields(ada, private)
+        end
+        local maybe = maybe_private(true)
+        local value = fields[1]:get(ada)
+
+        class Sealed(private const key: string)
+            public function open(self) return self.key end
+        end
+        local none = class.fields(Sealed("k"))
+
+        class Holder(public a: string?, public b: string, public c: nil) end
+        local nils = class.fields(Holder)
+
+        class Defaults
+            public a = 1
+            public b = 2
+            public c = "c"
+        end
+        local defaults = class.fields(Defaults())
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("fields")), "{Member<number | string>}");
+    CHECK_EQ(toString(requireType("of_class")), "{Member<number | string>}");
+    CHECK_EQ(toString(requireType("without_private")), "{Member<number | string>}");
+    CHECK_EQ(toString(requireType("with_private")), "{Member<boolean | number | string>}");
+    CHECK_EQ(toString(requireTypeAtPosition(Position{8, 25})), "{Member<boolean | number | string>}");
+    CHECK_EQ(toString(requireType("maybe")), "{Member<boolean | number | string>}");
+    CHECK_EQ(toString(requireType("value")), "number | string");
+    CHECK_EQ(toString(requireType("members")), "{Member<((Account) -> number) | ((Account, string) -> ()) | number | string>}");
+    CHECK_EQ(toString(requireType("class_members")), "{Member<((Account) -> number) | ((Account, string) -> ()) | number | string | vector>}");
+    CHECK_EQ(toString(requireType("none")), "{Member<never>}");
+    CHECK_EQ(toString(requireType("nils")), "{Member<string?>}");
+    CHECK_EQ(toString(requireType("defaults")), "{Member<number | string>}");
+}
+
+// Luwu class reflection (rfcs/classes): a list has `unknown` members when the value can have members that its type doesn't say
+TEST_CASE_FIXTURE(BuiltinsFixture, "class_member_lists_are_unknown_when_a_member_can_be_missing")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    CheckResult result = check(R"(
+        trait Named
+            public name = "named"
+            public function names(self)
+                return class.fields(self)
+            end
+        end
+        trait Aged
+            public age = 1
+        end
+
+        class Box<T>(public value: T)
+        end
+
+        local function lists(any_object: object, any_class: class, named: Named, both: Named & Aged, implementor: class<Named>, x: unknown)
+            return class.fields(any_object), class.fields(any_class), class.members(named), class.fields(both), class.fields(implementor)
+        end
+        local any_object, any_class, named, both, implementor = lists(Box(1), Box, nil :: any, nil :: any, nil :: any, nil)
+        local generic = class.fields(Box)
+        local generic_member = class.member(Box, "value")
+        local of_number = class.fields(Box(1))
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    for (const char* name : {"any_object", "any_class", "named", "both", "implementor", "generic"})
+    {
+        CAPTURE(name);
+        CHECK_EQ(toString(requireType(name)), "{Member<unknown>}");
+    }
+    CHECK_EQ(toString(requireType("generic_member")), "Member<unknown>");
+    CHECK_EQ(toString(requireType("of_number")), "{Member<number>}");
+}
+
+// Luwu class reflection (rfcs/classes): a method can return the list that it is in, and code after a loop over an empty list
+// still runs
+TEST_CASE_FIXTURE(BuiltinsFixture, "class_member_lists_in_their_own_methods_and_of_no_members")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        class Mirror(public label: string)
+            public function everything(self)
+                return class.members(self)
+            end
+            public function of_class(self)
+                return class.members(Mirror)
+            end
+        end
+        local count = #Mirror("m"):everything() + #Mirror("m"):of_class()
+
+        class Empty
+            private key = "k"
+            public function open(self): string return self.key end
+        end
+        local function read(empty: Empty): number
+            for _, field in class.fields(empty) do
+                local value = field:get(empty)
+                print(field.name, value)
+            end
+            return 1
+        end
+        local after = read(Empty())
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("count")), "number");
+    CHECK_EQ(toString(requireType("after")), "number");
+}
+
+// Luwu class reflection (rfcs/classes): code that takes a member of any type takes one from a list, and `is` still
+// checks its words on that member
+TEST_CASE_FIXTURE(BuiltinsFixture, "class_member_of_an_unknown_class_can_have_any_name")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        trait Named
+            public name = "named"
+        end
+        class Box<T>(public value: T)
+        end
+
+        local function members(any_object: object, any_class: class, any_trait: trait, named: Named, implementor: class<Named>)
+            return class.member(any_object, "save"), class.member(any_class, "save"), class.member(any_trait, "save"),
+                class.member(named, "save"), class.member(implementor, "save")
+        end
+        local any_object, any_class, any_trait, named, implementor = members(nil :: any, nil :: any, nil :: any, nil :: any, nil :: any)
+
+        local function known(box: Box<number>)
+            class.member(box, "save")
+            class.member(Box, "save")
+            class.member(Named, "save")
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    for (int i = 0; i < 3; i++)
+    {
+        CHECK(get<UnknownProperty>(result.errors[i]));
+        CHECK_EQ(result.errors[i].location.begin.line, 15 + i);
+    }
+    for (const char* name : {"any_object", "any_class", "any_trait", "named", "implementor"})
+    {
+        CAPTURE(name);
+        CHECK_EQ(toString(requireType(name)), "Member<unknown>");
+    }
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "class_member_is_covariant")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        class Point(public const x: number, public y: string)
+        end
+
+        local function describe(member: class.Member<unknown>): string
+            return member.name
+        end
+        local function count(members: { read class.Member<unknown> }): number
+            return #members
+        end
+        local function first<T>(members: { class.Member<T> }): class.Member<T>
+            return members[1]
+        end
+
+        for _, member in class.members(Point) do
+            describe(member)
+        end
+        describe(class.member(Point, "x"))
+        count(class.fields(Point))
+        local one = first(class.fields(Point))
+
+        local narrowed: class.Member<number> = class.member(Point, "y")
+        for _, member in class.fields(Point) do
+            member:is("public", "private")
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK(get<TypeMismatch>(result.errors[0]));
+    CHECK_EQ(result.errors[0].location.begin.line, 22);
+    CHECK(get<ContradictoryMemberWords>(result.errors[1]));
+    CHECK_EQ(toString(requireType("one")), "Member<number | string>");
 }
 
 // Luwu class reflection (rfcs/classes): `member:is` takes only the words that describe a member
@@ -9406,7 +9880,6 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "class_member_is_checks_its_words")
         {FFlag::LuwuClasses, true},
         {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
         {FFlag::LuwuTraits, true},
-        {FFlag::DebugLuwuBundles, true},
         {FFlag::DebugLuwuTryExpressions, true},
         {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::LuwuNonePrimitive, true},
@@ -9448,7 +9921,6 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "class_member_is_reports_words_no_member_has_
         {FFlag::LuwuClasses, true},
         {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
         {FFlag::LuwuTraits, true},
-        {FFlag::DebugLuwuBundles, true},
         {FFlag::DebugLuwuTryExpressions, true},
         {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::LuwuNonePrimitive, true},
@@ -9505,7 +9977,6 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "class_traits_lists_traits_of_classes_traits_
         {FFlag::LuwuClasses, true},
         {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
         {FFlag::LuwuTraits, true},
-        {FFlag::DebugLuwuBundles, true},
         {FFlag::DebugLuwuTryExpressions, true},
         {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::LuwuNonePrimitive, true},

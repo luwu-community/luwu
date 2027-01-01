@@ -6495,6 +6495,296 @@ TEST_CASE("Interrupt")
     }
 }
 
+TEST_CASE("InterruptErrorsPassNestedProtectedCalls")
+{
+    // Every interrupt past the first 300 raises an error, like a host stopping a script at its time limit. Each script makes
+    // several protected calls per level. If the innermost call could catch every error, the script would run for 2^100 steps
+    // or more. After `kGiveUp` interrupts, the interrupt sets `state.stop` instead and the test fails.
+    static const int kGiveUp = 20000;
+    static int hits;
+
+    const char* scripts[] = {
+        // pcall
+        R"(
+            local x = setmetatable({}, { __add = pcall, __call = function(a, b)
+                if state.stop then return end
+                local _ = a + b
+                local _ = a + b
+            end })
+            while not state.stop do local _ = x + x end
+        )",
+        // pcall reached through __index, whose instruction has a second word
+        R"(
+            local x
+            x = setmetatable({}, { __index = pcall, __call = function(a, b)
+                if state.stop then return end
+                local _ = a.key
+                local _ = a.key
+            end })
+            while not state.stop do local _ = x.key end
+        )",
+        // xpcall with a handler that runs protected calls too
+        R"(
+            local x, y
+            local function body()
+                if state.stop then return end
+                local _ = x + y
+                local _ = x + y
+            end
+            local mt = { __add = xpcall, __call = body }
+            x = setmetatable({}, mt)
+            y = body
+            while not state.stop do local _ = x + y end
+        )",
+        // a coroutine that starts with xpcall, whose handler branches too
+        R"(
+            local wrap = setmetatable({}, { __add = coroutine.wrap })
+            local t = {}
+            local mt = {}
+            local function body()
+                if state.stop then return end
+                mt.__call = xpcall + wrap
+                t[body_ref.f] = 1
+                mt.__call = xpcall + wrap
+                t[body_ref.f] = 1
+            end
+            body_ref.f = body
+            mt.__newindex = pcall
+            local first = setmetatable({}, { __call = body })
+            setmetatable(t, mt)
+            while not state.stop do local _ = first + setmetatable({}, { __add = pcall }) end
+        )",
+        // xpcall with pcall as the handler
+        R"(
+            local x
+            x = setmetatable({}, { __add = xpcall, __call = function()
+                if state.stop then return end
+                local _ = x + pcall
+                local _ = x + pcall
+            end })
+            while not state.stop do local _ = x + pcall end
+        )",
+        // coroutine.resume on coroutines that a metamethod created
+        R"(
+            local create = setmetatable({}, { __add = coroutine.create })
+            local resume = setmetatable({}, { __add = coroutine.resume })
+            local function body()
+                if state.stop then return end
+                local _ = (body_ref.f + create) + resume
+                local _ = (body_ref.f + create) + resume
+            end
+            body_ref.f = body
+            while not state.stop do local _ = (body + create) + resume end
+        )",
+        // a coroutine whose body is pcall catches the raise and finishes normally
+        R"(
+            local create = setmetatable({}, { __add = coroutine.create })
+            local resume
+            resume = setmetatable({}, { __add = coroutine.resume, __call = function()
+                if state.stop then return end
+                local _ = (pcall + create) + resume
+                local _ = (pcall + create) + resume
+            end })
+            while not state.stop do local _ = (pcall + create) + resume end
+        )",
+        // the same through coroutine.wrap
+        R"(
+            local wrap = setmetatable({}, { __add = coroutine.wrap })
+            local call
+            call = setmetatable({}, { __add = pcall, __call = function()
+                if state.stop then return end
+                local _ = (pcall + wrap) + call
+                local _ = (pcall + wrap) + call
+            end })
+            while not state.stop do local _ = (pcall + wrap) + call end
+        )",
+        // protected calls made from a table.foreach callback inside a metamethod
+        R"(
+            local x
+            local list = {}
+            x = setmetatable({}, { __add = pcall, __call = function()
+                if state.stop then return end
+                local _ = x + x
+                table.foreach(list, pcall)
+                local _ = x + x
+            end })
+            list[x] = 1
+            while not state.stop do local _ = x + x end
+        )",
+        // ordinary calls
+        R"(
+            local function f()
+                if state.stop then return end
+                pcall(f)
+                pcall(f)
+                coroutine.resume(coroutine.create(f))
+                pcall(f)
+            end
+            while not state.stop do pcall(f) end
+        )",
+    };
+
+    for (const char* source : scripts)
+    {
+        for (bool inThread : {false, true})
+        {
+            CAPTURE(std::string(source));
+            CAPTURE(inThread);
+
+            StateRef globalState(luaL_newstate(), lua_close);
+            lua_State* GL = globalState.get();
+
+            if (codegen && luau_codegen_supported())
+                luau_codegen_create(GL);
+
+            luaL_openlibs(GL);
+            lua_newtable(GL);
+            lua_setglobal(GL, "state");
+            lua_newtable(GL);
+            lua_setglobal(GL, "body_ref");
+
+            hits = 0;
+            lua_callbacks(GL)->interrupt = [](lua_State* L, int gc)
+            {
+                if (gc >= 0)
+                    return;
+
+                hits++;
+
+                if (hits > kGiveUp)
+                {
+                    lua_rawcheckstack(L, 2);
+                    lua_getglobal(L, "state");
+                    lua_pushboolean(L, true);
+                    lua_setfield(L, -2, "stop");
+                    lua_pop(L, 1);
+                }
+                else if (hits > 300)
+                {
+                    luaL_error(L, "time limit");
+                }
+            };
+
+            lua_State* L = inThread ? lua_newthread(GL) : GL;
+
+            size_t bytecodeSize = 0;
+            char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
+            int result = luau_load(L, "=InterruptErrors", bytecode, bytecodeSize, 0);
+            free(bytecode);
+            REQUIRE(result == LUA_OK);
+
+            if (codegen && luau_codegen_supported())
+                luau_codegen_compile(L, -1);
+
+            int status = inThread ? lua_resume(L, nullptr, 0) : lua_pcall(L, 0, 0, 0);
+            CHECK(status != LUA_OK);
+            CHECK(hits < kGiveUp);
+
+            // the state still works once the host stops raising
+            lua_callbacks(GL)->interrupt = nullptr;
+            lua_settop(GL, 0);
+            lua_getglobal(GL, "tostring");
+            lua_pushinteger(GL, 1);
+            CHECK(lua_pcall(GL, 1, 1, 0) == LUA_OK);
+        }
+    }
+}
+
+// The extra interrupt after pcall catches an error can't yield. It must not run for a pcall that a CALL instruction started,
+// or a host that yields from its interrupt without checking lua_isyieldable would break.
+TEST_CASE("InterruptYieldsAroundPcall")
+{
+    const char* source = R"(
+        local caught = 0
+        for i = 1, 50 do
+            if not pcall(error, "x") then caught += 1 end
+            if not pcall(function() error("y") end) then caught += 1 end
+        end
+        return caught
+    )";
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* GL = globalState.get();
+    luaL_openlibs(GL);
+
+    // yields every other time because resuming runs the interrupt again for the same instruction
+    static bool yield;
+    yield = false;
+    lua_callbacks(GL)->interrupt = [](lua_State* L, int gc)
+    {
+        if (gc >= 0)
+            return;
+
+        yield = !yield;
+        if (yield)
+            lua_yield(L, 0);
+    };
+
+    lua_State* L = lua_newthread(GL);
+    size_t bytecodeSize = 0;
+    char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
+    int result = luau_load(L, "=InterruptYields", bytecode, bytecodeSize, 0);
+    free(bytecode);
+    REQUIRE(result == LUA_OK);
+
+    int yields = 0;
+    int status = LUA_YIELD;
+    while (status == LUA_YIELD)
+    {
+        status = lua_resume(L, nullptr, 0);
+        yields++;
+    }
+
+    REQUIRE(status == LUA_OK);
+    CHECK(yields > 100);
+    CHECK(lua_tointeger(L, -1) == 100);
+}
+
+// The calls double at each level because both keys of a table lead to the next level. Only table.foreach can run the
+// interrupt here: the script calls no Luwu function after start().
+TEST_CASE("InterruptStopsNestedForeach")
+{
+    const char* source = R"(
+        local t = {}
+        for i = 1, 18 do
+            t = { [t] = table.foreach, [table.clone(t)] = table.foreach }
+        end
+        start()
+        table.foreach(t, table.foreach)
+    )";
+
+    static int hits;
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    lua_pushcfunction(
+        L,
+        [](lua_State* L) -> int
+        {
+            hits = 0;
+            lua_callbacks(L)->interrupt = [](lua_State* L, int gc)
+            {
+                if (gc < 0 && ++hits > 100)
+                    luaL_error(L, "time limit");
+            };
+            return 0;
+        },
+        "start"
+    );
+    lua_setglobal(L, "start");
+
+    size_t bytecodeSize = 0;
+    char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
+    int result = luau_load(L, "=InterruptForeach", bytecode, bytecodeSize, 0);
+    free(bytecode);
+    REQUIRE(result == LUA_OK);
+
+    CHECK(lua_pcall(L, 0, 0, 0) == LUA_ERRRUN);
+    CHECK(hits == 101);
+}
+
 TEST_CASE("UserdataApi")
 {
     static int dtorhits = 0;
@@ -7548,7 +7838,7 @@ TEST_CASE("ClassMembers")
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuTraits, true},
         {FFlag::LuwuNonePrimitive, true},
-        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuBundles, false},
         {FFlag::DebugLuwuTryExpressions, true},
         {FFlag::LuwuDefaultArguments, true},
         {FFlag::DebugLuwuNestedDeclarations, true},
@@ -7562,6 +7852,21 @@ TEST_CASE("ClassMembers")
     runConformance("class_members.luwu", setcatchbugs, nullptr, nullptr, &optimized);
 }
 
+// Luwu class reflection (rfcs/classes) of Luwu bundles, which have members only when the `bundle` library is on
+TEST_CASE("ClassMembersOfBundles")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    runConformance("class_members_bundles.luwu");
+}
+
 // Luwu class reflection (rfcs/classes) with Luwu Tags (rfcs/tags.md)
 TEST_CASE("ClassMembersOfTags")
 {
@@ -7570,7 +7875,7 @@ TEST_CASE("ClassMembersOfTags")
         {FFlag::LuwuTraits, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::DebugLuwuNestedDeclarations, true},
-        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuBundles, false},
         {FFlag::DebugLuwuTryExpressions, true},
         {FFlag::LuwuDefaultArguments, true},
         {FFlag::DebugLuwuTags, true},
@@ -11913,6 +12218,348 @@ static int newClassWithNumberMethod(lua_State* L)
     return 1;
 }
 
+// Gives the native class `Copy` the method `get` of the Luwu class at index 1
+static int newClassWithLuwuMethod(lua_State* L)
+{
+    const lua_ClassMember members[] = {{"get", LUA_CLASSMEMBER_METHOD}};
+    lua_getfield(L, 1, "get");
+    lua_newclass(L, "@test/native", "Copy", members, 1, 0);
+    return 1;
+}
+
+// Implements `get` of a native trait with the method `get` of the Luwu class at index 1
+static int implementWithLuwuMethod(lua_State* L)
+{
+    const lua_ClassMember members[] = {{"get", LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_EXPECTED}};
+    lua_newtrait(L, "@test/native", "Getter", members, 1);
+    lua_newclass(L, "@test/native", "Implementer", NULL, 0, 0);
+    lua_getfield(L, 1, "get");
+    lua_setqualified(L, -2, -3, "get");
+    return 1;
+}
+
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): a method is compiled for the class that declares it
+TEST_CASE("NativeClassesRefuseMethodsOfLuwuClasses")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    lua_pushcfunction(L, newClassWithLuwuMethod, "newClassWithLuwuMethod");
+    lua_setglobal(L, "copy");
+    lua_pushcfunction(L, implementWithLuwuMethod, "implementWithLuwuMethod");
+    lua_setglobal(L, "implement");
+
+    const char* source = R"(
+        class Point
+            private x = 1
+            public function get(self)
+                return self.x
+            end
+        end
+
+        const copied, copyerror = pcall(copy, Point)
+        assert(not copied and string.find(tostring(copyerror), "'Point'", 1, true))
+        const implemented, implementerror = pcall(implement, Point)
+        assert(not implemented and string.find(tostring(implementerror), "'Point'", 1, true))
+
+        -- the refused calls left the method with its class
+        assert(Point():get() == 1)
+    )";
+    int status = runNativeClassSource(L, source, 0);
+    INFO(std::string(status == LUA_OK ? "" : lua_tostring(L, -1)));
+    CHECK(status == LUA_OK);
+}
+
+// Returns a map from the name of each member of the value at index 1 to a table with its `flags`, `number`, `value`, and
+// `default`, followed by a list of its traits
+static int readClass(lua_State* L)
+{
+    lua_settop(L, 1);
+    lua_newtable(L);
+    for (int member = 1; member <= lua_getmembercount(L, 1); member++)
+    {
+        int flags = lua_getmemberinfo(L, 1, member);
+        if (flags == -1)
+        {
+            CHECK(lua_gettop(L) == 2);
+            continue;
+        }
+
+        lua_newtable(L);
+        lua_pushinteger(L, flags);
+        lua_setfield(L, -2, "flags");
+        lua_pushinteger(L, member);
+        lua_setfield(L, -2, "number");
+        if (lua_getmembervalue(L, 1, member))
+            lua_setfield(L, -2, "value");
+        if (lua_getmemberdefault(L, 1, member))
+            lua_setfield(L, -2, "default");
+        lua_settable(L, 2);
+    }
+
+    // numbers out of range push nothing
+    for (int member : {-1, 0, lua_getmembercount(L, 1) + 1})
+    {
+        CHECK(lua_getmemberinfo(L, 1, member) == -1);
+        CHECK(lua_getmembervalue(L, 1, member) == 0);
+        CHECK(lua_getmemberdefault(L, 1, member) == 0);
+    }
+    CHECK(lua_gettrait(L, 1, 0) == 0);
+    CHECK(lua_gettrait(L, 1, lua_gettraitcount(L, 1) + 1) == 0);
+    CHECK(lua_gettop(L) == 2);
+
+    lua_newtable(L);
+    for (int trait = 1; trait <= lua_gettraitcount(L, 1); trait++)
+    {
+        CHECK(lua_gettrait(L, 1, trait) == 1);
+        lua_rawseti(L, 3, trait);
+    }
+    return 2;
+}
+
+static int callWrapped(lua_State* L)
+{
+    lua_pushvalue(L, lua_upvalueindex(1));
+    lua_insert(L, 1);
+    lua_call(L, lua_gettop(L) - 1, LUA_MULTRET);
+    return lua_gettop(L);
+}
+
+// Builds a native class named by index 2 with the members of the class at index 1. Skips
+// the constructor and the methods written in Luwu, and wraps the other Luwu functions in C functions.
+static int copyClass(lua_State* L)
+{
+    std::string copyname = luaL_checkstring(L, 2);
+    lua_settop(L, 1);
+    std::vector<std::string> names;
+    std::vector<int> flags;
+    std::vector<int> numbers;
+    for (int member = 1; member <= lua_getmembercount(L, 1); member++)
+    {
+        int memberflags = lua_getmemberinfo(L, 1, member);
+        if (memberflags == -1)
+            continue;
+
+        std::string name = lua_tostring(L, -1);
+        lua_pop(L, 1);
+        bool isfunction = memberflags & (LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_CLASSMETHOD);
+        if (isfunction)
+        {
+            REQUIRE(lua_getmembervalue(L, 1, member) == 1);
+            bool isluwu = !lua_iscfunction(L, -1);
+            if (name == "__init" || (isluwu && !(memberflags & LUA_CLASSMEMBER_FUNCTION)))
+            {
+                lua_pop(L, 1);
+                continue;
+            }
+            if (isluwu)
+                lua_pushcclosure(L, callWrapped, "callWrapped", 1);
+        }
+
+        names.push_back(name);
+        flags.push_back(memberflags);
+        numbers.push_back(member);
+    }
+
+    std::vector<lua_ClassMember> members;
+    for (size_t i = 0; i < names.size(); i++)
+        members.push_back({names[i].c_str(), flags[i]});
+    lua_newclass(L, "@test/copies", copyname.c_str(), members.data(), int(members.size()), 0);
+
+    for (size_t i = 0; i < names.size(); i++)
+    {
+        if (lua_getmemberdefault(L, 1, numbers[i]))
+            lua_setmemberdefault(L, -2, names[i].c_str());
+    }
+    return 1;
+}
+
+static int nativeGaugeDouble(lua_State* L)
+{
+    lua_getfield(L, 1, "level");
+    lua_pushnumber(L, lua_tonumber(L, -1) * 2);
+    return 1;
+}
+
+static int nativeGaugeUnit(lua_State* L)
+{
+    lua_pushliteral(L, "bar");
+    return 1;
+}
+
+static int newGauge(lua_State* L)
+{
+    const lua_ClassMember members[] = {
+        {"level", LUA_CLASSMEMBER_FIELD},
+        {"secret", LUA_CLASSMEMBER_FIELD | LUA_CLASSMEMBER_PRIVATE},
+        {"limit", LUA_CLASSMEMBER_FIELD | LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_CONST},
+        {"double", LUA_CLASSMEMBER_METHOD},
+        {"unit", LUA_CLASSMEMBER_FUNCTION},
+    };
+    lua_pushcfunction(L, nativeGaugeDouble, "double");
+    lua_pushcfunction(L, nativeGaugeUnit, "unit");
+    lua_newclass(L, "@test/native", "Gauge", members, 5, 0);
+    lua_pushnumber(L, 21);
+    lua_setmemberdefault(L, -2, "level");
+    lua_pushnumber(L, 100);
+    lua_setmemberdefault(L, -2, "limit");
+    return 1;
+}
+
+// Luwu class reflection (rfcs/classes/reflection.md)
+TEST_CASE("ClassMembersCApi")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    lua_pushcfunction(L, readClass, "readClass");
+    lua_setglobal(L, "read_class");
+    lua_pushcfunction(L, copyClass, "copyClass");
+    lua_setglobal(L, "copy_class");
+    lua_pushcfunction(L, newGauge, "newGauge");
+    lua_setglobal(L, "new_gauge");
+
+    const std::pair<const char*, int> flags[] = {
+        {"METHOD", LUA_CLASSMEMBER_METHOD},
+        {"FUNCTION", LUA_CLASSMEMBER_FUNCTION},
+        {"CLASSMETHOD", LUA_CLASSMEMBER_CLASSMETHOD},
+        {"CONST", LUA_CLASSMEMBER_CONST},
+        {"PRIVATE", LUA_CLASSMEMBER_PRIVATE},
+        {"EXPECTED", LUA_CLASSMEMBER_EXPECTED},
+        {"CLASSES", LUA_CLASSMEMBER_CLASSES},
+        {"OBJECTS", LUA_CLASSMEMBER_OBJECTS},
+    };
+    for (const auto& [name, flag] : flags)
+    {
+        lua_pushinteger(L, flag);
+        lua_setglobal(L, name);
+    }
+
+    const char* source = R"(
+        const function has(member, ...)
+            assert(member, `no member to check on line {debug.info(2, "l")}`)
+            for _, flag in { ... } do
+                if bit32.band(member.flags, flag) == 0 then
+                    return false
+                end
+            end
+            return true
+        end
+        const ANY_FUNCTION = bit32.bor(METHOD, FUNCTION, CLASSMETHOD)
+
+        -- a native class, and a class built from what was read
+        const Gauge = new_gauge()
+        const gauge = read_class(Gauge)
+        assert(gauge.level.number == 1 and not has(gauge.level, ANY_FUNCTION))
+        assert(gauge.level.value == nil and gauge.level.default == 21)
+        assert(has(gauge.secret, PRIVATE) and gauge.secret.default == nil)
+        assert(has(gauge.limit, CONST, CLASSES) and gauge.limit.value == 100)
+        assert(has(gauge.double, METHOD) and has(gauge.unit, FUNCTION))
+        assert(read_class(Gauge()).level.value == 21)
+
+        const Copy = copy_class(Gauge, "GaugeCopy")
+        assert(Copy ~= Gauge and Copy.limit == 100 and Copy.unit() == "bar")
+        assert(Copy():double() == 42)
+        for name, member in read_class(Copy) do
+            assert(member.flags == gauge[name].flags, name)
+            assert(member.default == gauge[name].default, name)
+        end
+
+        -- a Luwu class
+        trait Base
+            public base = 1
+        end
+        trait Named needs Base
+            expect public function name(self): string
+            public function greet(self)
+                return "hi " .. self:name()
+            end
+        end
+        class Player implements Named
+            private gold = 5
+            public items = {}
+            public const id = 7
+            public function name(self)
+                return "ada"
+            end
+            public static function origin()
+                return "home"
+            end
+        end
+
+        const player, traits = read_class(Player)
+        assert(#traits == 2 and traits[1] == Named and traits[2] == Base)
+        assert(has(player.gold, PRIVATE) and player.gold.value == nil)
+        -- `items` is computed for each object, and so are the other defaults of its class
+        assert(player.gold.default == nil and player.items.default == nil)
+        assert(has(player.id, CONST))
+        assert(has(player.name, METHOD) and has(player.greet, METHOD))
+        assert(has(player.origin, FUNCTION) and player.origin.value() == "home")
+        assert(player.__defaults == nil)
+        const ada = read_class(Player())
+        assert(ada.gold.value == 5 and type(ada.items.value) == "table")
+        assert(ada.gold.number == player.gold.number)
+
+        const PlayerCopy = copy_class(Player, "PlayerCopy")
+        assert(PlayerCopy.origin() == "home" and read_class(PlayerCopy).name == nil)
+        assert(Player():greet() == "hi ada")
+
+        class Settings
+            public volume = 5
+            public const id = 7
+        end
+        assert(read_class(Settings).volume.default == 5)
+        const settings = copy_class(Settings, "SettingsCopy")()
+        assert(settings.volume == 5 and settings.id == 7)
+
+        -- traits
+        const named, needed = read_class(Named)
+        assert(has(named.name, FUNCTION, EXPECTED) and named.name.value == nil)
+        assert(has(named.greet, METHOD) and type(named.greet.value) == "function")
+        assert(#needed == 1 and needed[1] == Base)
+
+        -- constructors, class methods, and operators of the class value
+        class Ordered(public rank: number)
+            public function make(Self)
+                return Self(1)
+            end
+            public static function __lt(Self, other)
+                return true
+            end
+        end
+        const ordered = read_class(Ordered)
+        assert(has(ordered.__init, METHOD) and has(ordered.make, CLASSMETHOD))
+        assert(ordered.__lt ~= nil and type(ordered.__lt.value) == "function")
+
+        -- builtin classes have members, and other values have none
+        const builtin = read_class(Error)
+        assert(has(builtin.blame, OBJECTS) and has(builtin.failure, METHOD) and builtin.NotFound.value == Error.NotFound)
+        assert(has(read_class(Error.NotFound).raise, METHOD))
+        for _, value in { 1, "text", {}, print } do
+            const members, none = read_class(value)
+            assert(next(members) == nil and #none == 0)
+        end
+    )";
+    int status = runNativeClassSource(L, source, 0);
+    INFO(std::string(status == LUA_OK ? "" : lua_tostring(L, -1)));
+    CHECK(status == LUA_OK);
+}
+
 TEST_CASE("NativeClassMembersMustBeFunctions")
 {
     ScopedFastFlag sffs[] = {
@@ -13666,6 +14313,23 @@ TEST_CASE("PositionalFields")
     runConformance("positional_fields.luwu");
 }
 
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): `b.1 = value` on a bundle
+// raises the error of `b[1] = value`
+TEST_CASE("PositionalWritesToBundles")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    runConformance("positional_writes_to_bundles.luwu");
+}
+
 // Reading a class by position must work or raise after its statement ran out of memory building the position tables
 TEST_CASE("PositionalFieldsOutOfMemory")
 {
@@ -14150,6 +14814,27 @@ static int lua_load_module(lua_State* L)
     if (codegen && luau_codegen_supported())
         Luau::CodeGen::compile(L, -1, defaultCodegenOptions());
     return 1;
+}
+
+TEST_CASE("FinalDestructuring")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuFinalBindings, true},
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+    };
+
+    runConformance(
+        "final_destructuring.luwu",
+        [](lua_State* L)
+        {
+            lua_pushcfunction(L, lua_load_module, "load_module");
+            lua_setglobal(L, "load_module");
+        }
+    );
 }
 
 TEST_CASE("FinalExports")

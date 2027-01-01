@@ -2586,12 +2586,34 @@ end
 
 TEST_CASE("prettyPrint_attributes_beyond_functions")
 {
-    ScopedFastFlag fflags[] = {{FFlag::LuauCstAttr, true}, {FFlag::LuwuAttributesEverywhere, true}};
+    ScopedFastFlag fflags[] = {
+        {FFlag::LuauCstAttr, true},
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuauExportValueSyntax, true},
+    };
 
     // Type alias.
     std::string code = R"(
         @deprecated
         type Puppy = string
+    )";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+
+    // Type functions.
+    code = R"(
+        @deprecated
+        type function same(t)
+            return t
+        end
+        @deprecated
+        export type function exported(t) return t end
+    )";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+
+    // Parameters of a function type.
+    code = R"(
+        type Speak = (@deprecated volume: number) -> ()
+        type Sing = (string, @[deprecated { use = "pitch" }] volume: number, pitch: number) -> ()
     )";
     CHECK_EQ(code, prettyPrint(code, {}, true).code);
 
@@ -3049,7 +3071,7 @@ local function f(r)
         case is .(is string, .. as rest) then rest
         case is .(a, ..) then a
         case b is vector { x, y } | Cat(x, y) then x + y
-        case Box(Some(local x), string, 1 | 2, Error.NotFound, _) then x
+        case Box(Some(local x), is string, 1 | 2, Error.NotFound, _) then x
         case Box(const name is number,  local count) then count
         case Box { const name, local age is number, as_ as Some(x), why as local y } then y
         case .(1, .. as local rest) then rest
@@ -3289,6 +3311,36 @@ TEST_CASE("pretty_print_explicit_type_instantiations")
     CHECK_EQ("f              () t.f              () t:f           ()", prettyPrint(code).code);
 
     code = "f < < A , B , C... > >( ) t.f < < A, B, C... > >  ( )  t:f< < A, B, C > > ( )";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+}
+
+TEST_CASE("attributes_on_exported_types_and_classes")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauCstAttr, true},
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuauExportValueSyntax, true},
+    };
+
+    std::string code = R"(
+@[deprecated { use = "Dog" }]
+export type Puppy = string
+
+@deprecated   export   type Pup = string
+
+@deprecated
+export class Kitten
+end
+
+@deprecated   export   class Kit
+end
+
+@deprecated
+export sound = "woof"
+
+@deprecated   export   volume: number = 1
+    )";
     CHECK_EQ(code, prettyPrint(code, {}, true).code);
 }
 
@@ -3716,7 +3768,8 @@ TEST_CASE("prettyPrint_patterns_without_is_and_binding_keywords")
 local function f(v)
     return match v
         case 1 | "uno" | "one" then 1
-        case nil | kinds.point | string then 2
+        case nil | kinds.point | function then 2
+        case is nil | string then 3
         case const n is number then n
         case local  other when other then other
         case const rest then rest

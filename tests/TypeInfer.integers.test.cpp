@@ -11,6 +11,9 @@ using namespace Luau;
 
 LUAU_FASTFLAG(DebugLuwuUnicodeText)
 LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(LuwuDestructuring)
+LUAU_FASTFLAG(LuwuDoExpr)
+LUAU_FASTFLAG(LuwuIfLocal)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(LuwuDeclareStatements)
@@ -506,12 +509,20 @@ TEST_CASE_FIXTURE(IntegersFixture, "upstream_integer_library_is_gone")
 {
     CheckResult result = check(R"(
         --!strict
-        local i = integer.create(5)
+        local create = integer.create
+        local add = integer.add
+        local lt = integer.lt
     )");
 
-    LUAU_REQUIRE_ERROR_COUNT(1, result);
-    bool namesCreate = toString(result.errors[0]).find("'create'") != std::string::npos;
-    CHECK(namesCreate);
+    // each error names the replacement instead of suggesting a similarly spelled function
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    const char* names[] = {"integer.create", "integer.add", "integer.lt"};
+    for (size_t i = 0; i < 3; i++)
+    {
+        const LuaIntegerUse* use = get<LuaIntegerUse>(result.errors[i]);
+        REQUIRE(use);
+        CHECK_EQ(use->name, names[i]);
+    }
 }
 
 TEST_CASE_FIXTURE(IntegersFixture, "typing_integer_code")
@@ -766,6 +777,81 @@ TEST_CASE_FIXTURE(IntegersFixture, "typing_integer_patterns")
     checkTypewriting(*this, before, "local a = n is integer.u8", after);
     checkTypewriting(*this, before, "local b = n is int", after);
     checkTypewriting(*this, before, "local c = n is not integer.dynamic", after);
+
+    // typing the mistake reports only the mistake
+    for (bool autocompleteEnd : {true, false})
+    {
+        for (const char* text : {"match n\ncase int then\n    print(int)\ncase u8 then\n    print(u8)\nend", "match n\ncase nil | u8 then\n    print(n)\nend"})
+            CHECK_EQ(typewrite(*this, before, text, after, autocompleteEnd, {"is a builtin"}), "");
+    }
+}
+
+// Luwu Integers (rfcs/integers.md): `int` and the names of the sized types need `is` in a pattern, and a sized type needs
+// its library too
+TEST_CASE_FIXTURE(IntegersFixture, "an_integer_type_in_a_pattern_needs_is")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuDestructuring, true},
+    };
+
+    struct Case
+    {
+        const char* pattern;
+        const char* fixed;
+        const char* bound;
+    };
+
+    for (const Case& test : {
+             Case{"int", "is int", "const int"},
+             Case{"u8", "is integer.u8", "const u8"},
+             Case{"i64", "is integer.i64", "const i64"},
+             Case{"Box(int)", "Box(is int)", "Box(const int)"},
+             Case{"Box(u8)", "Box(is integer.u8)", "Box(const u8)"},
+             Case{"Box(Box(nil | u8))", "Box(Box(is nil | integer.u8))", nullptr},
+             Case{"u8 | i8", "is integer.u8 | integer.i8", nullptr},
+             Case{"nil | int", "is nil | int", nullptr},
+             Case{"int | u16 | nil", "is int | integer.u16 | nil", nullptr},
+         })
+    {
+        INFO(test.pattern);
+        const std::string before = "class Box(public value: unknown) end\nlocal v: unknown = 1\nmatch v\ncase ";
+        const std::string after = " then\n    print(v)\nend\n";
+
+        // the names have a declaration even though the pattern is an error
+        std::string uses = " then\n    print(" + std::string(strstr(test.pattern, "u8") ? "u8" : strstr(test.pattern, "i64") ? "i64" : "int") + ")\nend\n";
+        LUAU_REQUIRE_ERROR_COUNT(1, check(before + test.pattern + uses));
+
+        ParseResult parsed = tryParse(before + test.pattern + after);
+        REQUIRE_EQ(parsed.errors.size(), 1);
+
+        const std::vector<ParseError::Fix>& fixes = parsed.errors[0].getFixes();
+        REQUIRE_EQ(fixes.size(), test.bound ? 2 : 1);
+        for (size_t i = 0; i < fixes.size(); ++i)
+        {
+            std::string line = std::string("case ") + test.pattern;
+            REQUIRE_EQ(fixes[i].range.begin.line, 3);
+            unsigned int begin = fixes[i].range.begin.column;
+            line.replace(begin, fixes[i].range.end.column - begin, fixes[i].replacement);
+            CHECK_EQ(line, std::string("case ") + (i == 0 ? test.fixed : test.bound));
+            CHECK(tryParse(before + line.substr(5) + after).errors.empty());
+        }
+    }
+
+    // a declaration of the name hides the type
+    ParseResult hidden = tryParse("local v, u8 = ...\nmatch v\ncase u8 then\nend\n");
+    REQUIRE_EQ(hidden.errors.size(), 1);
+    CHECK_NE(hidden.errors[0].getMessage().find("declared at line 1"), std::string::npos);
+
+    for (const char* pattern : {"is int", "integer.u8", "is integer.u8", "Box(integer.u8)", "Box {u8}", "Box {int}", "u8 is integer.u8"})
+    {
+        CAPTURE(pattern);
+        CHECK(tryParse(std::string("match ...\ncase ") + pattern + " then\nend\n").errors.empty());
+    }
 }
 
 TEST_CASE_FIXTURE(IntegersFixture, "a_declared_type_named_after_a_mode_is_told_apart_from_it")

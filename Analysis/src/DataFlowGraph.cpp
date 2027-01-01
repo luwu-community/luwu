@@ -2197,8 +2197,9 @@ DefId DataFlowGraphBuilder::visitLValue(AstExprIndexExpr* i, DefId incomingDef)
         scope->props[parentDef][string->value.data] = updated;
         return updated;
     }
-    else
-        return defArena->freshCell(Symbol{}, i->location, /*subscripted=*/true);
+    if (i->positional)
+        forgetPositions(parentDef, i->location);
+    return defArena->freshCell(Symbol{}, i->location, /*subscripted=*/true);
 }
 
 DefId DataFlowGraphBuilder::visitLValue(AstExprError* error, DefId incomingDef)

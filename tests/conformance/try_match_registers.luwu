@@ -65,10 +65,10 @@ do
     assert(tostring(kept.error) == tostring(object.error), tostring(kept.error))
 end
 
--- the subject of `match try e` is kept in registers too
+-- the subject of `match (try e)` is kept in registers too
 do
     local function first(n: number): number
-        return match try value(n)
+        return match (try value(n))
             case is Ok(v) then v
             case is Err(e) then -1
             else 0

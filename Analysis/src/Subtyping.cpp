@@ -2395,7 +2395,8 @@ SubtypingResult Subtyping::isCovariantWith(
         // `.(ItemId, number)`
         const ExternType* declared = matched->genericTemplate ? get<ExternType>(follow(*matched->genericTemplate)) : nullptr;
         // Luwu Integers (rfcs/integers.md): so is an `integer.Mode`'s mode, so a `Mode<"u8">` is an `integer.Mode`
-        bool covariant = declared && (declared->printsAsBundle || isIntegerModeClass(declared));
+        bool covariant = declared && (declared->printsAsBundle || isIntegerModeClass(declared) ||
+                                      hasTag(*matched->genericTemplate, kCovariantArgumentsTagName));
 
         for (size_t i = 0; i < matched->instantiatedTypeParams.size(); ++i)
         {

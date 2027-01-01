@@ -39,7 +39,7 @@ static bool luaR_hasreservedprefix(TString* name)
     return name->len >= 2 && getstr(name)[0] == '_' && getstr(name)[1] == '_';
 }
 
-static bool luaR_isvminternalname(TString* name)
+bool luaR_isvminternalname(TString* name)
 {
     if (!luaR_hasreservedprefix(name))
         return false;
@@ -2393,7 +2393,7 @@ static Closure* luaR_copytraitfunction(lua_State* L, const Closure* cl)
 
 // The function a trait's function member at `off` holds. A method's slot holds its dispatcher (see luaR_addclassmember),
 // which holds the trait's own closure.
-static const TValue* luaR_traitownfunction(const Class* trait, uint32_t off)
+const TValue* luaR_traitownfunction(const Class* trait, uint32_t off)
 {
     LUAU_ASSERT(off >= trait->fieldcount && off < trait->membercount);
 
@@ -2673,6 +2673,28 @@ static TraitImplementer luaR_implementerof(lua_State* L, Class* classdef)
 static l_noret luaR_contracterror(lua_State* L, const TraitImplementer& who, TString* message)
 {
     luaG_raiseabout(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_CONTRACTBROKEN, &who.value, message);
+}
+
+// Raises for `function Trait.name` in `who` when `trait` has no function of that name
+static l_noret luaR_noqualifiedfunctionerror(
+    lua_State* L,
+    const Class* trait,
+    const TString* name,
+    const TraitImplementer& who
+)
+{
+    luaR_contracterror(
+        L,
+        who,
+        luaG_errortext(
+            L,
+            "trait '%s' has no function '%s' for %s '%s' to implement",
+            getstr(trait->name),
+            getstr(name),
+            who.istrait() ? "trait" : "class",
+            getstr(who.name)
+        )
+    );
 }
 
 // Luwu Enums (rfcs/nested-declarations.md): raises unless `entry`, the `index`th entry of `user`'s `implements` or
@@ -3011,6 +3033,51 @@ void luaR_resolvetraitcopies(lua_State* L, Trait* trait)
     trait->needsobject = needsobject;
     trait->hasnontraitmembers = notontraits;
     trait->resolvestate = LUAR_TRAITCOPIES_RESOLVED;
+}
+
+int luaR_counttraits(lua_State* L, Class* cls)
+{
+    if (!cls->istrait)
+        return int(cls->traitcount);
+
+    Trait* trait = luaR_astrait(cls);
+    luaR_resolvetraitcopies(L, trait);
+    // code inside a `needs` list can ask for the traits of the trait being declared
+    if (trait->resolvestate != LUAR_TRAITCOPIES_RESOLVED)
+        luaG_raiseaboutclass(
+            L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_INVALIDSTATE, cls,
+            luaG_errortext(L, "can't list the traits of trait '%s' before its 'needs' list is read", getstr(cls->name))
+        );
+
+    int count = 0;
+    for (int i = 0; trait->neededtraits && i < sizenode(trait->neededtraits); i++)
+        count += ttisnil(gval(gnode(trait->neededtraits, i))) ? 0 : 1;
+    return count;
+}
+
+Class* luaR_traitat(lua_State* L, const Class* cls, int index)
+{
+    if (!cls->istrait)
+    {
+        LUAU_ASSERT(index >= 1 && uint32_t(index) <= cls->traitcount);
+        return cls->traits[index - 1].trait;
+    }
+
+    // maps each trait to its position
+    const LuaTable* needed = luaR_astrait(const_cast<Class*>(cls))->neededtraits;
+    for (int i = 0; needed && i < sizenode(needed); i++)
+    {
+        LuaNode* node = gnode(needed, i);
+        if (ttisnil(gval(node)) || int(nvalue(gval(node))) != index)
+            continue;
+
+        TValue key;
+        getnodekey(L, &key, node);
+        return classvalue(&key);
+    }
+
+    LUAU_ASSERT(!"the trait needs fewer traits than `index`");
+    return NULL;
 }
 
 const TValue* luaR_traitcopy(lua_State* L, Trait* trait, const TValue* key, const Closure* cl)
@@ -3811,11 +3878,15 @@ void luaR_addqualified(lua_State* L, Class* classdef, const TValue* trait, TStri
     }
 
     // A trait's version is checked here, since nothing checks it later against the trait's own declaration
-    if (classdef->istrait && (traitdef->members[offset].flags & LBC_CLASSMEMBER_FINAL))
+    if (classdef->istrait)
     {
-        TValue definer;
-        setclassvalue(L, &definer, classdef);
-        luaR_finalmembererror(L, &definer, name, traitdef);
+        TraitImplementer definer = luaR_implementerof(L, classdef);
+
+        if (!luaR_isqualifiable(L, traitdef, offset, name))
+            luaR_noqualifiedfunctionerror(L, traitdef, name, definer);
+
+        if (traitdef->members[offset].flags & LBC_CLASSMEMBER_FINAL)
+            luaR_finalmembererror(L, &definer.value, name, traitdef);
     }
 
     // the compiler gives each per-object value an unnamed slot of the class's own fields
@@ -4070,16 +4141,7 @@ static void luaR_checkqualified(
             // luaR_addqualified checked that a function implements a function and a scoped field gets a value
             uint32_t offset = luaR_qualifiedoffset(trait, name);
             if (!luaR_isqualifiable(L, trait, offset, name))
-                luaR_contracterror(
-                    L, who,
-                    luaG_errortext(
-                        L,
-                        "trait '%s' has no function '%s' for class '%s' to implement",
-                        getstr(trait->name),
-                        getstr(name),
-                        getstr(who.name)
-                    )
-                );
+                luaR_noqualifiedfunctionerror(L, trait, name, who);
 
             if (trait->members[offset].flags & LBC_CLASSMEMBER_FINAL)
                 luaR_finalmembererror(L, &who.value, name, trait);
@@ -5504,6 +5566,39 @@ uint32_t luaR_tagmember(const TValue* sym, const LuaTable* traits, TString* name
     return luaR_tagmemberon(traits, name, /* isstatic= */ !constructor, provider);
 }
 
+uint32_t luaR_declaredtagmember(const TValue* sym, const LuaTable* traits, TString* name, Class** provider)
+{
+    uint32_t offset = luaR_tagmember(sym, traits, name, provider);
+    if (offset != LUAR_NOMEMBER || !ttistagconstructor(sym))
+        return offset;
+
+    return luaR_tagmemberon(traits, name, /* isstatic= */ false, provider);
+}
+
+bool luaR_tagreadsmember(const TValue* sym, const Class* trait, uint32_t off)
+{
+    TString* name = trait->members[off].name;
+    if (!name)
+        return false;
+
+    return luaR_tagmemberof(trait, name, /* isstatic= */ false).offset == off ||
+           (luaY_istype(sym) && luaR_tagmemberof(trait, name, /* isstatic= */ true).offset == off);
+}
+
+const TValue* luaR_tagmembervalue(const LuaTable* traits, const Class* provider, uint32_t off)
+{
+    uint32_t flags = provider->members[off].flags;
+    if (flags & LBC_CLASSMEMBER_EXPECTED)
+        return luaO_nilobject;
+
+    if (!(flags & LBC_CLASSMEMBER_FIELD))
+        return luaR_traitownfunction(provider, off);
+
+    LuaTable* values = luaR_tagvalues(traits, provider);
+    LUAU_ASSERT(values);
+    return luaH_getnum(values, int(off) + 1);
+}
+
 const TValue* luaR_tagwrap(lua_State* L, const LuaTable* traits)
 {
     const Class* body = luaR_tagbody(traits);
@@ -5531,21 +5626,7 @@ bool luaR_readtagmember(lua_State* L, const TValue* sym, TString* name, const Cl
         luaG_privatetagaccesserror(L, &key, sym, accessor);
     }
 
-    if (flags & LBC_CLASSMEMBER_EXPECTED)
-    {
-        setnilvalue(val);
-    }
-    else if (flags & LBC_CLASSMEMBER_FIELD)
-    {
-        LuaTable* values = luaR_tagvalues(info->traits, provider);
-        LUAU_ASSERT(values);
-        setobj2s(L, val, luaH_getnum(values, int(off) + 1));
-    }
-    else
-    {
-        setobj2s(L, val, luaR_traitownfunction(provider, off));
-    }
-
+    setobj2s(L, val, luaR_tagmembervalue(info->traits, provider, off));
     return true;
 }
 
@@ -6380,7 +6461,8 @@ bool luaR_methodchecksself(const TValue* fn)
     return ttisfunction(fn) && !clvalue(fn)->isC && luaR_protochecksself(clvalue(fn)->l.p);
 }
 
-bool luaR_protochecksself(const Proto* p)
+// The LOP_CHECKSELFCLASS of a method's prologue, or NULL for a function without one
+static const Instruction* findselfcheck(const Proto* p)
 {
     // The compiler puts the check first, after PREPVARARGS in a vararg method. A breakpoint replaces an opcode with
     // LOP_BREAK and keeps the original in `debuginsn`. A class made each run is loaded from its upvalue for the check.
@@ -6389,12 +6471,23 @@ bool luaR_protochecksself(const Proto* p)
     {
         uint8_t op = p->debuginsn ? p->debuginsn[pc] : uint8_t(LUAU_INSN_OP(p->code[pc]));
         if (op == LOP_CHECKSELFCLASS)
-            return LUAU_INSN_A(p->code[pc]) == 0;
+            return LUAU_INSN_A(p->code[pc]) == 0 ? &p->code[pc] : NULL;
         if (op != LOP_PREPVARARGS && !(classisupvalue && op == LOP_GETUPVAL))
-            return false;
+            return NULL;
     }
 
-    return false;
+    return NULL;
+}
+
+bool luaR_protochecksself(const Proto* p)
+{
+    return findselfcheck(p) != NULL;
+}
+
+bool luaR_protochecksclass(const Proto* p)
+{
+    const Instruction* check = findselfcheck(p);
+    return check && LUAU_INSN_C(*check) == LBC_SELFCLASS_CLASSMETHOD;
 }
 
 Object* luaR_checknativeself(lua_State* L, const Class* classdef, const char* method)

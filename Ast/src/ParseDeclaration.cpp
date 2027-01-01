@@ -174,14 +174,24 @@ LUAU_NOINLINE void Parser::skipRestOfClassParameter()
     }
 }
 
+// The access specifier written on a member or a constructor parameter, and an empty string without one
+static const char* specifierText(const std::optional<Location>& specifierLocation, AstClassMemberVisibility visibility)
+{
+    if (!specifierLocation)
+        return "";
+    return visibility == AstClassMemberVisibility::Private ? "private" : "public";
+}
+
 LUAU_NOINLINE AstClassPrimaryConstructor* Parser::parseClassPrimaryConstructor(
     const std::optional<Location>& qualifierLocation,
     AstClassMemberVisibility visibility,
     bool declared,
-    bool isTrait
+    bool isTrait,
+    const char* kind
 )
 {
     LUAU_ASSERT(FFlag::LuwuClasses);
+    misplacedTypes.atParameters.clear();
     // Luwu Traits (rfcs/classes/traits.md): a trait's parameter list is parsed by this function too
     const char* listName = isTrait ? "A trait's parameter list" : "A class's primary constructor";
 
@@ -339,7 +349,11 @@ LUAU_NOINLINE AstClassPrimaryConstructor* Parser::parseClassPrimaryConstructor(
             {
                 // a primary constructor's parameters are function parameters that happen to belong to a
                 // class, so their defaults ride on the same flag function parameter defaults do
-                TypeDeclarationSiteGuard site(*this, TypeDeclarationSite::ConstructorParameter);
+                TypeDeclarationSite parameterSite;
+                parameterSite.kind = TypeDeclarationSite::Kind::ConstructorParameter;
+                parameterSite.bodyKind = kind;
+                parameterSite.specifier = specifierText(qualifiers.qualifierLocation, qualifiers.visibility);
+                TypeDeclarationSiteGuard site(*this, parameterSite);
                 std::optional<Binding> parsed;
 
                 // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a numerical field
@@ -1929,7 +1943,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     if (lexer.current().type == '(')
     {
         SelfClassContext::NoClass enclosingNoClass = setNoClass(SelfClassContext::NoClass::TraitParameters);
-        primaryConstructor = parseClassPrimaryConstructor(ctorQualifierLocation, ctorVisibility, declared, isTrait);
+        primaryConstructor = parseClassPrimaryConstructor(ctorQualifierLocation, ctorVisibility, declared, isTrait, kind);
         setNoClass(enclosingNoClass);
     }
 
@@ -2074,6 +2088,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         }
     } restoreClassBody{classBody, classBody};
     classBody = ClassBody{name->name, lexer.previousLocation().end, implements.size > 0 || needs.size > 0, tagBody != nullptr};
+    addMisplacedParameterTypeFixes();
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the types, classes and traits declared in the body
     TempVector<AstClassNestedDeclaration> nestedDeclarations(scratchNestedDeclarations);
@@ -2225,6 +2240,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         std::optional<ClaimedMember> onValue;
         std::optional<ClaimedMember> onObjects;
         std::optional<ClaimedMember> onTags;
+        // The metamethod that operators on the declaring class or trait value call. One that takes `Self` isn't read by name.
+        std::optional<ClaimedMember> ownMetamethod;
     };
 
     DenseHashMap<AstName, ClaimedName> claimedMemberNames{{}};
@@ -2238,6 +2255,46 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     auto readByBoth = [&](Placement placement)
     {
         return readByValue(placement) && placement.isOnInstances();
+    };
+
+    // Reports a member whose name `other` has already. `sameValue` is whether the class or trait value has both.
+    auto reportDuplicate = [&](const Name& name, const ClaimedMember& member, const ClaimedMember& other, bool sameValue)
+    {
+        // the shared one of the two, when the other has a single reader: the fix is to take a reader away from it
+        const ClaimedMember* shared = nullptr;
+        if (readByBoth(member.placement) && !readByBoth(other.placement))
+            shared = &member;
+        else if (readByBoth(other.placement) && !readByBoth(member.placement))
+            shared = &other;
+
+        bool fieldAndShared = shared && !sameValue && (member.isObjectField || other.isObjectField);
+
+        if (fieldAndShared)
+            report(name.location, "Duplicate %s member '%s': only a 'static' member can share a name with an object field", kind, name.name.value);
+        else if (shared && shared->isImplicitMethod)
+            report(
+                name.location,
+                "Duplicate %s member '%s': '%s.%s' would read both members. A method is shared with the %s value unless it's written "
+                "'inherit(objects) function %s(self)'",
+                kind,
+                name.name.value,
+                nameLocal->name.value,
+                name.name.value,
+                kind,
+                name.name.value
+            );
+        else if (shared && shared->isWrittenShared && sameValue)
+            report(
+                name.location,
+                "Duplicate %s member '%s': '%s.%s' would read both members. Write 'inherit(objects)' in place of 'shared' to put the "
+                "shared one on objects only",
+                kind,
+                name.name.value,
+                nameLocal->name.value,
+                name.name.value
+            );
+        else
+            report(name.location, "Duplicate %s member '%s'", kind, name.name.value);
     };
 
     // Reserves a member's name, or reports it when a member some reader also reads has it already
@@ -2276,43 +2333,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             return true;
         }
 
-        // the shared one of the two, when the other has a single reader: the fix is to take a reader away from it
-        const ClaimedMember* shared = nullptr;
-        if (readByBoth(member.placement) && !readByBoth(other->placement))
-            shared = &member;
-        else if (readByBoth(other->placement) && !readByBoth(member.placement))
-            shared = other;
-
-        bool sameValue = onValue && claimed.onValue;
-        bool fieldAndShared = shared && !sameValue && (member.isObjectField || other->isObjectField);
-
-        if (fieldAndShared)
-            report(name.location, "Duplicate %s member '%s': only a 'static' member can share a name with an object field", kind, name.name.value);
-        else if (shared && shared->isImplicitMethod)
-            report(
-                name.location,
-                "Duplicate %s member '%s': '%s.%s' would read both members. A method is shared with the %s value unless it's written "
-                "'inherit(objects) function %s(self)'",
-                kind,
-                name.name.value,
-                nameLocal->name.value,
-                name.name.value,
-                kind,
-                name.name.value
-            );
-        else if (shared && shared->isWrittenShared && sameValue)
-            report(
-                name.location,
-                "Duplicate %s member '%s': '%s.%s' would read both members. Write 'inherit(objects)' in place of 'shared' to put the "
-                "shared one on objects only",
-                kind,
-                name.name.value,
-                nameLocal->name.value,
-                name.name.value
-            );
-        else
-            report(name.location, "Duplicate %s member '%s'", kind, name.name.value);
-
+        reportDuplicate(name, member, *other, onValue && claimed.onValue);
         return false;
     };
 
@@ -2525,6 +2546,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             break;
         }
 
+        const Position memberStart = lexer.current().location.begin;
         std::optional<Location> qualifierLocation;
         AstClassMemberVisibility visibility = AstClassMemberVisibility::Public;
 
@@ -2848,6 +2870,21 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 continue;
             }
 
+            // The attributes are kept, and the field behaves as if they were written before `const`.
+            const Lexeme::Type afterWord = lexer.lookahead().type;
+            if (word == "const" && FFlag::LuwuAttributesEverywhere && (afterWord == Lexeme::Attribute || afterWord == Lexeme::AttributeOpen))
+            {
+                written.push_back({WrittenClassModifier::Const, "const", location});
+                if (!constLocation)
+                    constLocation = location;
+
+                nextLexeme();
+                report(lexer.current().location, "Attributes on a %s field must be written before 'const'", kind);
+                AstArray<AstAttr*> after = parseAttributes(AstAttr::Context::ClassMember, FFlag::LuauCstAttr ? &cstAttrLists : nullptr);
+                attributes = concatAttributes(attributes, after);
+                continue;
+            }
+
             // The remaining modifiers can't be followed by an attribute
             bool nameOrFunctionFollows = memberNameFollows() || lexer.lookahead().type == Lexeme::ReservedFunction || localFollows();
             if (!nameOrFunctionFollows)
@@ -3101,7 +3138,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             if (declaresType)
             {
                 nextLexeme(); // `type`
-                TypeDeclarationSiteGuard site(*this, TypeDeclarationSite::Statement);
+                TypeDeclarationSiteGuard site(*this, {});
                 AstStat* stat = parseTypeAlias(keywordLocation, /* exported= */ false, keywordLocation.begin, keywordLocation);
                 nested.typeAlias = stat->as<AstStatTypeAlias>();
                 LUAU_ASSERT(nested.typeAlias);
@@ -3422,6 +3459,10 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             {
                 typeColonLocation = lexer.current().location;
                 nextLexeme();
+                const char* specifier = specifierText(qualifierLocation, visibility);
+                TypeDeclarationSiteGuard site(
+                    *this, {TypeDeclarationSite::Kind::ClassField, memberStart, kind, specifier, propName->location}
+                );
                 propType = parseType();
             }
 
@@ -4016,9 +4057,20 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             bool ownMetamethod = valueMetamethod && functionPlacement.isPlacedOn(PlacementWord::Own);
             bool hasMemberSlot = isTrait && (expectLocation || functionPlacement.isPlacedOn(PlacementWord::Classes));
 
+            // `-Box` would have two functions to call if a shared `__unm(self)` were next to an `__unm(Self)`. Both belong to
+            // the declaring value.
+            bool sharedMetamethod =
+                metamethod && takesSelf && placementLocation && onObjects && functionPlacement.isPlacedOn(PlacementWord::Own);
+            std::optional<ClaimedMember> otherMetamethod;
+            if (ownMetamethod || sharedMetamethod)
+                otherMetamethod = claimedMemberNames[name.name].ownMetamethod;
+
             bool claimed = false;
             if (qualifiedTrait)
                 claimed = claimQualifiedName(qualifiedName, name.location);
+            // two that take `Self`, or two shared ones, are duplicates by name below
+            else if (otherMetamethod && otherMetamethod->placement.isPlacedOn(PlacementWord::Objects) != onObjects)
+                reportDuplicate(name, claim, *otherMetamethod, /* sameValue= */ true);
             else if (ownMetamethod)
                 claimed = claimQualifiedName(std::string("Self.") + name.name.value, name.location) && (!hasMemberSlot || claimMemberName(name, claim));
             // a parameter's field is read through objects, so only a function the class value alone reads may share its name
@@ -4028,6 +4080,9 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 claimed = claimScopedName(name);
             else
                 claimed = claimMemberName(name, claim);
+
+            if (claimed && (ownMetamethod || sharedMetamethod))
+                claimedMemberNames[name.name].ownMetamethod = claim;
 
             if (claimed)
             {
@@ -4351,10 +4406,7 @@ AstDeclaredExternTypeProperty Parser::parseDeclaredExternTypeMethod(const AstArr
     Location varargLocation;
     AstTypePack* varargAnnotation = nullptr;
     if (lexer.current().type != ')')
-    {
-        DeclaredParameters declaredParameters(*this);
-        std::tie(vararg, varargLocation, varargAnnotation) = parseBindingList(args, /* allowDot3 */ true, /* allowDefault= */ false);
-    }
+        std::tie(vararg, varargLocation, varargAnnotation) = parseDeclaredParameters(args);
 
     expectMatchAndConsume(')', matchParen);
 
@@ -4365,6 +4417,7 @@ AstDeclaredExternTypeProperty Parser::parseDeclaredExternTypeMethod(const AstArr
 
     TempVector<AstType*> vars(scratchType);
     TempVector<std::optional<AstArgumentName>> varNames(scratchOptArgName);
+    std::vector<AstArray<AstAttr*>> parameterAttributes;
 
     if (args.size() == 0 || args[0].name.name != "self" || args[0].annotation != nullptr)
     {
@@ -4377,6 +4430,7 @@ AstDeclaredExternTypeProperty Parser::parseDeclaredExternTypeMethod(const AstArr
     for (size_t i = 1; i < args.size(); ++i)
     {
         varNames.push_back(AstArgumentName{args[i].name.name, args[i].name.location});
+        parameterAttributes.push_back(args[i].attributes);
 
         if (args[i].annotation)
             vars.push_back(args[i].annotation);
@@ -4387,9 +4441,10 @@ AstDeclaredExternTypeProperty Parser::parseDeclaredExternTypeMethod(const AstArr
     if (vararg && !varargAnnotation)
         report(start, "All declaration parameters aside from 'self' must be annotated");
 
-    AstType* fnType = allocator.alloc<AstTypeFunction>(
+    AstTypeFunction* fnType = allocator.alloc<AstTypeFunction>(
         Location(start, end), attributes, generics, genericPacks, AstTypeList{copy(vars), varargAnnotation}, copy(varNames), retTypes
     );
+    fnType->argAttributes = copy(parameterAttributes.data(), parameterAttributes.size());
 
     return AstDeclaredExternTypeProperty{fnName.name, fnName.location, fnType, true, Location(start, end)};
 }
@@ -4556,10 +4611,7 @@ AstStat* Parser::parseDeclaration(const Location& start, const AstArray<AstAttr*
         AstTypePack* varargAnnotation = nullptr;
 
         if (lexer.current().type != ')')
-        {
-            DeclaredParameters declaredParameters(*this);
-            std::tie(vararg, varargLocation, varargAnnotation) = parseBindingList(args, /* allowDot3= */ true, /* allowDefault= */ false);
-        }
+            std::tie(vararg, varargLocation, varargAnnotation) = parseDeclaredParameters(args);
 
         expectMatchAndConsume(')', matchParen);
 
@@ -4574,6 +4626,7 @@ AstStat* Parser::parseDeclaration(const Location& start, const AstArray<AstAttr*
 
         TempVector<AstType*> vars(scratchType);
         TempVector<AstArgumentName> varNames(scratchArgName);
+        std::vector<AstArray<AstAttr*>> parameterAttributes;
 
         // Luwu Declare Statements (rfcs/declare-statements.md): a declared *value* may leave its types out, so an
         // untyped parameter is `any` and an untyped `...` is `...any`. Upstream requires every parameter's type.
@@ -4590,6 +4643,7 @@ AstStat* Parser::parseDeclaration(const Location& start, const AstArray<AstAttr*
 
             vars.push_back(annotation);
             varNames.push_back({args[i].name.name, args[i].name.location});
+            parameterAttributes.push_back(args[i].attributes);
         }
 
         if (vararg && !varargAnnotation)
@@ -4618,6 +4672,7 @@ AstStat* Parser::parseDeclaration(const Location& start, const AstArray<AstAttr*
             functionLocation
         );
         declaration->errorHint = errorHint;
+        declaration->paramAttributes = copy(parameterAttributes.data(), parameterAttributes.size());
         return declaration;
     }
     // When FFlag::LuauAllowGlobalDeclarationToBeCalledClass is set, `declare class : T` is parsed as a
@@ -5062,6 +5117,7 @@ Parser::Binding Parser::parseDeclaredClassBinding(std::optional<Location>& decla
     if (!name)
         name = Name(nameError, lexer.current().location);
 
+    misplacedTypes.site.name = name->location;
     AstType* annotation = nullptr;
     if (lexer.current().type == ':')
     {

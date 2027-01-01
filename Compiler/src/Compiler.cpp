@@ -2775,7 +2775,8 @@ struct Compiler
 
     // Luwu Classes (rfcs/classes): finds code that may list a class's private members. Such code can't be inlined outside
     // its class. `class.fields`, `class.members`, and `class.children` raise when a function outside the class passes
-    // `true` as their second argument, even for a class with no private members. Visit a call before its callee.
+    // `true` as their second argument, even for a class with no private members. `class.member` raises when a function outside
+    // the class names a private member. Visit a call before its callee.
     struct PrivateListingCheck
     {
         Compiler* self;
@@ -2784,7 +2785,7 @@ struct Compiler
 
         static bool isListingName(AstName name)
         {
-            return name == "fields" || name == "members" || name == "children";
+            return name == "fields" || name == "members" || name == "children" || name == "member";
         }
 
         // Whether `expr` is `class`, in parentheses or a cast included
@@ -2803,7 +2804,7 @@ struct Compiler
 
         bool isListing(AstExpr* expr)
         {
-            // `class[key]` can be any of the three
+            // `class[key]` can be any of these functions
             if (AstExprIndexExpr* index = expr->as<AstExprIndexExpr>())
                 return isClassLibrary(index->expr);
             if (AstExprIndexName* index = expr->as<AstExprIndexName>(); index && isListingName(index->index) && isClassLibrary(index->expr))
@@ -10610,7 +10611,7 @@ struct Compiler
 
             // Luwu try expressions: a result kept in registers (tryResultLocals) is an `Ok` or an `Err`, which are truthy,
             // so its binding always passes
-            AstExprTry* tryResult = clause.declaration && tryResultLocals.contains(clause.local) ? clause.expr->as<AstExprTry>() : nullptr;
+            AstExprTry* tryResult = clause.declaration && tryResultLocals.contains(clause.local) ? withoutGroups(clause.expr)->as<AstExprTry>() : nullptr;
             if (tryResult)
             {
                 compileStatLocalTryInRegisters(clause.declaration, tryResult);
@@ -14074,6 +14075,10 @@ struct Compiler
         if (size == 0 || size > kMaxUnfoldedBundleValues)
             return false;
 
+        // the error for a `*` lists the bundle's values, and reads them from the object
+        if (pattern->glob)
+            return false;
+
         // a position past the bundle's end raises, so the object stays
         if (pattern->positional && pattern->fields.size > size)
             return false;
@@ -14153,7 +14158,7 @@ struct Compiler
         // Luwu try expressions: a result only ever read through its fields stays in registers
         if (stat->vars.size == 1 && stat->values.size == 1 && tryResultLocals.contains(stat->vars.data[0]))
         {
-            if (AstExprTry* expr = stat->values.data[0]->as<AstExprTry>())
+            if (AstExprTry* expr = withoutGroups(stat->values.data[0])->as<AstExprTry>())
                 return compileStatLocalTryInRegisters(stat, expr);
         }
 
@@ -14504,6 +14509,19 @@ struct Compiler
     // Luwu bundles: the most values a bundle holds (LUWU_BUNDLE_LIMIT in the VM). A larger construction raises.
     static constexpr unsigned kMaxBundleValues = 1024;
 
+    // Luwu bundles: whether `expr` calls a builtin that returns one value, such as `tonumber(x)`. isExprMultRet only says so
+    // at O2. A bundle's construction can rely on this at O1 too because it already assumes that `bundle` is the builtin
+    // library. A module that uses getfenv or setfenv can replace a builtin without the compiler seeing an assignment.
+    bool isOneResultBuiltinCall(AstExpr* expr)
+    {
+        AstExprCall* call = expr->as<AstExprCall>();
+        if (!call || getfenvUsed || setfenvUsed)
+            return false;
+
+        const int* bfid = builtins.find(call);
+        return bfid && *bfid != LBF_NONE && getBuiltinInfo(*bfid).results == 1;
+    }
+
     // Luwu bundles: the size of the bundle `expr` constructs, a `bundle.pack` call (which `.(a, b)` is) whose last argument
     // isn't a multiret. 0 for anything else.
     unsigned bundleConstructionSize(AstExpr* expr)
@@ -14516,7 +14534,11 @@ struct Compiler
         if (!builtin.isMethod("bundle", "pack"))
             return 0;
 
-        bool spreads = call->args.size > 0 && isExprMultRet(call->args.data[call->args.size - 1]);
+        if (call->args.size == 0)
+            return 0;
+
+        AstExpr* last = call->args.data[call->args.size - 1];
+        bool spreads = isExprMultRet(last) && !isOneResultBuiltinCall(last);
         return spreads ? 0 : unsigned(call->args.size);
     }
 
@@ -15885,7 +15907,7 @@ struct Compiler
             if (AstStatLocal* local = node->as<AstStatLocal>())
             {
                 bool plain = local->vars.size == 1 && local->values.size == 1 && !local->vars.data[0]->annotation;
-                if (plain && local->values.data[0]->is<AstExprTry>())
+                if (plain && withoutGroups(local->values.data[0])->is<AstExprTry>())
                     candidates.insert(local->vars.data[0]);
             }
             else if (AstExprIndexName* read = node->as<AstExprIndexName>())

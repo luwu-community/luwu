@@ -42,6 +42,7 @@ LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(LuwuStringFormatFastcall)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuwuExportedClassIsNilWorkaround)
+LUAU_FASTFLAG(LuwuAttributesEverywhere)
 LUAU_FASTFLAG(LuwuNoinlineAttribute)
 LUAU_FASTFLAG(DebugLuwuFinalBindings)
 LUAU_FASTFLAG(DebugLuwuEncourageInline)
@@ -15745,6 +15746,32 @@ RETURN R2 -1
     );
 }
 
+TEST_CASE("commented_out_noinline_still_inlines")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuwuNoinlineAttribute, true},
+    };
+
+    auto compileWith = [](const std::string& line)
+    {
+        const std::string source = line + R"(
+local function double(x)
+    return x * 2
+end
+
+local y = ...
+return double(y)
+)";
+        return compileFunction(source.c_str(), 1, 2);
+    };
+
+    const std::string inlined = compileWith("-- a comment");
+    CHECK(inlined.find("CALL") == std::string::npos);
+    CHECK_EQ(compileWith("--@[noinline]"), inlined);
+    CHECK_NE(compileWith("@noinline"), inlined);
+}
+
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `assert(x is integer)` proves `x` like the `type` test
 TEST_CASE("IntegerPatternProvesBitMethods")
 {
@@ -17197,6 +17224,22 @@ RETURN R3 1
 )"
     );
 
+    // a `give` whose last value calls a builtin with one result builds no bundle at O1 either
+    std::string parsed = compileFunction(
+        R"(
+local function p(line)
+    const .(name, age) = do
+        const parts = string.split(line, ",")
+        give .(parts[1], tonumber(parts[2]))
+    return name, age
+end
+)",
+        0,
+        1
+    );
+    CHECK(parsed.find("bundle") == std::string::npos);
+    CHECK(parsed.find("tonumber") != std::string::npos);
+
     // `.(a, b)` builds the same pair, and a positional pattern reads it the same way
     CHECK_EQ(
         "\n" + compileFunction(
@@ -17449,6 +17492,15 @@ RETURN R3 1
 L2: LOADNIL R3
 RETURN R3 1
 )");
+
+    // parentheses around the `try` don't change that
+    for (const char* source :
+         {"return match (try f()) case is Ok(v) then v case is Err(e) then e else nil",
+          "const r = (try f()) return match r case is Ok(v) then v case is Err(e) then e else nil"})
+    {
+        CAPTURE(source);
+        CHECK(compileFunction(source, 0, 2).find("WRAPRESULT") == std::string::npos);
+    }
 
     // a `case` arm that binds the subject needs the object
     std::string named = compileFunction("const r = try f() return match r case is Ok(v) then v case other then other", 0, 2);
@@ -18109,6 +18161,42 @@ SETTABLE R6 R0 R5
 RETURN R0 0
 )"
     );
+}
+
+// Luwu bundles: a construction whose last argument calls a builtin with one result, such as `tonumber(a)`, has a known size
+TEST_CASE("BundleEndingInBuiltinCallBuildsNoBundle")
+{
+    ScopedFastFlag bundles{FFlag::DebugLuwuBundles, true};
+
+    auto buildsBundle = [](const char* lastValue, const char* before, int optimizationLevel)
+    {
+        std::string source = std::string(before) + "\nlocal function f(t, a, g, ...) for _, v in bundle.pack(a, " + lastValue +
+                             ") do t[v] = true end end";
+        return compileFunction(source.c_str(), 0, optimizationLevel).find("FORGLOOP") != std::string::npos;
+    };
+
+    for (int level : {1, 2})
+    {
+        CAPTURE(level);
+        CHECK(!buildsBundle("tonumber(a)", "", level));
+        CHECK(!buildsBundle("math.max(a, 1)", "", level));
+        CHECK(!buildsBundle("tonumber(...)", "", level));
+
+        // calls to a parameter, `string.byte`, and `select` can return any number of values
+        CHECK(buildsBundle("g(a)", "", level));
+        CHECK(buildsBundle("string.byte(a, 1, 2)", "", level));
+        CHECK(buildsBundle("select(a, ...)", "", level));
+
+        // the module replaces the builtin
+        CHECK(buildsBundle("tonumber(a)", "tonumber = nil", level));
+    }
+
+    CHECK(buildsBundle("tonumber(a)", "", 0));
+
+    // code can replace `tonumber` in the environment of a module only while LuwuNoFenv is off
+    ScopedFastFlag fenv{FFlag::LuwuNoFenv, false};
+    CHECK(buildsBundle("tonumber(a)", "setfenv(1, {})", 1));
+    CHECK(buildsBundle("tonumber(a)", "getfenv().tonumber = nil", 1));
 }
 
 // Luwu bundles: a loop over `bundle.pack` with a fixed count unfolds like one over a named bundle, up to four elements;

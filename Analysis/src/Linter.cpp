@@ -9,6 +9,7 @@
 #include "Luau/IntegerBuiltins.h"
 #include "Luau/IntegerCalls.h"
 #include "Luau/IntegerModes.h"
+#include "Luau/Lexer.h"
 #include "Luau/LinterConfig.h"
 #include "Luau/LuwuOnlyApi.h"
 #include "Luau/MismatchWording.h"
@@ -19,12 +20,12 @@
 #include "Luau/PrettyPrinter.h"
 #include "Luau/Scope.h"
 #include "Luau/TagIdentity.h"
+#include "Luau/ToString.h"
 #include "Luau/TypeInfer.h"
 #include "Luau/TypePack.h"
 #include "Luau/TypeUtils.h"
 #include "Luau/UnknownVariable.h"
 #include "Luau/StringUtils.h"
-#include "Luau/ToString.h"
 #include "Luau/Common.h"
 
 #include <algorithm>
@@ -108,6 +109,20 @@ struct LintContext
                 return true;
         }
         return false;
+    }
+
+    // The type of the function that `call` calls. Null when it isn't known.
+    const FunctionType* getCalledFunction(AstExprCall* call)
+    {
+        if (std::optional<TypeId> ty = getType(call->func))
+        {
+            if (const FunctionType* function = get<FunctionType>(follow(*ty)))
+                return function;
+        }
+
+        // For an overloaded function or a value with `__call`, the solver records the function it chose.
+        const TypeId* chosen = module ? module->astOverloadResolvedTypes.find(call) : nullptr;
+        return chosen ? get<FunctionType>(follow(*chosen)) : nullptr;
     }
 
     std::optional<TypeId> getType(AstExpr* expr)
@@ -1290,7 +1305,12 @@ private:
         {
             AstStat* stmt = node->body.data[i];
 
-            Statement s = {stmt->location, stmt->location.begin.line, false};
+            // Attributes on the line above an assignment aren't part of its layout.
+            Location start = stmt->location;
+            if (AstStatAssign* assign = stmt->as<AstStatAssign>(); assign && assign->attributes.size > 0)
+                start = assign->vars.data[0]->location;
+
+            Statement s = {start, start.begin.line, false};
             stack.push_back(s);
 
             stmt->visit(this);
@@ -1446,6 +1466,15 @@ private:
     }
 };
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): whether `node` declares a name that a pattern can't bind, like
+// the one in `case string`. The parser reported it and declares it with no value.
+static bool declaresReportedCaseName(AstNode* node)
+{
+    AstStatLocal* declaration = node->as<AstStatLocal>();
+    return declaration && declaration->vars.size == 1 && declaration->vars.data[0]->isCaseBinding && declaration->values.size == 1 &&
+           declaration->values.data[0]->is<AstExprError>();
+}
+
 class LintLocalHygiene : AstVisitor
 {
 public:
@@ -1560,6 +1589,9 @@ private:
             if (l.first->name == kParseNameError)
                 continue;
 
+            if (l.second.defined && declaresReportedCaseName(l.second.defined))
+                continue;
+
             // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `case` name over another binding was meant as a
             // test, which says more than the binding being unused or shadowing
             if (l.first->isCaseBinding && !l.first->hasPatternKeyword && reportCaseBindingShadow(l.first))
@@ -1614,7 +1646,8 @@ private:
         for (auto& l : locals)
         {
             bool earlier = !declared || l.first->location.begin < declared->location.begin;
-            if (l.first->name == "none" && earlier)
+            bool reported = l.second.defined && declaresReportedCaseName(l.second.defined);
+            if (l.first->name == "none" && earlier && !reported)
                 declared = l.first;
         }
 
@@ -3911,6 +3944,8 @@ public:
             context.root->visit(&collector);
         }
 
+        pass.anyDeprecatedImport = importsDeprecatedType(context.module);
+
         context.root->visit(&pass);
     }
 
@@ -3948,6 +3983,20 @@ private:
     std::vector<TypeName> typeNames;
     // No type name is tracked at all unless the file deprecates one.
     bool anyDeprecatedTypeName = false;
+    // Whether a module this one requires exports a deprecated type. References to imported types are only looked up then.
+    bool anyDeprecatedImport = false;
+    // Locals holding a deprecated export, as in `local bark = sounds.bark`. The declaration gets the warning in an importing
+    // module, and later uses of the local get none.
+    DenseHashSet<AstLocal*> localsHoldingExports{nullptr};
+
+    // A property that an assignment such as `@deprecated module.dog = "woof"` deprecates. Uses above `start` don't warn.
+    struct DeprecatedAssignment
+    {
+        const TableType* table;
+        AstName property;
+        Position start;
+    };
+    std::vector<DeprecatedAssignment> deprecatedAssignments;
     // The node whose children visitWithTypeNames is currently visiting; see there.
     AstNode* expandingNode = nullptr;
 
@@ -3975,9 +4024,33 @@ private:
             return true;
         }
 
+        bool visit(AstStatAssign* node) override
+        {
+            if (!findDeprecatedInfo(node->attributes))
+                return true;
+
+            for (AstExpr* var : node->vars)
+            {
+                AstExprIndexName* index = var->as<AstExprIndexName>();
+                const TableType* table = index ? outer->tableTypeOf(index->expr) : nullptr;
+                if (table)
+                    outer->deprecatedAssignments.push_back(DeprecatedAssignment{table, index->index, node->location.begin});
+            }
+
+            return true;
+        }
+
         bool visit(AstStatTypeAlias* node) override
         {
-            if (findDeprecatedInfo(node->attributes))
+            if (!node->exported && findDeprecatedInfo(node->attributes))
+                outer->anyDeprecatedTypeName = true;
+
+            return true;
+        }
+
+        bool visit(AstStatTypeFunction* node) override
+        {
+            if (!node->exported && findDeprecatedInfo(node->attributes))
                 outer->anyDeprecatedTypeName = true;
 
             return true;
@@ -3985,6 +4058,9 @@ private:
 
         bool visit(AstStatClass* node) override
         {
+            if (node->exported)
+                return true;
+
             // A class is a value and a type under the same name, and its value use resolves as a
             // global rather than a local. Its type name is scoped like an alias's.
             if (std::optional<AstAttr::DeprecatedInfo> info = findDeprecatedInfo(node->attributes))
@@ -4000,8 +4076,55 @@ private:
         }
     };
 
-    static std::optional<AttributeDeprecation> declaredDeprecation(const AstArray<AstAttr*>& attributes, const char* noun)
+    static bool importsDeprecatedType(const Module* module)
     {
+        if (!module)
+            return false;
+
+        for (const auto& [_, scope] : module->scopes)
+        {
+            for (const auto& [_, types] : scope->importedTypeBindings)
+            {
+                for (const auto& [_, type] : types)
+                {
+                    if (type.deprecatedInfo)
+                        return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    // Reports `module.Type` when the module that declares the type deprecates it.
+    void checkImportedType(AstTypeReference* node)
+    {
+        if (!anyDeprecatedImport)
+            return;
+
+        NotNull<Scope> scope = context->module->getModuleScope()->findNarrowestScopeContaining(node->location);
+        std::optional<TypeFun> type = scope->lookupImportedType(node->prefix->value, node->name.value);
+        if (!type || !type->deprecatedInfo)
+            return;
+
+        // An alias of a class has the class's type and the location of the alias
+        const ExternType* cls = get<ExternType>(follow(type->type));
+        const bool namesClass = cls && cls->definitionLocation == type->definitionLocation;
+
+        // The replacement goes after the same prefix. It's only offered when that module exports it.
+        const std::optional<std::string>& use = type->deprecatedInfo->use;
+        const bool offersReplacement = use && scope->lookupImportedType(node->prefix->value, *use);
+
+        const char* noun = namesClass ? "Class" : "Type";
+        reportAttributeDeprecation(node->nameLocation, noun, node->name.value, *type->deprecatedInfo, offersReplacement);
+    }
+
+    // An exported type or class only warns in the modules that import it.
+    static std::optional<AttributeDeprecation> declaredDeprecation(const AstArray<AstAttr*>& attributes, const char* noun, bool exported)
+    {
+        if (exported)
+            return std::nullopt;
+
         if (std::optional<AstAttr::DeprecatedInfo> info = findDeprecatedInfo(attributes))
             return AttributeDeprecation{*info, noun};
 
@@ -4056,11 +4179,11 @@ private:
         for (AstStat* stat : node->body)
         {
             if (AstStatTypeAlias* alias = stat->as<AstStatTypeAlias>())
-                typeNames.push_back(TypeName{alias->name, declaredDeprecation(alias->attributes, "Type")});
+                typeNames.push_back(TypeName{alias->name, declaredDeprecation(alias->attributes, "Type", alias->exported)});
             else if (AstStatTypeFunction* function = stat->as<AstStatTypeFunction>())
-                typeNames.push_back(TypeName{function->name, std::nullopt});
+                typeNames.push_back(TypeName{function->name, declaredDeprecation(function->attributes, "Type function", function->exported)});
             else if (AstStatClass* cls = stat->as<AstStatClass>())
-                typeNames.push_back(TypeName{cls->name->name, declaredDeprecation(cls->attributes, "Class")});
+                typeNames.push_back(TypeName{cls->name->name, declaredDeprecation(cls->attributes, "Class", cls->exported)});
         }
 
         if (typeNames.size() == mark)
@@ -4247,8 +4370,72 @@ private:
     // The call whose function is visited next
     AstExprCall* visitedCall = nullptr;
 
+    const TableType* tableTypeOf(AstExpr* value)
+    {
+        std::optional<TypeId> type = context->getType(value);
+        return type ? getTableType(*type) : nullptr;
+    }
+
+    // Whether the property is only deprecated by an assignment below `use`.
+    bool isDeprecatedLater(const TableType* table, AstName property, Position use) const
+    {
+        for (const DeprecatedAssignment& assignment : deprecatedAssignments)
+        {
+            if (assignment.table == table && assignment.property == property)
+                return use < assignment.start;
+        }
+
+        return false;
+    }
+
+    // The assignment with the attribute doesn't warn about the property it deprecates.
+    bool visit(AstStatAssign* node) override
+    {
+        if (!findDeprecatedInfo(node->attributes))
+            return true;
+
+        for (AstExpr* var : node->vars)
+        {
+            AstExprIndexName* index = var->as<AstExprIndexName>();
+            AstExpr* visited = index ? index->expr : var;
+            visited->visit(this);
+        }
+        for (AstExpr* value : node->values)
+            value->visit(this);
+
+        return false;
+    }
+
+    bool holdsDeprecatedExport(AstExpr* value)
+    {
+        if (AstExprLocal* local = value->as<AstExprLocal>())
+            return local->local->isExported || localsHoldingExports.contains(local->local);
+
+        AstExprIndexName* index = value->as<AstExprIndexName>();
+        const TableType* table = index ? tableTypeOf(index->expr) : nullptr;
+        if (!table)
+            return false;
+
+        auto prop = table->props.find(index->index.value);
+        return prop != table->props.end() && prop->second.deprecated;
+    }
+
+    bool visit(AstStatLocal* node) override
+    {
+        for (size_t i = 0; i < std::min(node->vars.size, node->values.size); ++i)
+        {
+            if (holdsDeprecatedExport(node->values.data[i]))
+                localsHoldingExports.insert(node->vars.data[i]);
+        }
+
+        return true;
+    }
+
     bool visit(AstExprLocal* node) override
     {
+        if (node->local->isExported || localsHoldingExports.contains(node->local))
+            return true;
+
         if (const AttributeDeprecation* deprecation = deprecatedLocals.find(node->local))
             reportAttributeDeprecation(node->location, deprecation->noun, node->local->name.value, deprecation->info);
 
@@ -4296,12 +4483,10 @@ private:
 
     bool visit(AstTypeReference* node) override
     {
-        // A prefixed reference names another module's type; the attribute there is that module's.
-        if (!node->prefix)
-        {
-            if (const AttributeDeprecation* deprecation = lookupTypeName(node->name); deprecation && !inClassScopeNamed(node->name.value))
-                reportAttributeDeprecation(node->location, deprecation->noun, node->name.value, deprecation->info);
-        }
+        if (node->prefix)
+            checkImportedType(node);
+        else if (const AttributeDeprecation* deprecation = lookupTypeName(node->name); deprecation && !inClassScopeNamed(node->name.value))
+            reportAttributeDeprecation(node->location, deprecation->noun, node->name.value, deprecation->info);
 
         return true;
     }
@@ -4414,10 +4599,54 @@ private:
         return false;
     }
 
+    // Reports a read or assignment that goes through a deprecated indexer.
+    void checkIndexer(AstExpr* node, AstExpr* receiver, std::string_view property)
+    {
+        const TableType* table = tableTypeOf(receiver);
+        if (!table || !table->indexer || !table->indexer->deprecatedInfo || table->props.count(std::string(property)))
+            return;
+
+        const std::string name = "[" + toString(table->indexer->indexType) + "]";
+        reportAttributeDeprecation(node->location, "Indexer", name.c_str(), *table->indexer->deprecatedInfo, /* offersReplacement */ false);
+    }
+
+    // Reports the arguments passed for deprecated parameters. A `nil` argument only skips the parameter.
+    void checkArguments(AstExprCall* node)
+    {
+        const FunctionType* function = context->getCalledFunction(node);
+        if (!function)
+            return;
+
+        // The value before `:` is the first argument, and so is a called value with `__call`, such as a class.
+        std::optional<TypeId> called = context->getType(node->func);
+        const bool callsValue = called && !get<FunctionType>(follow(*called)) && !get<IntersectionType>(follow(*called));
+        const size_t firstParameter = size_t(node->self) + size_t(callsValue);
+
+        for (size_t i = 0; i < node->args.size && firstParameter + i < function->argNames.size(); ++i)
+        {
+            const std::optional<FunctionArgument>& parameter = function->argNames[firstParameter + i];
+            AstExpr* argument = node->args.data[i];
+            if (parameter && parameter->deprecatedInfo && !argument->is<AstExprConstantNil>())
+                reportAttributeDeprecation(
+                    argument->location, "Parameter", parameter->name.c_str(), *parameter->deprecatedInfo, /* offersReplacement */ false
+                );
+        }
+    }
+
+    bool visit(AstExprIndexExpr* node) override
+    {
+        AstExprConstantString* key = node->index->as<AstExprConstantString>();
+        checkIndexer(node, node->expr, key ? std::string_view(key->value.data, key->value.size) : std::string_view());
+
+        return true;
+    }
+
     bool visit(AstExprIndexName* node) override
     {
         if (checkLuwuStringDeprecation(node))
             return true;
+
+        checkIndexer(node, node->expr, node->index.value);
 
         if (std::optional<TypeId> ty = context->getType(node->expr))
             check(node, follow(*ty));
@@ -4430,6 +4659,8 @@ private:
     bool visit(AstExprCall* node) override
     {
         visitedCall = node;
+
+        checkArguments(node);
 
         // getfenv/setfenv are deprecated, however they are still used in some test frameworks and don't have a great general replacement
         // for now we warn about the deprecation only when they are used with a numeric first argument; this produces fewer warnings and makes use
@@ -4523,6 +4754,9 @@ private:
             {
                 if (prop->second.deprecated)
                 {
+                    if (isDeprecatedLater(tty, node->index, node->location.begin))
+                        return;
+
                     // strip synthetic typeof() for builtin tables
                     LintWarning* warning;
                     if (tty->name && tty->name->compare(0, 7, "typeof(") == 0 && tty->name->back() == ')')
@@ -4596,13 +4830,14 @@ private:
 
     LintWarning* report(const Location& location, const Property& prop, const char* container, const char* field)
     {
-        std::string suggestion = prop.deprecatedSuggestion.empty() ? "" : format(", use '%s' instead", prop.deprecatedSuggestion.c_str());
+        AstAttr::DeprecatedInfo info;
+        info.deprecated = true;
+        if (!prop.deprecatedSuggestion.empty())
+            info.use = prop.deprecatedSuggestion;
+        if (prop.deprecatedReason)
+            info.reason = *prop.deprecatedReason;
 
-        if (container)
-            return emitWarning(
-                *context, LintWarning::Code_DeprecatedApi, location, "Member '%s.%s' is deprecated%s", container, field, suggestion.c_str()
-            );
-        return emitWarning(*context, LintWarning::Code_DeprecatedApi, location, "Member '%s' is deprecated%s", field, suggestion.c_str());
+        return report(location, container, field, info);
     }
 
     void report(const Location& location, const char* tableName, const char* functionName)
@@ -4644,7 +4879,13 @@ private:
         emitWarning(*context, LintWarning::Code_DeprecatedApi, location, "Function '%s' is deprecated", functionName);
     }
 
-    void reportAttributeDeprecation(const Location& location, const char* noun, const char* name, const AstAttr::DeprecatedInfo& info)
+    void reportAttributeDeprecation(
+        const Location& location,
+        const char* noun,
+        const char* name,
+        const AstAttr::DeprecatedInfo& info,
+        bool offersReplacement = true
+    )
     {
         std::string usePart = info.use ? format(", use '%s' instead", info.use->c_str()) : "";
         std::string reasonPart = info.reason ? format(". %s", info.reason->c_str()) : "";
@@ -4652,7 +4893,7 @@ private:
             *context, LintWarning::Code_DeprecatedApi, location, "%s '%s' is deprecated%s%s", noun, name, usePart.c_str(), reasonPart.c_str()
         );
         // the location of a generic type's reference goes past its name
-        if (info.use && isNamePath(*info.use))
+        if (offersReplacement && info.use && isNamePath(*info.use))
             suggestReplacing(warning, startOf(location, strlen(name)), name, *info.use);
     }
 
@@ -5694,6 +5935,9 @@ private:
 
     bool visit(AstStatLocal* node) override
     {
+        if (declaresReportedCaseName(node))
+            return true;
+
         for (AstLocal* local : node->vars)
         {
             if (local->isCaseBinding && !local->hasPatternKeyword)
@@ -9084,17 +9328,7 @@ private:
     // information nothing is known, so neither is reported.
     bool returnsSeveralValues(AstExprCall* call)
     {
-        const FunctionType* function = nullptr;
-        if (std::optional<TypeId> ty = context->getType(call->func))
-            function = get<FunctionType>(follow(*ty));
-
-        // An overloaded function's type is an intersection; the solver records the overload it chose.
-        if (!function && context->module)
-        {
-            if (const TypeId* chosen = context->module->astOverloadResolvedTypes.find(call))
-                function = get<FunctionType>(follow(*chosen));
-        }
-
+        const FunctionType* function = context->getCalledFunction(call);
         if (!function)
             return false;
 
@@ -11177,6 +11411,142 @@ private:
     {
         if (node->prefix && isLuwuOnlyGlobal(node->prefix->value))
             report(node->location, std::string(node->prefix->value) + "." + node->name.value);
+        return true;
+    }
+};
+
+// Luwu: reports a Luwu-only attribute (`@noinline`) on a function in a Luau or Lua module, because upstream Luau can't parse
+// it. The parser already reports one written anywhere else. An attribute that only static analysis reads can be written as
+// a comment instead. The comment form of one that changes how a function compiles (`--@[noinline]`) is reported too.
+class LintLuwuOnlyAttribute : AstVisitor
+{
+public:
+    LUAU_NOINLINE static void process(LintContext& context, const std::vector<HotComment>& hotcomments)
+    {
+        if (!context.module || context.module->language == Language::Luwu)
+            return;
+
+        LintLuwuOnlyAttribute pass;
+        pass.context = &context;
+        pass.knownAttributes = getKnownAttributes();
+
+        context.root->visit(&pass);
+
+        for (const HotComment& comment : hotcomments)
+        {
+            if (comment.attribute)
+                pass.checkComment(comment);
+        }
+    }
+
+private:
+    LintContext* context;
+    std::vector<AttributeInfo> knownAttributes;
+
+    // The attribute called `name`, or null when it isn't a Luwu-only one.
+    const AttributeInfo* findLuwuOnly(std::string_view name) const
+    {
+        for (const AttributeInfo& info : knownAttributes)
+        {
+            if (name == info.name)
+                return info.inLuau ? nullptr : &info;
+        }
+        return nullptr;
+    }
+
+    const char* languageName() const
+    {
+        return context->module->language == Language::Lua ? "Lua" : "Luau";
+    }
+
+    void reportUnsupported(const Location& location, const AttributeInfo& info)
+    {
+        emitWarning(
+            *context,
+            LintWarning::Code_LuwuOnlyAttribute,
+            location,
+            "'@%s' isn't supported in %s files. To use this Luwu attribute, rename the file to '.luwu'",
+            info.name,
+            languageName()
+        );
+    }
+
+    // Reports an attribute that works in this file when it's written as a comment.
+    void reportNeedsComment(const AstAttr* attribute)
+    {
+        LintWarning* warning = emitWarning(
+            *context,
+            LintWarning::Code_LuwuOnlyAttribute,
+            attribute->location,
+            // prose: user's wording
+            "Prefix with a comment: '--@[%s%s]' to write this Luwu-only attribute in %s",
+            attribute->name.value,
+            attribute->args.size != 0 ? "(..)" : "",
+            languageName()
+        );
+
+        const AstAttr::CommentFix* fix = attribute->commentFix;
+        if (warning && fix)
+        {
+            const std::string title(fix->title.data, fix->title.size);
+            const std::string replacement(fix->replacement.data, fix->replacement.size);
+            warning->fixes.push_back({title, {{fix->range, replacement}}});
+        }
+    }
+
+    // Reports the attributes in a comment like `--@[deprecated, noinline]`.
+    void checkComment(const HotComment& comment)
+    {
+        Allocator allocator;
+        AstNameTable names(allocator);
+
+        // The content starts after the `--`.
+        const Position start{comment.location.begin.line, comment.location.begin.column + 2};
+        Lexer lexer(comment.content.data(), comment.content.size(), names, start);
+        lexer.next();
+        if (lexer.current().type != Lexeme::AttributeOpen)
+            return;
+
+        // How many brackets of an attribute's arguments are open.
+        size_t depth = 0;
+        bool nameExpected = true;
+
+        for (lexer.next(); lexer.current().type != Lexeme::Eof; lexer.next())
+        {
+            const Lexeme token = lexer.current();
+            if (depth == 0 && token.type == ']')
+                return;
+
+            if (nameExpected && token.type == Lexeme::Name)
+            {
+                // Another word after the name makes it prose: `--@[inline this later]`.
+                const AttributeInfo* info = findLuwuOnly(token.name);
+                if (info && info->changesCompilation && lexer.lookahead().type != Lexeme::Name)
+                    reportUnsupported(token.location, *info);
+            }
+
+            if (token.type == '(' || token.type == '{' || token.type == '[')
+                depth++;
+            else if (depth > 0 && (token.type == ')' || token.type == '}' || token.type == ']'))
+                depth--;
+
+            nameExpected = depth == 0 && token.type == ',';
+        }
+    }
+
+    bool visit(AstExprFunction* node) override
+    {
+        for (const AstAttr* attribute : node->attributes)
+        {
+            const AttributeInfo* info = attribute->comment ? nullptr : findLuwuOnly(attribute->name.value);
+            if (!info)
+                continue;
+
+            if (info->changesCompilation)
+                reportUnsupported(attribute->location, *info);
+            else
+                reportNeedsComment(attribute);
+        }
         return true;
     }
 };
@@ -13621,15 +13991,14 @@ private:
     }
 };
 
-// Luwu try expressions: a `match` on a `try` that doesn't need the `match` or that reads the result's field. `try e case
-// ...` already matches on the result (MatchTry), and `match (try e).value` can match on the `try` (MatchTryField). A `try`
-// inside a `match` arm also takes the `case`s after it, even ones lined up with that arm (MisleadingIndentation).
+// Luwu try expressions: a `match` that reads the field of a `try`'s result, as `match (try e).value` does, which can match
+// on the `try` (MatchTryField). A `try` inside a `match` arm also takes the `case`s and `when`s after it, even ones lined
+// up with that arm (MisleadingIndentation).
 class LintMatchTry : AstVisitor
 {
 public:
     struct Enabled
     {
-        bool matchTry = false;
         bool matchTryField = false;
         bool misleadingIndentation = false;
     };
@@ -13755,22 +14124,6 @@ private:
         const char* opener = takesArms ? "try" : node->okPosition ? "?" : "match";
         openMatches.push_back({node, &node->arms, opener, node->subject.value->location.end});
 
-        // a named subject (`match const r = try e`) needs its `match`
-        AstExprTry* tried = node->subject.value->as<AstExprTry>();
-        bool named = node->subject.declaration && node->subject.declaration->keywordLocation;
-        // the arms of a `try` can't end in an `else`
-        bool hasElse = node->arms.size > 0 && node->arms.data[node->arms.size - 1].kind == AstMatchArm::Else;
-        if (enabled.matchTry && tried && !takesArms && !named && !hasElse && !node->okPosition)
-        {
-            Position begin = node->location.begin;
-            Location keyword(begin, Position(begin.line, begin.column + unsigned(sizeof("match") - 1)));
-            emitWarning(
-                *context,
-                LintWarning::Code_MatchTry,
-                keyword,
-                "The 'match' keyword isn't needed in this position because 'try' automatically opens match arms"
-            );
-        }
         return true;
     }
 
@@ -13785,7 +14138,8 @@ private:
 // Luwu try expressions: `catch` arms that take more or fewer errors than they seem to. `catch err then` takes every
 // failure and no bug (BroadCatch), `catch err implements Error then` leaves out raised strings (CatchNotExhaustive), and an
 // arm for a class that implements `Error.Uncatchable` never runs (CatchUncatchable). An arm for an error that's nearly always
-// a bug hardly ever runs (CatchBug).
+// a bug hardly ever runs (CatchBug). A `when` can't test for an interrupt because the arm already left it out
+// (CatchInterrupt).
 class LintCatchArms : AstVisitor
 {
 public:
@@ -13794,15 +14148,13 @@ public:
         LintCatchArms pass;
         pass.context = &context;
 
-        std::optional<TypeFun> uncatchable = context.scope ? context.scope->lookupImportedType("Error", "Uncatchable") : std::nullopt;
-        if (uncatchable)
-            pass.uncatchable = get<ExternType>(follow(uncatchable->type));
+        pass.uncatchable = pass.builtinClass("Error", "Uncatchable");
+        pass.interrupt = pass.builtinClass("Error", "Interrupt");
 
         for (const char* name : kBugErrors)
         {
-            std::optional<TypeFun> variant = context.scope ? context.scope->lookupImportedType("Error", name) : std::nullopt;
-            if (variant)
-                pass.bugErrors.push_back(get<ExternType>(follow(variant->type)));
+            if (const ExternType* variant = pass.builtinClass("Error", name))
+                pass.bugErrors.push_back(variant);
         }
 
         context.root->visit(&pass);
@@ -13814,6 +14166,8 @@ private:
     const ExternType* uncatchable = nullptr;
     // The errors named by kBugErrors, as far as their types are known
     std::vector<const ExternType*> bugErrors;
+    // `Error.Interrupt`, or null when no types are known
+    const ExternType* interrupt = nullptr;
 
     // The variants of `Error` that code rarely raises as a failure. The VM, `assert`, and `todo` raise them as bugs.
     // CatchUncatchable reports `Unreachable`.
@@ -13834,9 +14188,91 @@ private:
     // The most errors that BroadCatch offers to catch by name
     static constexpr size_t kMaxNamedErrors = 4;
 
+    // A class that the builtin definitions declare in `owner`, whatever `Error` is in this module
+    const ExternType* builtinClass(const char* owner, const char* name) const
+    {
+        const Scope* scope = context->scope.get();
+        while (scope && scope->parent)
+            scope = scope->parent.get();
+
+        std::optional<TypeFun> declared = scope ? scope->lookupImportedType(owner, name) : std::nullopt;
+        return declared ? get<ExternType>(follow(declared->type)) : nullptr;
+    }
+
     static bool hasGuard(const AstMatchArm& arm)
     {
         return arm.clauses.size > arm.headClauses;
+    }
+
+    // The type of the class or trait that `alternative` tests for, or null when its type isn't known to be one
+    std::optional<TypeId> namedClass(const AstPatternAlternative& alternative) const
+    {
+        std::optional<TypeId> type = alternative.operand ? context->getType(alternative.operand) : std::nullopt;
+        const ExternType* value = type ? get<ExternType>(follow(*type)) : nullptr;
+        const Obj* object = value && value->relation ? value->relation->get_if<Obj>() : nullptr;
+        if (!object || !get<ExternType>(follow(object->ty)))
+            return std::nullopt;
+        return follow(object->ty);
+    }
+
+    // Whether each error of `cls` is an interrupt, because the class is `Error.Interrupt` or its `blame` is that by default
+    bool isInterrupt(const ExternType* cls) const
+    {
+        if (interrupt && isSubclass(cls, interrupt))
+            return true;
+        if (cls->blamesInterrupt)
+            return *cls->blamesInterrupt;
+
+        for (TypeId trait : cls->implementedTraits)
+        {
+            const ExternType* declaring = get<ExternType>(follow(trait));
+            if (declaring && declaring->blamesInterrupt.value_or(false))
+                return true;
+        }
+        return false;
+    }
+
+    // A test of an arm's own name in one of its `when`s: `err is string` in `catch err when ready and err is string then`
+    struct WhenTest
+    {
+        size_t clause;
+        AstExprMatchPattern* pattern;
+    };
+
+    // The tests that have to pass for the arm to run: each `when` that's only a test, or a side of an `and` in it
+    static std::vector<WhenTest> whenTests(const AstMatchArm& arm)
+    {
+        std::vector<WhenTest> tests;
+        for (size_t i = arm.headClauses; i < arm.clauses.size; ++i)
+        {
+            const AstIfClause& clause = arm.clauses.data[i];
+            if (arm.binding && clause.expr && !clause.local)
+                collectTests(clause.expr, arm.binding, i, tests);
+        }
+        return tests;
+    }
+
+    static void collectTests(AstExpr* condition, const AstLocal* name, size_t clause, std::vector<WhenTest>& tests)
+    {
+        condition = withoutGroups(condition);
+        if (AstExprBinary* both = condition->as<AstExprBinary>(); both && both->op == AstExprBinary::And)
+        {
+            collectTests(both->left, name, clause, tests);
+            collectTests(both->right, name, clause, tests);
+            return;
+        }
+
+        AstExprMatchPattern* pattern = condition->as<AstExprMatchPattern>();
+        AstExprLocal* tested = pattern && pattern->value ? withoutGroups(pattern->value)->as<AstExprLocal>() : nullptr;
+        if (tested && tested->local == name)
+            tests.push_back({clause, pattern});
+    }
+
+    static AstExpr* withoutGroups(AstExpr* expr)
+    {
+        while (AstExprGroup* group = expr->as<AstExprGroup>())
+            expr = group->expr;
+        return expr;
     }
 
 
@@ -13973,18 +14409,173 @@ private:
         warning->fixes.push_back({"Add a 'catch err then' arm", {{Location(end, end), added}}});
     }
 
-    // The pattern alternatives of an arm that name a class whose errors `catch` can't take or hardly ever takes
+    LintWarning* reportArm(LintWarning::Code code, const Location& location, std::string message)
+    {
+        Helpifier{}.appendTo(message, "catch bugs", {"Read more: https://luwu.org/guide/error-handling/failures-and-bugs.html#arms-that-never-run"});
+        return emitWarning(*context, code, location, "%s", message.c_str());
+    }
+
+    // Reports an alternative that names a class whose errors `catch` can't take or hardly ever takes
+    void checkNamedError(const AstPatternAlternative& alternative)
+    {
+        std::optional<TypeId> type = namedClass(alternative);
+        if (!type)
+            return;
+
+        const ExternType* named = get<ExternType>(*type);
+        std::string name = toString(*type);
+        if (uncatchable && isSubclass(named, uncatchable))
+        {
+            reportArm(
+                LintWarning::Code_CatchUncatchable,
+                alternative.location,
+                "This arm never runs because errors of '" + name +
+                    "' can't be caught. Report the bug to the maintainer of the code that raised it, or use 'pcall' if this code can't stop"
+            );
+        }
+        else if (std::find(bugErrors.begin(), bugErrors.end(), named) != bugErrors.end())
+        {
+            reportArm(
+                LintWarning::Code_CatchBug,
+                alternative.location,
+                "This arm almost never runs because '" + name +
+                    "' is nearly always a bug, and 'catch' only takes failures. Fix the code that raises it, or use 'debug.rescue' if this "
+                    "code has to keep running"
+            );
+        }
+    }
+
+    // Whether `catch err is <pattern>` takes an interrupt and every other error that `catch err when err is <pattern>` takes
+    bool worksAfterCatch(const AstExprMatchPattern* pattern) const
+    {
+        for (const AstPatternAlternative& alternative : pattern->alternatives)
+        {
+            // what the pattern binds may be used by the rest of the `when`
+            if (alternative.fields)
+                return false;
+
+            bool isPrimitive = alternative.kind == AstPatternAlternative::Tag && !alternative.tagIsTypeof && alternative.tag != "object";
+            if (isPrimitive || alternative.kind == AstPatternAlternative::Value)
+                continue;
+
+            // an arm that names an uncatchable error raises it again
+            std::optional<TypeId> type = alternative.kind == AstPatternAlternative::Class ? namedClass(alternative) : std::nullopt;
+            if (!type || (uncatchable && isSubclass(get<ExternType>(*type), uncatchable)))
+                return false;
+        }
+        return true;
+    }
+
+    // The code of `condition` without the `tested` side of an `and`, or empty when it's only that test
+    static std::string withoutTest(AstExpr* condition, const AstExprMatchPattern* tested)
+    {
+        AstExpr* inner = withoutGroups(condition);
+        if (inner == tested)
+            return "";
+
+        AstExprBinary* both = inner->as<AstExprBinary>();
+        if (!both || both->op != AstExprBinary::And || !both->location.encloses(tested->location))
+            return toString(condition);
+
+        std::string left = withoutTest(both->left, tested);
+        std::string right = withoutTest(both->right, tested);
+        return left.empty() ? right : right.empty() ? left : left + " and " + right;
+    }
+
+    // The range of the `tested` side of an `and` in `condition`, with the `and`
+    static Location rangeWithAnd(AstExpr* condition, const AstExprMatchPattern* tested)
+    {
+        AstExprBinary* both = withoutGroups(condition)->as<AstExprBinary>();
+        LUAU_ASSERT(both && both->op == AstExprBinary::And);
+        bool inLeft = both->left->location.encloses(tested->location);
+        AstExpr* side = inLeft ? both->left : both->right;
+        if (withoutGroups(side) != tested)
+            return rangeWithAnd(side, tested);
+        return inLeft ? Location(both->left->location.begin, both->right->location.begin)
+                      : Location(both->left->location.end, both->right->location.end);
+    }
+
+    // The edits that move `test` from its `when` to right after the arm's name
+    std::vector<LintWarning::Edit> moveAfterCatch(const AstMatchArm& arm, const WhenTest& test, const std::string& moved) const
+    {
+        AstExpr* condition = arm.clauses.data[test.clause].expr;
+        Position nameEnd = arm.binding->location.end;
+        if (withoutGroups(condition) != test.pattern)
+            return {{Location(nameEnd, nameEnd), moved}, {rangeWithAnd(condition, test.pattern), ""}};
+
+        // the whole `when` goes, from the end of the clause before it
+        Position before = nameEnd;
+        for (size_t i = arm.headClauses; i < test.clause; ++i)
+        {
+            const AstIfClause& earlier = arm.clauses.data[i];
+            if (earlier.expr && !earlier.fromPattern)
+                before = std::max(before, earlier.expr->location.end);
+        }
+        Location whole(before, condition->location.end);
+        if (before == nameEnd)
+            return {{whole, moved}};
+        return {{Location(nameEnd, nameEnd), moved}, {whole, ""}};
+    }
+
+    void checkInterruptInWhen(const AstMatchArm& arm, const WhenTest& test, const AstPatternAlternative& alternative)
+    {
+        // an arm whose head names a class takes that class's interrupts
+        bool leavesOutInterrupts = arm.errors == AstMatchArm::Failures || arm.errors == AstMatchArm::TestedFailures;
+        std::optional<TypeId> type = namedClass(alternative);
+        bool neverSeen = type && isInterrupt(get<ExternType>(*type));
+        if (arm.kind != AstMatchArm::Catch || !leavesOutInterrupts || !neverSeen || test.pattern->negated || test.pattern->implements)
+            return;
+
+        std::string name = arm.binding->name.value;
+        std::string written_test = toString(test.pattern);
+        std::string moved = written_test.substr(std::min(written_test.find(" is "), written_test.size()));
+        bool movable = arm.errors == AstMatchArm::Failures && !moved.empty() && worksAfterCatch(test.pattern);
+        if (!movable)
+        {
+            reportArm(
+                LintWarning::Code_CatchInterrupt,
+                alternative.location,
+                "This never matches because only an arm that names the class of an interrupt before its 'when' catches one. Add an arm for it, "
+                "like 'catch " + name + " is " + toString(alternative.operand) + "'"
+            );
+            return;
+        }
+
+        std::string written = "catch " + name + moved;
+        std::string rest = withoutTest(arm.clauses.data[test.clause].expr, test.pattern);
+        bool severalClauses = arm.clauses.size > arm.headClauses + 1;
+        if (severalClauses)
+            written += " when ...";
+        else if (!rest.empty())
+            written += " when " + rest;
+
+        LintWarning* warning = reportArm(
+            LintWarning::Code_CatchInterrupt,
+            alternative.location,
+            "Did you mean '" + written + "'? Only an arm that names the class of an interrupt before its 'when' catches one"
+        );
+        if (warning)
+            warning->fixes.push_back({"Move the test before 'when'", moveAfterCatch(arm, test, moved)});
+    }
+
+    void checkWhenTests(const AstMatchArm& arm)
+    {
+        for (const WhenTest& test : whenTests(arm))
+        {
+            if (test.pattern->negated)
+                continue;
+            for (const AstPatternAlternative& alternative : test.pattern->alternatives)
+            {
+                checkNamedError(alternative);
+                checkInterruptInWhen(arm, test, alternative);
+            }
+        }
+    }
+
+    // Checks the patterns of an arm before its `when`
     struct NamedErrorChecker : AstVisitor
     {
-        LintContext* context = nullptr;
-        const ExternType* uncatchable = nullptr;
-        const std::vector<const ExternType*>* bugErrors = nullptr;
-
-        void report(LintWarning::Code code, const Location& location, std::string message)
-        {
-            Helpifier{}.appendTo(message, "catch bugs", {"Read more: https://luwu.org/guide/error-handling/failures-and-bugs.html#arms-that-never-run"});
-            emitWarning(*context, code, location, "%s", message.c_str());
-        }
+        LintCatchArms* pass = nullptr;
 
         bool visit(AstExprFunction*) override
         {
@@ -13995,33 +14586,8 @@ private:
         {
             for (const AstPatternAlternative& alternative : pattern->alternatives)
             {
-                std::optional<TypeId> type = alternative.operand ? context->getType(alternative.operand) : std::nullopt;
-                const ExternType* value = type ? get<ExternType>(follow(*type)) : nullptr;
-                const Obj* object = value && value->relation ? value->relation->get_if<Obj>() : nullptr;
-                const ExternType* named = object ? get<ExternType>(follow(object->ty)) : nullptr;
-                if (pattern->negated || !named)
-                    continue;
-
-                std::string name = toString(follow(object->ty));
-                if (uncatchable && isSubclass(named, uncatchable))
-                {
-                    report(
-                        LintWarning::Code_CatchUncatchable,
-                        alternative.location,
-                        "This arm never runs because errors of '" + name +
-                            "' can't be caught. Report the bug to the maintainer of the code that raised it, or use 'pcall' if this code can't stop"
-                    );
-                }
-                else if (std::find(bugErrors->begin(), bugErrors->end(), named) != bugErrors->end())
-                {
-                    report(
-                        LintWarning::Code_CatchBug,
-                        alternative.location,
-                        "This arm almost never runs because '" + name +
-                            "' is nearly always a bug, and 'catch' only takes failures. Fix the code that raises it, or use 'debug.rescue' if this "
-                            "code has to keep running"
-                    );
-                }
+                if (!pattern->negated)
+                    pass->checkNamedError(alternative);
             }
             return true;
         }
@@ -14038,14 +14604,13 @@ private:
                 continue;
 
             NamedErrorChecker checker;
-            checker.context = context;
-            checker.uncatchable = uncatchable;
-            checker.bugErrors = &bugErrors;
+            checker.pass = this;
             for (size_t i = 0; i < arm.headClauses; ++i)
             {
                 if (arm.clauses.data[i].expr)
                     arm.clauses.data[i].expr->visit(&checker);
             }
+            checkWhenTests(arm);
 
             if (takesEveryErrorObject(arm) && !errorObjects)
                 errorObjects = &arm;
@@ -15107,7 +15672,6 @@ static LintWarning::Code lintGroupOf(LintWarning::Code code)
     case LintWarning::Code_UnneededPlaceholder:
     case LintWarning::Code_PlacementKeyword:
     case LintWarning::Code_ArmPositionRead:
-    case LintWarning::Code_MatchTry:
     case LintWarning::Code_MatchTryField:
         return LintWarning::Code_Style;
     case LintWarning::Code_DuplicateKey:
@@ -15921,15 +16485,15 @@ std::vector<LintWarning> lint(
         LintPlacementKeyword::process(context);
 
     LintMatchTry::Enabled matchTry;
-    matchTry.matchTry = context.warningEnabled(LintWarning::Code_MatchTry);
     matchTry.matchTryField = context.warningEnabled(LintWarning::Code_MatchTryField);
     matchTry.misleadingIndentation = context.warningEnabled(LintWarning::Code_MisleadingIndentation);
-    bool lintsMatchTry = matchTry.matchTry || matchTry.matchTryField || matchTry.misleadingIndentation;
+    bool lintsMatchTry = matchTry.matchTryField || matchTry.misleadingIndentation;
     if (FFlag::DebugLuwuMatchExpressions && FFlag::DebugLuwuTryExpressions && lintsMatchTry)
         LintMatchTry::process(context, matchTry);
 
     bool lintsCatchArms = context.anyWarningEnabled(
-        {LintWarning::Code_BroadCatch, LintWarning::Code_CatchNotExhaustive, LintWarning::Code_CatchUncatchable, LintWarning::Code_CatchBug}
+        {LintWarning::Code_BroadCatch, LintWarning::Code_CatchNotExhaustive, LintWarning::Code_CatchUncatchable, LintWarning::Code_CatchBug,
+         LintWarning::Code_CatchInterrupt}
     );
     if (FFlag::DebugLuwuMatchExpressions && FFlag::DebugLuwuTryExpressions && lintsCatchArms)
         LintCatchArms::process(context);
@@ -15973,6 +16537,9 @@ std::vector<LintWarning> lint(
 
     if (context.warningEnabled(LintWarning::Code_LuwuOnlyApi))
         LintLuwuOnlyApi::process(context);
+
+    if (context.warningEnabled(LintWarning::Code_LuwuOnlyAttribute))
+        LintLuwuOnlyAttribute::process(context, hotcomments);
 
     bool luwuModule = !module || module->language == Language::Luwu;
     if (FFlag::LuwuStringExtensions && luwuModule && context.warningEnabled(LintWarning::Code_LuaStringHelper))

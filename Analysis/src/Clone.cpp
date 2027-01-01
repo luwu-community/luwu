@@ -260,6 +260,7 @@ private:
         // builtin classes included) loses its private and const checks
         cloned.isPrivate = p.isPrivate;
         cloned.isConst = p.isConst;
+        cloned.deprecatedReason = p.deprecatedReason;
         cloned.location = p.location;
         cloned.tags = p.tags;
         cloned.documentationSymbol = p.documentationSymbol;

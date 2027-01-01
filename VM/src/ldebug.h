@@ -93,6 +93,19 @@ LUAI_FUNC l_noret luaG_raiseerror(
     const TValue* own,
     int count
 );
+// Raises `variant` without a message as a failure, whatever blame the variant starts with
+LUAI_FUNC l_noret luaG_raisefailure(
+    lua_State* L,
+    LuwuBuiltinClass variant,
+    LuwuErrorAt at,
+    const TValue* context
+);
+// Sets `context` to a context that has only `value`. NULL is no value.
+LUAI_FUNC void luaG_setvaluecontext(
+    lua_State* L,
+    TValue* context,
+    const TValue* value
+);
 // Luwu structured runtime errors: raises `variant` at the caller, from a C function that code calls to raise an error, like
 // `unreachable`. `pcall` gets the variant instead of the message.
 LUAI_FUNC l_noret luaG_raiseonpurpose(
@@ -183,6 +196,26 @@ LUAI_FUNC l_noret luaG_raiseclassmember(
     LuwuBuiltinClass variant,
     const Class* classdef,
     TString* name,
+    TString* message
+);
+// Raises a MissingMember at the caller: a lookup of the member `name` in `target` found nothing. `try` catches the error
+// because its blame is a failure.
+LUAI_FUNC l_noret luaG_raisenotfoundmember(
+    lua_State* L,
+    const TValue* target,
+    TString* name,
+    TString* message
+);
+// Raises a PermissionDenied about `value` at the caller. `try` catches the error because its blame is a failure.
+LUAI_FUNC l_noret luaG_raisedenied(
+    lua_State* L,
+    const TValue* value,
+    TString* message
+);
+// luaG_raisedenied about a class or trait
+LUAI_FUNC l_noret luaG_raiseclassdenied(
+    lua_State* L,
+    const Class* classdef,
     TString* message
 );
 // Raises a variant that has no value in its context. `own` has the `count` values that the variant's constructor takes.

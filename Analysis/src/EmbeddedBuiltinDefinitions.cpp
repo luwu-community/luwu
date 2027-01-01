@@ -411,7 +411,7 @@ static const char* const kBuiltinDefinitionIntegerSrc = R"BUILTIN_SRC(
 class type Mode<T = "int" | "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "i64" | "u64">
     public const min: integer<T>
     public const max: integer<T>
-    public function __call(self, from: unknown): integer<T> ! Error.Overflow<unknown> | Error.Underflow<unknown> | Error.CannotBeParsed | Error.Fractional | Error.InvalidValue
+    public function __call(self, from: unknown): integer<T> ! Error.Overflow<unknown> | Error.Underflow<unknown> | Error.CannotBeParsed | Error.Fractional | Error.NaN
     public function __tostring(self): string
 end
 
@@ -438,7 +438,7 @@ declare integer: {
     u64: Mode<"u64">,
     suffixes: unknown,
 
-    cast: <T>(from: unknown, to: Mode<T>?) -> integer<T> ! Error.Overflow<unknown> | Error.Underflow<unknown> | Error.CannotBeParsed | Error.Fractional | Error.InvalidValue,
+    cast: <T>(from: unknown, to: Mode<T>?) -> integer<T> ! Error.Overflow<unknown> | Error.Underflow<unknown> | Error.CannotBeParsed | Error.Fractional | Error.NaN,
     tonumber: @checked (i: integer) -> Result<number, number>,
     mode: <T>(i: integer<T>) -> Mode<T>,
     isbig: @checked (i: int) -> boolean,
@@ -532,9 +532,9 @@ static std::string nestedDeclarationEntries()
     // Luwu Tags (rfcs/tags.md): a bodyless tag is declared in a class or trait too
     const std::string declared = FFlag::DebugLuwuTags ? "class | trait | tag" : "class | trait";
     std::string entries = "    parent: @checked (c: " + declared + ") -> (class | trait)?,\n" +
-                          "    children: @checked (c: class | trait, include_private: boolean?) -> { " + declared + " },\n";
+                          "    children: @checked (c: class | trait, private: boolean?) -> { " + declared + " },\n";
     if (classPathEnabled())
-        entries += "    path: @checked (c: class | trait) -> Path,\n"
+        entries += "    path: @checked (c: " + declared + ") -> Path,\n"
                    "    Path: class<Path>,\n";
     return entries;
 }
@@ -546,9 +546,9 @@ static std::string nestedDeclarationTypes()
     if (!classPathEnabled())
         return "";
 
-    return R"CLASS_SRC(
-class type Path(
-    public const classes: { class | trait },
+    // Luwu Tags (rfcs/tags.md): the last item is a tag when the path leads to one
+    const std::string classes = FFlag::DebugLuwuTags ? "{ class | trait | tag }" : "{ class | trait }";
+    return "\nclass type Path(\n    public const classes: " + classes + R"CLASS_SRC(,
     public const names: { string }
 )
     public function __tostring(self): string
@@ -568,12 +568,15 @@ static std::string classTagEntries()
     return std::string(isinstance) + name;
 }
 
-// The reflection library's declaration of `class.traits` under the current flags
-static const char* classTraitsListEntry()
+// The reflection library's functions that find and list the members and traits of a value, under the current flags
+static std::string classListEntries()
 {
-    // Luwu Tags (rfcs/tags.md): a tag has the traits it implements
-    return FFlag::DebugLuwuTags ? "    traits: @checked (o: class | object | trait | tag) -> { trait },\n"
-                                : "    traits: @checked (o: class | object | trait) -> { trait },\n";
+    // Luwu Tags (rfcs/tags.md): a tag has the field it's declared with, the functions of its `with` body, and its traits
+    const std::string reflected = FFlag::DebugLuwuTags ? "class | object | trait | tag" : "class | object | trait";
+    return "    member: @checked (o: " + reflected + ", name: string) -> Member<unknown>,\n" +
+           "    fields: @checked (o: " + reflected + ", private: boolean?) -> { Member<unknown> },\n" +
+           "    members: @checked (o: " + reflected + ", private: boolean?) -> { Member<unknown> },\n" +
+           "    traits: @checked (o: " + reflected + ") -> { trait },\n";
 }
 
 // The `class` library's entries with traits, without its closing brace
@@ -626,9 +629,6 @@ static const char* kBuiltinDefinitionClassReflectionSrc = R"CLASS_SRC(
 declare class: {
     implements: @checked (o: unknown, t: trait) -> boolean,
     of: @checked (o: unknown) -> class?,
-    member: @checked (o: class | object | trait, name: string) -> Member<unknown>,
-    fields: @checked (o: class | object, include_private: boolean?) -> { Member<unknown> },
-    members: @checked (o: class | object | trait, include_private: boolean?) -> { Member<unknown> },
     Member: class<Member>,
 )CLASS_SRC";
 
@@ -1358,7 +1358,7 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
     if (classes && classReflectionEnabled() && !classLibraryModule)
     {
         result += std::string(kBuiltinDefinitionClassMemberSrc) + nestedDeclarationTypes() + kBuiltinDefinitionClassReflectionSrc +
-                  classTagEntries() + classTraitsListEntry() + nestedDeclarationEntries();
+                  classTagEntries() + classListEntries() + nestedDeclarationEntries();
         if (luauClassCompat())
             result += kBuiltinDefinitionClassSrcClassof;
         result += kBuiltinDefinitionClassTraitsEnd;
@@ -1587,7 +1587,7 @@ bool serializationLibraryEnabled(SolverMode solver)
 
 bool classReflectionEnabled()
 {
-    return FFlag::LuwuTraits && FFlag::DebugLuwuBundles && resultLibraryEnabled();
+    return FFlag::LuwuTraits && resultLibraryEnabled();
 }
 
 // `Error` is a trait that declares its variants as nested classes, so the library needs traits and nested declarations
@@ -1833,7 +1833,7 @@ std::string getClassDefinitionSource()
     std::string source = kBuiltinDefinitionOpaqueSrc;
     if (classReflectionEnabled())
         source += std::string(kBuiltinDefinitionClassMemberSrc) + nestedDeclarationTypes() + kBuiltinDefinitionClassReflectionSrc + classTagEntries() +
-                  classTraitsListEntry() + nestedDeclarationEntries();
+                  classListEntries() + nestedDeclarationEntries();
     else
         source += classTraitsEntries();
 

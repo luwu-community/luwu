@@ -80,4 +80,192 @@ end
 assert(member(Signal, "Stop"):is("variant") and not member(Signal, "Stop"):is("associated"))
 assert(member(Signal, "Unit"):is("associated") and not member(Signal, "Unit"):is("variant"))
 
+-- class.fields lists the field a tag is declared with; it has a value when the tag holds one
+assert(#class.fields(Unmarked) == 0 and #class.fields(Light.Off) == 0)
+
+const through_constructor = class.fields(Carried)
+assert(#through_constructor == 1 and table.isfrozen(through_constructor))
+assert(through_constructor[1].name == "value" and through_constructor[1].value == none)
+assert(tostring(through_constructor[1]) == "public const value")
+
+const level = class.fields(Light.On(3))[1]
+assert(level.name == "level" and level.position == 1 and level.value:get() == 3)
+assert(level:is("public", "const", "field", "inherit(objects)") and level:on("objects"))
+assert(not level:is("nested") and not level:is("final") and not level:is("expect"))
+assert(tostring(level) == "public const level = 3")
+
+-- a payload that's stored in a box, one that the GC traces, and a tag inside a tag
+tag Wrapped(inner: unknown)
+assert(class.fields(Wrapped(vector.create(1, 2, 3)))[1].value:get() == vector.create(1, 2, 3))
+assert(class.fields(Wrapped(Carried(4)))[1].value:get() == Carried(4))
+const items = { 1, 2 }
+const kept = class.fields(Wrapped(items))[1]
+collectgarbage()
+assert(kept.value:get() == items and kept:get(Wrapped("text")) == "text")
+assert(class.fields(Some(5))[1].value:get() == 5)
+
+const function expectfail(expected: string, f: () -> ...unknown)
+    const ok, problem = pcall(f)
+    assert(not ok and string.find(tostring(problem), expected, 1, true), tostring(problem))
+end
+
+-- `get` reads tags of the same declaration only, and not their constructor
+assert(level:get(Light.On(8)) == 8 and through_constructor[1]:get(Carried(9)) == 9)
+expectfail("On expected", function()
+    return level:get(Light.Dim(1))
+end)
+expectfail("On expected", function()
+    return level:get(Light.On)
+end)
+expectfail("On expected", function()
+    return level:get(3)
+end)
+
+-- a private field is listed only when the tag's own code asks for it
+tag Sealed(private secret: number) with
+    public function listed(self)
+        return class.fields(self, true)
+    end
+    public function unlisted(self)
+        return class.fields(self)
+    end
+end
+
+assert(#class.fields(Sealed(1)) == 0 and #class.fields(Sealed) == 0 and #Sealed(1):unlisted() == 0)
+const secret = Sealed(7):listed()[1]
+assert(secret:is("private", "const") and secret.value:get() == 7 and secret:get(Sealed(8)) == 8)
+expectfail("only code inside 'Sealed' can list its private fields", function()
+    return class.fields(Sealed(1), true)
+end)
+expectfail("only code inside 'Carried' can list its private fields", function()
+    return class.fields(Carried(1), true)
+end)
+
+--- The names of the members in a list, in order
+const function names(members: { class.Member<unknown> }): string
+    local found = ""
+    for index, each in members do
+        found ..= if index == 1 then each.name else ` {each.name}`
+    end
+    return found
+end
+
+-- class.members lists the field of a tag, then the members of its `with` body
+--- Gives its tags a function that class.members leaves out and class.member finds
+trait Named
+    function describe(self) return "named" end
+end
+
+tag Meters(value: number) implements Named with
+    static unit = "m"
+    function double(self) return self.value * 2 end
+    static function zero() return 0 end
+end
+
+assert(#class.members(Unmarked) == 0 and #class.members(Carried) == 1)
+assert(table.isfrozen(class.members(Meters)))
+
+assert(names(class.members(Meters)) == "value double unit zero", names(class.members(Meters)))
+-- a tag with a value lists what it reads, and the constructor's statics aren't among it
+const of_value = class.members(Meters(3))
+assert(names(of_value) == "value double", names(of_value))
+assert(tostring(of_value[1]) == "public const value = 3")
+assert(tostring(of_value[2]) == "public shared function double", tostring(of_value[2]))
+
+-- class.member finds the field, the members of the body, and what the tag's other traits give it
+assert(tostring(class.member(Light.Dim(3), "level")) == "public const level = 3")
+assert(tostring(class.member(Light.Dim, "level")) == "public const level")
+const double = class.member(Meters, "double")
+assert(double:is("function", "public", "shared") and double.value:get()(Meters(4)) == 8)
+assert(double:get(Meters(4)) == double.value:get())
+assert(class.member(Meters, "zero"):is("static") and class.member(Meters, "zero").value:get()() == 0)
+assert(class.member(Meters, "unit").value:get() == "m" and class.member(Meters, "unit"):is("field"))
+assert(class.member(Meters(1), "describe").value:get()(Meters(1)) == "named")
+
+expectfail("tag 'Meters' has no member 'zero'", function()
+    return class.member(Meters(1), "zero")
+end)
+expectfail("tag 'Unmarked' has no member 'level'", function()
+    return class.member(Unmarked, "level")
+end)
+
+-- a plain `try` catches a missing member and a private one
+for _, target in { Meters, Meters(1) } do
+    const err = (try class.member(target, "nope")):err()
+    assert(class.isinstance(err, Error.MissingMember))
+    assert(err.blame == Error.Blame.Failure and err.object == target and err.name == "nope")
+end
+for _, err in {
+    (try class.member(Sealed(1), "secret")):err(),
+    (try class.fields(Sealed(1), true)):err(),
+    (try class.members(Sealed(1), true)):err(),
+} do
+    assert(class.isinstance(err, Error.PermissionDenied) and err.blame == Error.Blame.Failure)
+end
+
+expectfail("expected", function()
+    return double:get(Meters)
+end)
+expectfail("expected", function()
+    return double:get(Carried(1))
+end)
+
+-- a member found through a trait is read from the trait's tags, unless only objects have it
+trait Mixed
+    shared label: string = "mixed"
+    own function make() end
+    inherit(objects) function wave(self) end
+end
+
+tag Blend(value: number) implements Mixed
+assert(class.member(Mixed, "label"):get(Blend(1)) == "mixed")
+for _, name in { "make", "wave" } do
+    const found = class.member(Mixed, name)
+    expectfail("expected", function()
+        return found:get(Blend(1))
+    end)
+end
+assert(class.member(Meters, "zero"):get(Meters(1))() == 0)
+
+-- private members need the tag's own code
+tag Vault(private code: number) with
+    private function open(self) return self.code end
+    public function members(self) return class.members(self, true) end
+    public function member(self, name: string) return class.member(self, name) end
+end
+
+assert(#class.members(Vault(1)) == 2)
+assert(names(Vault(5):members()) == "code open members member", names(Vault(5):members()))
+const open = Vault(5):member("open")
+assert(Vault(5):member("code").value:get() == 5 and open:is("private"))
+for _, name in { "code", "open" } do
+    expectfail(`'{name}' is private to tag 'Vault'`, function()
+        return class.member(Vault(1), name)
+    end)
+end
+expectfail("only code inside 'Vault' can list its private members", function()
+    return class.members(Vault(1), true)
+end)
+
+-- class.path takes a tag's declaration, and its last item is the tag
+assert(tostring(class.path(Unmarked)) == "Unmarked" and tostring(class.path(Carried)) == "Carried")
+const path = class.path(Light.Dim)
+assert(tostring(path) == "Light.Dim" and #path.classes == 2)
+assert(path.classes[1] == Light and path.classes[2] == Light.Dim)
+assert(table.isfrozen(path.classes) and table.isfrozen(path.names))
+assert(tostring(class.path(Light.Off)) == "Light.Off" and tostring(class.path(Signal.Stop)) == "Signal.Stop")
+
+class Menu
+    class Inner
+        tag Deep
+    end
+end
+assert(tostring(class.path(Menu.Inner.Deep)) == "Menu.Inner.Deep")
+assert(tostring(class.path(Some)) == "Option.Some", tostring(class.path(Some)))
+assert(tostring(class.path(Error.Blame.Failure)) == "Error.Blame.Failure", tostring(class.path(Error.Blame.Failure)))
+
+expectfail("a tag that holds a value has no path; pass the tag's constructor", function()
+    return class.path(Light.Dim(1))
+end)
+
 return "OK"

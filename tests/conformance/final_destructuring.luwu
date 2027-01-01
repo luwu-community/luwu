@@ -1,0 +1,64 @@
+print("testing final bindings declared by patterns")
+
+-- Luwu Final Bindings (rfcs/final-bindings.md): every name in the pattern of `final` or `export` is a final binding.
+-- `load_module` compiles source text with the options of the current test run.
+
+const function read()
+    return name, size, inner, renamed, whole, first, second, third
+end
+
+const before = table.pack(read())
+assert(before.n == 8 and next(before) == "n")
+
+final .{ name, size, nested.{ inner }, old as renamed } = { name = "Nanuk", size = 3, nested = { inner = true }, old = "new" }
+final whole.{ third } = { third = 3 }
+final .[first, second] = { "one", "two" }
+
+const values = table.pack(read())
+assert(values[1] == "Nanuk" and values[2] == 3 and values[3] == true and values[4] == "new")
+assert(values[5] == whole and values[5].third == 3)
+assert(values[6] == "one" and values[7] == "two" and values[8] == 3)
+
+-- a bundle whose values stay in registers
+do
+    const function sum() return left + right end
+    final .(left, right) = .(1, 2)
+    assert(sum() == 3 and left == 1 and right == 2)
+end
+
+-- the value calls a function that reads the names it declares
+do
+    const function peek() return low, high end
+    const function range()
+        assert(peek() == nil)
+        return { low = 1, high = 9 }
+    end
+    final .{ low, high } = range()
+    const l, h = peek()
+    assert(l == 1 and h == 9)
+end
+
+-- every iteration has its own bindings
+do
+    const readers = {}
+    for i = 1, 3 do
+        table.insert(readers, function() return index end)
+        final .{ index } = { index = i }
+    end
+    assert(readers[1]() == 1 and readers[2]() == 2 and readers[3]() == 3)
+end
+
+-- functions above a re-export read the names it exports
+const components = load_module([[
+    export function make(height: number)
+        return Row(height), limit
+    end
+
+    export .{ Row, limit } = ...
+]])({ Row = function(height: number) return { height = height } end, limit = 10 })
+
+const row, limit = components.make(4)
+assert(row.height == 4 and limit == 10 and components.limit == 10)
+assert(table.isfrozen(components))
+
+return "OK"

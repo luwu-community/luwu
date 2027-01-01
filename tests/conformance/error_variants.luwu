@@ -757,7 +757,20 @@ end
 
 do
     const locked = Locked.make()
-    raises(
+    -- `try` catches the lookup errors of class reflection because their blame is a failure
+    const function fails(variant, text: string, f: () -> (), fields: { [string]: unknown })
+        const _, message = pcall(f)
+        assert(message == `{CHUNK}:{debug.info(f, "l")}: {text}`, message)
+
+        const err = (try f()):err()
+        assert(class.isinstance(err, variant) and tostring(err) == text, text)
+        assert(err.blame == Error.NotFound().blame, text)
+        for name, value in fields do
+            assert(err[name] == value, `{text}: {name} is {err[name]}`)
+        end
+    end
+
+    fails(
         Error.MissingMember,
         "class 'Locked' has no member 'nope'",
         function() class.member(locked, "nope") end,
@@ -766,14 +779,14 @@ do
             name = "nope",
         }
     )
-    raises(Error.PermissionDenied, "'pin' is private to class 'Locked'", function() class.member(locked, "pin") end, { subject = Locked })
-    raises(
+    fails(Error.PermissionDenied, "'pin' is private to class 'Locked'", function() class.member(locked, "pin") end, { subject = Locked })
+    fails(
         Error.PermissionDenied,
         "only code inside 'Locked' can list its private fields",
         function() class.fields(locked, true) end,
         { subject = Locked }
     )
-    raises(
+    fails(
         Error.PermissionDenied,
         "can't list the fields of class 'Sealed': it's opaque",
         function() class.fields(Sealed) end,

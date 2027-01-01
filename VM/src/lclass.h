@@ -374,6 +374,24 @@ LUAU_FORCEINLINE void luaR_checkobjectreadfast(
  */
 LUAI_FUNC void luaR_resolvetraitcopies(lua_State* L, Trait* trait);
 
+/**
+ * Luwu Traits (rfcs/classes/traits.md): the number of traits that the class `cls` implements or the trait `cls` needs. The
+ * traits written in its declaration come first, followed by the traits they need. Resolves a trait first
+ * (luaR_resolvetraitcopies) and raises while its `needs` list is being read.
+ */
+LUAI_FUNC int luaR_counttraits(lua_State* L, Class* cls);
+
+// Luwu Traits (rfcs/classes/traits.md): the trait at `index` of the traits that luaR_counttraits counted for `cls`, from 1
+LUAI_FUNC Class* luaR_traitat(lua_State* L, const Class* cls, int index);
+
+// Luwu class reflection (rfcs/classes/reflection.md): whether `name` names a function that only the VM calls, such as
+// `__defaults`. Reflection doesn't list those.
+LUAI_FUNC bool luaR_isvminternalname(TString* name);
+
+// Luwu class reflection (rfcs/classes/reflection.md): the function that the trait's function member at `offset` was declared
+// with. Reading a method through the trait gives a function that calls the receiver's version instead.
+LUAI_FUNC const TValue* luaR_traitownfunction(const Class* trait, uint32_t offset);
+
 /*
  * Luwu Traits (rfcs/classes/traits.md): runs the `__implemented` hooks that implementing the traits left pending for the
  * class or tag `target` (LBC_NEWCLASSMEMBER_IMPLEMENTED), which they're given. May run any code.
@@ -422,6 +440,15 @@ LUAI_FUNC const TValue* luaR_tagmetamethod(lua_State* L, const TValue* sym, TStr
 LUAI_FUNC Class* luaR_tagbody(const LuaTable* traits);
 // Luwu Tags (rfcs/tags.md): the trait at `index` (from 1) in a tag's `traits` (LuwuTagInfo::traits), or NULL past the last
 LUAI_FUNC Trait* luaR_tagtraitat(const LuaTable* traits, int index);
+// Luwu Tags (rfcs/tags.md): luaR_tagmember for reflection. Through a constructor it also finds what only the constructor's
+// tags read.
+LUAI_FUNC uint32_t luaR_declaredtagmember(const TValue* sym, const LuaTable* traits, TString* name, Class** provider);
+// Luwu Tags (rfcs/tags.md): whether `trait` gives its member at `off` to the tag `sym`. A constructor counts for the tags
+// it makes too.
+LUAI_FUNC bool luaR_tagreadsmember(const TValue* sym, const Class* trait, uint32_t off);
+// Luwu Tags (rfcs/tags.md): what a tag with `traits` (LuwuTagInfo::traits) reads from the member at `off` of its trait
+// `provider`. It's nil for an optional function that nothing defines.
+LUAI_FUNC const TValue* luaR_tagmembervalue(const LuaTable* traits, const Class* provider, uint32_t off);
 // Luwu Tags (rfcs/tags.md): whether `trait` is one of a tag's `traits` (LuwuTagInfo::traits)
 LUAI_FUNC bool luaR_tagtraitentry(const LuaTable* traits, const Class* trait);
 
@@ -862,6 +889,15 @@ LUAI_FUNC l_noret luaR_raisevariant(
     int nargs
 );
 
+// luaR_raisevariant for a variant without other positions, raised as a failure whatever blame the variant starts with.
+// `try` catches it.
+LUAI_FUNC l_noret luaR_raisefailure(
+    lua_State* L,
+    LuwuBuiltinClass kind,
+    int argument,
+    int value
+);
+
 // Luwu structured runtime errors: raises error variant `kind` at the code that called the running C function. The context
 // names the function `functionname` and the argument `argument`, and holds `value`. The last two can be NULL. `text` is the
 // variant's first position that the context doesn't have.
@@ -905,6 +941,10 @@ LUAI_FUNC bool luaR_methodchecksself(const TValue* fn);
 
 // Luwu Classes (rfcs/classes): luaR_methodchecksself for a function's proto
 LUAI_FUNC bool luaR_protochecksself(const Proto* p);
+
+// Luwu Traits (rfcs/classes/traits.md): whether `p` is a class method (`function f(Self)`), whose prologue checks that it was
+// passed its class
+LUAI_FUNC bool luaR_protochecksclass(const Proto* p);
 
 /**
  * Luwu collections: sets up a generic for loop over the object at `ra` when it's a builtin container, and returns
