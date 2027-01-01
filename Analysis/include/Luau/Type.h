@@ -274,6 +274,9 @@ struct FunctionArgument
 {
     Name name;
     Location location;
+    // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): the parameter's `@deprecated` attribute, or
+    // null without one.
+    std::shared_ptr<const AstAttr::DeprecatedInfo> deprecatedInfo = nullptr;
 };
 
 struct FunctionDefinition
@@ -472,6 +475,9 @@ struct TableIndexer
     TypeId indexType;
     TypeId indexResultType;
     bool isReadOnly = false;
+    // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): the indexer's `@deprecated` attribute, or
+    // null without one.
+    std::shared_ptr<const AstAttr::DeprecatedInfo> deprecatedInfo = nullptr;
 };
 
 struct Property
@@ -490,6 +496,9 @@ struct Property
 
     bool deprecated = false;
     std::string deprecatedSuggestion;
+    // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): the `reason` of a `@deprecated` attribute, or
+    // null without one. A pointer because almost no property has a reason.
+    std::shared_ptr<const std::string> deprecatedReason;
 
     // Luwu Classes (rfcs/classes): true if this property was declared `private` on a class.
     // Private members may only be accessed from within the class's own definition block.
@@ -1291,6 +1300,10 @@ struct TypeFun
     // Luwu: the module that declares this type, which definitionLocation is in. Set on a module's exported types,
     // so copies in other modules keep it. Unset, it's the module whose scope holds this TypeFun.
     std::optional<ModuleName> definitionModuleName;
+
+    // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): the `@deprecated` on the type or class
+    // this names, null without one. Modules that import the type read it from here.
+    std::shared_ptr<const AstAttr::DeprecatedInfo> deprecatedInfo;
 
     TypeFun() = default;
 

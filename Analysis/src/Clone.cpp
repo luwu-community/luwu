@@ -243,6 +243,7 @@ private:
         Property cloned = Property::create(cloneReadTy, cloneWriteTy);
         cloned.deprecated = p.deprecated;
         cloned.deprecatedSuggestion = p.deprecatedSuggestion;
+        cloned.deprecatedReason = p.deprecatedReason;
         cloned.location = p.location;
         cloned.tags = p.tags;
         cloned.documentationSymbol = p.documentationSymbol;
