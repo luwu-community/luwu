@@ -9352,6 +9352,54 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "class_member_lists_in_their_own_methods_and_
 
 // Luwu class reflection (rfcs/classes): code that takes a member of any type takes one from a list, and `is` still
 // checks its words on that member
+TEST_CASE_FIXTURE(BuiltinsFixture, "class_member_of_an_unknown_class_can_have_any_name")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        trait Named
+            public name = "named"
+        end
+        class Box<T>(public value: T)
+        end
+
+        local function members(any_object: object, any_class: class, any_trait: trait, named: Named, implementor: class<Named>)
+            return class.member(any_object, "save"), class.member(any_class, "save"), class.member(any_trait, "save"),
+                class.member(named, "save"), class.member(implementor, "save")
+        end
+        local any_object, any_class, any_trait, named, implementor = members(nil :: any, nil :: any, nil :: any, nil :: any, nil :: any)
+
+        local function known(box: Box<number>)
+            class.member(box, "save")
+            class.member(Box, "save")
+            class.member(Named, "save")
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    for (int i = 0; i < 3; i++)
+    {
+        CHECK(get<UnknownProperty>(result.errors[i]));
+        CHECK_EQ(result.errors[i].location.begin.line, 15 + i);
+    }
+    for (const char* name : {"any_object", "any_class", "any_trait", "named", "implementor"})
+    {
+        CAPTURE(name);
+        CHECK_EQ(toString(requireType(name)), "Member<unknown>");
+    }
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "class_member_is_covariant")
 {
     ScopedFastFlag sffs[] = {

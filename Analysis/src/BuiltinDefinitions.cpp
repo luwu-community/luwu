@@ -3112,16 +3112,15 @@ static std::optional<Property> classMemberProperty(NotNull<BuiltinTypes> builtin
     return std::nullopt;
 }
 
-// Whether `reflected` has every member that the value has at runtime. An object known only by a trait (`x: Named`) also has
-// the members of its class.
-static bool knowsEveryMember(NotNull<BuiltinTypes> builtinTypes, const ReflectedType& reflected)
+// Whether `reflected` names the class or trait that the value has at runtime. An object known only by a trait (`x: Named`) also
+// has the members of its class, and any object or class can be an `object`, a `class`, or a `trait`.
+static bool knowsItsClass(NotNull<BuiltinTypes> builtinTypes, const ReflectedType& reflected)
 {
     const ExternType* objects = reflected.objects;
     if (!objects || objects->root != builtinTypes->objectType || !objects->traitIntersection.empty())
         return false;
 
-    // the members of a generic class without its type arguments (`Box`) have its generics in their types
-    if (reflected.value && objects->isGenericTemplate())
+    if (objects == get<ExternType>(follow(builtinTypes->objectType)))
         return false;
 
     if (!objects->traitInfo)
@@ -3143,7 +3142,9 @@ static std::optional<TypeId> listedMembersType(
     bool withPrivate
 )
 {
-    if (!knowsEveryMember(builtinTypes, reflected))
+    // the members of a generic class without its type arguments (`Box`) have its generics in their types
+    bool isGenericClass = reflected.value && reflected.objects && reflected.objects->isGenericTemplate();
+    if (isGenericClass || !knowsItsClass(builtinTypes, reflected))
         return std::nullopt;
 
     const ClassFieldUserData* fields = dynamic_cast<const ClassFieldUserData*>(reflected.objects->userData.get());
@@ -3349,7 +3350,8 @@ bool MagicClassMember::typeCheck(const MagicFunctionTypeCheckContext& context)
     if (!receiver)
         return false;
 
-    bool known = get<ExternType>(follow(*receiver)) != nullptr;
+    std::optional<ReflectedType> reflected = reflectedTypeOf(context.builtinTypes, *receiver);
+    bool known = reflected && knowsItsClass(context.builtinTypes, *reflected);
     if (known && !classMemberProperty(context.builtinTypes, *receiver, *name))
         context.typechecker->reportError(UnknownProperty{*receiver, *name}, context.callSite->args.data[1]->location);
 
