@@ -63,6 +63,10 @@ struct LuwuFeature
     const char* flag;
 };
 
+// Whether most of the module's local names with several words are camelCase rather than snake_case. Names the parser and
+// quick fixes make up follow it.
+bool prefersCamelCase(AstStatBlock* root);
+
 class Parser
 {
     template<typename Node, typename F>
