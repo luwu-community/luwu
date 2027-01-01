@@ -477,4 +477,10 @@ std::shared_ptr<const AstAttr::DeprecatedInfo> shareDeprecatedInfo(const AstArra
 // The same for a type or class. Modules that import it read the attribute from the TypeFun.
 void applyDeprecatedAttribute(TypeFun& typeFun, const AstArray<AstAttr*>& attributes);
 
+/**
+ * Luwu Classes (rfcs/classes): the class value type of a generic class named without type arguments, as `List` is in
+ * `class<List>`, or nothing when `argument` is anything else.
+ */
+std::optional<TypeId> genericClassValueType(const Scope& scope, const AstType* argument);
+
 } // namespace Luau
