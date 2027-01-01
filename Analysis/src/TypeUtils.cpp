@@ -1294,6 +1294,49 @@ bool isInsideClassDeclaration(const ExternType* cls, const ModuleName& moduleNam
     return cls->definitionLocation && cls->definitionModuleName == moduleName && cls->definitionLocation->encloses(location);
 }
 
+static const char* luwuNominalKindOfExternType(const ExternType* etv)
+{
+    // The roots `object`, `class` and `trait` have no root of their own.
+    const ExternType* rootEtv = etv->root ? get<ExternType>(follow(*etv->root)) : etv;
+    if (!rootEtv)
+        return nullptr;
+
+    if (rootEtv->name == "object")
+        return "object";
+    if (rootEtv->name == "class")
+        return "class";
+    if (rootEtv->name == "trait")
+        return "trait";
+
+    return nullptr;
+}
+
+const char* luwuNominalKind(TypeId ty)
+{
+    ty = follow(ty);
+
+    if (const ExternType* etv = get<ExternType>(ty))
+        return luwuNominalKindOfExternType(etv);
+
+    const UnionType* utv = get<UnionType>(ty);
+    if (!utv)
+        return nullptr;
+
+    // UnionTypeIterator follows and flattens nested unions, and stops on cycles.
+    const char* kind = nullptr;
+    for (TypeId option : utv)
+    {
+        const ExternType* etv = get<ExternType>(option);
+        const char* optionKind = etv ? luwuNominalKindOfExternType(etv) : nullptr;
+        if (!optionKind || (kind && std::string_view(kind) != optionKind))
+            return nullptr;
+
+        kind = optionKind;
+    }
+
+    return kind;
+}
+
 void applyDeprecatedAttribute(Property& prop, const AstArray<AstAttr*>& attributes)
 {
     if (std::optional<AstAttr::DeprecatedInfo> info = findDeprecatedInfo(attributes))
@@ -1315,11 +1358,6 @@ std::shared_ptr<const AstAttr::DeprecatedInfo> shareDeprecatedInfo(const AstArra
         return std::make_shared<const AstAttr::DeprecatedInfo>(std::move(*info));
 
     return nullptr;
-}
-
-void applyDeprecatedAttribute(TypeFun& typeFun, const AstArray<AstAttr*>& attributes)
-{
-    typeFun.deprecatedInfo = shareDeprecatedInfo(attributes);
 }
 
 std::optional<TypeId> genericClassValueType(const Scope& scope, const AstType* argument)
@@ -1346,6 +1384,11 @@ std::optional<TypeId> genericClassValueType(const Scope& scope, const AstType* a
         return std::nullopt;
 
     return klass->ty;
+}
+
+void applyDeprecatedAttribute(TypeFun& typeFun, const AstArray<AstAttr*>& attributes)
+{
+    typeFun.deprecatedInfo = shareDeprecatedInfo(attributes);
 }
 
 } // namespace Luau

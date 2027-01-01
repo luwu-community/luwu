@@ -235,7 +235,7 @@ private:
 
     // Reports an attribute written as `@...` in a Luau or Lua module on a position upstream can't parse attributes on.
     void checkAttributeLanguage(const Location& location, const char* attributeName, bool hasArguments, AstAttr::Context context);
-    void addCommentAttributeFix(const Location& location);
+    std::optional<ParseError::Fix> commentAttributeFix(const Location& location) const;
 
     // attributes local function Name funcbody
     // attributes function funcname funcbody
@@ -327,6 +327,15 @@ private:
     // varlist `=' explist
     AstStat* parseAssignment(AstExpr* initial);
 
+    void reportRedundantExportKeyword(
+        const Location& keywordLocation,
+        const char* keyword,
+        AstStatLocal* stat,
+        size_t errorsBeforeDeclaration
+    );
+    void reportValuelessExports(AstStatBlock* root);
+    void reportExportedClassNames();
+    void recordAssignment(AstExpr* target);
     AstStat* parseExportValue(
         const Location& start,
         const Location& keywordLocation,
@@ -551,6 +560,7 @@ private:
     bool startsTypeAliasDeclaration();
     bool nextLineStartsStatement(bool (*cantContinue)(const Lexeme& afterName));
     bool statementReportedError();
+    bool startsUnexportableStatement();
     AstExpr* unfinishedIfElseExpr(
         const Location& start,
         AstExpr* condition,
@@ -760,6 +770,23 @@ private:
     std::optional<unsigned> incompleteStatementLine;
 
     DenseHashMap<AstName, Location> declaredExportBindings;
+    // Luwu Export Values (rfcs/export-values.md): exports declared without a value, reported once the module is parsed
+    struct ValuelessExport
+    {
+        Location location;
+        AstStatLocal* stat;
+        // Written `export local x`, which is how upstream forward declares an export
+        bool writtenAsLocal;
+    };
+    std::vector<ValuelessExport> valuelessExports;
+    // Luwu Export Values (rfcs/export-values.md): where each top-level local is assigned. An `export function` that
+    // makes a local const reports the assignments parsed before it.
+    DenseHashMap<AstLocal*, std::vector<Location>> localAssignments{nullptr};
+    // Luwu Export Values (rfcs/export-values.md): the names `export function` declared as new locals, checked against the
+    // module's classes once every class is known
+    std::vector<Name> exportedFunctionNames;
+    // Set while parseLocal reads an export's declaration, which reports a missing value through valuelessExports
+    bool parsingExport = false;
     bool hasModuleReturn = false;
 
     std::vector<AstAttr*> scratchAttr;
