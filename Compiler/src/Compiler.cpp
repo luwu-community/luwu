@@ -2725,6 +2725,7 @@ struct Compiler
         // the inline frame will be used to compile return statements as well as to reject recursive inlining attempts
         inlineFrames.push_back({func, oldLocals, target, targetCount, resultLocal});
         inlineFrames.back().onlyCallSite = onlyCallSite;
+        bytecode.pushInlineSite(fi->id, getCallLine(expr));
 
         if (selfProvenClass)
         {
@@ -2840,6 +2841,7 @@ struct Compiler
         patchJumps(expr, inlineFrames.back().returnJumps, returnLabel);
 
         inlineFrames.pop_back();
+        bytecode.popInlineSite();
 
         // Luwu: set the debug line that compileExprCall leaves behind after a CALL. Upstream keeps the last line of the inlined body.
         // The ADD in `g(a) + g(b)` sets no line before it is written, and an error there would name a line in `g`.
@@ -8258,6 +8260,16 @@ struct Compiler
             bytecode.setDebugLine(node->location.end.line + 1);
     }
 
+    // The line a call instruction for expr gets, or 0 without line info
+    int getCallLine(AstExprCall* expr)
+    {
+        if (options.debugLevel < 1)
+            return 0;
+
+        AstExprIndexName* method = expr->self ? expr->func->as<AstExprIndexName>() : nullptr;
+        return (method ? method->indexLocation.begin.line : expr->func->location.end.line) + 1;
+    }
+
     bool needsCoverage(AstNode* node)
     {
         return !node->is<AstStatBlock>() && !node->is<AstStatTypeAlias>();
@@ -9335,6 +9347,10 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
 
     if (functionVisitor.hasNativeFunction)
         setCompileOptionsForNativeCompilation(options);
+
+    // Luwu shadow frames: the debug API reads the calls inlined at -O2
+    if (options.optimizationLevel >= 2)
+        bytecode.setListsInlineSites();
 
     Compiler compiler(bytecode, options, names);
     compiler.trustTypeAnnotations = trustTypeAnnotations;
