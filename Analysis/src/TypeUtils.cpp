@@ -1294,4 +1294,32 @@ bool isInsideClassDeclaration(const ExternType* cls, const ModuleName& moduleNam
     return cls->definitionLocation && cls->definitionModuleName == moduleName && cls->definitionLocation->encloses(location);
 }
 
+void applyDeprecatedAttribute(Property& prop, const AstArray<AstAttr*>& attributes)
+{
+    if (std::optional<AstAttr::DeprecatedInfo> info = findDeprecatedInfo(attributes))
+        applyDeprecation(prop, *info);
+}
+
+void applyDeprecation(Property& prop, const AstAttr::DeprecatedInfo& info)
+{
+    prop.deprecated = true;
+    if (info.use)
+        prop.deprecatedSuggestion = *info.use;
+    if (info.reason)
+        prop.deprecatedReason = std::make_shared<const std::string>(*info.reason);
+}
+
+std::shared_ptr<const AstAttr::DeprecatedInfo> shareDeprecatedInfo(const AstArray<AstAttr*>& attributes)
+{
+    if (std::optional<AstAttr::DeprecatedInfo> info = findDeprecatedInfo(attributes))
+        return std::make_shared<const AstAttr::DeprecatedInfo>(std::move(*info));
+
+    return nullptr;
+}
+
+void applyDeprecatedAttribute(TypeFun& typeFun, const AstArray<AstAttr*>& attributes)
+{
+    typeFun.deprecatedInfo = shareDeprecatedInfo(attributes);
+}
+
 } // namespace Luau
