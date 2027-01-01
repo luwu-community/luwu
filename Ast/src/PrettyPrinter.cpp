@@ -395,7 +395,8 @@ struct Printer
         Position closeParenthesesPosition,
         const AstArray<Position>& commaPositions,
         const AstArray<std::optional<AstArgumentName>>& argNames,
-        const AstArray<Position>& argNamesColonPositions
+        const AstArray<Position>& argNamesColonPositions,
+        const AstArray<AstArray<AstAttr*>>& argAttributes = {}
     )
     {
         size_t typeCount = list.types.size + (list.tailType != nullptr ? 1 : 0);
@@ -411,6 +412,8 @@ struct Printer
             // bool shouldParenthesize = unconditionallyParenthesize && list.types.size != 1; // don't parenthesize singleton type packs
             maybeAdvanceAndWrite(openParenthesesPosition, "(", shouldParenthesize);
 
+            if (argAttributes.size > 0)
+                visualizeAttributesOf(argAttributes.data[0], nullptr);
             ArgNameInserter(writer, argNames, argNamesColonPositions)();
 
             // Only variadic tail
@@ -431,11 +434,13 @@ struct Printer
 
             CommaSeparatorInserter comma(writer, commaPositions.size > 0 ? commaPositions.begin() : nullptr);
             ArgNameInserter argName(writer, argNames, argNamesColonPositions);
-            for (const auto& el : list.types)
+            for (size_t i = 0; i < list.types.size; ++i)
             {
                 comma();
+                if (i < argAttributes.size)
+                    visualizeAttributesOf(argAttributes.data[i], nullptr);
                 argName();
-                visualizeTypeAnnotation(*el);
+                visualizeTypeAnnotation(*list.types.data[i]);
             }
 
             if (list.tailType)
@@ -675,6 +680,8 @@ struct Printer
                     else
                         writer.symbol(",");
                 }
+
+                visualizeAttributesOf(item.attributes, nullptr);
 
                 switch (item.kind)
                 {
@@ -996,6 +1003,17 @@ struct Printer
         else if (const auto& a = program.as<AstStatLocal>())
         {
             const auto cstNode = lookupCstNode<CstStatLocal>(a);
+
+            if (a->attributes.size > 0)
+            {
+                visualizeAttributesOf(a->attributes, nullptr);
+
+                // The statement starts at its attributes, so the `local`/`const` keyword has to be
+                // advanced to rather than written where we happen to be.
+                if (a->keywordLocation.has_value())
+                    advance(a->keywordLocation->begin);
+            }
+
             if (FFlag::LuauExportValueSyntax && a->isExported)
             {
                 writer.keyword("export");
@@ -1118,6 +1136,8 @@ struct Printer
         else if (const auto& a = program.as<AstStatAssign>())
         {
             const auto cstNode = lookupCstNode<CstStatAssign>(a);
+
+            visualizeAttributesOf(a->attributes, nullptr);
 
             CommaSeparatorInserter varComma(writer, cstNode ? cstNode->varsCommaPositions.begin() : nullptr);
             for (const auto& var : a->vars)
@@ -1265,8 +1285,9 @@ struct Printer
             {
                 const auto* cstNode = lookupCstNode<CstStatTypeAlias>(a);
 
-                if (a->exported)
-                    writer.keyword("export");
+                visualizeAttributesOf(a->attributes, nullptr);
+
+                visualizeExportKeyword(a->exported, a->exportLocation);
 
                 if (cstNode)
                     advance(cstNode->typeKeywordPosition);
@@ -1345,8 +1366,8 @@ struct Printer
             if (writeTypes)
             {
                 const auto cstNode = lookupCstNode<CstStatTypeFunction>(t);
-                if (t->exported)
-                    writer.keyword("export");
+                visualizeAttributesOf(t->attributes, nullptr);
+                visualizeExportKeyword(t->exported, t->exportLocation);
                 if (cstNode)
                     advance(cstNode->typeKeywordPosition);
                 else
@@ -1391,9 +1412,12 @@ struct Printer
         }
         else if (const auto& c = program.as<AstStatClass>(); c && FFlag::LuwuClasses)
         {
-            if (c->exported)
-                writer.keyword("export");
+            visualizeAttributesOf(c->attributes, nullptr);
 
+            visualizeExportKeyword(c->exported, c->exportLocation);
+
+            // With attributes the statement starts at them rather than at `class`, so advance to the
+            // keyword instead of assuming we are already sitting on it.
             writer.advance(c->keywordLocation.begin);
             writer.keyword("class");
             writer.advance(c->name->location.begin);
@@ -1425,7 +1449,7 @@ struct Printer
                     comma();
 
                     const AstClassPrimaryConstructorParamQualifiers& qualifiers = primaryConstructor->argsQualifiers.data[i];
-                    visualizeClassQualifiers(qualifiers.qualifierLocation, qualifiers.visibility, qualifiers.constLocation);
+                    visualizeQualifiersAndAttributes(arg->attributes, qualifiers.qualifierLocation, qualifiers.visibility, qualifiers.constLocation);
 
                     advance(arg->location.begin);
                     writer.identifier(arg->name.value);
@@ -1453,7 +1477,7 @@ struct Printer
                     overloaded{
                         [&](const AstClassProperty& prop)
                         {
-                            visualizeClassQualifiers(prop.qualifierLocation, prop.visibility, prop.constLocation);
+                            visualizeQualifiersAndAttributes(prop.attributes, prop.qualifierLocation, prop.visibility, prop.constLocation);
                             writer.advance(prop.nameLocation.begin);
                             writer.identifier(prop.name.value);
                             if (writeTypes && prop.ty)
@@ -1481,18 +1505,8 @@ struct Printer
                             // them into the keyword.
                             auto visualizeMethodAttributes = [&]()
                             {
-                                if (FFlag::LuauCstAttr)
-                                {
-                                    if (const CstExprFunction* cstNode = lookupCstNode<CstExprFunction>(method.function))
-                                        visualizeAttributes(method.function->attributes, &cstNode->attrLists);
-                                    else
-                                        visualizeAttributes(method.function->attributes, nullptr);
-                                }
-                                else
-                                {
-                                    for (const auto& attribute : method.function->attributes)
-                                        visualizeAttribute(*attribute);
-                                }
+                                const CstExprFunction* cstNode = lookupCstNode<CstExprFunction>(method.function);
+                                visualizeAttributesOf(method.function->attributes, cstNode ? &cstNode->attrLists : nullptr);
                             };
 
                             const bool attributesPrecedeQualifier = method.function->attributes.size > 0 && method.qualifierLocation &&
@@ -1555,6 +1569,47 @@ struct Printer
             writer.advance(constLocation->begin);
             writer.keyword("const");
         }
+    }
+
+    // Luwu Classes (rfcs/classes): a field's or a primary constructor parameter's attributes, access
+    // specifier and `const` modifier. Attributes may be written on either side of the specifier, and
+    // `advance` never moves backwards, so everything is emitted in source order.
+    void visualizeQualifiersAndAttributes(
+        const AstArray<AstAttr*>& attributes,
+        const std::optional<Location>& qualifierLocation,
+        AstClassMemberVisibility visibility,
+        const std::optional<Location>& constLocation
+    )
+    {
+        size_t next = 0;
+
+        auto visualizeAttributesBefore = [&](std::optional<Position> end)
+        {
+            size_t first = next;
+            while (next < attributes.size && (!end || attributes.data[next]->location.begin < *end))
+                next++;
+
+            if (next == first)
+                return;
+
+            visualizeAttributesOf(AstArray<AstAttr*>{attributes.data + first, next - first}, nullptr);
+        };
+
+        if (qualifierLocation)
+        {
+            visualizeAttributesBefore(qualifierLocation->begin);
+            writer.advance(qualifierLocation->begin);
+            writer.keyword(visibility == AstClassMemberVisibility::Private ? "private" : "public");
+        }
+
+        if (constLocation)
+        {
+            visualizeAttributesBefore(constLocation->begin);
+            writer.advance(constLocation->begin);
+            writer.keyword("const");
+        }
+
+        visualizeAttributesBefore(std::nullopt);
     }
 
     // Luwu Classes (rfcs/classes): `class Box<T, U = string, V...>`. Classes carry no CST node of
@@ -1664,6 +1719,8 @@ struct Printer
             AstLocal* local = func.args.data[i];
 
             comma();
+
+            visualizeAttributesOf(local->attributes, nullptr);
 
             advance(local->location.begin);
             writer.identifier(local->name.value);
@@ -1806,8 +1863,24 @@ struct Printer
         }
     }
 
+    // Prints the `export` of a type or class. Attributes can put it on a later line than the statement's start.
+    void visualizeExportKeyword(bool exported, const std::optional<Location>& exportLocation)
+    {
+        if (!exported)
+            return;
+
+        if (exportLocation)
+            advance(exportLocation->begin);
+        writer.keyword("export");
+    }
+
     void visualizeAttribute(AstAttr& attribute)
     {
+        // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): a `--@[...]` comment is dropped
+        // like every other comment
+        if (attribute.comment)
+            return;
+
         advance(attribute.location.begin);
         if (FFlag::LuauCstAttr)
         {
@@ -1816,6 +1889,11 @@ struct Printer
                 if (cstNode->hasAt)
                     writer.symbol("@");
                 writer.identifier(attribute.name.value);
+
+                // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): arguments written
+                // after a bare `@name`, which the parser reports but keeps.
+                for (AstExpr* arg : attribute.args)
+                    visualize(*arg);
             }
             else if (const CstParametrizedAttr* cstParamNode = lookupCstNode<CstParametrizedAttr>(&attribute))
             {
@@ -1847,14 +1925,40 @@ struct Printer
         }
     }
 
+    // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): prints the attributes of any
+    // position, under either setting of LuauCstAttr. `attrLists` is the position's own record of its `@[...]`
+    // lists, for a position that keeps one.
+    void visualizeAttributesOf(const AstArray<AstAttr*>& attributes, const AstArray<CstAttrList*>* attrLists)
+    {
+        if (FFlag::LuauCstAttr)
+            visualizeAttributes(attributes, attrLists);
+        else
+        {
+            for (const auto& attribute : attributes)
+                visualizeAttribute(*attribute);
+        }
+    }
+
     void visualizeAttributes(const AstArray<AstAttr*>& attributes, const AstArray<CstAttrList*>* attrLists)
     {
         LUAU_ASSERT(FFlag::LuauCstAttr);
 
+        // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): a position that keeps no list
+        // of its own finds each `@[...]` through the attribute that opens it. Without CST there are no lists to
+        // find, and every attribute prints with its own `@`.
         if (attrLists == nullptr)
         {
-            for (const auto& attribute : attributes)
-                visualizeAttribute(*attribute);
+            std::vector<CstAttrList*> openedLists;
+            for (AstAttr* attribute : attributes)
+            {
+                if (const CstAttr* cstAttr = lookupCstNode<CstAttr>(attribute); cstAttr && cstAttr->openedList)
+                    openedLists.push_back(cstAttr->openedList);
+                else if (const CstParametrizedAttr* cstParam = lookupCstNode<CstParametrizedAttr>(attribute); cstParam && cstParam->openedList)
+                    openedLists.push_back(cstParam->openedList);
+            }
+
+            AstArray<CstAttrList*> anchored{openedLists.data(), openedLists.size()};
+            visualizeAttributes(attributes, &anchored);
             return;
         }
 
@@ -1985,7 +2089,8 @@ struct Printer
                 cstNode ? cstNode->closeArgsPosition : Position::missing(),
                 cstNode ? cstNode->argumentsCommaPositions : Luau::AstArray<Position>{},
                 a->argNames,
-                cstNode ? cstNode->argumentNameColonPositions : Luau::AstArray<Position>{}
+                cstNode ? cstNode->argumentNameColonPositions : Luau::AstArray<Position>{},
+                a->argAttributes
             );
 
             if (cstNode)
@@ -2006,6 +2111,7 @@ struct Printer
                 if (cstNode->isArray)
                 {
                     LUAU_ASSERT(a->props.size == 0 && indexType && indexType->name == "number");
+                    visualizeAttributesOf(a->indexer->attributes, nullptr);
                     if (a->indexer->accessLocation)
                     {
                         LUAU_ASSERT(a->indexer->access != AstTableAccess::ReadWrite);
@@ -2024,6 +2130,8 @@ struct Printer
                         if (item.kind == CstTypeTable::Item::Kind::Indexer)
                         {
                             LUAU_ASSERT(a->indexer);
+
+                            visualizeAttributesOf(a->indexer->attributes, nullptr);
 
                             if (a->indexer->accessLocation)
                             {
@@ -2051,6 +2159,8 @@ struct Printer
                         }
                         else
                         {
+                            visualizeAttributesOf(prop->attributes, nullptr);
+
                             if (prop->accessLocation)
                             {
                                 LUAU_ASSERT(prop->access != AstTableAccess::ReadWrite);
@@ -2106,6 +2216,7 @@ struct Printer
                     for (size_t i = 0; i < a->props.size; ++i)
                     {
                         comma();
+                        visualizeAttributesOf(a->props.data[i].attributes, nullptr);
                         advance(a->props.data[i].location.begin);
                         writer.identifier(a->props.data[i].name.value);
                         if (a->props.data[i].type)
@@ -2117,6 +2228,7 @@ struct Printer
                     if (a->indexer)
                     {
                         comma();
+                        visualizeAttributesOf(a->indexer->attributes, nullptr);
                         writer.symbol("[");
                         visualizeTypeAnnotation(*a->indexer->indexType);
                         writer.symbol("]");
