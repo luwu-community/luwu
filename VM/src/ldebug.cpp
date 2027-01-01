@@ -667,6 +667,29 @@ TString* luaG_errortext(lua_State* L, const char* fmt, ...)
     return luaS_new(L, text);
 }
 
+// Raises `variant` with `message` as its message and `blame` in place of the variant's own blame
+static l_noret raiseblamed(
+    lua_State* L,
+    LuwuErrorAt at,
+    LuwuBuiltinClass variant,
+    LuwuErrorBlame blame,
+    uint8_t subkind,
+    const TValue* context,
+    const TValue* own,
+    int count,
+    TString* message
+)
+{
+    LuwuErrorRecord& record = beginerrorrecord(L, variant, errorframe(L, at));
+    record.subkind = subkind;
+    record.message = message;
+    record.blame = uint8_t(blame);
+    adderrorcontext(L, record, context);
+    for (int i = 0; i < count; i++)
+        adderrorfield(L, record, &own[i]);
+    throwerrorrecord(L);
+}
+
 // Raises `variant` with `message` as its message
 static l_noret raisetext(
     lua_State* L,
@@ -679,16 +702,11 @@ static l_noret raisetext(
     TString* message
 )
 {
-    LuwuErrorRecord& record = beginerrorrecord(L, variant, errorframe(L, at));
-    record.subkind = subkind;
-    record.message = message;
     // a variant that starts as a failure is a bug here: `try` doesn't catch the errors of the VM and the base libraries
-    if (record.blame == LUWU_BLAME_FAILURE)
-        record.blame = LUWU_BLAME_DEFECT;
-    adderrorcontext(L, record, context);
-    for (int i = 0; i < count; i++)
-        adderrorfield(L, record, &own[i]);
-    throwerrorrecord(L);
+    LuwuErrorBlame blame = LuwuErrorBlame(luaR_variantblame(variant));
+    if (blame == LUWU_BLAME_FAILURE)
+        blame = LUWU_BLAME_DEFECT;
+    raiseblamed(L, at, variant, blame, subkind, context, own, count, message);
 }
 
 // Sets `context` to a context that has only `value`. NULL is no value.
@@ -818,6 +836,41 @@ l_noret luaG_raiseclassmember(
     TValue target;
     setclassvalue(L, &target, const_cast<Class*>(classdef));
     luaG_raisemember(L, at, variant, &target, name, message);
+}
+
+l_noret luaG_raisenotfoundmember(
+    lua_State* L,
+    const TValue* target,
+    TString* name,
+    TString* message
+)
+{
+    TValue own[2];
+    setobj(L, &own[0], target);
+    setsvalue(L, &own[1], name);
+    raiseblamed(L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_MISSINGMEMBER, LUWU_BLAME_FAILURE, 0, NULL, own, 2, message);
+}
+
+l_noret luaG_raisedenied(
+    lua_State* L,
+    const TValue* value,
+    TString* message
+)
+{
+    TValue context[LUWU_CONTEXT__COUNT];
+    setvaluecontext(L, context, value);
+    raiseblamed(L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_PERMISSIONDENIED, LUWU_BLAME_FAILURE, 0, context, NULL, 0, message);
+}
+
+l_noret luaG_raiseclassdenied(
+    lua_State* L,
+    const Class* classdef,
+    TString* message
+)
+{
+    TValue value;
+    setclassvalue(L, &value, const_cast<Class*>(classdef));
+    luaG_raisedenied(L, &value, message);
 }
 
 l_noret luaG_raisewithvalues(

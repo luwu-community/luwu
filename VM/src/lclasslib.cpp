@@ -72,8 +72,8 @@ static int class_of(lua_State* L)
 static void checkreflectable(lua_State* L, const Class* cls, const char* what)
 {
     if (cls->isopaque)
-        luaG_raiseaboutclass(
-            L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_PERMISSIONDENIED, cls,
+        luaG_raiseclassdenied(
+            L, cls,
             luaG_errortext(L, "can't %s of class '%s': it's opaque", what, getstr(cls->name))
         );
 
@@ -774,18 +774,22 @@ static int class_member(lua_State* L)
     const TValue* offset = luaH_getstr(cls->offsetsbyname, luaS_new(L, name));
     bool member = !ttisnil(offset) && strcmp(name, "__init") != 0;
     if (!member)
-        luaG_raiseclassmember(
-            L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_MISSINGMEMBER, cls, luaS_new(L, name),
+    {
+        TValue target;
+        setclassvalue(L, &target, cls);
+        luaG_raisenotfoundmember(
+            L, &target, luaS_new(L, name),
             luaG_errortext(L, "class '%s' has no member '%s'", getstr(cls->name), name)
         );
+    }
 
     uint32_t off = uint32_t(nvalue(offset));
     // Luwu Traits (rfcs/classes/traits.md): a trait's code may read the members the trait declares private
     const Closure* caller = luaR_callinglua(L);
     bool mayread = callerreadsprivate(L, cls) || (caller && luaR_traitownsprivateaccess(cls, caller, off));
     if ((cls->members[off].flags & LBC_CLASSMEMBER_PRIVATE) && !mayread)
-        luaG_raiseaboutclass(
-            L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_PERMISSIONDENIED, cls,
+        luaG_raiseclassdenied(
+            L, cls,
             luaG_errortext(L, "'%s' is private to class '%s'", name, getstr(cls->name))
         );
 
@@ -845,8 +849,8 @@ static bool checkincludeprivate(lua_State* L, const Class* cls, int arg, const c
 {
     bool includeprivate = luaL_optboolean(L, arg, false);
     if (includeprivate && !callerreadsprivate(L, cls))
-        luaG_raiseaboutclass(
-            L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_PERMISSIONDENIED, cls,
+        luaG_raiseclassdenied(
+            L, cls,
             luaG_errortext(L, "only code inside '%s' can list its private %s", getstr(cls->name), what)
         );
 
@@ -1164,8 +1168,8 @@ static int class_children(lua_State* L)
         const Closure* caller = luaR_callinglua(L);
         bool readsprivate = !caller || luaR_closureownsprivateaccess(lclass, caller);
         if (!readsprivate)
-            luaG_raiseabout(
-                L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_PERMISSIONDENIED, L->base,
+            luaG_raisedenied(
+                L, L->base,
                 luaG_errortext(L, "only code inside '%s' can list its private classes and traits", getstr(lclass->name))
             );
     }
