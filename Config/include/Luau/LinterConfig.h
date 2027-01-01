@@ -107,6 +107,7 @@ struct LintWarning
         Code_UnprovenInteger = 72,         // Luwu: a nested bit method call on a receiver the compiler can't prove is an integer (part of OptimizationHint)
         Code_NestedShadow = 73,            // Luwu Nested Declarations: a nested class, trait or type named like one outside its body
         Code_TryTruthiness = 74,           // Luwu: `if try f() then`, which is always true since `Ok` and `Err` are both truthy
+        Code_LuwuOnlyAttribute = 75,       // Luwu: a Luwu-only attribute (`@noinline`) in a `.luau` or `.lua` file
 
         Code__Count
     };
@@ -244,6 +245,7 @@ inline constexpr const char* kWarningNames[] = {
     "UnprovenInteger",
     "NestedShadow",
     "TryTruthiness",
+    "LuwuOnlyAttribute",
 };
 // clang-format on
 

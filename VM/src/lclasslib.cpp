@@ -150,8 +150,8 @@ static int class_parent(lua_State* L)
     return 1;
 }
 
-// Luwu Nested Declarations (rfcs/nested-declarations.md): class.children(C, include_private) -> the classes and traits
-// declared in C's body, in declaration order. Private ones are left out unless include_private is true, which only C's
+// Luwu Nested Declarations (rfcs/nested-declarations.md): class.children(C, private) -> the classes and traits
+// declared in C's body, in declaration order. Private ones are left out unless `private` is true, which only C's
 // code may pass: a private class is as hidden from reflection as a private field.
 static int class_children(lua_State* L)
 {

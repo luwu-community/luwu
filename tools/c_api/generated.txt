@@ -1,5 +1,5 @@
 # The code of the headers tools/c_api/main.luwu wrote. The build compares the headers with this file.
-c_api.luwon 6df28c40b7e460cf806e13ba7dd42b53fbea6ad66198149e7a97cf74b150e641
+c_api.luwon 0c1c69098fe045c6dfe2b3f31a7bc3ef45303e9916475534ed70a0b706b5ed20
 == VM/include/lua.h
 #pragma once
 #include <stdarg.h>
