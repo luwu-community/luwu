@@ -51,7 +51,12 @@ do
     end, Error.Fractional))
     assert(raisesvariant(function()
         cast(0 / 0, integer.u8)
-    end, Error.InvalidValue))
+    end, Error.NaN))
+    -- both are failures, which `try` catches
+    const fraction = try integer.u8(1.5)
+    const nan = try integer.u8(0 / 0)
+    assert(class.isinstance(fraction, Err) and class.isinstance(fraction.error, Error.Fractional))
+    assert(class.isinstance(nan, Err) and class.isinstance(nan.error, Error.NaN))
 
     assert(integer.mode(5u8) == integer.u8 and integer.mode(id(5int)) == integer.dynamic)
     assert(integer.mode(100000000000000000000int) == integer.dynamic and integer.mode(id(-1i64)) == integer.i64)
@@ -90,7 +95,7 @@ do
         end, Error.Fractional))
         assert(raisesvariant(function()
             tou8(0 / 0)
-        end, Error.InvalidValue))
+        end, Error.NaN))
         assert(raisesvariant(function()
             tou8(-1i8)
         end, Error.Underflow))
@@ -234,7 +239,11 @@ do
         integer.cast(1.5, integer.u8)
     end)
     assert(class.isinstance(err, Error.Fractional) and err.context.value == Some(1.5))
-    assert(tostring(err) == "argument #1 must be a whole number, got 1.5")
+    assert(string.find(tostring(err), "argument #1 isn't a whole number: 1.5", 1, true), tostring(err))
+    -- calling a mode names the value as the caller's first argument
+    assert(string.find(tostring(raised(function()
+        integer.u8(1.5)
+    end)), "argument #1 ", 1, true))
     assert(raisesvariant(function()
         integer.u8(256)
     end, Error.Overflow))
@@ -249,7 +258,7 @@ do
     end, Error.Underflow))
     assert(raisesvariant(function()
         integer.cast(0 / 0)
-    end, Error.InvalidValue))
+    end, Error.NaN))
 end
 
 -- casting strings

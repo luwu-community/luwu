@@ -377,12 +377,12 @@ static void pushfromnumber(lua_State* L, int idx, IntegerMode mode)
 {
     double n = lua_tonumber(L, idx);
     if (n != n)
-        invalidargument(L, idx, idx, "NaN isn't an integer");
+        luaR_raisefailure(L, LUWU_BUILTIN_ERR_NAN, idx, idx);
 
     bool fractional = !isinf(n) && n != floor(n);
     if (fractional)
     {
-        luaR_raisevariant(L, LUWU_BUILTIN_ERR_FRACTIONAL, idx, idx, 0);
+        luaR_raisefailure(L, LUWU_BUILTIN_ERR_FRACTIONAL, idx, idx);
     }
 
     TValue result;
@@ -1045,7 +1045,9 @@ static int mode_call(lua_State* L)
 {
     IntegerMode mode = luaZ_checkmode(L, 1);
     luaL_checkany(L, 2);
-    return castto(L, 2, int(mode));
+    // removes the mode so that errors about the value name it argument #1, as the caller passed it
+    lua_remove(L, 1);
+    return castto(L, 1, int(mode));
 }
 
 // `IntegerMode<u8>`, so a printed mode doesn't read like a string
