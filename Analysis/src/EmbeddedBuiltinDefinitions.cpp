@@ -403,7 +403,7 @@ static std::string nestedDeclarationEntries()
         return "";
 
     return "    parent: @checked (c: class | trait) -> (class | trait)?,\n"
-           "    children: @checked (c: class | trait, include_private: boolean?) -> { class | trait },\n";
+           "    children: @checked (c: class | trait, private: boolean?) -> { class | trait },\n";
 }
 
 // The `class` library's entries with traits, without its closing brace
