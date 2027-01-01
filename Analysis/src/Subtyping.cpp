@@ -2367,7 +2367,7 @@ SubtypingResult Subtyping::isCovariantWith(
         // Luwu bundles: a bundle can't be changed, so its positions are covariant: `.("torch", number)` is an
         // `.(ItemId, number)`
         const ExternType* declared = matched->genericTemplate ? get<ExternType>(follow(*matched->genericTemplate)) : nullptr;
-        bool covariant = declared && declared->printsAsBundle;
+        bool covariant = declared && (declared->printsAsBundle || hasTag(*matched->genericTemplate, kCovariantArgumentsTagName));
 
         for (size_t i = 0; i < matched->instantiatedTypeParams.size(); ++i)
         {

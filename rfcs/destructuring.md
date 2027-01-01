@@ -269,6 +269,8 @@ This gives you the convenience of a glob while you write the code, and every nam
 - `.(*)` lists the positions of a bundle or object. `.[*]` lists the first five elements of an array.
 - A key that isn't a name, such as `content-type` or the keyword `end`, is renamed with `as`. So is a key that would hide a builtin, such as `select`.
 - An object only lists the members that the code can access.
+- An opaque class, object, table, or userdata gets an error saying that the names can't be listed. Code inside the class gets
+  the same error because its callers can catch it.
 - In a loop, the error lists the names of the first item.
 - The error lists at most 64 names and says how many are left out.
 
