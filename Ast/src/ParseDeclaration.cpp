@@ -2671,7 +2671,9 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             const ClassMemberName* special = findClassMemberName(name.name.value);
             bool specialName = special && special->kind != ClassMemberNameKind::Field && special->kind != ClassMemberNameKind::BuiltinTraitField &&
                                special->kind != ClassMemberNameKind::Internal;
-            if (specialName && !scopedOrQualified)
+            // Luwu ok operators: a function `__ok` is private like the field
+            bool okFunction = special && special->kind == ClassMemberNameKind::Field;
+            if ((specialName || okFunction) && !scopedOrQualified)
                 checkSpecialNameAccess(*special, name.name, name.location, visibility, qualifierLocation, /* placementText= */ "", body);
 
             // Luwu Traits (rfcs/classes/traits.md): the VM looks for each special name in one fixed place. The only placement
@@ -2874,8 +2876,9 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 }
                 else if (special && special->kind == ClassMemberNameKind::ForbiddenMetamethod)
                     report(name.location, "%s cannot define '%s' as a metamethod", isTrait ? "Traits" : "Classes", name.name.value);
-                // Luwu: not while the parameter list is missing, which is how a special name being typed (`__ini`) reads
-                else if (!(special && special->kind == ClassMemberNameKind::Metamethod) && body->argLocation)
+                // Luwu: not while the parameter list is missing, which is how a special name being typed (`__ini`) reads.
+                // Luwu ok operators: `__ok` may be a method that `?` calls with the value.
+                else if (!(special && (special->kind == ClassMemberNameKind::Metamethod || special->kind == ClassMemberNameKind::Field)) && body->argLocation)
                     report(name.location, "Cannot use '%s' as a method name: names starting with '__' are reserved", name.name.value);
             }
 

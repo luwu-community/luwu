@@ -43,6 +43,7 @@ LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(LuwuStringExtensions)
 LUAU_FASTFLAG(DebugLuwuIntegers)
+LUAU_FASTFLAG(DebugLuwuOkOperators)
 // Defined by the VM, which introduces `none`; without it there is nothing to mix up with `nil`.
 LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(DebugLuwuMatchExpressions)
@@ -342,6 +343,10 @@ bool similar(AstExpr* lhs, AstExpr* rhs)
     CASE(AstExprPop) return false;
     // Luwu try expressions: `try` runs its expression to catch what it raises, so two are never the same check
     CASE(AstExprTry) return false;
+    CASE(AstExprOkStep) return similar(le->expr, re->expr);
+    CASE(AstExprOkTest) return similar(le->expr, re->expr);
+    CASE(AstExprOkChain) return similar(le->expr, re->expr);
+    CASE(AstExprOkCoalesce) return similar(le->left, re->left) && similar(le->right, re->right);
     CASE(AstExprGlobDestructure)
     {
         return similar(le->value, re->value);
@@ -3560,6 +3565,15 @@ private:
     {
         visitAssign(node->name);
         node->func->visit(this);
+
+        return false;
+    }
+
+    // Luwu ok operators: `local cache; cache ?= {}` reads the nil on purpose
+    bool visit(AstStatOkAssign* node) override
+    {
+        visitAssign(node->var);
+        node->value->visit(this);
 
         return false;
     }
@@ -7379,6 +7393,12 @@ struct AssignmentTargetVisitor : AstVisitor
         assigned(node->var);
         return true;
     }
+
+    bool visit(AstStatOkAssign* node) override
+    {
+        assigned(node->var);
+        return true;
+    }
 };
 
 // Luwu: `x ~= nil` where `x` can be `none` but never `nil` is always true, and almost certainly meant
@@ -9340,6 +9360,12 @@ private:
             return true;
         }
 
+        bool visit(AstStatOkAssign* node) override
+        {
+            found = found || isConditionLocal(node->var);
+            return true;
+        }
+
         // Reading an element of a table leaves its length alone; any other use of it might not
         bool visit(AstExprIndexExpr* node) override
         {
@@ -9578,6 +9604,13 @@ private:
                 writes.emplace_back(node, local);
             return true;
         }
+
+        bool visit(AstStatOkAssign* node) override
+        {
+            if (AstLocal* local = loopVariable(node->var))
+                writes.emplace_back(node, local);
+            return true;
+        }
     };
 
     // Whether `local` is read after `after` ends, within `body`
@@ -9702,6 +9735,13 @@ private:
         }
 
         bool visit(AstStatCompoundAssign* node) override
+        {
+            if (writesOtherKey(node->var))
+                writes.push_back(node);
+            return true;
+        }
+
+        bool visit(AstStatOkAssign* node) override
         {
             if (writesOtherKey(node->var))
                 writes.push_back(node);
@@ -11161,6 +11201,17 @@ private:
             checkOperand(binary->right, "'or'");
         else if (binary && binary->op == AstExprBinary::And)
             checkOperand(binary->right, "'and'");
+        // Luwu ok operators: `res ? default()` and a chain ending in a call (`a?.b()`) give one value too. `?` groups to
+        // the right, so `a ? b ? f()` checks the `?` on its right.
+        else if (AstExprOkCoalesce* coalesce = expr->as<AstExprOkCoalesce>())
+        {
+            if (coalesce->right->is<AstExprOkCoalesce>())
+                checkLast(coalesce->right);
+            else
+                checkOperand(coalesce->right, "'?'");
+        }
+        else if (AstExprOkChain* chain = expr->as<AstExprOkChain>())
+            checkOperand(chain->expr, "a '?' chain");
     }
 
     // An argument list, a return or a table constructor uses every value its last item gives
@@ -11702,6 +11753,9 @@ private:
     // The source of `(try f())` followed by a test that it worked, or nullopt when no syntax for that test is on
     static std::optional<std::string> withOkTest(const std::string& tried, bool negated)
     {
+        // Luwu ok operators: `(try f())?`
+        if (FFlag::DebugLuwuOkOperators)
+            return (negated ? "not " : "") + tried + "?";
         return std::nullopt;
     }
 
@@ -11744,11 +11798,16 @@ private:
             return left;
         }
 
+        // Luwu ok operators: `try f()?` tests what `f()` returned, inside the `try`
+        AstExprOkTest* test = operand->as<AstExprOkTest>();
+        if (test)
+            operand = test->expr;
+
         if (!operand->is<AstExprCall>())
             return std::nullopt;
 
         std::optional<std::string> tested = withOkTest("(try " + shown(operand) + ")", negated);
-        return tested ? std::optional<Rewrite>(Rewrite{*tested}) : std::nullopt;
+        return tested ? std::optional<Rewrite>(Rewrite{*tested, test != nullptr}) : std::nullopt;
     }
 
     // `opening` and `closing` are the words around the condition: `if` and ` then`
