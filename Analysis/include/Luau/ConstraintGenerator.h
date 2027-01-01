@@ -68,10 +68,29 @@ struct Checkpoint
     size_t offset = 0;
 };
 
+// Luwu Traits (rfcs/classes/traits.md): the types of the members a class or trait declares. There's a map for each
+// kind of reader because members with different readers may share a name.
+struct ClassMemberTypes
+{
+    // members objects read, and in a class the ones tags read
+    DenseHashMap<AstName, TypeId> onObjects{AstName{""}};
+    // Luwu Tags (rfcs/tags.md): a trait's members that tags read and objects don't
+    DenseHashMap<AstName, TypeId> onTags{AstName{""}};
+    // `static` and `own` members
+    DenseHashMap<AstName, TypeId> onValue{AstName{""}};
+    // `inherit(traits)` members
+    DenseHashMap<AstName, TypeId> onTraits{AstName{""}};
+    // a trait's scoped members
+    DenseHashMap<AstName, TypeId> scoped{AstName{""}};
+
+    // The map that has the type of a member with these modifiers
+    DenseHashMap<AstName, TypeId>& mapFor(const AstClassMemberModifiers& modifiers);
+};
+
 struct ClassDeclRecord
 {
     TypeId ty = nullptr;
-    DenseHashMap<AstName, TypeId> memberTypes{AstName{""}};
+    ClassMemberTypes memberTypes;
     // The type of the class's constructor (the `__call` metamethod on the
     // class value). Blocked until `__init`'s signature is known, if the class
     // defines `__init` or a primary constructor; otherwise resolved eagerly to
@@ -97,18 +116,6 @@ struct ClassDeclRecord
     // read may share its name.
     DenseHashMap<const AstExprFunction*, TypeId> classValueMethodTypes{nullptr};
 
-    // Luwu Traits (rfcs/classes/traits.md): the types of the `static` members, which `memberTypes` doesn't have: a static
-    // member may share its name with an object field
-    DenseHashMap<AstName, TypeId> staticMemberTypes{AstName{""}};
-
-    // Luwu Traits (rfcs/classes/traits.md): the types of a trait's scoped members, which may share their names with
-    // unscoped ones
-    DenseHashMap<AstName, TypeId> scopedMemberTypes{AstName{""}};
-
-    // Luwu Traits (rfcs/classes/traits.md): the types of a trait's `inherit(traits)` members, which may share their names
-    // with object fields
-    DenseHashMap<AstName, TypeId> traitsMemberTypes{AstName{""}};
-
     // Luwu Traits (rfcs/classes/traits.md): the types of the class or trait value's own metamethods (`function
     // __tostring(Self)`), which are in the value's metatable rather than members
     DenseHashMap<AstName, TypeId> valueMetamethodTypes{AstName{""}};
@@ -122,6 +129,17 @@ struct ClassDeclRecord
 
     size_t outerTypeParamCount = 0;
     size_t outerTypePackParamCount = 0;
+
+    // Luwu Tags (rfcs/tags.md): for the `with` body of one tag, that tag's type. Null for every other declaration.
+    TypeId bodyOfTag = nullptr;
+    // the type of `Self` in that body's class methods (`function make(Self)`): the constructor, or the tag when it holds nothing
+    TypeId bodyOfTagValue = nullptr;
+
+    // the type of `self` in the declaration's functions
+    TypeId selfType() const
+    {
+        return bodyOfTag ? bodyOfTag : ty;
+    }
 
     // the generics the class declares, without its outer classes'
     std::vector<GenericTypeDefinition> ownTypeParams() const;
@@ -751,6 +769,12 @@ private:
     void attachDeclarationComments(TypeId ty, const Location& declaration);
     // Luwu doc references: the comments around a declaration as metadata (`comments`), or null when there are none
     std::shared_ptr<TypeMetadataTable> declarationComments(const Location& declaration);
+
+    // Luwu Tags (rfcs/tags.md): `self` and `Self` in the `with` body of one tag are that tag
+    void bindTagBodySelf(const ScopePtr& bodyScope, const AstStatClass* statClass, ClassDeclRecord* record);
+    // Luwu Tags (rfcs/tags.md): types a call on a tag whose `with` body has a `__wrap`. It runs `__wrap` with the same
+    // arguments and returns a tag. TypeChecker2 checks that what `__wrap` returns fits the tag's field.
+    void bindTagWrapConstructor(const AstStatClass* statClass, const ClassDeclRecord* record, const AstClassMethod& method, TypeId signature);
     ControlFlow visit(const ScopePtr& scope, AstStatDeclareExternType* declaredExternType);
     ControlFlow visit(const ScopePtr& scope, AstStatDeclareFunction* global);
     ControlFlow visit(const ScopePtr& scope, AstStatClass* statClass);

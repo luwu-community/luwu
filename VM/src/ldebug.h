@@ -43,6 +43,8 @@ LUAI_FUNC l_noret luaG_globdestructureerror(lua_State* L, const TValue* value, c
 // Luwu structured runtime errors: `target` is the readonly table, when the raise site has it
 LUAI_FUNC l_noret luaG_readonlyerror(lua_State* L, const TValue* target = NULL);
 LUAI_FUNC l_noret luaG_privateaccesserror(lua_State* L, const TValue* p2, const Class* classdef);
+// Luwu Tags (rfcs/tags.md): luaG_privateaccesserror for a member of the tag `tag`
+LUAI_FUNC l_noret luaG_privatetagaccesserror(lua_State* L, const TValue* p2, const TValue* tag);
 LUAI_FUNC l_noret luaG_constassignerror(lua_State* L, const TValue* object, const TValue* key);
 LUAI_FUNC l_noret luaG_blockedinitaccesserror(lua_State* L, const Class* classdef);
 // Luwu Classes (rfcs/classes): what `class.isinstance` raises for a second argument that isn't a class
@@ -59,7 +61,8 @@ LUAI_FUNC l_noret luaG_missingargumenterror(lua_State* L, int narg, const char* 
 // Luwu structured runtime errors: `width` bits from bit `field` on aren't all in a number that has `bits` bits
 LUAI_FUNC l_noret luaG_bitfielderror(lua_State* L, double field, double width, int bits);
 LUAI_FUNC l_noret luaG_assertionerror(lua_State* L, const TValue* message);
-LUAI_FUNC l_noret luaG_privateconstructorerror(lua_State* L, const Class* classdef);
+// `owner` is the class or tag whose constructor is private, and `name` is its name
+LUAI_FUNC l_noret luaG_privateconstructorerror(lua_State* L, const TValue* owner, const TString* name);
 // Luwu Traits (rfcs/classes/traits.md): a class method (`function f(Self)`) called with something other than its class as `Self`
 LUAI_FUNC l_noret luaG_classmethoderror(lua_State* L, const TValue* self, const Class* expected, const TString* methodName);
 LUAI_FUNC l_noret luaG_selfclasserror(lua_State* L, const TValue* self, const Class* expected, const TString* methodName, bool selfCall);
