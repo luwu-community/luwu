@@ -455,9 +455,9 @@ do
         return match v
             case "p" | "patch" | -1 then "literal"
             case nil then "nil"
-            case none then "none"
+            case is none then "none"
             case true | false then "boolean"
-            case string | function then "string or function"
+            case is string | function then "string or function"
             case kinds.point | Circle then "shape"
             case const n is number when n > 10 then `big {n}`
             case const kinds then `other {type(kinds)}`
@@ -466,6 +466,18 @@ do
     assert(label(false) == "boolean" and label("x") == "string or function" and label(print) == "string or function")
     assert(label(Point(1, 2)) == "shape" and label(Circle(1)) == "shape" and label(11) == "big 11" and label(3) == "other number")
     assert(kinds.point == Point)
+end
+
+-- `const` and `local` bind a builtin type's name
+do
+    local function named(v: unknown): unknown
+        return match v
+            case function then "function"
+            case const string is number then string + 1
+            case local none when none == "x" then none
+            case const table then table
+    end
+    assert(named(print) == "function" and named(1) == 2 and named("x") == "x" and named(true) == true)
 end
 
 -- `case local name` can be assigned without changing the subject

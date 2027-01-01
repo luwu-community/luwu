@@ -25,6 +25,7 @@ using namespace Luau;
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md)
 LUAU_FASTFLAG(LuauIndexingIntoErrorGivesError)
+LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTINT(LuauSolverConstraintLimit)
 
 TEST_SUITE_BEGIN("TypeInferMatch");
@@ -1025,7 +1026,7 @@ TEST_CASE_FIXTURE(ClassesFixture, "patterns_without_is_and_bindings_with_a_keywo
             match v
             case "a" | "b" then
                 return "letter"
-            case string then
+            case is string then
                 return v
             case kinds.point then
                 return tostring(v.x)
@@ -1117,6 +1118,110 @@ TEST_CASE_FIXTURE(ClassesFixture, "a_case_name_that_is_taken_is_an_error")
     CHECK_EQ(tryParse("match 1\ncase Vector3 then\n    print(1)\nend\n").errors.size(), 0);
 }
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a builtin type's name needs `is` in a pattern, or `const` to
+// bind it. The arm is checked as if it had the `is`.
+TEST_CASE_FIXTURE(BuiltinsFixture, "a_builtin_type_after_case_needs_is")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuauIntegerType2, true},
+    };
+
+    for (const char* name :
+         {"string",
+          "number",
+          "integer",
+          "boolean",
+          "buffer",
+          "vector",
+          "table",
+          "thread",
+          "userdata",
+          "object",
+          "class",
+          "trait",
+          "none"})
+    {
+        auto source = [&](const std::string& pattern)
+        {
+            return "local v: unknown = 1\nmatch v\ncase " + pattern + " then\n    print(" + name + ")\nend\nprint(v)\n";
+        };
+        INFO(name);
+
+        CheckResult result = check(source(name));
+        LUAU_REQUIRE_ERROR_COUNT(1, result);
+        CHECK(get<SyntaxError>(result.errors[0]));
+
+        ParseResult parsed = tryParse(source(name));
+        REQUIRE_EQ(parsed.errors.size(), 1);
+        const ParseError& error = parsed.errors[0];
+        CHECK_EQ(error.getLocation(), Location{{2, 5}, {2, 5 + unsigned(strlen(name))}});
+        CHECK_NE(error.getMessage().find(std::string("'case is ") + name + "'"), std::string::npos);
+        CHECK_NE(error.getMessage().find(std::string("'case const ") + name + "'"), std::string::npos);
+        REQUIRE_EQ(error.getFixes().size(), 2);
+        CHECK_EQ(error.getFixes()[0].replacement, "is ");
+        CHECK_EQ(error.getFixes()[1].replacement, "const ");
+
+        for (const char* keyword : {"is ", "const ", "local "})
+            CHECK(tryParse(source(std::string(keyword) + name)).errors.empty());
+    }
+
+    // alternatives take one `is` before the first
+    for (const char* pattern : {"nil | string", "string | nil", "string | number", "1 | 2 | none", "string | function"})
+    {
+        std::string source = std::string("local v: unknown = 1\nmatch v\ncase ") + pattern + " when v then\n    print(v)\nend\n";
+        INFO(source);
+        CheckResult result = check(source);
+        LUAU_REQUIRE_ERROR_COUNT(1, result);
+
+        ParseResult parsed = tryParse(source);
+        REQUIRE_EQ(parsed.errors.size(), 1);
+        REQUIRE_EQ(parsed.errors[0].getFixes().size(), 1);
+        CHECK_EQ(parsed.errors[0].getFixes()[0].replacement, "is ");
+        CHECK_EQ(parsed.errors[0].getFixes()[0].range, Location{{2, 5}, {2, 5}});
+        CHECK(tryParse(std::string("match 1\ncase is ") + pattern + " then\nend\n").errors.empty());
+    }
+
+    // patterns that can't name a variable, and types that can
+    for (const char* pattern : {"nil", "true | false", "-1", "'text'", "function", "function | nil", "any", "unknown"})
+    {
+        CAPTURE(pattern);
+        CHECK(tryParse(std::string("match 1\ncase ") + pattern + " then\nend\n").errors.empty());
+    }
+
+    // the name was meant as a variable, as a library, or as a test that narrows
+    for (const char* body : {"print(number + 1)", "print(string.rep('x', 2))", "print(#v)"})
+    {
+        std::string type = std::string(body).find("number") == std::string::npos ? "string" : "number";
+        std::string source = "local v: unknown = 1\nlocal s = match v\n    case " + type + " then " + body + "\n    else nil\nprint(s)\n";
+        INFO(source);
+        LUAU_REQUIRE_ERROR_COUNT(1, check(source));
+    }
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "typing_builtin_types_without_is")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    checkTypewriting(
+        *this, kTypewriterBefore, "match maybe()\ncase is nil | number then\n    print(1)\ncase const number then\n    print(number)\nend", kTypewriterAfter
+    );
+
+    // typing an arm with the mistake reports only the mistake
+    for (bool autocompleteEnd : {true, false})
+    {
+        for (const char* text :
+             {"match maybe()\ncase number then\n    print(number + 1)\ncase nil | string then\n    print(2)\nend",
+              "local label = match maybe()\n    case number | nil then \"small\"\n    case none then none\n    else 2"})
+            CHECK_EQ(typewrite(*this, kTypewriterBefore, text, kTypewriterAfter, autocompleteEnd, {"is a builtin"}), "");
+    }
+}
+
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `is` is optional after `case`, and a pattern written with
 // it means the same
 TEST_CASE_FIXTURE(ClassesFixture, "patterns_with_is_narrow_like_the_ones_without")
@@ -1145,7 +1250,7 @@ TEST_CASE_FIXTURE(ClassesFixture, "patterns_with_is_narrow_like_the_ones_without
                 match v
                 case @"a" | "b" then
                     return "letter"
-                case @string then
+                case is string then
                     return v
                 case @kinds.point then
                     return tostring(v.x)
@@ -1316,7 +1421,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "typing_patterns_without_is")
     checkTypewriting(
         *this,
         kTypewriterBefore,
-        "local label = match maybe()\n    case 1 | 2 then \"small\"\n    case number then \"big\"\n    case const other then tostring(other)",
+        "local label = match maybe()\n    case 1 | 2 then \"small\"\n    case is number then \"big\"\n    case const other then tostring(other)",
         kTypewriterAfter
     );
     checkTypewriting(

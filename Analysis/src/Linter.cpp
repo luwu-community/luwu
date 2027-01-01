@@ -1176,6 +1176,15 @@ private:
     }
 };
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): whether `node` declares a name that a pattern can't bind, like
+// the one in `case string`. The parser reported it and declares it with no value.
+static bool declaresReportedCaseName(AstNode* node)
+{
+    AstStatLocal* declaration = node->as<AstStatLocal>();
+    return declaration && declaration->vars.size == 1 && declaration->vars.data[0]->isCaseBinding && declaration->values.size == 1 &&
+           declaration->values.data[0]->is<AstExprError>();
+}
+
 class LintLocalHygiene : AstVisitor
 {
 public:
@@ -1255,6 +1264,9 @@ private:
             if (l.first->name == kParseNameError)
                 continue;
 
+            if (l.second.defined && declaresReportedCaseName(l.second.defined))
+                continue;
+
             // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `case` name over another binding was meant as a
             // test, which says more than the binding being unused or shadowing
             if (l.first->isCaseBinding && !l.first->hasPatternKeyword && reportCaseBindingShadow(l.first))
@@ -1296,7 +1308,8 @@ private:
         for (auto& l : locals)
         {
             bool earlier = !declared || l.first->location.begin < declared->location.begin;
-            if (l.first->name == "none" && earlier)
+            bool reported = l.second.defined && declaresReportedCaseName(l.second.defined);
+            if (l.first->name == "none" && earlier && !reported)
                 declared = l.first;
         }
 
@@ -4941,6 +4954,9 @@ private:
 
     bool visit(AstStatLocal* node) override
     {
+        if (declaresReportedCaseName(node))
+            return true;
+
         for (AstLocal* local : node->vars)
         {
             if (local->isCaseBinding && !local->hasPatternKeyword)

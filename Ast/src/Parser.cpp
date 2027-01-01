@@ -7017,13 +7017,60 @@ AstExpr* Parser::parseMatchPatternExpr(AstExpr* value, AstLocal* subject, const 
     // a `case` arm's pattern is inside a `match`, which already said when the feature is off
     if (!subject)
         checkLuwuFeature(lexer.current().location, kPatternFeature, FFlag::DebugLuwuMatchExpressions);
+    size_t errorsBefore = parseErrors.size();
     Pattern pattern = parsePattern(/* ofExpression= */ value != nullptr);
+    if (parseErrors.size() == errorsBefore)
+        reportBuiltinWithoutIs(pattern, /* afterCase= */ true);
     return buildMatchPattern(value, subject, pattern, start);
 }
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `case string` and `case nil | string`. A builtin type's
+// name needs `is` because it could also be a variable. The pattern still tests the type. The name is declared too, so
+// code that meant to bind it has no second error where it's used.
+void Parser::reportBuiltinWithoutIs(const Pattern& pattern, bool afterCase)
+{
+    bool hasKeyword = pattern.keywordLocation.begin != pattern.keywordLocation.end;
+    if (hasKeyword || skippingAlternatives)
+        return;
+
+    const PatternAlternative* builtin = nullptr;
+    for (const PatternAlternative& alternative : pattern.alternatives)
+    {
+        if (!builtin && alternative.builtin.value)
+            builtin = &alternative;
+    }
+    if (!builtin)
+        return;
+
+    Name name(builtin->builtin, builtin->location);
+    namesAfterPipe.push_back(name);
+    if (pattern.alternatives.size() == 1)
+    {
+        reportTakenPatternName(PatternName{name, afterCase, /* tested= */ false}, "a builtin");
+        return;
+    }
+
+    // a name that binds has no alternatives, so `const` isn't a fix here
+    bool isFirst = builtin == &pattern.alternatives.front();
+    const char* text = name.name.value;
+    report(
+        name.location,
+        // prose: quick fix added
+        "Did you mean '%sis %s%s%s'? '%s' is a builtin and needs one 'is' before the first alternative",
+        afterCase ? "case " : "",
+        isFirst ? "" : "... | ",
+        text,
+        isFirst ? " | ..." : "",
+        text
+    );
+    Position start = pattern.alternatives.front().location.begin;
+    addEditToReported(name.location, Location(start, start), "is ");
+}
+
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): whether a pattern written without its `is` starts at
-// a place that can also bind a name. A literal, `nil`, `none`, a primitive tag, and a name with a `.`, `(`, or `{` after
-// it start one. Any other name binds. A tag before `is` (`string is Cat`) is a name that checkPatternName reports.
+// a place that can also bind a name. A literal, `nil`, and a name with a `.`, `(`, or `{` after it start one. So do `none`
+// and a primitive tag, which reportBuiltinWithoutIs reports. Any other name binds. A tag before `is` (`string is Cat`) is
+// a name that checkPatternName reports.
 bool Parser::patternWithoutKeywordFollows()
 {
     const Lexeme& current = lexer.current();
@@ -7221,6 +7268,9 @@ Parser::PatternAlternative Parser::parsePatternAlternative()
     // `x is nil` and `x is none` compare with the value; type() can't tell `none` from other symbols
     if (std::optional<AstExpr*> nothing = parseNothingValue())
     {
+        AstExprGlobal* none = (*nothing)->as<AstExprGlobal>();
+        if (none && none->name == nameNone)
+            alternative.builtin = none->name;
         alternative.operand = *nothing;
         alternative.location = (*nothing)->location;
         return alternative;
@@ -7237,6 +7287,8 @@ Parser::PatternAlternative Parser::parsePatternAlternative()
     {
         alternative.tag = tag;
         alternative.location = lexer.current().location;
+        if (lexer.current().type == Lexeme::Name)
+            alternative.builtin = AstName(lexer.current().name);
         nextLexeme();
         return alternative;
     }

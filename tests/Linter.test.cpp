@@ -3372,6 +3372,22 @@ return f, g
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `case` name over a global was meant as a test.
 // LocalShadow reports one the module assigns and BuiltinShadow a builtin, each instead of the usual message. With
 // `const`, the name shadows on purpose and gets the usual message.
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a builtin type's name without `is` is a parse error, which
+// the lints about the name don't repeat
+TEST_CASE_FIXTURE(BuiltinsFixture, "CaseBuiltinTypeWithoutIs")
+{
+    ScopedFastFlag matchExpressions{FFlag::DebugLuwuMatchExpressions, true};
+
+    for (const char* pattern : {"string", "number", "none", "nil | boolean"})
+    {
+        CAPTURE(pattern);
+        LintResult result = lint(std::string("local function f(v)\n    return match v\n        case ") + pattern + " then 1\n        else 2\nend\nreturn f\n");
+        for (const LintWarning& warning : result.warnings)
+            CHECK_EQ(warning.text, "");
+        CHECK(result.errors.empty());
+    }
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "CaseBindingShadows")
 {
     ScopedFastFlag matchExpressions{FFlag::DebugLuwuMatchExpressions, true};

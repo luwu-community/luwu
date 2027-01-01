@@ -603,6 +603,8 @@ private:
         bool isTrait = false;
         // The name `type(value)` gives
         std::optional<std::string> tag;
+        // The name of a builtin type or `none`, when the alternative is only that name. It needs an `is` before it.
+        AstName builtin;
     };
     // `is <alternatives>`, `is not <alternatives>` or `implements <traits>`
     struct Pattern
@@ -626,13 +628,14 @@ private:
     AstExpr* parseMatchPatternExpr(AstExpr* value, AstLocal* subject, const Location& start);
     Pattern parsePattern(bool ofExpression);
     void parsePatternAlternatives(Pattern& pattern);
+    void reportBuiltinWithoutIs(const Pattern& pattern, bool afterCase);
     PatternAlternative parsePatternAlternative();
     PatternAlternative parseTraitAlternative();
     bool patternAlternativeFollows(const Pattern& pattern, bool& implements);
     bool nameBeforePatternFollows();
     void skipNameAfterPipe(const Pattern& pattern, const Location& pipe);
     void skipKeywordAfterPipe(const Pattern& pattern, bool reported);
-    // The names a pattern wrongly binds after a `|`. Each was reported when it was read.
+    // The names a pattern wrongly binds after a `|`, and the builtin types it names without `is`. Each was reported.
     std::vector<Name> namesAfterPipe;
     void declareNamesAfterPipe(std::vector<AstIfClause>& chain);
     AstIfClause makeCaseBinding(

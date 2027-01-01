@@ -3372,7 +3372,8 @@ TEST_CASE("prettyPrint_patterns_without_is_and_binding_keywords")
 local function f(v)
     return match v
         case 1 | "uno" | "one" then 1
-        case nil | kinds.point | string then 2
+        case nil | kinds.point | function then 2
+        case is nil | string then 3
         case const n is number then n
         case local  other when other then other
         case const rest then rest
