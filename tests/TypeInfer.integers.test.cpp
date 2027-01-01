@@ -9,7 +9,11 @@
 
 using namespace Luau;
 
+LUAU_FASTFLAG(DebugLuwuUnicodeText)
 LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(LuwuDestructuring)
+LUAU_FASTFLAG(LuwuDoExpr)
+LUAU_FASTFLAG(LuwuIfLocal)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(LuwuDeclareStatements)
@@ -19,6 +23,8 @@ LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(LuwuTraits)
+LUAU_FASTFLAG(DebugLuwuMatchExpressions)
+LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 
 namespace
 {
@@ -611,6 +617,94 @@ local d = math.maxinteger
     LUAU_REQUIRE_NO_ERRORS(lua);
 }
 
+// Luwu Text: `collections.Text` while Unicode text is off names the flag instead of a missing key
+TEST_CASE_FIXTURE(IntegersFixture, "disabled_collections_text_names_its_flags")
+{
+    ScopedFastFlag collections{FFlag::DebugLuwuBuiltinClasses, true};
+    ScopedFastFlag traits{FFlag::LuwuTraits, true};
+    ScopedFastFlag unicode{FFlag::DebugLuwuUnicodeText, false};
+
+    CheckResult result = check(R"(
+local text = collections.Text()
+)");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    const UnknownProperty* error = get<UnknownProperty>(result.errors[0]);
+    REQUIRE(error);
+    CHECK_EQ(error->key, "Text");
+    CHECK_EQ(error->disabledFlags, std::vector<std::string>{"DebugLuwuUnicodeText"});
+    CHECK(toString(result.errors[0]).find("'collections.Text' is currently disabled") != std::string::npos);
+}
+
+// Luwu Text: `collections.Text` takes strings, Texts and codepoints, and its bytes are a `Vec<u8>`
+TEST_CASE_FIXTURE(IntegersFixture, "collections_text_is_typed_from_its_declaration")
+{
+    ScopedFastFlag collections{FFlag::DebugLuwuBuiltinClasses, true};
+    ScopedFastFlag traits{FFlag::LuwuTraits, true};
+    ScopedFastFlag unicode{FFlag::DebugLuwuUnicodeText, true};
+
+    CheckResult result = check(R"(
+local text = collections.Text("héllo", 0x21)
+text:push(collections.Text(" wörld"))
+local first: number?, last: number? = text:find("wö")
+local size: number = #text + text:len()
+local piece: collections.Text = text:sub(2, 3)
+local bytes: collections.Vec<integer.u8> = text:bytes()
+local made: collections.Text = ("naïve"):text()
+local joined: collections.Text = text .. "x" .. 1
+local front: collections.Text = "x" .. text
+local back: collections.Text = collections.Text.from(bytes)
+for position, character in text do
+    local p: number = position
+    local c: string = character
+end
+local popped: string? = text:pop()
+local edited: collections.Text = text:splice("x", 1):set(1, "y"):extend("z", 0x41)
+local drained: collections.Text = text:drain(1, 2)
+local matches: number = text:count("l", 1)
+local view: buffer = text:buffer()
+for position: number, word: collections.Text in text:words(1, 2, "name") do end
+local reserved: collections.Text = collections.Text.presized(64)
+local wrong: number = text:sub(1)
+text:push({})
+local empty: string = text:front()
+)");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 22);
+    CHECK_EQ(result.errors[1].location.begin.line, 23);
+    CHECK_EQ(result.errors[2].location.begin.line, 24);
+}
+
+// Luwu Text: `x is text` narrows to `collections.Text` without importing it, like `x is vec`
+TEST_CASE_FIXTURE(IntegersFixture, "is_text_narrows_to_text")
+{
+    ScopedFastFlag collections{FFlag::DebugLuwuBuiltinClasses, true};
+    ScopedFastFlag traits{FFlag::LuwuTraits, true};
+    ScopedFastFlag unicode{FFlag::DebugLuwuUnicodeText, true};
+    ScopedFastFlag match{FFlag::DebugLuwuMatchExpressions, true};
+
+    CheckResult result = check(R"(
+--!strict
+local function f(x: unknown, y: collections.Text | string)
+    if x is text then
+        local t: collections.Text = x
+    end
+    local text = 1
+    if y is text then
+        local t: collections.Text = y
+    else
+        local s: string = y
+    end
+    return text
+end
+local same = typeof(collections.Text()) == "text"
+return f, same
+)");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
 // `concat` takes a Vec or VecDeque of integers of any mode, and `buffer` one of sized integers: an `int` can be a bigint
 TEST_CASE_FIXTURE(IntegersFixture, "collections_of_integers_concat_and_give_buffers")
 {
@@ -634,6 +728,149 @@ local nothing = tables:concat()
     CHECK_EQ(result.errors[0].location.begin.line, 8);
     CHECK(mentions(result.errors[0], "Vec<u8>"));
     CHECK_EQ(result.errors[1].location.begin.line, 10);
+}
+
+// Luwu Integers (rfcs/integers.md): `is int` and `is integer.u8` narrow to the mode, and what didn't match isn't that mode
+TEST_CASE_FIXTURE(IntegersFixture, "integer_patterns_narrow_to_the_mode")
+{
+    // patterns check as `class.isinstance` calls
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        local u64 = integer.u64
+        local function f(n: integer.u64 | int | number)
+            if n is number then
+                local _number: number = n
+            elseif n is int then
+                local _sign: int = integer.signum(n)
+            else
+                local _rest: integer.u64 = n
+            end
+        end
+        local function g(n: integer.u8 | integer.u64)
+            if n is integer.u8 then
+                local _small: integer.u8 = n
+            elseif n is u64 then
+                local _large: integer.u64 = n
+            end
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(IntegersFixture, "typing_integer_patterns")
+{
+    // patterns check as `class.isinstance` calls
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+    };
+
+    const std::string before = "local n: integer.u8 | int = 5u8\n";
+    const std::string after = "\nlocal after = 2\nprint(after)\n";
+
+    checkTypewriting(*this, before, "local a = n is integer.u8", after);
+    checkTypewriting(*this, before, "local b = n is int", after);
+    checkTypewriting(*this, before, "local c = n is not integer.dynamic", after);
+
+    // typing the mistake reports only the mistake
+    for (bool autocompleteEnd : {true, false})
+    {
+        for (const char* text : {"match n\ncase int then\n    print(int)\ncase u8 then\n    print(u8)\nend", "match n\ncase nil | u8 then\n    print(n)\nend"})
+            CHECK_EQ(typewrite(*this, before, text, after, autocompleteEnd, {"is a builtin"}), "");
+    }
+}
+
+// Luwu Integers (rfcs/integers.md): `int` and the names of the sized types need `is` in a pattern, and a sized type needs
+// its library too
+TEST_CASE_FIXTURE(IntegersFixture, "an_integer_type_in_a_pattern_needs_is")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuDestructuring, true},
+    };
+
+    struct Case
+    {
+        const char* pattern;
+        const char* fixed;
+        const char* bound;
+    };
+
+    for (const Case& test : {
+             Case{"int", "is int", "const int"},
+             Case{"u8", "is integer.u8", "const u8"},
+             Case{"i64", "is integer.i64", "const i64"},
+             Case{"Box(int)", "Box(is int)", "Box(const int)"},
+             Case{"Box(u8)", "Box(is integer.u8)", "Box(const u8)"},
+             Case{"Box(Box(nil | u8))", "Box(Box(is nil | integer.u8))", nullptr},
+             Case{"u8 | i8", "is integer.u8 | integer.i8", nullptr},
+             Case{"nil | int", "is nil | int", nullptr},
+             Case{"int | u16 | nil", "is int | integer.u16 | nil", nullptr},
+         })
+    {
+        INFO(test.pattern);
+        const std::string before = "class Box(public value: unknown) end\nlocal v: unknown = 1\nmatch v\ncase ";
+        const std::string after = " then\n    print(v)\nend\n";
+
+        // the names have a declaration even though the pattern is an error
+        std::string uses = " then\n    print(" + std::string(strstr(test.pattern, "u8") ? "u8" : strstr(test.pattern, "i64") ? "i64" : "int") + ")\nend\n";
+        LUAU_REQUIRE_ERROR_COUNT(1, check(before + test.pattern + uses));
+
+        ParseResult parsed = tryParse(before + test.pattern + after);
+        REQUIRE_EQ(parsed.errors.size(), 1);
+
+        const std::vector<ParseError::Fix>& fixes = parsed.errors[0].getFixes();
+        REQUIRE_EQ(fixes.size(), test.bound ? 2 : 1);
+        for (size_t i = 0; i < fixes.size(); ++i)
+        {
+            std::string line = std::string("case ") + test.pattern;
+            REQUIRE_EQ(fixes[i].range.begin.line, 3);
+            unsigned int begin = fixes[i].range.begin.column;
+            line.replace(begin, fixes[i].range.end.column - begin, fixes[i].replacement);
+            CHECK_EQ(line, std::string("case ") + (i == 0 ? test.fixed : test.bound));
+            CHECK(tryParse(before + line.substr(5) + after).errors.empty());
+        }
+    }
+
+    // a declaration of the name hides the type
+    ParseResult hidden = tryParse("local v, u8 = ...\nmatch v\ncase u8 then\nend\n");
+    REQUIRE_EQ(hidden.errors.size(), 1);
+    CHECK_NE(hidden.errors[0].getMessage().find("declared at line 1"), std::string::npos);
+
+    for (const char* pattern : {"is int", "integer.u8", "is integer.u8", "Box(integer.u8)", "Box {u8}", "Box {int}", "u8 is integer.u8"})
+    {
+        CAPTURE(pattern);
+        CHECK(tryParse(std::string("match ...\ncase ") + pattern + " then\nend\n").errors.empty());
+    }
+}
+
+TEST_CASE_FIXTURE(IntegersFixture, "a_declared_type_named_after_a_mode_is_told_apart_from_it")
+{
+    CheckResult result = check(R"(
+        --!strict
+        class i32 end
+        const n: i32 = 5i32
+        const m: integer.i32 = i32()
+        const record: { a: i32 } = { a = 5i32 }
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    for (const TypeError& error : result.errors)
+    {
+        const std::string message = toString(error);
+        CHECK_MESSAGE(message.find("the 'i32' defined on line 3") != std::string::npos, message);
+        CHECK_MESSAGE(message.find("an integer of mode 'i32'") != std::string::npos, message);
+    }
 }
 
 TEST_SUITE_END();

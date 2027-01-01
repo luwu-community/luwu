@@ -7,6 +7,7 @@
 
 #include "lstate.h"
 #include "ltag.h"
+#include "lbytecode.h"
 #include "lstring.h"
 #include "ltable.h"
 #include "lvector.h"
@@ -234,6 +235,18 @@ static LUAU_FORCEINLINE void setobjectmember(lua_State* L, const TValue* t, cons
     luaC_barrier(L, inst, val);
 }
 
+// Luwu Destructuring (rfcs/destructuring.md): raises a NotIndexable about the value `t`, which has no position `written`
+static l_noret notpositional(lua_State* L, const TValue* t, int written, TString* message)
+{
+    // a NotIndexable has the name of what was indexed, the kind of name, the value and the key
+    TValue fields[4];
+    setnilvalue(&fields[0]);
+    setnilvalue(&fields[1]);
+    setobj(L, &fields[2], t);
+    setnvalue(&fields[3], written);
+    luaG_raisewithvalues(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_NOTINDEXABLE, LUWU_NAME_NONE, fields, 4, message);
+}
+
 // Luwu Destructuring (rfcs/destructuring.md): raises that `t` isn't a kind of value that has positions
 static l_noret nopositions(lua_State* L, const TValue* t, int position)
 {
@@ -244,13 +257,7 @@ static l_noret nopositions(lua_State* L, const TValue* t, int position)
         position + 1,
         position + 1
     );
-    // a NotIndexable has the name of what was indexed, the kind of name, the value and the key
-    TValue fields[4];
-    setnilvalue(&fields[0]);
-    setnilvalue(&fields[1]);
-    setobj(L, &fields[2], t);
-    setnvalue(&fields[3], position + 1);
-    luaG_raisewithvalues(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_NOTINDEXABLE, LUWU_NAME_NONE, fields, 4, message);
+    notpositional(L, t, position + 1, message);
 }
 
 // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): reads the member at `offset` of a
@@ -289,10 +296,51 @@ void luaV_getpositional(lua_State* L, const TValue* t, int position, StkId val)
         return;
     }
 
+    int written = position == LBC_POSITION_ZERO ? 0 : position + 1;
+
+    // Luwu Tags (rfcs/tags.md): `.0` and the first position read a tag's field, privacy included
+    if (ttistag(t))
+    {
+        TString* field = luaY_field(L->global, tagid(t));
+        if (!field)
+        {
+            const char* name = getstr(luaY_name(L->global, tagid(t)));
+            notpositional(L, t, written, luaG_errortext(L, "Tag '%s' has no positions: it has no field", name));
+        }
+
+        if (written > 1)
+            luaG_raisemember(
+                L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_MISSINGMEMBER, t, luaG_errortext(L, "%d", written),
+                luaG_errortext(L, "Tags only have position '.0'; did you mean '.0' instead?")
+            );
+
+        TValue key;
+        setsvalue(L, &key, field);
+        luaV_gettable(L, t, &key, val);
+        return;
+    }
+
+    if (written == 0 && ttisobject(t))
+        luaG_raiseclassmember(
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_MISSINGMEMBER, objectvalue(t)->lclass, luaS_newliteral(L, "0"),
+            luaG_errortext(L, "Attempt to access a tag-only field on an object; did you mean position '.1' instead?")
+        );
+    if (written == 0)
+        notpositional(L, t, written, luaG_errortext(L, "Can't read '.0' of a %s; only a tag has a '.0'", luaT_objtypename(L, t)));
+
     if (LUAU_UNLIKELY(FFlag::LuwuClasses && ttisobject(t)))
     {
         Object* inst = objectvalue(t);
         Class* lco = inst->lclass;
+
+        // Luwu bundles: a bundle's positions are its values
+        if (luaR_isbundle(inst))
+        {
+            TValue key;
+            setnvalue(&key, double(position + 1));
+            luaR_getbundleposition(L, inst, &key, val);
+            return;
+        }
 
         // a class without a primary constructor or positions has -1
         if (position >= lco->objectpositioncount)
@@ -302,7 +350,11 @@ void luaV_getpositional(lua_State* L, const TValue* t, int position, StkId val)
         uint32_t offset = lco->objectpositions[position];
         LUAU_ASSERT(offset != UINT32_MAX);
         if (LUAU_UNLIKELY(luaR_needsaccesscheck(lco, offset)))
-            luaR_checkprivateaccessat(L, lco, offset);
+        {
+            TValue key;
+            setsvalue(L, &key, lco->members[offset].name);
+            luaR_checkobjectread(L, &key, inst, isLua(L->ci) ? clvalue(L->ci->func) : luaR_accessor(L), offset);
+        }
         setobj2s(L, val, luaR_lookupmemberatoffset(inst, offset));
         return;
     }
@@ -823,6 +875,12 @@ int luaV_equalval(lua_State* L, const TValue* t1, const TValue* t2)
 
 void luaV_concat(lua_State* L, int total, int last)
 {
+    // Luwu Text: `text .. a .. b` adds the operands to the Text in place without joining them into a string first. The
+    // Text is already where the result goes.
+    StkId first = L->base + last - total + 1;
+    if (ttisobject(first) && objectvalue(first)->storagekind == LUAR_STORAGE_TEXT && luaR_textappend(L, objectvalue(first), first + 1, total - 1))
+        return;
+
     do
     {
         StkId top = L->base + last + 1;

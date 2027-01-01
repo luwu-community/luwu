@@ -135,6 +135,13 @@ struct LintWarning
         Code_FinalFunction = 98,           // Luwu: a function that `final function` would hoist
         Code_MisplacedTraitFunction = 99,  // Luwu: `final function` with a `self` parameter outside a trait
         Code_LuwuOnlyAttribute = 100,       // Luwu: a Luwu-only attribute (`@noinline`) in a `.luau` or `.lua` file
+        Code_ArmPositionRead = 101,        // Luwu: `case err is NotFound then err.1`, a position the pattern could bind
+        Code_MatchTryField = 102,          // Luwu: `match (try e).value`, which can match on the `try` instead
+        Code_BroadCatch = 103,             // Luwu: `catch err then`, which takes every failure and no bug
+        Code_CatchNotExhaustive = 104,     // Luwu: `catch err implements Error then` without an arm for the values that aren't an `Error`
+        Code_CatchUncatchable = 105,       // Luwu: an arm for a class that implements `Error.Uncatchable`, which never runs
+        Code_CatchBug = 106,               // Luwu: `catch Error.NotIndexable then`, an error that's nearly always a bug
+        Code_CatchInterrupt = 107,         // Luwu: `catch err when err is Error.Interrupt then`, where only `catch err is Error.Interrupt` takes one
 
         Code__Count
     };
@@ -301,6 +308,13 @@ inline constexpr const char* kWarningNames[] = {
     "FinalFunction",
     "MisplacedTraitFunction",
     "LuwuOnlyAttribute",
+    "ArmPositionRead",
+    "MatchTryField",
+    "BroadCatch",
+    "CatchNotExhaustive",
+    "CatchUncatchable",
+    "CatchBug",
+    "CatchInterrupt",
 };
 // clang-format on
 

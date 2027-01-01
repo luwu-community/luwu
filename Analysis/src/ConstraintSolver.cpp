@@ -1,6 +1,8 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/ConstraintSolver.h"
 
+#include "Luau/BuiltinDefinitions.h"
+
 #include "Luau/Anyification.h"
 #include "Luau/ApplyTypeFunction.h"
 #include "Luau/AstUtils.h"
@@ -2821,8 +2823,15 @@ bool ConstraintSolver::tryDispatch(const HasPropConstraint& c, NotNull<const Con
         }
     }
 
+    if (c.patternSubject && isBlocked(*c.patternSubject))
+        return block(*c.patternSubject, constraint);
+
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): in a table pattern, the members of a known union that
+    // have the key say what it holds
+    bool inConditional = c.patternSubject ? mayHaveAnyKey(*c.patternSubject) : c.inConditional;
+
     // It doesn't matter whether this type came from an indexer or not.
-    auto [blocked, result, _isIndex] = lookupTableProp(constraint, subjectType, c.prop, c.context, c.inConditional, c.suppressSimplification);
+    auto [blocked, result, _isIndex] = lookupTableProp(constraint, subjectType, c.prop, c.context, inConditional, c.suppressSimplification);
     if (!blocked.empty())
     {
         for (TypeId blocked : blocked)
@@ -2831,9 +2840,28 @@ bool ConstraintSolver::tryDispatch(const HasPropConstraint& c, NotNull<const Con
         return false;
     }
 
+    // The test of a key can add the key to the members that don't have it (`Join & { read reason: ~nil }`).
+    // Intersecting with what the type said about the key before the test removes that.
+    if (c.patternSubject && result && !inConditional && follow(*c.patternSubject) != subjectType)
+    {
+        TablePropLookupResult declared =
+            lookupTableProp(constraint, follow(*c.patternSubject), c.prop, c.context, inConditional, c.suppressSimplification);
+        if (!declared.blockedTypes.empty())
+        {
+            for (TypeId blocked : declared.blockedTypes)
+                block(blocked, constraint);
+
+            return false;
+        }
+
+        if (declared.propType)
+            result = simplifyIntersection(constraint->scope, constraint->location, *declared.propType, *result);
+    }
+
     // Luwu: nothing says what the keys of a value narrowed to `table` hold
-    bool readsPlainTable = isPrim(subjectType, PrimitiveType::Table) && c.context == ValueContext::RValue;
-    TypeId found = result.value_or(readsPlainTable ? builtinTypes->unknownType : builtinTypes->anyType);
+    bool isPlainTable = isPrim(subjectType, PrimitiveType::Table) && c.context == ValueContext::RValue;
+    bool holdsUnknown = c.patternSubject || isPlainTable;
+    TypeId found = result.value_or(holdsUnknown ? builtinTypes->unknownType : builtinTypes->anyType);
     if (std::optional<TypeId> signature = methodSignatureInItsBody(found, constraint))
         found = *signature;
 
@@ -2890,6 +2918,9 @@ bool ConstraintSolver::tryDispatchHasIndexer(
     LUAU_ASSERT(get<BlockedType>(resultType));
     LUAU_ASSERT(canMutate(resultType, constraint));
 
+    const HasIndexerConstraint* indexerRead = get<HasIndexerConstraint>(*constraint);
+    const bool inTablePattern = indexerRead && indexerRead->inTablePattern;
+
     if (get<AnyType>(subjectType))
     {
         bind(constraint, resultType, builtinTypes->anyType);
@@ -2932,6 +2963,12 @@ bool ConstraintSolver::tryDispatchHasIndexer(
         {
             unify(constraint, indexType, indexer->indexType);
             bind(constraint, resultType, indexer->indexResultType);
+            return true;
+        }
+
+        if (inTablePattern)
+        {
+            bind(constraint, resultType, builtinTypes->unknownType);
             return true;
         }
 
@@ -3037,10 +3074,10 @@ bool ConstraintSolver::tryDispatchHasIndexer(
 
         return true;
     }
-    else if (isPrim(subjectType, PrimitiveType::Table))
+    else if (isPrim(subjectType, PrimitiveType::Table) || inTablePattern)
     {
         // Luwu: nothing says what the keys of a value narrowed to `table` hold
-        bind(constraint, resultType, builtinTypes->unknownType);
+        bind(constraint, resultType, get<NeverType>(subjectType) ? builtinTypes->neverType : builtinTypes->unknownType);
         return true;
     }
 
@@ -3129,16 +3166,25 @@ bool ConstraintSolver::tryDispatchPositional(
     if (const UnionType* union_ = get<UnionType>(subjectType))
     {
         for (TypeId option : union_)
-            options.push_back(positionalObjectType(option));
+            options.push_back(option);
     }
     else
     {
-        options.push_back(positionalObjectType(subjectType));
+        options.push_back(subjectType);
     }
 
     std::vector<TypeId> results;
     for (TypeId option : options)
     {
+        // Luwu bundles: a bundle's positions are its class's type arguments, and an intersection reads its bundles'. It
+        // reads the whole intersection, before positionalObjectType keeps only its first class.
+        if (std::optional<TypeId> read = readBundlePosition(builtinTypes, NotNull{arena}, option, position))
+        {
+            results.push_back(*read);
+            continue;
+        }
+
+        option = positionalObjectType(option);
         if (get<AnyType>(option))
         {
             results.push_back(builtinTypes->anyType);
@@ -4794,6 +4840,12 @@ TablePropLookupResult ConstraintSolver::lookupTableProp(
             if (res.propType)
                 return res;
         }
+
+        // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a table pattern tests whether the key is
+        // there. It doesn't make a parameter without an annotation a table with that key.
+        const HasPropConstraint* read = get<HasPropConstraint>(*constraint);
+        if (read && read->patternSubject)
+            return {{}, builtinTypes->unknownType};
 
         NotNull<Scope> scope{ft->scope};
 

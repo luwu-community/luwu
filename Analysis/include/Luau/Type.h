@@ -887,6 +887,10 @@ struct ExternType
     // `implementedTraits`
     bool isVariant = false;
 
+    // Luwu try expressions (rfcs/control-flow/try-catch.md): whether the default of the class's own `blame` field is an
+    // `Error.Blame.Interrupt`, or nothing when it declares no `blame`. The field's type is the whole enum `Error.Blame`.
+    std::optional<bool> blamesInterrupt;
+
     // Luwu Tags (rfcs/tags.md): the tag is declared in a function or block, or the class in a function or loop, and is new
     // each time the declaration runs. A value of this type may hold another run's tag or be an object of another run's
     // class. A check that fails doesn't rule the type out.

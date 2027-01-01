@@ -768,13 +768,17 @@ bb_bytecode_1:
   STORE_TVALUE R6, %16
   STORE_TVALUE R8, %16
   STORE_TVALUE R9, %16
-  SET_SAVEDPC 9u
-  CONCAT R8, 2u
-  %24 = LOAD_TVALUE R8
-  STORE_TVALUE R7, %24
-  CHECK_GC
-  JUMP_IF_TRUTHY R7, bb_bytecode_2, bb_4
-bb_4:
+  CHECK_TAG R3, tobject, bb_fallback_4
+  %24 = LOAD_POINTER R3
+  CHECK_STORAGE %24, 32i, bb_fallback_4
+  TEXT_PUSH %24, R9, 1i, bb_fallback_4
+  STORE_SPLIT_TVALUE R7, tobject, %24
+  JUMP bb_5
+bb_5:
+; in regs: R0, R1, R2, R3, R5, R6, R7
+; out regs: R0, R1, R2, R3, R5, R6, R7
+  JUMP_IF_TRUTHY R7, bb_bytecode_2, bb_6
+bb_6:
 ; in regs: R0, R1, R2, R3, R5, R6
 ; out regs: R0, R1, R2, R3, R5, R6, R7
   implicit CHECK_SAFE_ENV exit(10)
@@ -785,42 +789,51 @@ bb_bytecode_2:
 ; out regs: R0, R1, R2, R3, R5, R6, R7, R8
   implicit CHECK_SAFE_ENV exit(12)
   SET_SAVEDPC 13u
-  %32 = NEW_TABLE 0u, 1u
-  STORE_POINTER R8, %32
+  %41 = NEW_TABLE 0u, 1u
+  STORE_POINTER R8, %41
   STORE_TAG R8, ttable
   CHECK_GC
   GET_CACHED_IMPORT R9, K3 (nil), 1075838976u ('assert'), 15u
-  %40 = LOAD_POINTER R8
-  %41 = GET_SLOT_NODE_ADDR %40, 16u, K4 ('x')
-  CHECK_SLOT_MATCH %41, K4 ('x'), bb_fallback_5
-  CHECK_READONLY %40, bb_fallback_5
-  %44 = LOAD_TVALUE R9
-  STORE_TVALUE %41, %44, 0i
-  BARRIER_TABLE_FORWARD %40, R9, undef
-  JUMP bb_6
-bb_6:
+  %49 = LOAD_POINTER R8
+  %50 = GET_SLOT_NODE_ADDR %49, 16u, K4 ('x')
+  CHECK_SLOT_MATCH %50, K4 ('x'), bb_fallback_7
+  CHECK_READONLY %49, bb_fallback_7
+  %53 = LOAD_TVALUE R9
+  STORE_TVALUE %50, %53, 0i
+  BARRIER_TABLE_FORWARD %49, R9, undef
+  JUMP bb_8
+bb_8:
 ; in regs: R0, R1, R2, R3, R5, R6, R7, R8
 ; out regs: R0, R1, R2, R3
   implicit CHECK_SAFE_ENV exit(18)
   CHECK_TRUTHY R5, R5, exit(19)
-  JUMP bb_8
-bb_8:
+  JUMP bb_10
+bb_10:
 ; in regs: R0, R1, R2, R3
 ; out regs: R0, R1, R2, R3
   CHECK_GC
-  %64 = LOAD_DOUBLE R1
-  %65 = LOAD_DOUBLE R3
-  %66 = ADD_NUM %65, 1
-  STORE_DOUBLE R3, %66
-  JUMP_CMP_NUM %66, %64, le, bb_bytecode_1, bb_bytecode_3
+  %73 = LOAD_DOUBLE R1
+  %74 = LOAD_DOUBLE R3
+  %75 = ADD_NUM %74, 1
+  STORE_DOUBLE R3, %75
+  JUMP_CMP_NUM %75, %73, le, bb_bytecode_1, bb_bytecode_3
 bb_bytecode_3:
   INTERRUPT 23u
   RETURN R0, 0i
-bb_fallback_5:
+bb_fallback_4:
+; in regs: R0, R1, R2, R3, R5, R6, R8, R9
+; out regs: R0, R1, R2, R3, R5, R6, R7
+  SET_SAVEDPC 9u
+  CONCAT R8, 2u
+  %32 = LOAD_TVALUE R8
+  STORE_TVALUE R7, %32
+  CHECK_GC
+  JUMP bb_5
+bb_fallback_7:
 ; in regs: R0, R1, R2, R3, R5, R6, R7, R8, R9
 ; out regs: R0, R1, R2, R3, R5, R6, R7, R8
   FALLBACK_SETTABLEKS 16u, R9, R8, K4 ('x')
-  JUMP bb_6
+  JUMP bb_8
 )"
     );
 }
@@ -8798,16 +8811,21 @@ bb_fallback_13:
   JUMP bb_4
 bb_fallback_8:
   %90 = LOAD_POINTER R0
-  %91 = INVOKE_FAST_METHOD %90, 1u, R2, 1i, 0i
-  CHECK_CMP_INT %91, 0i, ge, bb_fallback_7
+  CHECK_STORAGE %90, 32i, bb_fallback_14
+  TEXT_PUSH %90, R4, 1i, bb_fallback_14
+  JUMP bb_4
+bb_fallback_14:
+  %94 = LOAD_POINTER R0
+  %95 = INVOKE_FAST_METHOD %94, 1u, R2, 1i, 0i
+  CHECK_CMP_INT %95, 0i, ge, bb_fallback_7
   JUMP bb_4
 bb_fallback_7:
-  %94 = LOAD_POINTER R0
-  %95 = TRY_OBJECT_NAMECALL_ADDR %94, 1u, K0 ('push'), bb_fallback_2
-  STORE_POINTER R3, %94
+  %98 = LOAD_POINTER R0
+  %99 = TRY_OBJECT_NAMECALL_ADDR %98, 1u, K0 ('push'), bb_fallback_2
+  STORE_POINTER R3, %98
   STORE_TAG R3, tobject
-  %98 = LOAD_TVALUE %95
-  STORE_TVALUE R2, %98
+  %102 = LOAD_TVALUE %99
+  STORE_TVALUE R2, %102
   JUMP bb_1
 bb_fallback_2:
   FALLBACK_NAMECALL 1u, R2, R0, K0 ('push')
@@ -8990,12 +9008,12 @@ end
     );
     CHECK(code.find(R"(
 bb_fallback_2:
-  %17 = LOAD_POINTER R0
-  CHECK_STORAGE %17, 64i, bb_fallback_1
+  %19 = LOAD_POINTER R0
+  CHECK_STORAGE %19, 64i, bb_fallback_1
   SET_SAVEDPC 2u
-  %20 = INVOKE_FASTCALL 144u, R2, R0, R1, undef, 2i, -1i
-  CHECK_FASTCALL_RES %20, bb_fallback_1
-  ADJUST_STACK_TO_REG R2, %20
+  %22 = INVOKE_FASTCALL 148u, R2, R0, R1, undef, 2i, -1i
+  CHECK_FASTCALL_RES %22, bb_fallback_1
+  ADJUST_STACK_TO_REG R2, %22
   JUMP bb_3
 )") != std::string::npos);
 }
@@ -9003,6 +9021,8 @@ bb_fallback_2:
 TEST_CASE_FIXTURE(LoweringFixture, "CollectionsFastMethodsRunWithoutACall")
 {
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    // `return m:get(k)` lowers to a TAILCALL with proper tail calls on
+    ScopedFastFlag noTailCalls{FFlag::DebugLuwuProperTailCalls, false};
 
     // Luwu collections: a method with an interpreter fast method, like `OrderedMap:get`, runs it through INVOKE_FAST_METHOD
     // in the untyped receiver's object path. When there's none for the receiver, or it bails, the generic object path and
@@ -9854,8 +9874,8 @@ TEST_CASE("TruthinessChecksRestoreTheValueBeforeTheirTagBranch")
     }
 }
 
-// Luwu: NOT_ANY and CHECK_DIV_INT64 take a scratch register. With every register holding a live value, taking it
-// evicts one, and that eviction has to happen before the first branch.
+// Luwu: NOT_ANY, CHECK_DIV_INT64 and MUL_INT64_CHECKED take a scratch register. With every register holding a live
+// value, taking it evicts one, and that eviction has to happen before the first branch.
 TEST_CASE("BranchingLoweringsTakeScratchRegistersBeforeTheirFirstBranch")
 {
     using namespace Luau::CodeGen;
@@ -9867,7 +9887,7 @@ TEST_CASE("BranchingLoweringsTakeScratchRegistersBeforeTheirFirstBranch")
 
     for (AssemblyOptions::Target target : {AssemblyOptions::A64, AssemblyOptions::X64_SystemV})
     {
-        for (IrCmd cmd : {IrCmd::NOT_ANY, IrCmd::CHECK_DIV_INT64})
+        for (IrCmd cmd : {IrCmd::NOT_ANY, IrCmd::CHECK_DIV_INT64, IrCmd::MUL_INT64_CHECKED})
         {
             CAPTURE(int(target));
             CAPTURE(int(cmd));
@@ -9892,11 +9912,17 @@ TEST_CASE("BranchingLoweringsTakeScratchRegistersBeforeTheirFirstBranch")
                 IrOp value = build.inst(IrCmd::LOAD_INT, build.vmReg(0));
                 build.inst(IrCmd::STORE_INT, build.vmReg(3), build.inst(IrCmd::NOT_ANY, tag, value));
             }
-            else
+            else if (cmd == IrCmd::CHECK_DIV_INT64)
             {
                 IrOp dividend = build.inst(IrCmd::LOAD_INT64, build.vmReg(0));
                 IrOp divisor = build.inst(IrCmd::LOAD_INT64, build.vmReg(2));
                 build.inst(IrCmd::CHECK_DIV_INT64, dividend, divisor, fallback);
+            }
+            else
+            {
+                IrOp lhs = build.inst(IrCmd::LOAD_INT64, build.vmReg(0));
+                IrOp rhs = build.inst(IrCmd::LOAD_INT64, build.vmReg(2));
+                build.inst(IrCmd::STORE_INT64, build.vmReg(3), build.inst(IrCmd::MUL_INT64_CHECKED, lhs, rhs, fallback));
             }
 
             for (int i = 0; i < kLiveValues; i++)
@@ -9918,8 +9944,8 @@ TEST_CASE("BranchingLoweringsTakeScratchRegistersBeforeTheirFirstBranch")
             FirstBranchScan scan = scanMovesAroundFirstBranch(text, cmd, "STORE_INT");
             CHECK(scan.branched);
 
-            // x64's NOT_ANY takes no scratch register, so nothing is evicted
-            bool takesScratch = target == AssemblyOptions::A64 || cmd != IrCmd::NOT_ANY;
+            // x64's NOT_ANY and MUL_INT64_CHECKED take no scratch register, so nothing is evicted
+            bool takesScratch = target == AssemblyOptions::A64 || cmd == IrCmd::CHECK_DIV_INT64;
             if (takesScratch)
                 CHECK(scan.movesBefore >= 1);
         }
