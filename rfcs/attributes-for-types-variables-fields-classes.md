@@ -285,6 +285,7 @@ Each attribute lists the positions that it can be written in:
 | `@checked`, `@native` | functions |
 | [`@noinline`](./noinline-attribute.md) | functions the compiler can inline: local and const functions, class methods, and function expressions |
 | `@deprecated` | functions and every position in this RFC |
+| [`@nonexhaustive`](./control-flow/pattern-matching.md#missing-cases) | `if`, `match`, and a local, assignment, table property, or `return` of one |
 
 An attribute in any other position is a syntax error that says where the attribute is allowed:
 
