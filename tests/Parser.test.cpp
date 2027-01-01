@@ -6444,6 +6444,47 @@ TEST_CASE_FIXTURE(Fixture, "trait_value_and_object_metamethods_share_a_name")
     );
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a shared metamethod clashes with one that takes `Self`, in either order, because
+// both belong to the value that declares them
+TEST_CASE_FIXTURE(Fixture, "shared_metamethod_clashes_with_the_declaring_values")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    auto checkClash = [&](const std::string& kind, const std::string& valueForm, const std::string& sharedForm)
+    {
+        for (const std::string& members : {valueForm + sharedForm, sharedForm + valueForm})
+        {
+            CAPTURE(members);
+            ParseResult result = tryParse(kind + " K " + members + "end");
+            REQUIRE_EQ(result.errors.size(), 1);
+            CHECK(result.errors[0].getMessage().find("Duplicate " + kind + " member '__unm'") == 0);
+        }
+    };
+
+    for (const char* shared : {"shared", "inherit(own & objects)"})
+    {
+        std::string sharedForm = std::string(shared) + " function __unm(self) end ";
+        for (const char* placement : {"", "static ", "own ", "inherit(classes) "})
+            checkClash("class", std::string(placement) + "function __unm(Self) end ", sharedForm);
+        for (const char* placement : {"static ", "own "})
+            checkClash("trait", std::string(placement) + "function __unm(Self) end ", sharedForm);
+    }
+    checkClash("class", "function __unm(Self) end ", "inherit(classes & objects) function __unm(self) end ");
+
+    // the trait value has one of these, and implementing classes have the other
+    parse("trait K own function __unm(Self) end inherit(classes & objects) function __unm(self) end end");
+    // the value has one and objects have the other
+    parse("class K function __unm(Self) end function __unm(self) end end");
+    parse("class K inherit(objects) function __unm(self) end static function __unm(Self) end end");
+
+    checkTypewriting(
+        *this,
+        "class K\n    function __unm(Self) return 1 end\n",
+        "    inherit(objects) function __unm(self) return 2 end\n",
+        "end\nlocal _negated = -K\n"
+    );
+}
+
 // Luwu Traits (rfcs/classes/traits.md): an expected metamethod of the trait's value clashes with the metamethod the trait gives
 // classes, like two functions with an ordinary name do
 TEST_CASE_FIXTURE(Fixture, "expected_own_metamethod_clashes_with_the_one_for_classes")

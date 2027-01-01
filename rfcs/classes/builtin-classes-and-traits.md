@@ -11,7 +11,7 @@ FFlags:
 - LuwuClasses
 - LuwuTraits (the `collections` library declares static members)
 - DebugLuwuBuiltinClasses (`collections`, method builtins, fast methods)
-- DebugLuwuBundles (the `bundle` library and `.(a, b)` values)
+- DebugLuwuBundles (the builtin classes for [bundles](../bundles.md))
 
 Optional FFlags:
 
@@ -158,8 +158,8 @@ to report it (strings and buffers).
 
 These are the places Luwu uses, or plans to use, a builtin class where a primitive or a table would otherwise go:
 
-- **Bundles** replace tuple-shaped tables and the untyped multirets people capture with `table.pack`. `.(f())` captures every value `f` returned,
-  `nil` included, with a type for each position.
+- **[Bundles](../bundles.md)** replace tuple-shaped tables and the untyped multirets people capture with `table.pack`. `.(f())` captures every value
+  `f` returned, `nil` included, with a type for each position.
 - **The enums `Result<T, E>` and `Option<T>`** replace `nil`-or-error return pairs and the option and result tables every Luau library reinvents.
   Their variants `Ok`, `Err`, `Some`, and `None` are also globals: write `Ok(5)` or `Result.Ok(5)`. `None` is the primitive `none`, while the
   other variants are builtin classes. Since they're builtin, `try` and the `?` operators test them with a class compare and a field load instead of
@@ -268,11 +268,6 @@ void lua_setveccount(lua_State* L, int idx, int count);
 // fills `view` with a read-only view of a container's entries that stays valid while Luwu code runs
 int lua_vecview(lua_State* L, int idx, int kind, lua_VecView* view);
 void lua_releasevecview(lua_State* L, lua_VecView* view);
-
-// pops n values and pushes a bundle of them
-void lua_packbundle(lua_State* L, int n);
-// pushes a bundle's values and returns how many, or -1 for anything that isn't a bundle
-int lua_unpackbundle(lua_State* L, int idx);
 
 // marks a class (or an object's class) opaque; the mark can't be removed
 void lua_setclassopaque(lua_State* L, int idx);
