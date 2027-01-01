@@ -75,9 +75,14 @@ class Locker implements class.Opaque
     public function reveal(self)
         return self.secret
     end
+
+    public function unmark(self)
+        self.__opaque = false
+    end
 end
 
 local locker = Locker()
+assert(not pcall(locker.unmark, locker), "the trait's mark is final")
 local _, lockersecret = pcall(readsecret, locker)
 local _, lockermissing = pcall(readmissing, locker)
 assert(shape(lockersecret, "secret") == shape(lockermissing, "missing"))

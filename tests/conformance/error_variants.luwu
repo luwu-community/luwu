@@ -906,6 +906,18 @@ do
     assert(class.isinstance(rescued.error, Error.InvalidKey))
 end
 
+-- `__ok`
+do
+    const wrong_ok = setmetatable({}, { __ok = 1 })
+    const wrong_result = setmetatable({}, {
+        __ok = function()
+            return "yes"
+        end,
+    })
+    raises(Error.InvalidType, "'__ok' must be a boolean or a function, got number", function() return wrong_ok ? 1 end, { got = 1 })
+    raises(Error.InvalidType, "'__ok' must return a boolean, got string", function() return wrong_result ? 1 end, { got = "yes" })
+end
+
 -- operators and calls on objects
 do
     const sloop, plain, locked, sum = Sloop("Ada"), Plain(), Locked.make(), Sum()
