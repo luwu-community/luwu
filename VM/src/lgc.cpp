@@ -13,6 +13,7 @@
 #include "lbuffer.h"
 #include "lbigint.h"
 #include "lclass.h"
+#include "ltag.h"
 #include "lvector.h"
 
 #include <string.h>
@@ -138,10 +139,17 @@ LUAU_FLAGVERSION(LuauGcTraceUdata, 2)
 
 #define stringmark(s) (reset2bits((s)->marked, WHITE0BIT, WHITE1BIT), l_setbit((s)->marked, BLACKBIT))
 
+// A TValue or a table's TKey
+template<typename T>
+static void marktagvalue(global_State* g, const T* o);
+
+// Luwu Tags (rfcs/tags.md): a tag isn't a GC object, but it keeps its declaration alive
 #define markvalue(g, o) \
     { \
         checkconsistency(o); \
-        if (iscollectable(o) && iswhite(gcvalue(o))) \
+        if (ttistag(o)) \
+            marktagvalue(g, o); \
+        else if (iscollectable(o) && iswhite(gcvalue(o))) \
             reallymarkobject(g, gcvalue(o)); \
     }
 
@@ -233,6 +241,41 @@ static void removeentry(LuaNode* n)
     LUAU_ASSERT(ttisnil(gval(n)));
     if (iscollectable(gkey(n)))
         setttype(gkey(n), LUA_TDEADKEY); // dead key; remove it
+}
+
+static void reallymarkobject(global_State* g, GCObject* o);
+
+// Luwu Tags (rfcs/tags.md): keeps declaration `id` with its name and traits this cycle
+static void marktagid(global_State* g, int id)
+{
+    if (luaY_isplain(id))
+    {
+        if (g->tags.plain.mark(id & ~LUAY_PLAIN_ID))
+            markobject(g, luaY_name(g, id));
+        return;
+    }
+
+    if (!g->tags.full.mark(id))
+        return;
+
+    const LuwuTagInfo& info = *luaY_info(g, id);
+    markobject(g, info.name);
+    if (info.field)
+        markobject(g, info.field);
+    if (info.traits)
+        markobject(g, info.traits);
+    if (info.outerclass)
+        markobject(g, info.outerclass);
+    if (info.fielddefault)
+        markobject(g, info.fielddefault);
+}
+
+template<typename T>
+static void marktagvalue(global_State* g, const T* o)
+{
+    marktagid(g, tagid(o));
+    if (iscollectable(o) && iswhite(gcvalue(o)))
+        reallymarkobject(g, gcvalue(o));
 }
 
 static void reallymarkobject(global_State* g, GCObject* o)
@@ -362,12 +405,15 @@ static int traversetable(global_State* g, LuaTable* h)
         }
     }
 
-    if (weakkey && weakvalue)
+    // Luwu Tags (rfcs/tags.md): a weak table keeps its tags as it keeps strings, since they're values. A table
+    // with weak keys and values only needs a look when the state has tags.
+    if (weakkey && weakvalue && g->tags.plain.count == 0 && g->tags.full.count == 0)
         return 1;
-    if (!weakvalue)
+
+    i = h->sizearray;
+    while (i--)
     {
-        i = h->sizearray;
-        while (i--)
+        if (!weakvalue || ttistag(&h->array[i]))
             markvalue(g, &h->array[i]);
     }
     i = sizenode(h);
@@ -380,9 +426,9 @@ static int traversetable(global_State* g, LuaTable* h)
         else
         {
             LUAU_ASSERT(!ttisnil(gkey(n)));
-            if (!weakkey)
+            if (!weakkey || ttistag(gkey(n)))
                 markvalue(g, gkey(n));
-            if (!weakvalue)
+            if (!weakvalue || ttistag(gval(n)))
                 markvalue(g, gval(n));
         }
     }
@@ -567,6 +613,9 @@ static void traverseobject(global_State* g, Object* object)
 
     if (storage->elementclass)
         markobject(g, storage->elementclass);
+    // Luwu Tags (rfcs/tags.md): an empty container still needs its element type's declaration
+    if (storage->elementtag == LUAR_STORAGE_TAG)
+        marktagid(g, storage->elementtagid);
 
     uint32_t first = storage->count < storage->capacity - storage->head ? storage->count : storage->capacity - storage->head;
     if (storage->slotshift == LUAR_SLOT_TVALUE)
@@ -1018,6 +1067,48 @@ static void marktaggetmt(global_State* g)
     }
 }
 
+template<typename Info>
+static void cleartagmarks(LuwuTagArray<Info>& tags)
+{
+    if (tags.marks)
+        memset(tags.marks, 0, tags.markwords * sizeof(uint32_t));
+}
+
+// Luwu Tags (rfcs/tags.md): starts the cycle's marks, keeping the declarations the embedder and builtins made
+static void marktags(global_State* g)
+{
+    cleartagmarks(g->tags.plain);
+    cleartagmarks(g->tags.full);
+
+    for (int id = 0; id < g->tags.full.count; id++)
+    {
+        if (g->tags.full.infos[id].pinned)
+            marktagid(g, id);
+    }
+}
+
+template<typename Info>
+static void freeunmarkedtags(LuwuTagArray<Info>& tags)
+{
+    for (int i = 0; i < tags.count; i++)
+    {
+        if (!tags.infos[i].name || tags.ismarked(i))
+            continue;
+
+        tags.infos[i] = {};
+        tags.infos[i].nextfree = tags.firstfree;
+        tags.firstfree = i;
+    }
+}
+
+// Luwu Tags (rfcs/tags.md): frees the declarations marking didn't reach. Their names, classes, and traits are white and
+// go in this sweep unless other code still uses one.
+static void freetags(global_State* g)
+{
+    freeunmarkedtags(g->tags.plain);
+    freeunmarkedtags(g->tags.full);
+}
+
 // Luwu structured runtime errors: the recorded error's values, which nothing else may hold until it's caught
 static void markerrorblames(global_State* g)
 {
@@ -1071,6 +1162,7 @@ static void markroot(lua_State* L)
     }
     markerrorblames(g);
     markerrorrecord(g);
+    marktags(g);
     if (g->nativeclassids)
         markobject(g, g->nativeclassids);
     g->gc_ref_gray = 0;
@@ -1179,6 +1271,7 @@ static size_t atomic(lua_State* L)
 
     markobject(g, L); // mark running thread
     markmt(g);        // mark basic metatables (again)
+    markvalue(g, &g->tags.construct); // Luwu Tags (rfcs/tags.md): so can the function that a call on a constructor runs
     markerrorrecord(g); // Luwu structured runtime errors: an error can be recorded after markroot
 
     // Luwu Integers (rfcs/integers.md): an integer library opened after markroot stores its mode objects only in global_State
@@ -1265,6 +1358,8 @@ static size_t atomic(lua_State* L)
 #ifdef LUAI_GCMETRICS
     g->gcmetrics.currcycle.atomictimeupval += recordGcDeltaTime(currts);
 #endif
+
+    freetags(g);
 
     // flip current white
     g->currentwhite = cast_byte(otherwhite(g));
@@ -1656,6 +1751,27 @@ void luaC_barriertable(lua_State* L, LuaTable* t, GCObject* v)
     black2gray(o); // make table gray (again)
     t->gclist = g->grayagain;
     g->grayagain = o;
+}
+
+void luaC_barriertag(lua_State* L, const TValue* v)
+{
+    global_State* g = L->global;
+    LUAU_ASSERT(ttistag(v));
+    if (keepinvariant(g))
+        marktagvalue(g, v);
+}
+
+void luaC_marktag(global_State* g, int id)
+{
+    if (keepinvariant(g))
+        marktagid(g, id);
+}
+
+void luaC_tagbarrier(global_State* g, int id, GCObject* v)
+{
+    LUAU_ASSERT(!luaY_isplain(id));
+    if (keepinvariant(g) && g->tags.full.ismarked(id) && iswhite(v))
+        reallymarkobject(g, v);
 }
 
 void luaC_barrierback(lua_State* L, GCObject* o, GCObject** gclist)

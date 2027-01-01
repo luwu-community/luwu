@@ -163,6 +163,7 @@ void IrValueLocationTracking::beforeInstLowering(IrInst& inst)
         invalidateRestoreVmRegs(vmRegOp(OP_C(inst)), 2 + function.intOp(OP_D(inst)));
         break;
     case IrCmd::FALLBACK_GETQUALIFIED:
+    case IrCmd::FALLBACK_DECLARETAG:
         invalidateRestoreVmRegs(vmRegOp(OP_B(inst)), 1);
         break;
     case IrCmd::FALLBACK_WRAPRESULT:

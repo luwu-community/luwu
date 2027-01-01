@@ -131,7 +131,8 @@ struct LintWarning
         Code_TryTruthiness = 94,           // Luwu: `if try f() then`, which is always true since `Ok` and `Err` are both truthy
         Code_LuaIntegerUse = 95,           // Luwu: Lua 5.3's integer functions in a Lua module or a `--!nocheck` one
         Code_UnprovenInteger = 96,         // Luwu: a nested bit method call on a receiver the compiler can't prove is an integer (part of OptimizationHint)
-        Code_LuwuOnlyAttribute = 97,       // Luwu: a Luwu-only attribute (`@noinline`) in a `.luau` or `.lua` file
+        Code_RecursiveTag = 97,            // Luwu Tags: a recursive function returning or storing a tag it declares, which is new in each call
+        Code_LuwuOnlyAttribute = 98,       // Luwu: a Luwu-only attribute (`@noinline`) in a `.luau` or `.lua` file
 
         Code__Count
     };
@@ -294,6 +295,7 @@ inline constexpr const char* kWarningNames[] = {
     "TryTruthiness",
     "LuaIntegerUse",
     "UnprovenInteger",
+    "RecursiveTag",
     "LuwuOnlyAttribute",
 };
 // clang-format on

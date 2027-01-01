@@ -12,6 +12,7 @@
 #include "ltable.h"
 
 #include <string.h>
+#include "ltag.h"
 
 #include "Luau/ClassMemberWords.h"
 #include "Luau/Common.h"
@@ -24,12 +25,19 @@ LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 static int class_isinstance(lua_State* L)
 {
     luaL_checkany(L, 1);
-    luaL_checktype(L, 2, LUA_TCLASS);
     const TValue* inst = luaA_toobject(L, 1);
     const TValue* obj = luaA_toobject(L, 2);
+
+    // Luwu Tags (rfcs/tags.md): a constructor and a tag that holds nothing are types too
+    if (obj && luaY_istype(obj))
+    {
+        lua_pushboolean(L, luaY_isinstance(inst, obj));
+        return 1;
+    }
+
+    luaL_checktype(L, 2, LUA_TCLASS);
     const Class* lclass = classvalue(obj);
-    bool isInstance = ttisobject(inst) && objectvalue(inst)->lclass == lclass;
-    lua_pushboolean(L, isInstance);
+    lua_pushboolean(L, ttisobject(inst) && objectvalue(inst)->lclass == lclass);
     return 1;
 }
 
@@ -56,6 +64,14 @@ static int class_implements(lua_State* L)
 static int class_of(lua_State* L)
 {
     luaL_checkany(L, 1);
+
+    // Luwu Tags (rfcs/tags.md): the constructor that made the tag, or the tag itself when it holds nothing
+    if (lua_istag(L, 1))
+    {
+        luaY_pushdeclaration(L, luaA_toobject(L, 1));
+        return 1;
+    }
+
     if (!lua_isobject(L, 1))
     {
         lua_pushnil(L);
@@ -992,7 +1008,8 @@ static int class_traits(lua_State* L)
 
 static int class_name(lua_State* L)
 {
-    const char* name = lua_getclassname(L, 1);
+    // Luwu Tags (rfcs/tags.md): a bodyless tag has a name but no class
+    const char* name = lua_istag(L, 1) ? lua_gettagname(L, 1) : lua_getclassname(L, 1);
     luaL_argexpected(L, name, 1, "class or object");
     lua_pushstring(L, name);
     return 1;
@@ -1097,18 +1114,29 @@ static int class_path(lua_State* L)
 // Luwu try expressions: class.parent(None) -> Option, although `None` is a primitive.
 static int class_parent(lua_State* L)
 {
+    luaL_checkany(L, 1);
+    const TValue* declared = luaA_toobject(L, 1);
+    Class* outerclass;
     Class* option = L->global->builtinclasses[LUWU_BUILTIN_OPTION];
-    if (option && lua_issymnone(L, 1))
+
+    // Luwu Tags (rfcs/tags.md): a constructor and a tag that holds nothing are declarations, unlike a tag with a value
+    if (luaY_istype(declared))
     {
-        luaA_pushclass(L, option);
-        return 1;
+        int id = tagid(declared);
+        outerclass = luaY_isplain(id) ? NULL : luaY_info(L->global, id)->outerclass;
+    }
+    else if (option && ttissymnone(declared))
+    {
+        outerclass = option;
+    }
+    else
+    {
+        luaL_checktype(L, 1, LUA_TCLASS);
+        outerclass = classvalue(declared)->outerclass;
     }
 
-    luaL_checktype(L, 1, LUA_TCLASS);
-    const Class* lclass = classvalue(luaA_toobject(L, 1));
-
-    if (lclass->outerclass)
-        luaA_pushclass(L, lclass->outerclass);
+    if (outerclass)
+        luaA_pushclass(L, outerclass);
     else
         lua_pushnil(L);
     return 1;
@@ -1148,7 +1176,7 @@ static int class_children(lua_State* L)
 
         const TValue* nested = &lclass->slots[offset - lclass->fieldcount];
         // nil until the outer class statement gives the member its value
-        if (!ttisclass(nested))
+        if (!ttisclass(nested) && !ttistag(nested))
             continue;
 
         luaA_pushvalue(L, nested);

@@ -68,6 +68,7 @@ inline bool isNonTerminatingJump(IrCmd cmd)
     case IrCmd::CHECK_STORAGE_ELEMENT:
     case IrCmd::CHECK_CLASS_FIELDS_CONSTRUCTIBLE:
     case IrCmd::CHECK_CLASS_ALLOCATABLE:
+    case IrCmd::MAKE_TAG_EXTRA:
     case IrCmd::TRY_OBJECT_MEMBER_ADDR:
     case IrCmd::TRY_CLASS_MEMBER_ADDR:
     case IrCmd::TRY_OBJECT_NAMECALL_ADDR:
@@ -223,6 +224,11 @@ bool anyArgumentMatch(IrInst& inst, F&& func)
 }
 
 bool isGCO(uint8_t tag);
+// Luwu Tags (rfcs/tags.md): whether writing a value with `tag` to a heap object needs a GC barrier. A tag needs
+// one to keep its declaration alive, even when it isn't a GC object.
+bool needsBarrier(uint8_t tag);
+// Whether a value with `tag` is a tag; -1 is an unknown tag
+bool maybeTag(int tag);
 
 // Optional bit has to be cleared at call site, otherwise, this will return 'false' for 'userdata?'
 bool isUserdataBytecodeType(uint8_t ty);

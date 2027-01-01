@@ -41,6 +41,7 @@ LUAU_FASTFLAGVARIABLE(LuauIntegerType2)
 LUAU_FASTFLAGVARIABLE(LuauExportValueSyntax)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(DebugLuwuIntegers)
+LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FLAGVERSION(LuauExportValueSyntax, 3)
 
 // Luwu @noinline (rfcs/noinline-attribute.md): gates parsing `@noinline`, and the compiler honoring it (no
@@ -857,7 +858,7 @@ AstStatBlock* Parser::parseChunk()
     nextBlockAllowsDeclarations = true;
     AstStatBlock* result = parseBlock();
 
-    if (lexer.current().type != Lexeme::Eof)
+    if (lexer.current().type != Lexeme::Eof && !reportEndAfterBodylessTag(result))
         reportLeftoverAtEndOfChunk();
 
     resolveOrContinues();
@@ -892,6 +893,47 @@ void Parser::reportLeftoverAtEndOfChunk()
     }
 
     expectAndConsumeFail(Lexeme::Eof, nullptr);
+}
+
+bool Parser::reportEndAfterBodylessTag(AstStatBlock* chunk)
+{
+    if (lexer.current().type != Lexeme::ReservedEnd)
+        return false;
+
+    // The functions between the tag and the `end` are what it was meant to hold
+    size_t functions = 0;
+    for (size_t i = chunk->body.size; i > 0; i--)
+    {
+        AstStat* stat = chunk->body.data[i - 1];
+        if (stat->is<AstStatFunction>())
+        {
+            functions++;
+            continue;
+        }
+
+        AstStatClass* tag = stat->as<AstStatClass>();
+        bool hasNoBody = tag && tag->isTag();
+        if (!hasNoBody)
+            return false;
+
+        const char* name = tag->name->name.value;
+        if (functions == 0)
+        {
+            report(lexer.current().location, "Remove this 'end': tag '%s' has no body to end", name);
+            addEditToReported(lexer.current().location, lexer.current().location, "");
+        }
+        else
+        {
+            Location afterHeader(tag->location.end, tag->location.end);
+            report(afterHeader, "Write 'with' here to give tag '%s' a body for its functions", name);
+            addEditToReported(afterHeader, afterHeader, " with");
+        }
+
+        nextLexeme();
+        return true;
+    }
+
+    return false;
 }
 
 // Luwu Traits (rfcs/classes/traits.md): a class reads its traits when its statement runs, so a trait declared further down
@@ -1129,6 +1171,9 @@ AstStatBlock* Parser::parseBlockNoScope(bool doExprBody)
     // there too.
     bool inDoExpr = doExprBody || functionStack.back().doExprDepth > 0;
 
+    std::optional<Position> outerEnclosingBodyStart = enclosingBodyStart;
+    enclosingBodyStart = recursionCounter == 0 ? std::nullopt : std::optional<Position>(statementStart);
+
     while (!blockEnds() && !(inDoExpr && doExprBodyFollow(lexer.current())) && !closesOpenBracket(lexer.current()) &&
            !(matchArm && matchArmFollows()))
     {
@@ -1172,6 +1217,7 @@ AstStatBlock* Parser::parseBlockNoScope(bool doExprBody)
     blockAllowsDeclarations = outerBlockAllowsDeclarations;
     doExprTopLevel = outerDoExprTopLevel;
     inArmBeforeAnother = outerInArmBeforeAnother;
+    enclosingBodyStart = outerEnclosingBodyStart;
 
     const Location location = Location(prevPosition, lexer.current().location.begin);
 
@@ -1419,8 +1465,13 @@ AstStat* Parser::parseStat()
     // variable named `enum` keeps working.
     if (ident == "enum" && traitsEnabled() && lexer.current().type == Lexeme::Name)
         return parseClassStat(
-            start, /* exported= */ false, start, commentAttributes, /* declared= */ false, /* isTrait= */ true, nullptr, std::nullopt, /* isEnum= */ true
+            start, /* exported= */ false, start, commentAttributes, /* declared= */ false, /* isTrait= */ true, AstTagKind::None, nullptr, std::nullopt, /* isEnum= */ true
         );
+
+    // Luwu Tags (rfcs/tags.md): `tag Name` and `tag Name with ... end`. `tag` is only a keyword where a declaration
+    // starts, so a variable named `tag` keeps working.
+    if (ident == "tag" && FFlag::LuwuClasses && lexer.current().type == Lexeme::Name)
+        return parseTagStat(start, /* exported= */ false, start, commentAttributes);
 
     if (ident == "export")
     {
@@ -1474,6 +1525,7 @@ AstStat* Parser::parseStat()
                 {nullptr, 0},
                 /* declared= */ false,
                 /* isTrait= */ true,
+                AstTagKind::None,
                 nullptr,
                 std::nullopt,
                 exportsEnumType
@@ -3327,7 +3379,7 @@ AstStat* Parser::parseAttributeStat()
             {
                 validateAttributeContexts(attributes, AstAttr::Context::Class);
                 return parseClassStat(
-                    attributeStart, /* exported= */ false, expr->location, attributes, /* declared= */ false, /* isTrait= */ true, nullptr, std::nullopt, true
+                    attributeStart, /* exported= */ false, expr->location, attributes, /* declared= */ false, /* isTrait= */ true, AstTagKind::None, nullptr, std::nullopt, true
                 );
             }
 
@@ -5354,13 +5406,20 @@ AstStat* Parser::parseExportValue(
         }
         return stat;
     }
+    // Luwu Tags (rfcs/tags.md): `export tag Name`
+    else if (lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "tag" && FFlag::LuwuClasses && lexer.lookahead().type == Lexeme::Name)
+    {
+        Location tagLocation = lexer.current().location;
+        nextLexeme();
+        return parseTagStat(start, /* exported= */ true, tagLocation, {nullptr, 0});
+    }
     else if (lexer.current().type == Lexeme::Name && (AstName(lexer.current().name) == "trait" || AstName(lexer.current().name) == "enum") && traitsEnabled())
     {
         Location traitKeywordLocation = lexer.current().location;
         bool isEnum = AstName(lexer.current().name) == "enum";
         nextLexeme();
         auto stat = parseClassStat(
-            start, /*exported*/ true, traitKeywordLocation, {nullptr, 0}, /* declared= */ false, /* isTrait= */ true, nullptr, std::nullopt, isEnum
+            start, /*exported*/ true, traitKeywordLocation, {nullptr, 0}, /* declared= */ false, /* isTrait= */ true, AstTagKind::None, nullptr, std::nullopt, isEnum
         );
         if (auto traitStat = stat->as<AstStatClass>())
         {

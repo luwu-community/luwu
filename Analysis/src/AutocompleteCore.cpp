@@ -37,6 +37,7 @@ LUAU_FASTFLAG(LuwuTableComprehensions)
 LUAU_FASTFLAG(LuwuDoExpr)
 LUAU_FASTFLAG(DebugLuwuLiteralTypes)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
+LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAGVARIABLE(DebugLuauMagicVariableNames)
 LUAU_FASTFLAGVARIABLE(LuauAutocompleteExport)
 LUAU_FASTFLAG(LuauExportValueSyntax)
@@ -789,16 +790,16 @@ static void autocompleteProps(
     };
 
     // Luwu Traits (rfcs/classes/traits.md): `__create` and `__implemented` run on the trait itself (`Trait(...)`, and
-    // when a class implements it). A value typed by the trait is an object, which has neither.
-    const char* rootKind = luwuNominalKind(rootTy);
-    bool onObject = rootKind && std::string_view(rootKind) == "object";
+    // when a class implements it). A value typed by the trait is an object, which has neither. Luwu Tags (rfcs/tags.md): a
+    // tag's `__wrap` runs before the tag exists.
+    bool onObject = isMadeByClass(rootTy);
 
     auto fillProps = [&](const ExternType::Props& props, const ExternType* owner)
     {
         for (const auto& [name, prop] : props)
         {
             const ClassMemberName* special = onObject ? findClassMemberName(name.c_str()) : nullptr;
-            if (special && special->kind == ClassMemberNameKind::TraitHook)
+            if (special && (special->kind == ClassMemberNameKind::TraitHook || special->kind == ClassMemberNameKind::TagFactory))
                 continue;
 
             // We are walking up the class hierarchy, so if we encounter a property that we have
@@ -1089,6 +1090,8 @@ static bool holdsTrait(const ScopePtr& scope, const std::string& path)
 // Luwu Nested Declarations (rfcs/nested-declarations.md): the keywords a declaration in a class, trait, or enum body starts with
 static std::vector<std::string> nestedDeclarationKeywords()
 {
+    if (FFlag::DebugLuwuTags)
+        return {"class", "trait", "enum", "tag"};
     return {"class", "trait", "enum"};
 }
 
@@ -1146,7 +1149,7 @@ static std::optional<TraitListCursor> findTraitListCursor(const std::vector<AstN
         Position previousEnd = keyword->end;
         for (const AstClassTraitRef& ref : *refs)
         {
-            if (ref.isVariantOf)
+            if (ref.isVariantOf || ref.isTagBody)
                 continue;
 
             // the cursor follows the keyword or a comma where no name is typed yet
@@ -2576,11 +2579,12 @@ static void autocompleteMissingTraitMembers(const ScopePtr& scope, AstStatClass*
         for (const ExternType::Member& member : traitType->traitInfo->members)
         {
             bool isExpected = member.hasModifiers(ExternType::Member::Expected) && !member.hasModifiers(ExternType::Member::Scoped);
-            if (!isExpected || !member.isPlacedOn(PlacementWord::Objects))
+            if (!isExpected || !member.isPlacedOn(classStat->instanceWord()))
                 continue;
 
             const Name& name = member.name;
-            const Property* expected = findNominalMember(traitType, name);
+            bool onObjectType = traitType->traitInfo->isOnObjectType(member);
+            const Property* expected = onObjectType ? findNominalMember(traitType, name) : &member.prop;
             if (name == "__init" || !expected || findNominalMember(classType, name) || result.count(name))
                 continue;
 
@@ -2661,14 +2665,17 @@ static void autocompleteMissingFunctions(
 
         for (const auto& [memberName, prop] : traitType->props())
         {
-            const ExternType::Member* member = traitType->traitInfo->find(memberName, PlacementWord::Objects);
+            const ExternType::TraitInfo& info = *traitType->traitInfo;
+            const ExternType::Member* member = info.find(memberName, classStat->instanceWord());
             bool isFinal = member && member->hasModifiers(ExternType::Member::Final);
-            if (memberName == "__init" || traitFields->fieldNames.count(memberName) || isFinal)
+            const Property& provided = !member || info.isOnObjectType(*member) ? prop : member->prop;
+            bool isObjectField = &provided == &prop && traitFields->fieldNames.count(memberName);
+            if (memberName == "__init" || isObjectField || isFinal)
                 continue;
 
-            const FunctionType* fn = prop.readTy ? get<FunctionType>(expectedTraitFunction(*prop.readTy)) : nullptr;
+            const FunctionType* fn = provided.readTy ? get<FunctionType>(expectedTraitFunction(*provided.readTy)) : nullptr;
             if (fn)
-                add(memberName, functionSignature(scope, fn), &prop, "function ");
+                add(memberName, functionSignature(scope, fn), &provided, "function ");
         }
     }
 
@@ -3191,7 +3198,7 @@ static std::optional<TypeId> destructuredValueType(const Module& module, const D
     return std::nullopt;
 }
 
-AutocompleteResult autocomplete_(
+static AutocompleteResult autocompleteWithInternalNames(
     const ModulePtr& module,
     NotNull<BuiltinTypes> builtinTypes,
     TypeArena* typeArena,
@@ -3694,7 +3701,7 @@ AutocompleteResult autocomplete_(
             for (PlacementWord word : kPlacementWords)
             {
                 bool traitsInClass = word == PlacementWord::Traits && !classStat->isTrait;
-                if (!pattern->placement.isPlacedOn(word) && !traitsInClass)
+                if (!pattern->placement.isPlacedOn(word) && !traitsInClass && isPlacementWordEnabled(word))
                     ret[toString(word)] = {AutocompleteEntryKind::Keyword};
             }
 
@@ -3764,6 +3771,11 @@ AutocompleteResult autocomplete_(
         else if (FFlag::LuwuTraits && onHeaderLine && !classStat->isTrait && !classStat->implementsLocation)
             ret["implements"] = {AutocompleteEntryKind::Keyword};
 
+        // Luwu Tags (rfcs/tags.md): a tag's functions go in its `with` body
+        bool mayGetBody = classStat->tagKind == AstTagKind::Bodyless || classStat->tagKind == AstTagKind::OneValue;
+        if (onHeaderLine && mayGetBody && !classStat->tagStatement.body)
+            ret["with"] = {AutocompleteEntryKind::Keyword};
+
         if (FFlag::LuwuTraits && !onHeaderLine && !classStat->isTrait)
             autocompleteMissingTraitMembers(scopeAtPosition, classStat, ret);
 
@@ -3791,6 +3803,36 @@ AutocompleteResult autocomplete_(
         return {autocompleteStatement(*module, ancestry, scopeAtPosition, position), ancestry, AutocompleteContext::Statement};
 
     return {};
+}
+
+AutocompleteResult autocomplete_(
+    const ModulePtr& module,
+    NotNull<BuiltinTypes> builtinTypes,
+    TypeArena* typeArena,
+    std::vector<AstNode*>& ancestry,
+    Scope* globalScope, // [TODO] This is unused argument, do we really need this?
+    const ScopePtr& scopeAtPosition,
+    Position position,
+    FileResolver* fileResolver,
+    StringCompletionCallback callback,
+    const HotComment* hotComment
+)
+{
+    AutocompleteResult result = autocompleteWithInternalNames(
+        module, builtinTypes, typeArena, ancestry, globalScope, scopeAtPosition, position, fileResolver, std::move(callback), hotComment
+    );
+
+    // Luwu Tags (rfcs/tags.md): the parser names the trait of a `with` body `Meters with`. No code can write that name.
+    for (auto it = result.entryMap.begin(); it != result.entryMap.end();)
+    {
+        std::string_view name = it->first;
+        constexpr std::string_view kBody = " with";
+        bool isBody = it->second.kind != AutocompleteEntryKind::Keyword && it->second.kind != AutocompleteEntryKind::String && name.size() > kBody.size() &&
+                      name.substr(name.size() - kBody.size()) == kBody;
+        it = isBody ? result.entryMap.erase(it) : std::next(it);
+    }
+
+    return result;
 }
 
 } // namespace Luau
