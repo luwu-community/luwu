@@ -43,11 +43,13 @@ LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuwuExportedClassIsNilWorkaround)
 LUAU_FASTFLAG(LuwuAttributesEverywhere)
 LUAU_FASTFLAG(LuwuNoinlineAttribute)
+LUAU_FASTFLAG(DebugLuwuFinalBindings)
 LUAU_FASTFLAG(DebugLuwuEncourageInline)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuwuBundles)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(DebugLuwuTags)
+LUAU_FASTFLAG(DebugLuwuClassesInFunctions)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(DebugLuwuMatchExpressions)
@@ -176,6 +178,210 @@ static std::string compileWithRemarks(const char* source)
     Luau::compileOrThrow(bcb, source, options);
 
     return bcb.dumpSourceRemarks();
+}
+
+// Luwu Classes (rfcs/classes): what a bundler writes for two modules that both declare `Cat`
+TEST_CASE("ClassesInBlocksInlineThroughOuterLocals")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuClassesInFunctions, true}};
+
+    std::string remarks = compileWithRemarks(R"(
+local Cat1
+local Cat2
+do
+    class Cat
+        function meow(self) return "meow1" end
+    end
+    Cat1 = Cat
+end
+do
+    class Cat
+        function meow(self) return "meow2" end
+    end
+    Cat2 = Cat
+end
+const one = Cat1()
+local a = one:meow()
+const two = Cat2()
+local b = two:meow()
+)");
+
+    size_t first = remarks.find("inlining succeeded: Cat:meow");
+    REQUIRE(first != std::string::npos);
+    CHECK(remarks.find("inlining succeeded: Cat:meow", first + 1) != std::string::npos);
+}
+
+// The assignment above the class is reported once the class's local is known
+TEST_CASE("AssigningToAClassAboveItInItsBlock")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuClassesInFunctions, true}};
+
+    for (const char* source : {
+             "do\n    Dog = 1\n    class Dog end\nend",
+             "local Dog = 2\ndo\n    Dog = 1\n    class Dog end\nend",
+         })
+    {
+        CAPTURE(source);
+        BytecodeBuilder bcb;
+        CHECK_THROWS_AS(compileOrThrow(bcb, source), ParseErrors);
+    }
+}
+
+/// A tag's local starts at the tag's statement unless code above the statement reads the tag. Only then is it set to nil first.
+/// Calls below the statement inline either way, and calls above it stay calls.
+TEST_CASE("TagsHoistOnlyWhenReadAbove")
+{
+    // Final bindings make some of these lines errors
+    ScopedFastFlag noFinalBindings{FFlag::DebugLuwuFinalBindings, false};
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuTags, true},
+        {FFlag::DebugLuwuClassesInFunctions, true},
+    };
+
+    CHECK_EQ("\n" + compileFunction("local x = 1\nlocal function f()\ntag Stop\nreturn Stop\nend", 0, 2), R"(
+DECLARETAG R0 K0 [tag Stop]
+RETURN R0 1
+)");
+
+    CHECK_EQ("\n" + compileFunction("local function f()\nlocal seen = Stop\ntag Stop\nreturn Stop, seen\nend", 0, 2), R"(
+LOADNIL R0
+MOVE R1 R0
+DECLARETAG R0 K0 [tag Stop]
+RETURN R0 2
+)");
+
+    const char* source = R"(
+trait One
+    function id(self) return 1 end
+end
+local function f()
+    local function above() return Stop:id() end
+    tag Stop implements One
+    return Stop:id(), above
+end
+)";
+    BytecodeBuilder bcb;
+    bcb.setDumpFlags(BytecodeBuilder::Dump_Code);
+    CompileOptions options;
+    options.optimizationLevel = 2;
+    compileOrThrow(bcb, source, options);
+
+    REQUIRE(bcb.getFunctionCount() >= 3);
+    CHECK(bcb.dumpFunction(1).find("NAMECALL") != std::string::npos);
+    CHECK(bcb.dumpFunction(2).find("NAMECALL") == std::string::npos);
+}
+
+/// The name of a class or tag is final in its whole block
+TEST_CASE("AssigningAboveABlocksDeclarationIsAnError")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}, {FFlag::DebugLuwuClassesInFunctions, true}};
+
+    for (const char* assignment : {"Foo = 1", "Foo += 1", "function Foo() end", "local function f() Foo = 1 end", "local function f() function Foo() end end"})
+    {
+        for (const char* declaration : {"tag Foo", "tag Foo(value: number)", "class Foo end"})
+        {
+            CAPTURE(assignment);
+            CAPTURE(declaration);
+            try
+            {
+                compileFunction((std::string("do\n") + assignment + "\n" + declaration + "\nend").c_str(), 0, 1);
+                FAIL("Expected compile error");
+            }
+            catch (const Luau::ParseErrors& e)
+            {
+                REQUIRE_EQ(e.getErrors().size(), 1);
+                CHECK_EQ(e.getErrors()[0].getLocation().begin.line, 1);
+                CHECK_EQ(std::string(e.what()), "'Foo' is final and can't be reassigned (declared on line 3)");
+            }
+        }
+    }
+}
+
+// Each call is inlined with the body of the declaration it names, found by a string only that body has
+TEST_CASE("SameNamedDeclarationsInlineTheirOwnBodies")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuTags, true},
+        {FFlag::DebugLuwuClassesInFunctions, true},
+    };
+
+    const char* source = R"(
+const function first()
+    class Cat
+        function meow(self) return "class one" end
+        static function kind() return "static one" end
+    end
+    tag Pip with
+        function hi(self) return "tag one" end
+    end
+    const cat = Cat()
+    return cat:meow(), Cat.kind(), Pip:hi()
+end
+const function second()
+    class Cat
+        function meow(self) return "class two" end
+        static function kind() return "static two" end
+    end
+    tag Pip with
+        function hi(self) return "tag two" end
+    end
+    const cat = Cat()
+    return cat:meow(), Cat.kind(), Pip:hi()
+end
+return first, second
+)";
+
+    BytecodeBuilder bcb;
+    bcb.setDumpFlags(BytecodeBuilder::Dump_Code);
+    CompileOptions options;
+    options.optimizationLevel = 2;
+    compileOrThrow(bcb, source, options);
+
+    size_t checked = 0;
+    for (uint32_t id = 0; id < bcb.getFunctionCount(); ++id)
+    {
+        std::string code = bcb.dumpFunction(id);
+        for (auto [name, other] : {std::pair("one", "two"), std::pair("two", "one")})
+        {
+            if (code.find(std::string("'class ") + name + "'") == std::string::npos || code.find("NEWCLASSMEMBER") == std::string::npos)
+                continue;
+
+            CAPTURE(code);
+            ++checked;
+            for (const char* kind : {"class", "static", "tag"})
+            {
+                CHECK(code.find(format("'%s %s'", kind, name)) != std::string::npos);
+                CHECK(code.find(format("'%s %s'", kind, other)) == std::string::npos);
+            }
+            CHECK(code.find("NAMECALL") == std::string::npos);
+        }
+    }
+    CHECK_EQ(checked, 2);
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md)
+TEST_CASE("NestedClassesInlineThroughTheirPath")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    std::string remarks = compileWithRemarks(R"(
+class List
+    class Node(value: number)
+        function get(self) return self.value end
+        static function make(n: number) return Node(n) end
+    end
+end
+const node = List.Node(3)
+local a = node:get()
+local b = List.Node.make(5)
+)");
+
+    CHECK(remarks.find("inlining succeeded: List.Node:get") != std::string::npos);
+    CHECK(remarks.find("inlining succeeded: List.Node.make") != std::string::npos);
 }
 
 struct RecursionLimitFixture
@@ -12640,6 +12846,102 @@ end
 }
 
 // `Cat():meow()` inlines like a call on a local that holds `Cat()`
+// `First` and `Second` stand for two bundled files that declare a class with the same name
+TEST_CASE("ClassConstructionInPlaceInlinesMethodsOfBlockClasses")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuClassesInFunctions, true}};
+
+    std::string code = "\n" + compileFunction(
+                                  R"(
+local First
+local Second
+do
+    class Cat
+        function meow(self) return "meow1" end
+    end
+    First = Cat
+end
+do
+    class Cat
+        function meow(self) return "meow2" end
+    end
+    Second = Cat
+end
+const one = First():meow()
+const two = Second():meow()
+return one, two
+)",
+                                  4,
+                                  2
+                              );
+    CHECK(code.find("NAMECALL") == std::string::npos);
+    CHECK(code.find("CALL") == std::string::npos);
+
+    size_t first = code.find("['meow1']");
+    size_t second = code.find("['meow2']");
+    REQUIRE(first != std::string::npos);
+    REQUIRE(second != std::string::npos);
+    CHECK(first < second);
+}
+
+// Luwu Traits (rfcs/classes/traits.md): traits and classes that share their names with others in the file
+TEST_CASE("TraitMethodsOfBlockClassesInline")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuClassesInFunctions, true}};
+
+    std::string code = "\n" + compileFunction(
+                                  R"(
+local first
+local second
+do
+    trait Speaks
+        function hi(self) return "one" end
+    end
+    class Cat implements Speaks
+    end
+    const cat = Cat()
+    first = cat:hi()
+end
+do
+    trait Speaks
+        function hi(self) return "two" end
+    end
+    class Cat implements Speaks
+    end
+    second = Cat():hi()
+end
+return first, second
+)",
+                                  8,
+                                  2
+                              );
+    INFO(code);
+    CHECK(code.find("NAMECALL") == std::string::npos);
+
+    size_t first = code.find("['one']");
+    size_t second = code.find("['two']");
+    REQUIRE(first != std::string::npos);
+    REQUIRE(second != std::string::npos);
+    CHECK(first < second);
+}
+
+// The last register has the tag's constant. The VM keeps the checked traits of the first run in it.
+TEST_CASE("TagBodyInFunctionPassesItsConstant")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}, {FFlag::DebugLuwuClassesInFunctions, true}
+    };
+
+    const char* body = R"(
+    tag Stop with
+        function hi(self) return 1 end
+    end
+)";
+    std::string inFunction = "function make()" + std::string(body) + "    return Stop\nend\n";
+    CHECK(compileFunction(inFunction.c_str(), 1).find("IMPLEMENTS R2 1 BODY DECLARATION\n") != std::string::npos);
+    CHECK(compileFunction(body, 1).find("1 BODY\n") != std::string::npos);
+}
+
 TEST_CASE("ClassConstructionInPlaceInlinesMethods")
 {
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
@@ -15151,6 +15453,8 @@ RETURN R1 1
 TEST_CASE("ClassDeclHoistingForwardReference")
 {
     ScopedFastFlag _{FFlag::LuwuClasses, true};
+    // reading a class above its declaration is a syntax error with this flag
+    ScopedFastFlag finalBindings{FFlag::DebugLuwuFinalBindings, false};
 
     std::string source = R"(
         local ref = Point
@@ -15221,7 +15525,7 @@ TEST_CASE("ClassDeclHoistingForwardWriteProducesError")
     catch (const std::exception& e)
     {
         std::string msg = e.what();
-        CHECK(msg == "'Point' refers to a class and cannot be used as a variable name (defined on line 3)");
+        CHECK(msg == "'Point' is final and can't be reassigned (declared on line 3)");
     }
 }
 
@@ -16243,6 +16547,8 @@ TEST_CASE("ExportSyntaxRegression")
 // Luwu Export Values (rfcs/export-values.md): a module can export more values than a function has registers
 TEST_CASE("ExportManyValues")
 {
+    // Final bindings make some of these lines errors
+    ScopedFastFlag noFinalBindings{FFlag::DebugLuwuFinalBindings, false};
     ScopedFastFlag exportValues{FFlag::LuauExportValueSyntax, true};
 
     std::string source = "local hoisted\n";
@@ -18573,9 +18879,9 @@ TEST_CASE("DefiningAFunctionNamedLikeALaterClassIsAnError")
             compileFunction(source, 0, 1);
             FAIL("Expected compile error");
         }
-        catch (const Luau::CompileError& e)
+        catch (const std::exception& e)
         {
-            CHECK_EQ(std::string(e.what()), "'Point' refers to a class and cannot be used as a variable name (defined on line 2)");
+            CHECK_EQ(std::string(e.what()), "'Point' is final and can't be reassigned (declared on line 2)");
         }
     }
 }
@@ -18583,6 +18889,8 @@ TEST_CASE("DefiningAFunctionNamedLikeALaterClassIsAnError")
 // Luwu Tags (rfcs/tags.md): a tag that `continue` jumps over has no value in the `until` condition. A skipped `local` has none either.
 TEST_CASE("LoopContinueUntilCantReadASkippedTag")
 {
+    // Final bindings make some of these lines errors
+    ScopedFastFlag noFinalBindings{FFlag::DebugLuwuFinalBindings, false};
     ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}};
 
     auto errorOf = [](const char* source, int level) -> std::string

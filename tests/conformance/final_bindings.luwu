@@ -1,0 +1,363 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+-- Luwu Final Bindings (rfcs/final-bindings.md)
+print("testing final bindings")
+
+const function noinline(value)
+    return select(1, value)
+end
+
+const function raises(callback, text)
+    const ok, message = pcall(callback)
+    assert(not ok)
+    assert(string.find(message, text, 1, true), message)
+end
+
+-- values
+do
+    final a = 3
+    final b, c = noinline(4), 5
+    final d, e, f = (function() return 6, 7 end)()
+    final g: string = "g"
+    assert(a == 3 and b == 4 and c == 5 and d == 6 and e == 7 and f == nil and g == "g")
+end
+
+-- `final` as an ordinary name
+do
+    local final = 1
+    final = 2
+    final += 1
+    assert(final == 3)
+    final = { x = 1 }
+    final.x = 2
+    final["y"] = 3
+    assert(final.x == 2 and final.y == 3)
+    final = function(value) return value end
+    assert(final "text" == "text")
+    assert(final { 1 }[1] == 1)
+    assert(final(4) == 4)
+end
+
+-- functions that call each other, at every depth
+final function is_even(n)
+    return n == 0 or is_odd(n - 1)
+end
+
+final function is_odd(n)
+    return n ~= 0 and is_even(n - 1)
+end
+
+assert(is_even(10) and is_odd(7) and not is_even(3))
+
+do
+    const function make()
+        final function even(n)
+            return if n == 0 then "even" else odd(n - 1)
+        end
+
+        final function odd(n)
+            return if n == 0 then "odd" else even(n - 1)
+        end
+
+        return even, odd
+    end
+
+    const even, odd = make()
+    assert(even(4) == "even" and even(5) == "odd" and odd(4) == "odd")
+    const other_even = make()
+    assert(other_even(3) == "odd")
+end
+
+-- a main function above its helpers
+do
+    final function main()
+        return double(limit) + offset.x
+    end
+
+    raises(main, "attempt to call a nil value")
+    final function double(n) return n * 2 end
+    raises(main, "attempt to")
+    final limit = 10
+    raises(main, "attempt to index nil")
+    final offset = { x = 1 }
+    assert(main() == 21)
+end
+
+-- the value a function above reads is nil until the declaration has run
+do
+    final function read() return value, first, second end
+    assert(read() == nil)
+    final value = read() == nil and 10
+    assert(read() == 10)
+    final first, second = select("#", read()), read()
+    const a, b, c = read()
+    assert(a == 10 and b == 3 and c == 10)
+end
+
+-- a constant isn't folded into code that can run before it
+do
+    const function read() return constant end
+    const function nested() return (function() return constant end)() end
+    const function compares() return constant == nil end
+    assert(read() == nil and nested() == nil and compares())
+    final constant = 10
+    const function below() return constant + 1 end
+    assert(read() == 10 and nested() == 10 and not compares() and below() == 11 and constant * 2 == 20)
+end
+
+-- nor is a function, a builtin, a library, or a table's property
+do
+    const function call_function() return callee(1) end
+    const function call_builtin() return floor(1.5) end
+    const function call_library() return library.floor(1.5) end
+    const function call_field() return fields.get(1) end
+    const function pass() return (function(f) return f(1) end)(callee) end
+    for _, callback in { call_function, call_builtin, call_library, call_field, pass } do
+        raises(callback, "nil")
+    end
+
+    final function callee(n) return n + 1 end
+    final floor = math.floor
+    final library = math
+    final fields = { get = function(n) return n + 2 end }
+    assert(call_function() == 2 and call_builtin() == 1 and call_library() == 1 and call_field() == 3 and pass() == 2)
+    assert(callee(2) == 3 and floor(2.5) == 2 and library.floor(3.5) == 3 and fields.get(2) == 4)
+end
+
+-- an inlined function reads the register while the declaration computes the value
+do
+    const function make()
+        const result = {}
+        result.before = built
+        return result
+    end
+    final built = make()
+    assert(built.before == nil and make().before == built)
+
+    const function add() return (total or 0) + 1 end
+    final total = add() + add() * 10
+    assert(total == 11 and add() == 12)
+end
+
+-- a function whose value reads itself
+do
+    final factorial = function(n) return if n <= 1 then 1 else n * factorial(n - 1) end
+    assert(factorial(5) == 120)
+
+    final function count(n) return if n == 0 then 0 else 1 + count(n - 1) end
+    assert(count(5) == 5)
+
+    const function early() return self_reader(0) end
+    final function self_reader(n) return if n == 3 then "done" else self_reader(n + 1) end
+    assert(early() == "done")
+end
+
+-- each run of a block makes a new binding
+do
+    const readers = {}
+    for i = 1, 4 do
+        readers[i] = function() return value end
+        assert(readers[i]() == nil)
+        final value = i * 10
+        assert(readers[i]() == value)
+    end
+    for i, read in readers do
+        assert(read() == i * 10)
+    end
+
+    const later = {}
+    local n = 0
+    while n < noinline(6) do
+        n += 1
+        const function read() return value, name() end
+        table.insert(later, read)
+        if n == 2 then
+            continue
+        end
+        final value = n
+        final function name() return `n{value}` end
+        if n == 5 then
+            break
+        end
+    end
+    assert(#later == 5)
+    for i, read in later do
+        if i == 2 then
+            raises(read, "nil")
+        else
+            const value, name = read()
+            assert(value == i and name == `n{i}`)
+        end
+    end
+
+    const repeated = {}
+    local round = 0
+    repeat
+        round += 1
+        const function read() return current end
+        table.insert(repeated, read)
+        final current = round
+        if round == 2 then
+            continue
+        end
+        assert(round ~= 2)
+    until current == 4
+    assert(repeated[1]() == 1 and repeated[2]() == 2 and repeated[4]() == 4)
+end
+
+-- captured by reference above, by value below, and across a return
+do
+    const function outer(stop)
+        const function above() return value end
+        if stop then
+            return above
+        end
+        final value = {}
+        const function below() return value end
+        return above, below, value
+    end
+
+    assert(outer(true)() == nil)
+    const above, below, value = outer(false)
+    assert(above() == value and below() == value)
+    const _, _, other = outer(false)
+    assert(other ~= value and above() == value)
+end
+
+-- closures nested in the functions above
+do
+    const function outer()
+        return function()
+            return function() return deep, deep_function() end
+        end
+    end
+    const inner = outer()()
+    raises(inner, "nil")
+    final deep = "deep"
+    final function deep_function() return deep .. "er" end
+    const a, b = inner()
+    assert(a == "deep" and b == "deeper")
+end
+
+-- inner blocks can shadow it
+do
+    const function read() return name end
+    do
+        const name = "inner"
+        assert(name == "inner")
+    end
+    for name = 1, 1 do
+        assert(name == 1)
+    end
+    final name = "outer"
+    do
+        final name = "nested"
+        assert(name == "nested")
+    end
+    assert(read() == "outer" and name == "outer")
+end
+
+-- a parameter's block is around the body
+do
+    const function f(value)
+        const function read() return value end
+        assert(read() == nil)
+        final value = 2
+        return read()
+    end
+    assert(f(1) == 2)
+end
+
+-- an outer variable with the same name
+do
+    local name = "outer"
+    do
+        const function read() return name end
+        assert(read() == nil)
+        final name = "inner"
+        assert(read() == "inner")
+    end
+    assert(name == "outer")
+end
+
+-- parameter defaults run when the function is called
+do
+    const function greet(name = default_name) return name end
+    assert(greet() == nil)
+    final default_name = "Nanuk"
+    assert(greet() == "Nanuk" and greet("Bo") == "Bo")
+end
+
+-- coroutines
+do
+    const co = coroutine.create(function()
+        const function read() return value end
+        coroutine.yield(read)
+        final value = coroutine.yield(read())
+        coroutine.yield(read())
+        return read
+    end)
+    const _, read = coroutine.resume(co)
+    assert(read() == nil)
+    assert(select(2, coroutine.resume(co)) == nil)
+    assert(select(2, coroutine.resume(co, "sent")) == "sent")
+    assert(read() == "sent")
+    const _, same = coroutine.resume(co)
+    assert(coroutine.status(co) == "dead" and same() == "sent" and read() == "sent")
+
+    const values = {}
+    const wrapped = coroutine.wrap(function()
+        for i = 1, 3 do
+            coroutine.yield(function() return item end)
+            final item = i
+            table.insert(values, item)
+        end
+    end)
+    const first = wrapped()
+    const second = wrapped()
+    assert(first() == 1 and second() == nil)
+    const third = wrapped()
+    assert(second() == 2 and third() == nil)
+    collectgarbage()
+    assert(first() == 1 and second() == 2)
+end
+
+-- classes and final bindings use each other
+class Order
+    items = default_items()
+
+    function describe(self)
+        return `{self.items[1]} {suffix}`
+    end
+
+    function cat(self)
+        return Pet("cat")
+    end
+end
+
+final suffix = "tag"
+
+final function default_items()
+    return { "cat" }
+end
+
+class Pet(name: string)
+    function owner(self)
+        return Order()
+    end
+end
+
+assert(Order():describe() == "cat tag")
+assert(Order():cat().name == "cat")
+assert(Pet("x"):owner():cat().name == "cat")
+
+-- a class instance read above its declaration
+do
+    const function name_of() return pet.name end
+    const function owner_of() return pet:owner() end
+    raises(name_of, "nil")
+    raises(owner_of, "nil")
+    final pet = Pet("Bo")
+    assert(name_of() == "Bo" and owner_of():describe() == "cat tag")
+end
+
+return "OK"

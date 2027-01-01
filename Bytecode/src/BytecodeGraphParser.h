@@ -1351,6 +1351,16 @@ struct BytecodeGraphParser
                     break;
                 }
 
+                // Luwu Classes (rfcs/classes): the only form that writes a register. It replaces the class constant there
+                // with a new class.
+                if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_NEWCLASS)
+                {
+                    addVmRegInput(node, LUAU_INSN_C(insn));
+                    addImmInput(node, int32_t(LBC_NEWCLASSMEMBER_NEWCLASS));
+                    addProducer(LUAU_INSN_A(insn), nodeOp);
+                    break;
+                }
+
                 // Luwu Traits (rfcs/classes/traits.md): the graph pipeline doesn't support the IMPLEMENTS and TRAITCOPY
                 // forms yet, so a function using them isn't rebuilt. They read other operands than a plain member add.
                 if (LUAU_INSN_B(insn) != 0)

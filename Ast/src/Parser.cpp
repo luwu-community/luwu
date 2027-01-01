@@ -91,6 +91,8 @@ Luau::FValue<bool> LuwuDecimalsNeedLeadingZero("LuwuDecimalsNeedLeadingZero", tr
 LUAU_FASTFLAG(DebugLuwuNamelessFields)
 LUAU_FASTFLAGVARIABLE(LuwuComparisonChaining)
 LUAU_FASTFLAGVARIABLE(DebugLuwuNegationTypes)
+LUAU_FASTFLAG(DebugLuwuClassesInFunctions)
+LUAU_FASTFLAGVARIABLE(DebugLuwuFinalBindings)
 
 // Clip with DebugLuauReportReturnTypeVariadicWithTypeSuffix
 bool luau_telemetry_parsed_return_type_variadic_with_type_suffix = false;
@@ -205,6 +207,11 @@ const char* const kDotTableFieldError = "Fields in '.{...}' are names or 'key = 
 const LuwuFeature kOctalLiteralsFeature{"octal number literals", /* plural= */ true, "LuwuOctalLiterals"};
 const LuwuFeature kUnicodeNamesFeature{"Unicode names", /* plural= */ true, "DebugLuwuUnicodeIdentifiers"};
 const LuwuFeature kNegationTypesFeature{"negation types", /* plural= */ true, "DebugLuwuNegationTypes"};
+
+const LuwuFeature kFinalBindingsFeature{"final bindings", /* plural= */ true, "DebugLuwuFinalBindings"};
+
+const char* const kOuterLocalInTypeFunction = "Type function cannot reference outer local '%s'";
+const char* const kAssignedFinal = "'%s' is final and can't be reassigned (declared on line %d)";
 
 } // namespace
 
@@ -656,7 +663,7 @@ ParseResult Parser::parseOnce(
         // when catching a fatal error, append it to the list of non-fatal errors and return
         p.parseErrors.push_back(err);
 
-        return ParseResult{nullptr, 0, {}, p.parseErrors, {}, std::move(p.cstNodeMap)};
+        return ParseResult{nullptr, 0, {}, p.parseErrors, {}, std::move(p.cstNodeMap), {}};
     }
 }
 
@@ -808,6 +815,11 @@ Parser::Parser(const char* buffer, size_t bufferSize, AstNameTable& names, Alloc
     , nestedDeclarationDepth(0)
     , endMismatchSuspect(Lexeme(Location(), Lexeme::Eof))
     , localMap(AstName())
+    // classes and tags in a block hoist with any of these flags. Only DebugLuwuFinalBindings reports the code that breaks the
+    // rules of a final binding.
+    , nameUses{
+          (FFlag::DebugLuwuFinalBindings || FFlag::DebugLuwuClassesInFunctions || FFlag::DebugLuwuTags) && options.language == Language::Luwu
+      }
     , declaredExportBindings(AstName())
     , cstNodeMap(nullptr)
 {
@@ -956,15 +968,14 @@ bool Parser::reportEndAfterBodylessTag(AstStatBlock* chunk)
     return false;
 }
 
-// Luwu Traits (rfcs/classes/traits.md): a class reads its traits when its statement runs, so a trait declared further down
-// the chunk is nil there. The same goes for the traits those traits need: implementing the class resolves their
-// `needs`. Its name in the `implements` list parsed as a global, which would fail at runtime. Classes and traits are only
-// declared at the top level, so the whole chunk says whether that global is really a later trait.
-void Parser::checkTraitsDeclaredBeforeUse(AstStatBlock* chunk)
+// Luwu Traits (rfcs/classes/traits.md): a class statement reads the traits it implements when it runs. A trait declared
+// further down the block is nil there. The same goes for the traits those traits need: implementing the class resolves their
+// `needs`.
+void Parser::checkTraitsDeclaredBeforeUse(AstStatBlock* block)
 {
     // Luwu Nested Declarations (rfcs/nested-declarations.md): nested classes and traits run in the order they're written too
     std::vector<const AstStatClass*> declarations;
-    for (AstStat* stat : chunk->body)
+    for (AstStat* stat : block->body)
     {
         if (const AstStatClass* decl = stat->as<AstStatClass>())
             declarations.push_back(decl);
@@ -986,8 +997,8 @@ void Parser::checkTraitsDeclaredBeforeUse(AstStatBlock* chunk)
             traits.emplace(decl->name->name.value, decl);
     }
 
-    // A trait of the chunk a reference names. One declared above it is a local by then, and one below a global.
-    auto chunkTrait = [&](AstExpr* expr) -> const AstStatClass*
+    // The trait of the block that a reference names
+    auto blockTrait = [&](AstExpr* expr) -> const AstStatClass*
     {
         std::optional<std::string> name = spellMemberChain(expr);
         auto trait = name ? traits.find(*name) : traits.end();
@@ -1003,7 +1014,7 @@ void Parser::checkTraitsDeclaredBeforeUse(AstStatBlock* chunk)
     // The error goes on the class and a note on the trait to move it below
     auto reportOrder = [&](const AstStatClass* cls, const AstStatClass* trait, const AstStatClass* neededBy)
     {
-        std::string note = format("Move '%s' below this trait", cls->name->name.value);
+        std::string note = format("Move '%s' below this %s", cls->name->name.value, trait->kindName());
         unsigned line = trait->location.begin.line + 1;
 
         if (neededBy)
@@ -1011,8 +1022,10 @@ void Parser::checkTraitsDeclaredBeforeUse(AstStatBlock* chunk)
                 header(cls),
                 header(trait),
                 note,
-                "Move this class below trait '%s' (line %u): class '%s' relies on '%s' (needed by trait '%s') being fully initialized "
+                "Move this %s below %s '%s' (line %u): '%s' relies on '%s' (needed by trait '%s') being fully initialized "
                 "before its declaration",
+                cls->kindName(),
+                trait->kindName(),
                 trait->name->name.value,
                 line,
                 cls->name->name.value,
@@ -1024,7 +1037,9 @@ void Parser::checkTraitsDeclaredBeforeUse(AstStatBlock* chunk)
                 header(cls),
                 header(trait),
                 note,
-                "Move this class below trait '%s' (line %u): class '%s' relies on '%s' being fully initialized before its declaration",
+                "Move this %s below %s '%s' (line %u): '%s' relies on '%s' being fully initialized before its declaration",
+                cls->kindName(),
+                trait->kindName(),
                 trait->name->name.value,
                 line,
                 cls->name->name.value,
@@ -1039,7 +1054,7 @@ void Parser::checkTraitsDeclaredBeforeUse(AstStatBlock* chunk)
 
         for (const AstClassTraitRef& ref : cls->implements)
         {
-            const AstStatClass* listed = chunkTrait(ref.trait);
+            const AstStatClass* listed = blockTrait(ref.trait);
             if (!listed)
                 continue;
 
@@ -1059,7 +1074,7 @@ void Parser::checkTraitsDeclaredBeforeUse(AstStatBlock* chunk)
 
                 for (const AstClassTraitRef& needed : trait->needs)
                 {
-                    const AstStatClass* neededTrait = chunkTrait(needed.trait);
+                    const AstStatClass* neededTrait = blockTrait(needed.trait);
                     if (!neededTrait || visited.contains(neededTrait))
                         continue;
 
@@ -1241,7 +1256,23 @@ AstStatBlock* Parser::parseBlockNoScope(bool doExprBody)
 
     const Location location = Location(prevPosition, lexer.current().location.begin);
 
-    return allocator.alloc<AstStatBlock>(location, copy(body));
+    AstStatBlock* block = allocator.alloc<AstStatBlock>(location, copy(body));
+    bool declaresClass = std::any_of(
+        block->body.begin(),
+        block->body.end(),
+        [](AstStat* stat)
+        {
+            AstStatClass* cls = stat->as<AstStatClass>();
+            return cls && cls->isBlockScoped();
+        }
+    );
+    if (declaresClass)
+    {
+        blockClasses.blocks.push_back(block);
+        if (FFlag::DebugLuwuFinalBindings)
+            checkTraitsDeclaredBeforeUse(block);
+    }
+    return block;
 }
 
 // Luwu Classes (rfcs/classes): the grammar below adds classStatement (see parseClassStat).
@@ -1439,6 +1470,9 @@ AstStat* Parser::parseStat()
     // we know this isn't a call or an assignment; therefore it must be a context-sensitive keyword such as `type` or `continue`
     AstName ident = getIdentifier(expr);
 
+    if (!nameUses.uses.empty() && nameUses.uses.back().expr == expr)
+        nameUses.uses.back().expr = nullptr;
+
     if (ident == "type")
     {
         validateTypeAttributes(commentAttributes);
@@ -1610,6 +1644,18 @@ AstStat* Parser::parseStat()
 
     if (ident == "const")
         return parseLocal(expr->location, expr->location, commentAttributes, true);
+
+    // Luwu Final Bindings (rfcs/final-bindings.md): `final` is a variable's name unless a name or `function` follows it
+    if (FFlag::DebugLuwuFinalBindings && ident == "final" &&
+        (lexer.current().type == Lexeme::Name || lexer.current().type == Lexeme::ReservedFunction))
+    {
+        checkLuwuFeature(expr->location, kFinalBindingsFeature, /* enabled= */ true);
+        // allow(parser-recursion): the next statement is a class, trait, enum, or tag declaration and can't start with `final` too
+        if (reportFinalBeforeClass(expr->location))
+            return parseStat();
+
+        return parseLocal(expr->location, expr->location, commentAttributes, true, nullptr, /* isFinal= */ true);
+    }
 
     if (ident == "declare" && declarationsAllowed())
     {
@@ -2058,6 +2104,7 @@ AstStat* Parser::parseRepeat()
     nextLexeme(); // repeat
 
     unsigned int localsBegin = saveLocals();
+    size_t firstContinue = nameUses.continues.size();
 
     functionStack.back().loopDepth++;
 
@@ -2070,7 +2117,10 @@ AstStat* Parser::parseRepeat()
     body->hasEnd = hasUntil;
     Position untilPosition = hasUntil ? lexer.previousLocation().begin : Position::missing();
 
+    size_t firstUseInCondition = nameUses.uses.size();
     AstExpr* cond = parseExpr();
+
+    reportSkippedFinalLocals(firstContinue, firstUseInCondition);
 
     restoreLocals(localsBegin);
 
@@ -2126,6 +2176,9 @@ AstStat* Parser::parseContinue(const Location& start)
         return reportStatError(start, {}, copy<AstStat*>({allocator.alloc<AstStatContinue>(start)}), "continue statement must be inside a loop");
 
     // note: the token is already parsed for us!
+
+    if (nameUses.enabled)
+        nameUses.continues.push_back({start.begin, functionStack.size(), functionStack.back().loopDepth});
 
     return allocator.alloc<AstStatContinue>(start);
 }
@@ -2583,6 +2636,21 @@ bool Parser::isExprLValue(AstExpr* expr)
            (index && (!index->qualifiedTrait || index->op == '.'));
 }
 
+AstExpr* Parser::checkLValue(AstExpr* expr)
+{
+    if (!isExprLValue(expr))
+        return reportLValueError(expr);
+
+    // The name that was just parsed is the last use
+    if (nameUses.enabled && (expr->is<AstExprLocal>() || expr->is<AstExprGlobal>()))
+    {
+        LUAU_ASSERT(!nameUses.uses.empty() && nameUses.uses.back().expr == expr);
+        nameUses.uses.back().isAssigned = true;
+    }
+
+    return expr;
+}
+
 // function funcname funcbody
 AstStatFunction* Parser::parseFunctionStat(const AstArray<AstAttr*>& attributes, TempVector<CstAttrList*>* cstAttrLists)
 {
@@ -2600,12 +2668,7 @@ AstStatFunction* Parser::parseFunctionStat(const AstArray<AstAttr*>& attributes,
 
     bool hasself = false;
     AstName debugname;
-    AstExpr* expr = parseFunctionName(hasself, debugname);
-
-    if (!isExprLValue(expr))
-    {
-        expr = reportLValueError(expr);
-    }
+    AstExpr* expr = checkLValue(parseFunctionName(hasself, debugname));
     recordAssignment(expr);
 
     matchRecoveryStopOnToken[Lexeme::ReservedEnd]++;
@@ -3338,11 +3401,14 @@ AstStat* Parser::parseAttributeStat()
             return parseExportValue(attributeStart, keywordLoc, attributes, FFlag::LuauCstAttr ? &cstAttrLists : nullptr);
         }
 
-        if (strcmp("const", lexer.current().data) == 0)
+        bool isFinal = FFlag::DebugLuwuFinalBindings && atFinalDeclaration();
+        if (isFinal || strcmp("const", lexer.current().data) == 0)
         {
             Location keywordLoc = lexer.current().location;
+            if (isFinal)
+                checkLuwuFeature(keywordLoc, kFinalBindingsFeature, /* enabled= */ true);
             nextLexeme();
-            return parseLocal(attributeStart, keywordLoc, attributes, true, FFlag::LuauCstAttr ? &cstAttrLists : nullptr);
+            return parseLocal(attributeStart, keywordLoc, attributes, true, FFlag::LuauCstAttr ? &cstAttrLists : nullptr, isFinal);
         }
         if (declarationsAllowed() && !strcmp("declare", lexer.current().data))
         {
@@ -3456,7 +3522,8 @@ AstStat* Parser::parseLocal(
     const Location& keywordLocation,
     const AstArray<AstAttr*>& attributes,
     bool isConst,
-    TempVector<CstAttrList*>* cstAttrLists
+    TempVector<CstAttrList*>* cstAttrLists,
+    bool isFinal
 )
 {
     LUAU_ASSERT(cstAttrLists != nullptr ? FFlag::LuauCstAttr : true);
@@ -3494,7 +3561,9 @@ AstStat* Parser::parseLocal(
 
         matchRecoveryStopOnToken[Lexeme::ReservedEnd]++;
 
-        auto [body, var] = parseFunctionBody(false, matchFunction, name.name, &name, attributes, isConst, nullptr, &endMatchLexeme);
+        auto [body, var] = parseFunctionBody(
+            false, matchFunction, name.name, &name, attributes, isConst, nullptr, &endMatchLexeme, /* isClassFunction= */ false, /* signatureOnly= */ false, isFinal
+        );
 
         matchRecoveryStopOnToken[Lexeme::ReservedEnd]--;
 
@@ -3575,15 +3644,34 @@ AstStat* Parser::parseLocal(
         }
 
         for (size_t i = 0; i < names.size(); ++i)
-            vars.push_back(pushLocal(names[i]));
+        {
+            if (isFinal && parsingExport && i < values.size() && !reportExportedAgain(names[i].name, values[i]))
+                replaceForwardDeclaration(names[i].name.name, names[i].name.location);
+
+            // A declaration that's still being typed only reports its missing value
+            vars.push_back(pushLocal(names[i], isFinal && equalsSignLocation));
+            vars.back()->isFinal = isFinal;
+        }
 
         Location end = values.empty() ? lexer.previousLocation() : values.back()->location;
+
+        if (isFinal)
+        {
+            for (size_t i = 0; i < vars.size(); ++i)
+                hoistFinalLocal(vars[i], end.end);
+        }
 
         AstStatLocal* node = allocator.alloc<AstStatLocal>(Location(start, end), copy(vars), copy(values), equalsSignLocation, isConst);
         // Only when attributes are present do `start` and the keyword differ; every other path
         // passes the keyword's own location as `start`, so this keeps those byte-identical.
         node->keywordLocation = attributes.size > 0 ? localKeywordLocation : start;
         node->attributes = attributes;
+        if (nameUses.enabled && !isConst && !equalsSignLocation)
+        {
+            for (AstLocal* local : vars)
+                nameUses.withoutValue[local] = node;
+        }
+
         if (options.storeCstData)
         {
             cstNodeMap[node] = allocator.alloc<CstStatLocal>(extractAnnotationColonPositions(names), varsCommaPositions, copy(valuesCommaPositions));
@@ -3598,13 +3686,15 @@ AstStat* Parser::parseLocal(
         // Both error as there's probably user error (`foo` and `baz` can
         // only ever be `nil`). We report an error but return the
         // declaration as-is, as it's still reasonable syntactically.
-        // Luwu: a name that's still being typed (`const` alone) already reported that, so the missing value isn't
+        // Luwu: a name that's still being typed (`const` alone) already reported that. The missing value isn't
         // reported too. Upstream reports both.
-        bool missingValue = isConst && !isEnoughValues(values, vars.size()) && !namesReportedError;
+        // A final declaration doesn't report it for a value that failed to parse either.
+        bool valueReportedError = isFinal && values.size() > 0 && values.back()->is<AstExprError>();
+        bool missingValue = isConst && !isEnoughValues(values, vars.size()) && !namesReportedError && !valueReportedError;
         if (missingValue && parsingExport)
             valuelessExports.push_back({node->location, node, /* writtenAsLocal= */ false});
         else if (missingValue)
-            report(node->location, "Missing initializer in const declaration");
+            report(node->location, "Missing initializer in %s declaration", isFinal ? "final" : "const");
 
         return node;
     }
@@ -4955,12 +5045,12 @@ AstStat* Parser::parseTypeFunction(
 
     matchRecoveryStopOnToken[Lexeme::ReservedEnd]++;
 
-    size_t oldTypeFunctionDepth = typeFunctionDepth;
-    typeFunctionDepth = functionStack.size();
+    size_t oldTypeFunctionDepth = nameUses.typeFunctionDepth;
+    nameUses.typeFunctionDepth = functionStack.size();
 
     AstExprFunction* body = parseFunctionBody(/* hasself */ false, matchFn, fnName->name, nullptr, AstArray<AstAttr*>({nullptr, 0})).first;
 
-    typeFunctionDepth = oldTypeFunctionDepth;
+    nameUses.typeFunctionDepth = oldTypeFunctionDepth;
 
     matchRecoveryStopOnToken[Lexeme::ReservedEnd]--;
 
@@ -5013,8 +5103,17 @@ AstExprError* Parser::reportLValueError(AstExpr* expr)
 {
     if (expr->is<AstExprLocal>() && expr->as<AstExprLocal>()->local->isConst)
     {
-        AstExprLocal* local = expr->as<AstExprLocal>();
-        return reportExprError(expr->location, copy({expr}), "Variable '%s' is constant and may not be reassigned", local->local->name.value);
+        AstLocal* local = expr->as<AstExprLocal>()->local;
+        if (local->isFinal)
+            return reportExprError(
+                expr->location,
+                copy({expr}),
+                kAssignedFinal,
+                local->name.value,
+                local->location.begin.line + 1
+            );
+
+        return reportExprError(expr->location, copy({expr}), "Variable '%s' is constant and may not be reassigned", local->name.value);
     }
     // Luwu Traits (rfcs/classes/traits.md): `Self` is const like `self`
     AstExprGlobal* global = expr->as<AstExprGlobal>();
@@ -5027,7 +5126,7 @@ AstExprError* Parser::reportLValueError(AstExpr* expr)
             return reportExprError(
                 expr->location,
                 copy({expr}),
-                "'%s' refers to a class and cannot be used as a variable name (defined on line %d)",
+                kAssignedFinal,
                 classStat->name->name.value,
                 classStat->location.begin.line + 1
             );
@@ -5041,14 +5140,13 @@ void Parser::recordAssignment(AstExpr* target)
 {
     // Only a top-level local can be exported
     if (AstExprLocal* local = target->as<AstExprLocal>(); local && local->local->functionDepth == 0)
-        localAssignments[local->local].push_back(local->location);
+        localAssignments[local->local].push_back({local->location, nameUses.blocks.size() > 1});
 }
 
 // varlist `=' explist
 AstStat* Parser::parseAssignment(AstExpr* initial)
 {
-    if (!isExprLValue(initial))
-        initial = reportLValueError(initial);
+    initial = checkLValue(initial);
     recordAssignment(initial);
 
     TempVector<AstExpr*> vars(scratchExpr);
@@ -5061,10 +5159,7 @@ AstStat* Parser::parseAssignment(AstExpr* initial)
             varsCommaPositions.push_back(lexer.current().location.begin);
         nextLexeme();
 
-        AstExpr* expr = parsePrimaryExpr(/* asStatement= */ true);
-
-        if (!isExprLValue(expr))
-            expr = reportLValueError(expr);
+        AstExpr* expr = checkLValue(parsePrimaryExpr(/* asStatement= */ true));
         recordAssignment(expr);
 
         vars.push_back(expr);
@@ -5114,6 +5209,11 @@ void Parser::reportRedundantExportKeyword(
             }
         }
     }
+    else if (writtenAsLocal && FFlag::DebugLuwuFinalBindings)
+    {
+        report(keywordLocation, "Remove this 'local' keyword, exports are always final");
+        addEditToReported(keywordLocation, keywordLocation, "");
+    }
     else if (writtenAsLocal)
         report(
             keywordLocation,
@@ -5121,7 +5221,12 @@ void Parser::reportRedundantExportKeyword(
         );
     else if (!valueless)
     {
-        report(keywordLocation, "Remove this 'const' keyword, exported values are always const");
+        report(
+            keywordLocation,
+            // prose: user's wording
+            FFlag::DebugLuwuFinalBindings ? "Remove this 'const' keyword, exports are always final and finals are always const"
+                                          : "Remove this 'const' keyword, exported values are always const"
+        );
         addEditToReported(keywordLocation, keywordLocation, "");
     }
 }
@@ -5162,7 +5267,14 @@ void Parser::reportValuelessExports(AstStatBlock* root)
                 assignedLater = assignedLater || std::any_of(assign->vars.begin(), assign->vars.end(), declaredHere);
         }
 
-        if (valueless.writtenAsLocal || assignedLater)
+        bool isForwardDeclaration = valueless.writtenAsLocal || assignedLater;
+        if (isForwardDeclaration && FFlag::DebugLuwuFinalBindings)
+            report(
+                valueless.location,
+                "Declare '%s' once with a value. Functions above an export can already read the export",
+                stat->vars.data[0]->name.value
+            );
+        else if (isForwardDeclaration)
             report(
                 valueless.location,
                 "Forward declare a local binding to export a hoisted function: local f; ... export function f() ... end"
@@ -5176,6 +5288,10 @@ void Parser::reportValuelessExports(AstStatBlock* root)
 // The class may be declared below the function.
 void Parser::reportExportedClassNames()
 {
+    // reportConflictingLocal and reportClassConflicts report the shared name
+    if (FFlag::DebugLuwuFinalBindings)
+        return;
+
     for (const Name& function : exportedFunctionNames)
     {
         AstStatClass** found = classesWithinModule.find(function.name);
@@ -5186,11 +5302,81 @@ void Parser::reportExportedClassNames()
 
         report(
             function.location,
-            "'%s' refers to a class and cannot be used as a variable name (defined on line %d)",
+            kAssignedFinal,
             function.name.value,
             (*found)->location.begin.line + 1
         );
     }
+}
+
+// Luwu Final Bindings (rfcs/final-bindings.md): functions above an export can read it. A `local f` above `export function f`
+// or `export f = 1` that was meant to declare it early is an error. The rest of the module parses as if the `local f` weren't there.
+void Parser::replaceForwardDeclaration(const AstName& name, const Location& location)
+{
+    AstLocal** found = localMap.find(name);
+    AstLocal* declared = found ? *found : nullptr;
+    if (!declared)
+        return;
+
+    AstStatLocal* const* statement = nameUses.withoutValue.find(declared);
+    if (!statement || !declaredInCurrentBlock(declared))
+        return;
+
+    report(
+        location,
+        "Remove 'local %s' on line %d. Functions above an export can already read the export",
+        name.value,
+        declared->location.begin.line + 1
+    );
+    if ((*statement)->vars.size == 1)
+        addEditToReported(location, (*statement)->location, "");
+    *found = declared->shadow;
+    nameUses.replaced = declared;
+    // No lint reports a name that failed to parse
+    declared->name = nameError;
+}
+
+// Luwu Final Bindings (rfcs/final-bindings.md): `export f = f` for a local `f` of the same block declares `f` twice. Renaming
+// the export would change the module's interface. Returns whether it reported that.
+bool Parser::reportExportedAgain(const Name& name, const AstExpr* value)
+{
+    const AstExprLocal* read = value->as<AstExprLocal>();
+    if (!read || read->local->name != name.name || !declaredInCurrentBlock(read->local))
+        return false;
+
+    // `export` fits on the line that sets `f` only when one top-level statement does. A value computed in several steps
+    // needs a `do` expression.
+    const std::vector<LocalAssignment>* assigned = localAssignments.find(read->local);
+    const size_t setByOneStatement = nameUses.withoutValue.contains(read->local) ? 1 : 0;
+    const bool isComputed =
+        assigned && (assigned->size() > setByOneStatement ||
+                     std::any_of(
+                         assigned->begin(),
+                         assigned->end(),
+                         [](const LocalAssignment& assignment)
+                         {
+                             return assignment.isNested;
+                         }
+                     ));
+    const unsigned int line = read->local->location.begin.line + 1;
+    if (isComputed)
+        report(
+            name.location,
+            "Use a 'do' expression to compute '%s': export %s = do ... give result. '%s' is already declared on line %d",
+            name.name.value,
+            name.name.value,
+            name.name.value,
+            line
+        );
+    else
+        report(
+            name.location,
+            "Put 'export' on the line that sets '%s' and remove this one. '%s' is already declared on line %d",
+            name.name.value,
+            name.name.value,
+            line
+        );
+    return true;
 }
 
 AstStat* Parser::parseExportValue(
@@ -5215,10 +5401,26 @@ AstStat* Parser::parseExportValue(
     if (!exportsOwnFeature)
         checkLuwuFeature(start, kExportsFeature, /* enabled= */ true);
 
+    // Luwu Final Bindings (rfcs/final-bindings.md): every export is a final binding
+    const bool isFinal = FFlag::DebugLuwuFinalBindings && options.language == Language::Luwu;
+    const bool writtenFinal = FFlag::DebugLuwuFinalBindings && atFinalDeclaration();
+    if (writtenFinal)
+    {
+        Location finalLocation = lexer.current().location;
+        if (checkLuwuFeature(finalLocation, kFinalBindingsFeature, /* enabled= */ true))
+        {
+            report(finalLocation, "Remove this 'final' keyword, exports are always final");
+            addEditToReported(finalLocation, finalLocation, "");
+        }
+        nextLexeme();
+    }
+
+
     auto checkDuplicateExport = [&](AstName name, const Location& location) -> bool
     {
+        // reportConflictingLocal reports two final exports with one name
         if (declaredExportBindings.find(name))
-            return false;
+            return hasErrorAt(location);
 
         declaredExportBindings[name] = location;
         return true;
@@ -5289,12 +5491,15 @@ AstStat* Parser::parseExportValue(
             return parsed;
         }
 
-        // Luwu Export Values (rfcs/export-values.md): like `function f()`, `export function f()` assigns a local `f` that's
+        if (Lexeme name = lexer.lookahead(); isFinal && name.type == Lexeme::Name)
+            replaceForwardDeclaration(AstName(name.name), name.location);
+
+        // Luwu Export Values (rfcs/export-values.md): without final bindings, like `function f()`, `export function f()` assigns a local `f` that's
         // already declared, so functions declared before it can call it. Upstream declares a new local, which leaves a
         // forward declaration (`local f`) nil.
         Lexeme name = lexer.lookahead();
         AstLocal** declared = name.type == Lexeme::Name ? localMap.find(AstName(name.name)) : nullptr;
-        if (declared && *declared)
+        if (!isFinal && declared && *declared)
         {
             AstLocal* local = *declared;
             const bool wasConst = local->isConst;
@@ -5312,21 +5517,21 @@ AstStat* Parser::parseExportValue(
             local->isConst = true;
 
             // The assignments parsed while the local wasn't const yet. Assignments to an already const local are reported as they're parsed.
-            const std::vector<Location>* assigned = localAssignments.find(local);
+            const std::vector<LocalAssignment>* assigned = localAssignments.find(local);
             if (assigned && !wasConst)
             {
-                for (const Location& location : *assigned)
+                for (const LocalAssignment& assignment : *assigned)
                 {
                     // the function statement itself fills the local
-                    if (location != filled->name->location)
-                        report(location, "Variable '%s' is constant and may not be reassigned", local->name.value);
+                    if (assignment.location != filled->name->location)
+                        report(assignment.location, "Variable '%s' is constant and may not be reassigned", local->name.value);
                 }
             }
 
             return filled;
         }
 
-        auto funcStat = parseLocal(start, keywordLocation, attributes, true, cstAttrLists);
+        auto funcStat = parseLocal(start, keywordLocation, attributes, true, cstAttrLists, isFinal);
         if (!funcStat->is<AstStatLocalFunction>())
             // parseLocal returned a parse error
             return funcStat;
@@ -5376,7 +5581,7 @@ AstStat* Parser::parseExportValue(
         // declaration is still parsed as a const export.
         size_t errorsBeforeDeclaration = parseErrors.size();
         parsingExport = true;
-        AstStat* stat = exportLocalStat(parseLocal(start, start, bindingAttributes, true), localKeywordLocation);
+        AstStat* stat = exportLocalStat(parseLocal(start, start, bindingAttributes, true, nullptr, isFinal), localKeywordLocation);
         parsingExport = false;
         if (AstStatLocal* localStat = stat->as<AstStatLocal>())
         {
@@ -5404,7 +5609,7 @@ AstStat* Parser::parseExportValue(
 
         size_t errorsBeforeDeclaration = parseErrors.size();
         parsingExport = true;
-        AstStat* stat = exportLocalStat(parseLocal(start, start, bindingAttributes, true), constKeywordLocation);
+        AstStat* stat = exportLocalStat(parseLocal(start, start, bindingAttributes, true, nullptr, isFinal), constKeywordLocation);
         parsingExport = false;
         if (AstStatLocal* localStat = stat->as<AstStatLocal>())
             reportRedundantExportKeyword(constKeywordLocation, "const", localStat, errorsBeforeDeclaration);
@@ -5460,7 +5665,7 @@ AstStat* Parser::parseExportValue(
     {
         // Luwu: `export value = y` is `export const value = y`. It has no `const` keyword to point at.
         parsingExport = true;
-        AstStat* stat = exportLocalStat(parseLocal(start, start, bindingAttributes, true), start);
+        AstStat* stat = exportLocalStat(parseLocal(start, start, bindingAttributes, true, nullptr, isFinal), start);
         parsingExport = false;
         if (AstStatLocal* localStat = stat->as<AstStatLocal>())
             localStat->keywordLocation = std::nullopt;
@@ -5482,10 +5687,7 @@ AstStat* Parser::parseExportValue(
 // var [`+=' | `-=' | `*=' | `/=' | `%=' | `^=' | `..='] exp
 AstStat* Parser::parseCompoundAssignment(AstExpr* initial, AstExprBinary::Op op)
 {
-    if (!isExprLValue(initial))
-    {
-        initial = reportLValueError(initial);
-    }
+    initial = checkLValue(initial);
     recordAssignment(initial);
 
     Position opPosition = lexer.current().location.begin;
@@ -5648,7 +5850,8 @@ std::pair<AstExprFunction*, AstLocal*> Parser::parseFunctionBody(
     TempVector<CstAttrList*>* cstAttrLists,
     const Lexeme* endMatchLexeme,
     bool isClassFunction,
-    bool signatureOnly
+    bool signatureOnly,
+    bool isFinal
 )
 {
     LUAU_ASSERT(cstAttrLists != nullptr ? FFlag::LuauCstAttr : true);
@@ -5756,7 +5959,13 @@ std::pair<AstExprFunction*, AstLocal*> Parser::parseFunctionBody(
 
     if (localName)
     {
-        funLocal = pushLocal(Binding(*localName, nullptr, {0, 0}, isConst));
+        // A function that's still being typed only reports its missing parameters
+        funLocal = pushLocal(Binding(*localName, nullptr, {0, 0}, isConst), isFinal && matchParen.type == '(');
+        funLocal->isFinal = isFinal;
+
+        // The body never reads nil because it only runs once the binding holds the function
+        if (isFinal)
+            hoistFinalLocal(funLocal, start.begin);
     }
 
     unsigned int localsBegin = saveLocals();
@@ -7301,7 +7510,9 @@ AstTypeOrPack Parser::parseSimpleType(bool allowPack, bool inDeclarationContext)
             if (enclosingNoClass != SelfClassContext::NoClass::TraitParameters)
                 setNoClass(SelfClassContext::NoClass::None);
 
+            nameUses.typeofDepth++;
             AstExpr* expr = parseExpr();
+            nameUses.typeofDepth--;
             setNoClass(enclosingNoClass);
 
             Location end = lexer.current().location;
@@ -7940,26 +8151,27 @@ AstExpr* Parser::nameExpr(const Name& name)
     {
         AstLocal* local = *value;
 
-        if (local->functionDepth < typeFunctionDepth)
-            return reportExprError(lexer.current().location, {}, "Type function cannot reference outer local '%s'", local->name.value);
+        if (local->functionDepth < nameUses.typeFunctionDepth)
+            return reportExprError(lexer.current().location, {}, kOuterLocalInTypeFunction, local->name.value);
 
+        // In a body, resolveBodyNames may replace this node with an AstExprGlobal
+        size_t size = bodyLocals.empty() ? sizeof(AstExprLocal) : sizeof(AstExprGlobal);
         bool upvalue = local->functionDepth != functionStack.size() - 1;
-        if (bodyLocals.empty())
-            return allocator.alloc<AstExprLocal>(name.location, local, upvalue);
-
-        // resolveBodyNames may replace this node with an AstExprGlobal
-        static_assert(sizeof(AstExprGlobal) >= sizeof(AstExprLocal) && alignof(AstExprGlobal) == alignof(AstExprLocal), "reused in place");
-        AstExprLocal* expr = new (allocator.allocate(sizeof(AstExprGlobal))) AstExprLocal(name.location, local, upvalue);
+        AstExprLocal* expr = new (allocator.allocate(size)) AstExprLocal(name.location, local, upvalue);
         recordBodyName(expr, name.name, local);
+        recordNameUse(name.name, /* declared= */ nullptr, expr);
         return expr;
     }
 
+    // hoistFinalLocal and resolveBodyNames may turn this into an AstExprLocal
+    static_assert(sizeof(AstExprGlobal) >= sizeof(AstExprLocal) && alignof(AstExprGlobal) == alignof(AstExprLocal), "reused in place");
     AstExprGlobal* expr = allocator.alloc<AstExprGlobal>(name.location, name.name);
     recordBodyName(expr, name.name, nullptr);
+    recordNameUse(name.name, /* declared= */ nullptr, expr);
     return expr;
 }
 
-// Luwu Nested Declarations (rfcs/nested-declarations.md): recordBodyName needs the index of a local declared in a body.
+// Luwu Nested Declarations (rfcs/nested-declarations.md): minBodyDepth needs the index of a local declared in a body.
 // A constructor parameter enters the scope several times, and its latest index counts.
 void Parser::pushLocalInScope(AstLocal* local)
 {
@@ -7967,23 +8179,29 @@ void Parser::pushLocalInScope(AstLocal* local)
         bodyLocalIndices[local] = localStack.size();
 
     localStack.push_back(local);
+    recordNameUse(local->name, local, /* expr= */ nullptr);
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): the outermost body whose declarations hide `local`. The bodies
+// from there inwards start after the local.
+size_t Parser::minBodyDepth(const AstLocal* local) const
+{
+    // a local missing from bodyLocalIndices is declared outside every body
+    const size_t* index = bodyLocalIndices.find(const_cast<AstLocal*>(local));
+    return index ? 1 + size_t(std::upper_bound(bodyLocals.begin(), bodyLocals.end(), *index) - bodyLocals.begin()) : 1;
 }
 
 // Luwu Nested Declarations (rfcs/nested-declarations.md): `local` is the local the name means without nested declarations
 void Parser::recordBodyName(AstNode* node, AstName name, AstLocal* local)
 {
     // a type function runs without the module's values and types
-    if (bodyLocals.empty() || typeFunctionDepth > 0)
+    if (bodyLocals.empty() || nameUses.typeFunctionDepth > 0)
         return;
 
-    size_t minDepth = 1;
-    // a local missing from bodyLocalIndices is declared outside every body
-    if (const size_t* index = local ? bodyLocalIndices.find(local) : nullptr)
-        minDepth += size_t(std::upper_bound(bodyLocals.begin(), bodyLocals.end(), *index) - bodyLocals.begin());
-
+    size_t minDepth = local ? minBodyDepth(local) : 1;
     size_t maxDepth = bodyLocals.size() - (inTraitList ? 1 : 0);
     if (minDepth <= maxDepth)
-        bodyNames.push_back({node, name, minDepth, maxDepth});
+        bodyNames.push_back({node, name, minDepth, maxDepth, functionStack.size() - 1});
 }
 
 // Luwu Nested Declarations (rfcs/nested-declarations.md): matches the names written in the body that is ending, at
@@ -8010,6 +8228,10 @@ void Parser::resolveBodyNames(const AstArray<AstClassNestedDeclaration>& declara
     for (size_t i = namesBegin; i < bodyNames.size(); ++i)
     {
         BodyName use = bodyNames[i];
+        // hoistFinalLocal may have turned the name into a local declared inside the body
+        if (const AstExprLocal* read = use.node->as<AstExprLocal>())
+            use.minDepth = minBodyDepth(read->local);
+
         bool inReach = use.minDepth <= depth && depth <= use.maxDepth;
         AstTypeReference* type = use.node->as<AstTypeReference>();
         // a member type isn't a value
@@ -8026,6 +8248,18 @@ void Parser::resolveBodyNames(const AstArray<AstClassNestedDeclaration>& declara
         {
             type->nestedName = *qualified;
             type->prefixLocal = nullptr;
+            continue;
+        }
+
+        // Luwu Classes (rfcs/classes): in a block, a nested class is read through its local
+        const AstStatClass* blockScoped = nullptr;
+        for (const AstClassNestedDeclaration& nested : declarations)
+            if (nested.classDecl && nested.classDecl->isBlockScoped() && use.name == nested.classDecl->memberName())
+                blockScoped = nested.classDecl;
+
+        if (blockScoped && !use.isAssigned)
+        {
+            new (use.node) AstExprLocal(use.node->location, blockScoped->name, blockScoped->name->functionDepth != use.functionDepth);
             continue;
         }
 
@@ -8047,7 +8281,7 @@ void Parser::resolveBodyNames(const AstArray<AstClassNestedDeclaration>& declara
             );
             report(
                 global->location,
-                "'%s' refers to a class and cannot be used as a variable name (defined on line %d)",
+                kAssignedFinal,
                 use.name.value,
                 nested->classDecl->location.begin.line + 1
             );
@@ -8113,6 +8347,9 @@ AstExpr* Parser::selfClassExpr(const Location& location)
         AstExprCall* classOf = allocator.alloc<AstExprCall>(location, of, copy({selfArg}), false, AstArray<AstTypeOrPack>{}, location);
         return allocator.alloc<AstExprSelfClass>(location, classOf);
     }
+
+    if (AstLocal* local = selfClass->blockLocal)
+        return allocator.alloc<AstExprLocal>(location, local, local->functionDepth != functionStack.size() - 1);
 
     AstExprGlobal* expr = allocator.alloc<AstExprGlobal>(location, selfClass->name);
     expr->writtenAsSelf = true;
@@ -13180,23 +13417,284 @@ AstExpr* Parser::parseNumber()
     }
 }
 
-AstLocal* Parser::pushLocal(const Binding& binding)
+AstLocal* Parser::pushLocal(const Binding& binding, bool isFinal, const char* classKind)
 {
     const Name& name = binding.name;
     checkDoExprKeywordAsName(name);
 
     if (name.name == "continue")
         continueNameUses++;
+    reportConflictingLocal(name, isFinal, classKind);
     AstLocal*& local = localMap[name.name];
 
     local = allocator.alloc<AstLocal>(
         name.name, name.location, /* shadow= */ local, functionStack.size() - 1, functionStack.back().loopDepth, binding.annotation, binding.isConst
     );
     local->attributes = binding.attributes;
+    local->isFinal = isFinal;
 
     pushLocalInScope(local);
 
     return local;
+}
+
+void Parser::recordNameUse(const AstName& name, AstLocal* declared, AstExpr* expr)
+{
+    if (!nameUses.enabled)
+        return;
+
+    std::optional<size_t> previous;
+    if (const size_t* last = nameUses.last.find(name))
+        previous = *last;
+
+    nameUses.last[name] = nameUses.uses.size();
+    nameUses.uses.push_back(
+        {declared,
+         expr,
+         previous,
+         functionStack.size() - 1,
+         nameUses.typeFunctionDepth,
+         /* isAssigned= */ false,
+         nameUses.typeofDepth > 0,
+         inTraitList ? nameUses.blocks.size() : 0}
+    );
+}
+
+// Luwu Final Bindings (rfcs/final-bindings.md): whether `local` is declared directly in the block being parsed, not in one
+// around it
+bool Parser::declaredInCurrentBlock(const AstLocal* local) const
+{
+    return !nameUses.blocks.empty() && nameUses.blocks.back().start <= local->location.begin;
+}
+
+bool Parser::hasErrorAt(const Location& location) const
+{
+    return std::any_of(
+        parseErrors.begin(),
+        parseErrors.end(),
+        [&](const ParseError& error)
+        {
+            return error.getLocation() == location;
+        }
+    );
+}
+
+// Luwu Final Bindings (rfcs/final-bindings.md): the `with` body of `tags` is made before the tags are. Reports the reads of a
+// tag that run while the body is made. `firstUse` is where the body's names start.
+void Parser::reportTagReadsInBody(const std::vector<AstStatClass*>& tags, size_t firstUse)
+{
+    if (!FFlag::DebugLuwuFinalBindings)
+        return;
+
+    for (size_t i = firstUse; i < nameUses.uses.size(); ++i)
+    {
+        const NameUse& use = nameUses.uses[i];
+        bool runsWithBody = use.expr && use.functionDepth == functionStack.size() - 1 && !use.inTypeof && !use.isAssigned;
+        if (!runsWithBody)
+            continue;
+
+        const AstExprLocal* local = use.expr->as<AstExprLocal>();
+        const AstExprGlobal* global = use.expr->as<AstExprGlobal>();
+        for (const AstStatClass* tag : tags)
+        {
+            bool namesTag = local ? local->local == tag->name : global && !global->writtenName.value && global->name == tag->name->name;
+            if (namesTag)
+                // prose: user's wording
+                report(
+                    use.expr->location,
+                    "The tag singleton '%s' may not be used in its anonymous trait block. Please use a real class instead of a tag if you need to do "
+                    "classy things",
+                    tag->declaredName()
+                );
+        }
+    }
+}
+
+void Parser::reportSharedName(const Name& name, const char* kind, const Location& other)
+{
+    report(
+        name.location,
+        "Rename '%s'. %s %s can't share its name with another binding in the block ('%s' is also declared on line %d)",
+        name.name.value,
+        strcmp(kind, "enum") == 0 ? "An" : "A",
+        kind,
+        name.name.value,
+        other.begin.line + 1
+    );
+}
+
+// Luwu Final Bindings (rfcs/final-bindings.md): a block can't declare another binding with the name of one of its final
+// bindings, classes, traits, enums, or tags. Reports the second of the two declarations. `isFinal` and `classKind` describe it.
+void Parser::reportConflictingLocal(const Name& name, bool isFinal, const char* classKind)
+{
+    if (!nameUses.enabled || name.name == nameError)
+        return;
+
+    AstLocal* const* found = localMap.find(name.name);
+    if (const AstLocal* existing = found ? *found : nullptr; existing && declaredInCurrentBlock(existing))
+    {
+        const char* existingKind = existing->classStat ? existing->classStat->kindName() : "final binding";
+        // Two classes with one name in a block are an error with or without final bindings
+        bool bothClasses = existing->classStat && classKind;
+        if (bothClasses || (FFlag::DebugLuwuFinalBindings && (isFinal || existing->isFinal)))
+            reportSharedName(name, classKind ? classKind : existingKind, existing->location);
+        return;
+    }
+
+    AstStatClass* const* classStat = classesWithinModule.find(name.name);
+    if (FFlag::DebugLuwuFinalBindings && classStat && nameUses.blocks.size() == 1)
+        reportSharedName(name, (*classStat)->kindName(), (*classStat)->name->location);
+}
+
+// Luwu Final Bindings (rfcs/final-bindings.md): classes, traits, enums, and tags are final bindings of the module's top-level
+// block. Reports the code above one that declares the same name, assigns to it, or reads it before it exists.
+void Parser::reportClassConflicts(const AstStatClass* classStat)
+{
+    const AstName& name = classStat->name->name;
+    if (!FFlag::DebugLuwuFinalBindings || !nameUses.enabled || name == nameError || nameUses.blocks.size() != 1)
+        return;
+
+    AstLocal* const* existing = localMap.find(name);
+    if (existing && *existing && declaredInCurrentBlock(*existing))
+    {
+        reportSharedName(Name(name, classStat->name->location), classStat->kindName(), (*existing)->location);
+        return;
+    }
+
+    const size_t* last = nameUses.last.find(name);
+    for (std::optional<size_t> index = last ? std::optional<size_t>(*last) : std::nullopt; index; index = nameUses.uses[*index].previous)
+    {
+        const NameUse& use = nameUses.uses[*index];
+        const AstExprGlobal* global = use.expr ? use.expr->as<AstExprGlobal>() : nullptr;
+        // The value of a class's static field can read the class
+        if (!global || global->writtenName.value || classStat->location.begin < global->location.begin)
+            continue;
+
+        if (use.isAssigned)
+            reportLValueError(use.expr);
+        else if (use.functionDepth == 0 && !use.inTypeof && use.traitListDepth != nameUses.blocks.size())
+            reportReadBeforeValue(use.expr->location, name, classStat->name->location, classStat->kindName());
+    }
+}
+
+// `classKind` is "class", "trait", "enum", or "tag" for the name of one
+void Parser::reportReadBeforeValue(const Location& location, const AstName& name, const Location& declaration, const char* classKind)
+{
+    // prose: user's wording
+    std::string message = format("Cannot use final binding '%s' before it exists (defined on line %d)", name.value, declaration.begin.line + 1);
+    if (classKind)
+    {
+        // prose: user's wording
+        Helpifier{options.analysisErrors}.appendTo(
+            message,
+            "nominal bindings are final",
+            {format("'%s %s' creates a final binding; final bindings may not be used in the same code block before they exist", classKind, name.value),
+             "final bindings may be used so functions and nominals (classes, traits, enums, and tags) can refer to each other regardless of the "
+             "order they're defined"}
+        );
+    }
+    report(location, "%s", message.c_str());
+}
+
+// Luwu Final Bindings (rfcs/final-bindings.md): makes `local` visible in the part of its block above its declaration. The
+// uses there were parsed as a global or as a local from an outer block, and change to `local`. Reports the ones that assign
+// to it or that run before it has a value. `declaredAt` is where the declaration has given it one.
+void Parser::hoistFinalLocal(AstLocal* local, const Position& declaredAt)
+{
+    if (!nameUses.enabled || local->name == nameError || nameUses.blocks.empty())
+        return;
+
+    // Two bindings with this name in one block are already reported
+    AstLocal* outer = local->shadow;
+    bool conflictsWithClass = nameUses.blocks.size() == 1 && classesWithinModule.contains(local->name);
+    bool conflictsWithLocal = outer && declaredInCurrentBlock(outer);
+    if (FFlag::DebugLuwuFinalBindings && (conflictsWithClass || conflictsWithLocal))
+        return;
+
+    std::optional<size_t> index = nameUses.last[local->name];
+    for (; index && *index >= nameUses.blocks.back().firstUse; index = nameUses.uses[*index].previous)
+    {
+        const NameUse& use = nameUses.uses[*index];
+        if (use.declared)
+        {
+            if (use.declared != local && use.declared != nameUses.replaced && use.declared->shadow == outer)
+                use.declared->shadow = local;
+            continue;
+        }
+
+        if (!use.expr)
+            continue;
+
+        const AstExprLocal* localExpr = use.expr->as<AstExprLocal>();
+        const AstExprGlobal* global = use.expr->as<AstExprGlobal>();
+        bool namesOuterVariable = localExpr ? (localExpr->local == outer && !conflictsWithLocal) || localExpr->local == nameUses.replaced
+                                             : global && !global->writtenName.value;
+        if (!namesOuterVariable)
+            continue;
+
+        Location location = use.expr->location;
+        if (local->functionDepth < use.typeFunctionDepth)
+        {
+            if (FFlag::DebugLuwuFinalBindings)
+                report(location, kOuterLocalInTypeFunction, local->name.value);
+            continue;
+        }
+
+        bool readInFunction = use.functionDepth != local->functionDepth;
+        new (use.expr) AstExprLocal(location, local, /* upvalue= */ readInFunction);
+
+        if (use.isAssigned)
+            reportLValueError(use.expr);
+        else if (use.inTypeof || use.traitListDepth == nameUses.blocks.size())
+            continue;
+        else if (readInFunction || !FFlag::DebugLuwuFinalBindings)
+            local->hoistedUntil = declaredAt;
+        else if (local->location.begin < location.begin)
+            report(
+                location,
+                "Cannot use final binding '%s' in its definition. Give the final binding another name if you meant to read a different '%s'",
+                local->name.value,
+                local->name.value
+            );
+        else
+            reportReadBeforeValue(location, local->name, local->location, local->classStat ? local->classStat->kindName() : nullptr);
+    }
+}
+
+// Luwu Final Bindings (rfcs/final-bindings.md): reports the reads in a `repeat` loop's `until` condition of a final binding
+// that a `continue` in the loop skips. `firstContinue` and `firstUse` are where the loop's `continue` statements and the
+// condition's names start.
+void Parser::reportSkippedFinalLocals(size_t firstContinue, size_t firstUse)
+{
+    if (!FFlag::DebugLuwuFinalBindings)
+        return;
+
+    std::optional<Position> skipsFrom;
+    for (size_t i = firstContinue; i < nameUses.continues.size() && !skipsFrom; ++i)
+    {
+        const ContinueStat& stat = nameUses.continues[i];
+        if (stat.functionDepth == functionStack.size() && stat.loopDepth == functionStack.back().loopDepth + 1)
+            skipsFrom = stat.position;
+    }
+    nameUses.continues.erase(nameUses.continues.begin() + firstContinue, nameUses.continues.end());
+
+    if (!skipsFrom)
+        return;
+
+    for (size_t i = firstUse; i < nameUses.uses.size(); ++i)
+    {
+        const AstExprLocal* read = nameUses.uses[i].expr ? nameUses.uses[i].expr->as<AstExprLocal>() : nullptr;
+        if (!read || !read->local->isFinal || !declaredInCurrentBlock(read->local) || read->local->location.begin < *skipsFrom)
+            continue;
+
+        report(
+            read->location,
+            "Cannot use final binding '%s' here: the 'continue' on line %d can skip its definition on line %d",
+            read->local->name.value,
+            skipsFrom->line + 1,
+            read->local->location.begin.line + 1
+        );
+    }
 }
 
 // Luwu Classes (rfcs/classes): bring a class's primary constructor parameters into scope for a
@@ -13217,6 +13715,7 @@ void Parser::pushClassPrimaryConstructorParams(AstClassPrimaryConstructor* prima
 
 unsigned int Parser::saveLocals()
 {
+    nameUses.blocks.push_back({lexer.current().location.begin, nameUses.uses.size()});
     return unsigned(localStack.size());
 }
 
@@ -13230,6 +13729,7 @@ void Parser::restoreLocals(unsigned int offset)
     }
 
     localStack.resize(offset);
+    nameUses.blocks.pop_back();
 }
 
 bool Parser::expectAndConsume(char value, const char* context)
@@ -13298,6 +13798,35 @@ bool Parser::startsClassMember()
                               next.location.begin.line == lexer.current().location.end.line;
 
     return isMemberWord && declaresOnThisLine && !continuesOnSameLine();
+}
+
+// Luwu Final Bindings (rfcs/final-bindings.md): whether the current token is a `final` that starts a declaration
+bool Parser::atFinalDeclaration()
+{
+    const Lexeme& current = lexer.current();
+    if (current.type != Lexeme::Name || AstName(current.name) != "final")
+        return false;
+
+    Lexeme::Type next = lexer.lookahead().type;
+    return next == Lexeme::Name || next == Lexeme::ReservedFunction;
+}
+
+// Luwu Final Bindings (rfcs/final-bindings.md): reports the `final` before a `class Name`, `trait Name`,
+// `enum Name`, or `tag Name` that starts at the current token.
+// Returns whether there is one.
+bool Parser::reportFinalBeforeClass(const Location& finalLocation)
+{
+    const Lexeme& current = lexer.current();
+    if (current.type != Lexeme::Name || lexer.lookahead().type != Lexeme::Name)
+        return false;
+
+    AstName keyword(current.name);
+    if (keyword != "class" && keyword != "trait" && keyword != "enum" && keyword != "tag")
+        return false;
+
+    report(finalLocation, "Remove 'final' here. The name of %s %s is always final", keyword == "enum" ? "an" : "a", current.name);
+    addEditToReported(finalLocation, finalLocation, "");
+    return true;
 }
 
 // Luwu: whether a new line starts a type alias (`type Name =`, `type Name<`, `type function`, `export type`) where a
