@@ -796,6 +796,13 @@ typedef struct Class
     // Marked in traverseclass.
     struct LuaTable* versionsbytrait;
 
+    // Luwu Destructuring (rfcs/destructuring.md): what a positional pattern `.(a, b)` reads from an object of this class.
+    // `objectpositions[i]` is the offset of the member at position i: a primary constructor's parameters, in order.
+    // `objectpositioncount` is -1 for a class whose objects can't be destructured positionally (no primary constructor),
+    // and `objectpositions` is NULL while it's 0 or less. Owned by this class object; freed in luaR_freeclass.
+    uint32_t* objectpositions;
+    int objectpositioncount;
+
 } Class;
 
 /**
