@@ -129,7 +129,9 @@ struct LintWarning
         Code_ErrorStrings = 92,            // Luwu: `error("unreachable")` or `error("TODO")`, which `unreachable()` and `todo()` raise as variants
         Code_Todo = 93,                    // Luwu: every `todo()` call, to find the code still to write. Off by default.
         Code_TryTruthiness = 94,           // Luwu: `if try f() then`, which is always true since `Ok` and `Err` are both truthy
-        Code_LuwuOnlyAttribute = 95,       // Luwu: a Luwu-only attribute (`@noinline`) in a `.luau` or `.lua` file
+        Code_LuaIntegerUse = 95,           // Luwu: Lua 5.3's integer functions in a Lua module or a `--!nocheck` one
+        Code_UnprovenInteger = 96,         // Luwu: a nested bit method call on a receiver the compiler can't prove is an integer (part of OptimizationHint)
+        Code_LuwuOnlyAttribute = 97,       // Luwu: a Luwu-only attribute (`@noinline`) in a `.luau` or `.lua` file
 
         Code__Count
     };
@@ -195,6 +197,7 @@ struct LintOptions
 // clang-format off
 inline constexpr const char* kWarningNames[] = {
     "Unknown",
+
     "UnknownGlobal",
     "DeprecatedGlobal",
     "GlobalUsedAsLocal",
@@ -289,6 +292,8 @@ inline constexpr const char* kWarningNames[] = {
     "ErrorStrings",
     "Todo",
     "TryTruthiness",
+    "LuaIntegerUse",
+    "UnprovenInteger",
     "LuwuOnlyAttribute",
 };
 // clang-format on

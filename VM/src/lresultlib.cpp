@@ -4,10 +4,13 @@
 #include "lapi.h"
 #include "lclass.h"
 #include "ldebug.h"
+#include "ldo.h"
 #include "lgc.h"
+#include "linteger.h"
 #include "lobject.h"
 #include "lstate.h"
 #include "lstring.h"
+#include "ltm.h"
 #include "ltable.h"
 #include "lnumutils.h"
 #include "lvm.h"
@@ -1025,6 +1028,18 @@ static void addvariantstring(luaL_Strbuf* b, const TValue* value)
     luaL_addvalue(b);
 }
 
+// Adds the name of the `integer.Mode` object `value` (`u8`), or `value` as `tostring` gives it when it isn't one
+static void addmodename(luaL_Strbuf* b, const TValue* value)
+{
+    luaA_pushvalue(b->L, value);
+    int mode = luaZ_tomode(b->L, -1);
+    lua_pop(b->L, 1);
+    if (mode >= 0)
+        luaL_addstring(b, luaZ_modename(IntegerMode(mode)));
+    else
+        addvariantstring(b, value);
+}
+
 // Adds ": " and `value` as `tostring` gives it, unless it's nil
 static void addvariantdetail(luaL_Strbuf* b, const TValue* value)
 {
@@ -1589,7 +1604,7 @@ static void addgot(luaL_Strbuf* b, LuwuBuiltinClass kind, const VariantFields& f
         luaR_addarticle(b, fields.type(b->L, LUWU_CONTEXT_VALUE));
     else if (ttissymnone(value) || showsvalue(b->L, value))
         addvariantstring(b, value);
-    else if (ttisobject(value) || ttisnil(value))
+    else if (ttisobject(value) || ttisinteger(value) || ttisnil(value))
         luaR_addvaluetype(b, value);
     else
         luaR_addarticle(b, luaT_objtypename(b->L, value));
@@ -1971,7 +1986,7 @@ static void addvariantmessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const Varia
         else
         {
             luaL_addstring(b, overflow ? " is too large for " : " is too small for ");
-            addvariantstring(b, first);
+            addmodename(b, first);
         }
         addvariantdetail(b, second);
         break;
@@ -3163,6 +3178,22 @@ void luaR_nameerror(lua_State* L, int idx, int level)
     L->top--;
 }
 
+// Fills the context of a variant raised by a library function
+static void setvariantcontext(
+    lua_State* L,
+    TValue* context,
+    int argument,
+    int value
+)
+{
+    // a value index past the top is a missing argument: the value stays unset
+    luaG_setvaluecontext(L, context, value != 0 ? luaA_toobject(L, value) : NULL);
+    if (argument != 0)
+    {
+        setnvalue(&context[LUWU_CONTEXT_SUBJECT], argument);
+    }
+}
+
 l_noret luaR_raisevariant(
     lua_State* L,
     LuwuBuiltinClass kind,
@@ -3172,20 +3203,20 @@ l_noret luaR_raisevariant(
 )
 {
     TValue context[LUWU_CONTEXT__COUNT];
-    for (int i = 0; i < LUWU_CONTEXT__COUNT; i++)
-        setnilvalue(&context[i]);
-    luaR_setnovalue(&context[LUWU_CONTEXT_VALUE]);
-    if (argument != 0)
-    {
-        setnvalue(&context[LUWU_CONTEXT_SUBJECT], argument);
-    }
-    // a value index past the top is a missing argument: the value stays unset
-    const TValue* given = value != 0 ? luaA_toobject(L, value) : NULL;
-    if (given)
-    {
-        setobj(L, &context[LUWU_CONTEXT_VALUE], given);
-    }
+    setvariantcontext(L, context, argument, value);
     luaG_raiseerror(L, kind, 0, LUWU_ERRORAT_NEARESTLUA, context, L->top - nargs, nargs);
+}
+
+l_noret luaR_raisefailure(
+    lua_State* L,
+    LuwuBuiltinClass kind,
+    int argument,
+    int value
+)
+{
+    TValue context[LUWU_CONTEXT__COUNT];
+    setvariantcontext(L, context, argument, value);
+    luaG_raisefailure(L, kind, LUWU_ERRORAT_NEARESTLUA, context);
 }
 
 // `unreachable(reason, invariants?)` raises `Error.Unreachable(reason, invariants)` at the caller. Its context has the
