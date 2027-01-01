@@ -1,6 +1,6 @@
 # Push and pop operators
 
-Status: Proposed
+Status: Implemented (Flagged)
 
 FFlag: DebugLuwuPoperators
 
