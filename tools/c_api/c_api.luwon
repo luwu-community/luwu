@@ -33,11 +33,11 @@ declare enum c
     tag RequireConfiguration, RequireConfigurationInit
 
     --- `T*`
-    tag class Ptr(to: unknown) end
+    tag Ptr(to: unknown)
     --- `const T*`
-    tag class ConstPtr(to: unknown) end
+    tag ConstPtr(to: unknown)
     --- `const T name[]`, for a parameter
-    tag class ConstArray(of: unknown) end
+    tag ConstArray(of: unknown)
 end
 
 -- The types `Pops` and `Pushes` take. `any` is a value of any type.
@@ -296,6 +296,7 @@ const lua_compat = {
                 LUA_TVECTOR,
             #endif
                 LUA_TSYMNONE,
+                LUA_TTAG, // Luwu Tags: a tag whose payload isn't a GC object, or that has none
 
                 LUA_TSTRING, // all types above this must be value types, all types below this must be GC types - see iscollectable
 
@@ -307,6 +308,7 @@ const lua_compat = {
                 LUA_TCLASS,
                 LUA_TOBJECT,
                 LUA_THEAPINTEGER,
+                LUA_TGCTAG, // Luwu Tags: a tag whose payload is a GC object, which `value` points at
 
                 // When vector components are 'double', it is a GCObject with heap-allocated data
             #if LUA_VECTOR_DOUBLE == 1
@@ -2144,8 +2146,8 @@ const lua_compat = {
     Function {
         name = "lua_classof",
         docs = [[
-            Luwu Classes (rfcs/classes): `class.of` for embedders. Pushes the class of the object at `idx` and returns 1. Returns 0
-            and pushes nothing for any other value, a class included.
+            Luwu Classes (rfcs/classes): `class.of` for embedders. Pushes the class of the object at `idx` and returns 1.
+            Returns 0 and pushes nothing for any other value, including a class or a tag.
         ]],
         params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
         returns = c.int,
@@ -2312,6 +2314,123 @@ const lua_compat = {
         params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
         returns = c.int,
         contract = { index_in_frame, Pushes("the value inside, or nothing when it returns LUA_TNONE"), stack_full },
+    },
+    BlankLine,
+    Function {
+        name = "lua_newtag",
+        docs = [[
+            Luwu Tags (rfcs/tags.md): tags for embedders. A declaration is named by the id these return. lua_newtag
+            declares a tag that holds nothing, `tag Continue`, and pushes it. lua_newtagtype declares a tag with a field named
+            `field`, `tag Some(value)`, and pushes its constructor. Scripts call the constructor to make a tag. lua_pushtag makes one
+            from C.
+            The GC never frees these ids: declare each tag once per state.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("name", c.ConstPtr(c.char)) },
+        returns = c.int,
+        contract = {
+            Precondition("`name` isn't NULL"),
+            Pushes("a tag"),
+            Raises("the VM already has the most tag declarations it can hold"),
+            stack_full,
+            out_of_memory,
+            collects_garbage,
+        },
+    },
+    Function {
+        name = "lua_newtagtype",
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("name", c.ConstPtr(c.char)),
+            Param("field", c.ConstPtr(c.char)),
+        },
+        returns = c.int,
+        contract = {
+            Precondition("`name` and `field` aren't NULL"),
+            Pushes("a tag"),
+            Raises("the VM already has the most tag declarations it can hold"),
+            stack_full,
+            out_of_memory,
+            collects_garbage,
+        },
+    },
+    Function {
+        name = "lua_pushtag",
+        docs = [[ Pushes the tag of declaration `id` holding the value at `idx`. Raises if the declaration has no field. ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("id", c.int), Param("idx", c.int) },
+        returns = c.void,
+        contract = {
+            index_in_frame,
+            Precondition("`id` names a declaration that the GC hasn't freed"),
+            Pushes("a tag"),
+            Raises("the declaration has no field"),
+            stack_full,
+            out_of_memory,
+            collects_garbage,
+        },
+    },
+    Function {
+        name = "lua_istag",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_tagid",
+        docs = [[
+            The declaration id of the tag at `idx`, or -1 for any other value. The GC frees a script's declaration once no
+            value or constant of it is left, and a later declaration can then get the same id.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_gettagpayload",
+        docs = [[
+            Pushes the value the tag at `idx` holds and returns its type. Pushes nothing and returns LUA_TNONE for a tag
+            without one (`Continue`, or the constructor `Some`) and for any other value.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = { index_in_frame, Pushes("the tag's value, unless it returns LUA_TNONE"), stack_full },
+    },
+    Function {
+        name = "lua_gettagname",
+        docs = [[ The name of the tag's declaration, or NULL for any other value ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.ConstPtr(c.char),
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_gettagfield",
+        docs = [[
+            The name of the field that tags of the declaration at `idx` hold. `idx` is a tag or a constructor. NULL for a
+            declaration without a field and for any other value.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.ConstPtr(c.char),
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_pushnewtag",
+        docs = [[
+            Declares a tag like lua_newtag, or like lua_newtagtype when `field` isn't NULL, and pushes the same value. The GC
+            frees the declaration once no value of it is left.
+        ]],
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("name", c.ConstPtr(c.char)),
+            Param("field", c.ConstPtr(c.char)),
+        },
+        returns = c.void,
+        contract = {
+            Precondition("`name` isn't NULL"),
+            Pushes("a tag"),
+            Raises("the VM already has the most tag declarations it can hold"),
+            stack_full,
+            out_of_memory,
+            collects_garbage,
+        },
     },
     BlankLine,
     Macro {
@@ -2601,9 +2720,11 @@ const lua_compat = {
     Function {
         name = "lua_implementtraits",
         docs = [[
-            Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pops `n` traits and makes the class at `idx`, which lua_newclass built,
-            implement them, as a class statement's `implements` list does. Call it once, before constructing any object. Raises
+            Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pops `n` traits and makes the class at `idx` implement them, as a class
+            statement's `implements` list does. The class comes from lua_newclass. Call it once, before constructing any object. Raises
             for a class that has constructed an object, and for a trait that takes parameters or computes a field's value.
+            Luwu Tags (rfcs/tags.md): `idx` can also hold a tag from lua_newtag or lua_newtagtype, as `tag Name implements Trait` declares. Raises
+            for a trait that adds a field to each value.
         ]],
         params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("n", c.int) },
         returns = c.void,
@@ -2612,8 +2733,9 @@ const lua_compat = {
             Precondition("`n` is at least 0, and the stack has at least `n` values"),
             Pops("`n` traits"),
             Calls("the code in the traits' `needs` lists and their `__implemented` functions"),
-            Raises("the value at `idx` isn't a class from `lua_newclass`, or it already implements traits or has constructed an object"),
-            Raises("the class can't implement the traits, or one of the functions it calls raises"),
+            Raises("the value at `idx` isn't a class from `lua_newclass` or a tag from `lua_newtag` or `lua_newtagtype`"),
+            Raises("the class or tag already implements traits, or the class has constructed an object"),
+            Raises("the class or tag can't implement the traits, or one of the functions it calls raises"),
             stack_full,
             out_of_memory,
         },

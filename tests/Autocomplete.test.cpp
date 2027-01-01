@@ -36,6 +36,7 @@ LUAU_FASTFLAG(LuwuIfLocal)
 LUAU_FASTFLAG(LuwuTableComprehensions)
 LUAU_FASTFLAG(LuwuDoExpr)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
+LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAG(LuwuAttributesEverywhere)
 LUAU_FASTFLAG(LuwuDestructuring)
 LUAU_FASTFLAG(LuwuNoinlineAttribute)
@@ -1421,6 +1422,60 @@ TEST_CASE_FIXTURE(ACFixture, "autocomplete_offers_member_placements")
     CHECK(inTrait.entryMap.count("expect"));
 }
 
+// Luwu Tags (rfcs/tags.md): a `with` body is a trait whose name only the parser knows
+TEST_CASE_FIXTURE(ACFixture, "autocomplete_in_and_around_tag_bodies")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuTags, true},
+    };
+
+    check("tag Meters(value: number) with\n    function double(self): number\n        return self.@1\n    end\nend\nlocal m: @2 = @3\n");
+
+    AutocompleteEntryMap members = autocomplete('1').entryMap;
+    CHECK(members.count("value"));
+
+    AutocompleteEntryMap types = autocomplete('2').entryMap;
+    CHECK(types.count("Meters"));
+    CHECK(!types.count("Meters with"));
+
+    AutocompleteEntryMap values = autocomplete('3').entryMap;
+    CHECK(values.count("Meters"));
+    CHECK(!values.count("Meters with"));
+}
+
+// Luwu Tags (rfcs/tags.md): a tag can be declared in a body like a class
+TEST_CASE_FIXTURE(ACFixture, "autocomplete_offers_nested_tags")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuTags, true},
+    };
+
+    check("trait Status\n    as@1\n    associated t@2\n    associated tag Manager, Director\nend\n");
+    AutocompleteEntryMap member = autocomplete('1').entryMap;
+    CHECK(member.count("associated"));
+    CHECK(member.count("associated tag"));
+    CHECK(member.count("variant tag"));
+
+    AutocompleteEntryMap word = autocomplete('2').entryMap;
+    CHECK_EQ(word.size(), 4);
+    CHECK(word.count("tag"));
+
+    // the member below an unfinished trait list is a tag
+    check("trait Status\n    enum Markers\n        trait Blocked end\n    end\n    variant enum Waiting needs Status.Markers.@1\n"
+          "        associated tag Manager, Director, VP\n    end\nend\n");
+    AutocompleteEntryMap traits = autocomplete('1').entryMap;
+    CHECK_EQ(traits.size(), 1);
+    CHECK(traits.count("Blocked"));
+}
+
 // Luwu Nested Declarations (rfcs/nested-declarations.md): a trait or enum body offers `variant` and `associated`
 TEST_CASE_FIXTURE(ACFixture, "autocomplete_offers_variant_and_associated")
 {
@@ -1428,6 +1483,7 @@ TEST_CASE_FIXTURE(ACFixture, "autocomplete_offers_variant_and_associated")
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuTags, false},
     };
 
     check(R"(

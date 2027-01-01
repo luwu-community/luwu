@@ -146,8 +146,8 @@ A primitive gets none of this until each feature adds a case for it. `is` needs 
 makes up members for it, and destructuring needs a rule for which parts it has. Every later feature that works on objects has to remember the
 primitive too, while a builtin class picks the feature up the day it lands for user classes.
 
-When a value really needs to fit in a TValue, tags cover it. A tag class with its one const field stores that field in the TValue and
-never allocates, so `Some(x)` and `Ok(x)` keep their class, methods and `is` patterns while costing what a primitive costs: 100,000 `Ok` values
+When a value really needs to fit in a TValue, tags cover it. A tag stores its one field in the TValue and never allocates, so
+`Some(x)` and `Ok(x)` keep their methods and `is` patterns while costing what a primitive costs: 100,000 `Ok` values
 allocate 0 KB as tags against 3.9 MB as objects.
 
 We propose this rule for new value kinds: **a new kind of value is a builtin class unless it needs to be a primitive.** It needs to be a primitive

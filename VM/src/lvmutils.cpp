@@ -6,6 +6,7 @@
 #include "lvm.h"
 
 #include "lstate.h"
+#include "ltag.h"
 #include "lstring.h"
 #include "ltable.h"
 #include "lvector.h"
@@ -151,6 +152,12 @@ void luaV_gettablefor(lua_State* L, const TValue* t, TValue* key, StkId val, con
             const uint32_t offset = uint32_t(nvalue(offsettval));
             luaR_checkobjectreadfast(L, key, inst, accessor, offset);
             setobj2s(L, val, luaR_lookupmemberatoffset(inst, offset));
+            return;
+        }
+        // Luwu Tags (rfcs/tags.md): a tag's field reads its payload
+        else if (LUAU_UNLIKELY(ttistag(t)))
+        {
+            luaY_index(L, t, key, val, accessor);
             return;
         }
         else if (LUAU_UNLIKELY(FFlag::LuwuClasses && ttisclass(t)))
@@ -504,6 +511,11 @@ void luaV_settable(lua_State* L, const TValue* t, TValue* key, StkId val)
 
             // fallthrough to metamethod
         }
+        // Luwu Tags (rfcs/tags.md): a tag can't be changed
+        else if (LUAU_UNLIKELY(ttistag(t)))
+        {
+            luaG_constassignerror(L, t, key);
+        }
         else if (LUAU_UNLIKELY(FFlag::LuwuClasses && ttisobject(t)))
         {
             Object* inst = objectvalue(t);
@@ -585,7 +597,8 @@ static int call_binTM(lua_State* L, const TValue* p1, const TValue* p2, StkId re
     // It still comes next for an object without a reflected operator.
     TMS reflectedEvent = reflectedTM(event);
     // Luwu Traits (rfcs/classes/traits.md): a class or trait value's own reflected operator too (`static function __rmul(Self, n)`)
-    bool rightMayReflect = ttisnil(tm) && (ttisobject(p2) || ttisclass(p2)) && reflectedEvent != TM_N;
+    // Luwu Tags (rfcs/tags.md): and a tag's, from its traits
+    bool rightMayReflect = ttisnil(tm) && (ttisobject(p2) || ttisclass(p2) || ttistag(p2)) && reflectedEvent != TM_N;
     if (rightMayReflect)
     {
         const TValue* reflected = luaT_gettmbyobj(L, p2, reflectedEvent);
@@ -750,6 +763,10 @@ int luaV_equalval(lua_State* L, const TValue* t1, const TValue* t2)
     case LUA_TINTEGER:
     case LUA_THEAPINTEGER:
         return luaZ_equal(t1, t2);
+    // Luwu Tags (rfcs/tags.md): a tag has no `__eq`, so equal tags are raw-equal ones
+    case LUA_TTAG:
+    case LUA_TGCTAG:
+        return luaY_rawequal(t1, t2);
     case LUA_TVECTOR:
         return luai_veceq(vvalue(t1), vvalue(t2));
     case LUA_TBOOLEAN:
@@ -1165,7 +1182,8 @@ LUAU_NOINLINE int luaV_tryfuncTM(lua_State* L, StkId func, StkId argtop)
     if (ttisclass(func) && luaR_prepareclasscall(L, func, argtop))
         return 0;
 
-    const TValue* tm = luaT_gettmbyobj(L, func, TM_CALL);
+    // Luwu Tags (rfcs/tags.md): a tag gets a `__call` from its traits, and a constructor makes a tag
+    const TValue* tm = ttistag(func) ? luaY_gettmcall(L, func) : luaT_gettmbyobj(L, func, TM_CALL);
     if (!ttisfunction(tm))
         luaG_typeerror(L, func, "call");
     for (StkId p = L->top; p > func; p--) // open space for metamethod
