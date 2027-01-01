@@ -1,0 +1,362 @@
+--!strict
+--[=[
+    Writes the `c_api.luwon` entries for a header someone wrote by hand. It's for a branch that added C APIs before the
+    headers were generated.
+]=]
+
+const .{ variant_named } = require("./c_types")
+const .{ Header } = require("./manifest")
+const manifest = require("./manifest")
+type Header = manifest.Header
+
+--- The entry for an empty line
+const BLANK_LINE = "    BlankLine,\n"
+--- The longest list of parameters written on one line
+const MAX_PARAMS_COLUMNS = 100
+
+--- `text` as a long string whose lines are indented under a field
+const function quote(text: string): string
+    -- picks a bracket level the text never closes
+    local depth = 0
+    while text:contains(`]{string.rep("=", depth)}]`) do
+        depth += 1
+    end
+    const level = string.rep("=", depth)
+
+    if not text:contains("\n") then
+        return `[{level}[ {text} ]{level}]`
+    end
+
+    const lines = {
+        for _, line in text:split("\n")
+        give if line == "" then "" else `            {line}`
+    }
+    return `[{level}[\n{table.concat(lines, "\n")}\n        ]{level}]`
+end
+
+--- `line` without its comments, for finding where a declaration ends
+const function without_comments(line: string): string
+    const no_line_comment = string.gsub(line, "//.*$", "")
+    const no_comments = string.gsub(no_line_comment, "/%*.-%*/", "")
+    return no_comments:trim()
+end
+
+const function count(text: string, pattern: string): number
+    const _, found = string.gsub(text, pattern, "")
+    return found
+end
+
+--- The type and the name of a C declaration. The type is written as `c_api.luwon` spells it.
+const function read_declaration(text: string): (string, string)
+    const one_word_each = text
+        :replace("*", " * ")
+        :replace("unsigned long long", "ulonglong")
+    const words = string.split((string.gsub(one_word_each, "%s+", " ")):trim(), " ")
+    const last = table.remove(words) or error(`'{text}' declares nothing`)
+    -- allow(unicode): C names are ASCII
+    const name, array = string.match(last, "^([%w_]+)(%[?%]?)$")
+    if not name then
+        error(`can't read '{text}'. Give a function pointer type a name with a FunctionPointer entry.`)
+    end
+
+    local kind = ""
+    local is_const = false
+    for _, word in words do
+        if word == "const" then
+            is_const = true
+        elseif word == "*" then
+            kind = if is_const then `c.ConstPtr({kind})` else `c.Ptr({kind})`
+            is_const = false
+        elseif kind == "" then
+            kind = variant_named(word)
+        else
+            error(`can't read the type in '{text}'`)
+        end
+    end
+    return if array == "[]" then `c.ConstArray({kind})` else kind, name
+end
+
+--- The value of a `params` field for what a declaration has between its parentheses, or nil when it has nothing there
+const function read_params(text: string): string?
+    return nil if text:trim() == ""
+    return "\{}" if text:trim() == "void"
+
+    const params = {
+        for _, param in text:split(",")
+        when param:trim() ~= "..." do
+            const kind, name = read_declaration(param)
+            give `Param("{name}", {kind})`
+    }
+    const one_line = table.concat(params, ", ")
+    if #one_line <= MAX_PARAMS_COLUMNS then
+        return `\{ {one_line} }`
+    end
+    return `\{\n            {table.concat(params, ",\n            ")},\n        }`
+end
+
+--- A field to write in an entry, left out when its value is nil
+class Field(
+    const name: string,
+    const value: string?
+)
+end
+
+--- Reads a header from top to bottom and writes an entry for each declaration
+class Reader(
+    private const lines: { string },
+    private const header: Header,
+    private const entries: { string } = {},
+    --- the lines that declare nothing since the last entry. They become one Code entry.
+    private const code: { string } = {},
+    private at: number = 1
+)
+    public function read(self): { string }
+        while self.at <= #self.lines do
+            if self.lines[self.at] == "" then
+                table.insert(self.code, "")
+                self.at += 1
+            else
+                self:read_item_or_problem()
+            end
+        end
+        self:finish_code()
+        return self.entries
+    end
+
+    --- Reads an item, or adds a `--` comment that says why it can't
+    private function read_item_or_problem(self)
+        const result = try self:read_item()
+        if result is Err(err) then
+            const message = tostring(err)
+            table.insert(self.entries, `    -- {string.match(message, "^(.-)\nstack traceback") or message}\n`)
+        end
+    end
+
+    --- Writes the waiting lines as a Code entry, and the blank lines before the next declaration as BlankLine entries
+    private function finish_code(self)
+        local last = #self.code
+        while self.code[last] == "" do
+            last -= 1
+        end
+        local first = 1
+        while first < last and self.code[first] == "" do
+            first += 1
+        end
+
+        table.insert(self.entries, string.rep(BLANK_LINE, first - 1))
+        if last > 0 then
+            self:write_entry("Code", { Field("code", quote(table.concat(self.code, "\n", first, last))) })
+        end
+        table.insert(self.entries, string.rep(BLANK_LINE, #self.code - last))
+        table.clear(self.code)
+    end
+
+    private function add(self, kind: string, fields: { Field })
+        self:finish_code()
+        self:write_entry(kind, fields)
+    end
+
+    private function write_entry(self, kind: string, fields: { Field })
+        const header_field = if self.header.name == "lua.h" then "" else `        header = "{self.header.name}",\n`
+        const lines = {
+            for _, field in fields
+            when const value = field.value
+            give `        {field.name} = {value},\n`
+        }
+        table.insert(self.entries, `    {kind} \{\n{header_field}{table.concat(lines)}    },\n`)
+    end
+
+    private function add_code(self, kind: string, docs: string?, code: string)
+        self:add(
+            kind,
+            {
+                Field("docs", if docs then quote(docs) else nil),
+                Field("code", quote(code)),
+            }
+        )
+    end
+
+    private function read_item(self)
+        const first = self.at
+        const docs = self:docs()
+        const line = self.lines[self.at]
+        -- this comment documents no declaration
+        if docs and (line == nil or not self:declares(line)) then
+            return self:keep_code(first)
+        end
+
+        if line:startswith("/*") then
+            self:read_block_comment()
+        elseif line:startswith(self.header.export_macro .. " ") then
+            self:read_function(docs)
+        elseif line:startswith("#define") then
+            const code = self:take_until(function(taken)
+                return not taken:endswith("\\")
+            end)
+            self:add_code("Macro", docs, code)
+        elseif self:declares(line) then
+            self:read_type(docs)
+        else
+            self:read_code()
+        end
+    end
+
+    private function declares(self, line: string): boolean
+        return
+            line:startswith(self.header.export_macro .. " ")
+            or line:startswith("#define", "typedef ", "struct ", "enum ")
+    end
+
+    --- Reads lines that declare nothing, through the last one before a blank line or a declaration
+    private function read_code(self)
+        const first = self.at
+        self.at += 1
+        while self.at <= #self.lines do
+            const line = self.lines[self.at]
+            break if line == "" or line:startswith("/") or self:declares(line)
+            self.at += 1
+        end
+        self:keep_code(first)
+    end
+
+    --- Keeps the lines from `first` to here for the next Code entry
+    private function keep_code(self, first: number)
+        -- appends the lines to `self.code`
+        table.move(self.lines, first, self.at - 1, #self.code + 1, self.code)
+    end
+
+    --- The text of the `/** */` comment here. Leaves out the `*` in front of each line.
+    private function block_docs(self): string
+        const text = self:take_until(function(line)
+            return line:contains("*/")
+        end)
+        const lines = {
+            for _, line in text:split("\n")
+            give (string.gsub(line, "^%s*/?%*+/? ?", ""))
+        }
+        return table.concat(lines, "\n")
+            :replace("*/", "")
+            :trim()
+    end
+
+    --- The text of the comment here. It can be `//` lines or a `/** */` block. nil means there is none.
+    private function docs(self): string?
+        -- a longer row of stars is a banner, such as the license
+        const is_doc_block = string.find(self.lines[self.at], "^/%*%*[^*]") ~= nil or self.lines[self.at] == "/**"
+        return self:block_docs() if is_doc_block
+
+        const found: { string } = {}
+        while self.at <= #self.lines do
+            const line = self.lines[self.at]
+            break if line:startswith("// clang-format")
+
+            const text = if line == "//" then "" else string.match(line, "^// (.*)$")
+            break if text == nil
+
+            table.insert(found, text)
+            self.at += 1
+        end
+        return if #found > 0 then table.concat(found, "\n") else nil
+    end
+
+    --- The lines from here through the first one `ends` is true for
+    private function take_until(self, ends: (line: string) -> boolean): string
+        const first = self.at
+        while self.at < #self.lines and not ends(self.lines[self.at]) do
+            self.at += 1
+        end
+        self.at += 1
+        return table.concat(self.lines, "\n", first, self.at - 1)
+    end
+
+    private function read_block_comment(self)
+        const first = self.at
+        const text = self:take_until(function(line)
+            return line:contains("*/")
+        end)
+        if const boxed = string.match(text, "^/%*\n%*%* (.*)\n%*/$") then
+            self:add("Section", { Field("title", quote((string.gsub(boxed, "\n%*%* ?", "\n")))) })
+        else
+            self:keep_code(first)
+        end
+    end
+
+    private function read_function(self, docs: string?)
+        const text = self:take_until(function(line)
+            return without_comments(line):endswith(";")
+        end)
+        const note = string.match(text, ";%s*// (.*)$")
+        const code = string.gsub(without_comments(text), "%s+", " ")
+        -- the text after the macro and the space that follows
+        const declaration = string.gsub(string.sub(code, #self.header.export_macro + 2), "^LUA_PRINTF_ATTR%b() ", "")
+        const format, first = string.match(code, "LUA_PRINTF_ATTR%((%d+), (%d+)%)")
+        const nodiscard = declaration:endswith(") LUA_NODISCARD;")
+        const start, params = string.match(declaration:replace(") LUA_NODISCARD;", ");"), "^([^(]+)%((.*)%);$")
+        if not start or not params then
+            error(`can't read '{code}'`)
+        end
+
+        const never_returns = start:startswith("l_noret ")
+        const returns, name = read_declaration(if never_returns then start:replace("l_noret", "void") else start)
+        self:add(
+            "Function",
+            {
+                Field("name", `"{name}"`),
+                Field("docs", if docs then quote(docs) else nil),
+                Field("params", read_params(params)),
+                Field("returns", returns),
+                Field("variadic", if params:endswith("...") then "true" else nil),
+                Field("printf", if format then `.({format}, {first})` else nil),
+                Field("nodiscard", if nodiscard then "true" else nil),
+                Field("note", if note then quote(note) else nil),
+                Field("contract", if never_returns then "\{ NeverReturns }" else nil),
+            }
+        )
+    end
+
+    --- Reads a type's code through the `;` after its closing brace
+    private function read_type(self, docs: string?)
+        local depth = 0
+        const text = self:take_until(function(line)
+            const code = without_comments(line)
+            depth += count(code, "{") - count(code, "}")
+            return depth == 0 and code:endswith(";")
+        end)
+
+        -- allow(unicode): C names are ASCII
+        const returns, name, params = string.match(text, "^typedef (.-) ?%(%*([%w_]+)%)%((.*)%);$")
+        if returns and name and params then
+            const kind = read_declaration(`{returns} {name}`)
+            return self:add(
+                "FunctionPointer",
+                {
+                    Field("name", `"{name}"`),
+                    Field("docs", if docs then quote(docs) else nil),
+                    Field("params", read_params(params)),
+                    Field("returns", kind),
+                }
+            )
+        end
+
+        const has_body = text:contains("{")
+        const kind =
+            if not has_body then
+                "Typedef"
+            elseif text:startswith("typedef enum", "enum") then
+                "Enum"
+            else
+                "Struct"
+        self:add_code(kind, docs, text)
+    end
+end
+
+--- The entry of each declaration in `text`, the content of `header`
+export function entries_of(header: Header, text: string): { string }
+    const lines = text
+        :replace("\r\n", "\n")
+        :split("\n")
+    if lines[#lines] == "" then
+        table.remove(lines)
+    end
+    return Reader(lines, header):read()
+end
