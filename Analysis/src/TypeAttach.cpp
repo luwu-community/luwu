@@ -1,18 +1,24 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/TypeAttach.h"
 
+#include "Luau/ApplyTypeFunction.h"
 #include "Luau/Ast.h"
 #include "Luau/Module.h"
 #include "Luau/RecursionCounter.h"
 #include "Luau/Scope.h"
+#include "Luau/StructuralTypeEquality.h"
 #include "Luau/ToString.h"
 #include "Luau/TypeInfer.h"
 #include "Luau/TypePack.h"
 #include "Luau/Type.h"
+#include "Luau/TypeArena.h"
 #include "Luau/TypeFunction.h"
 
+#include <algorithm>
 #include <set>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 
 static char* allocateString(Luau::Allocator& allocator, std::string_view contents)
 {
@@ -88,11 +94,85 @@ static const char* getName(Allocator* allocator, SyntheticNames* syntheticNames,
     return n;
 }
 
+// How an annotation refers to a type alias: `Tree`, or `B.Tree` for one from the module that the local `B` requires
+struct AliasReference
+{
+    std::optional<Name> prefix;
+    Name name;
+};
+
+// Whether `alias`, given these type arguments, is the type `ty`. The answer is no when instantiating it is too complex.
+static bool aliasIs(const TypeFun& alias, const Type& ty, const std::vector<TypeId>& typeArguments, const std::vector<TypePackId>& packArguments)
+{
+    if (alias.typeParams.size() != typeArguments.size() || alias.typePackParams.size() != packArguments.size())
+        return false;
+
+    TypeId instance = follow(alias.type);
+
+    TypeArena arena;
+    if (!typeArguments.empty() || !packArguments.empty())
+    {
+        ApplyTypeFunction instantiate{&arena};
+        for (size_t i = 0; i < typeArguments.size(); ++i)
+            instantiate.typeArguments[follow(alias.typeParams[i].ty)] = typeArguments[i];
+        for (size_t i = 0; i < packArguments.size(); ++i)
+            instantiate.typePackArguments[follow(alias.typePackParams[i].tp)] = packArguments[i];
+
+        std::optional<TypeId> substituted = instantiate.substitute(instance);
+        if (!substituted)
+            return false;
+        instance = follow(*substituted);
+    }
+
+    SeenSet seen;
+    return areEqual(seen, ty, *instance);
+}
+
+// The way to write the alias `name` at `site` so that it means `ty`, or nullopt when nothing in scope there does
+static std::optional<AliasReference> findAlias(
+    const TypeAnnotationSite& site,
+    const Name& name,
+    const Type& ty,
+    const std::vector<TypeId>& typeArguments,
+    const std::vector<TypePackId>& packArguments
+)
+{
+    if (std::optional<TypeFun> alias = site.scope->lookupType(name); alias && aliasIs(*alias, ty, typeArguments, packArguments))
+        return AliasReference{std::nullopt, name};
+
+    // Sorting makes a type that two modules export always get the same prefix
+    std::set<Name> prefixes;
+    for (const Scope* scope = site.scope; scope; scope = scope->parent.get())
+    {
+        for (const auto& [prefix, types] : scope->importedTypeBindings)
+        {
+            if (types.count(name))
+                prefixes.insert(prefix);
+        }
+    }
+
+    for (const Name& prefix : prefixes)
+    {
+        // The prefix can only be used after the `require` it comes from
+        std::optional<Binding> required = site.scope->linearSearchForBinding(prefix);
+        if (!required || !(required->location.end <= site.position))
+            continue;
+
+        std::optional<TypeFun> alias = site.scope->lookupImportedType(prefix, name);
+        if (alias && aliasIs(*alias, ty, typeArguments, packArguments))
+            return AliasReference{prefix, name};
+    }
+
+    return std::nullopt;
+}
+
 class TypeRehydrationVisitor
 {
     std::map<void*, int> seen;
     int count = 0;
-    std::set<const ExternType*> writingArgumentsOf;
+
+    // The types whose type arguments are being written. An argument can lead back to the same type.
+    std::set<const void*> writingArgumentsOf;
 
     bool hasSeen(const void* tv)
     {
@@ -105,6 +185,122 @@ class TypeRehydrationVisitor
         return false;
     }
 
+    // The unions, intersections and negations being written. A type can reach itself through them alone, without a
+    // table in between, so they need their own guard.
+    std::set<const void*> writing;
+
+    // The generics declared by the function types being written. They hide aliases of the same name.
+    std::vector<Name> genericNames;
+
+    // How many cycle markers the annotation has so far. An annotation with a marker doesn't parse.
+    size_t markers = 0;
+
+    // What findAlias found for each type it was asked about
+    std::unordered_map<const void*, std::optional<AliasReference>> aliases;
+
+    AstType* cycle(const char* marker = "*CYCLE*")
+    {
+        ++markers;
+        return allocator->alloc<AstTypeReference>(Location(), std::nullopt, AstName(marker), std::nullopt, Location());
+    }
+
+    bool isBanned(const Name& name) const
+    {
+        return options.bannedNames.find(name) != options.bannedNames.end();
+    }
+
+    AstArray<AstTypeOrPack> writeArguments(
+        const void* owner,
+        const std::vector<TypeId>& typeArguments,
+        const std::vector<TypePackId>& packArguments
+    )
+    {
+        writingArgumentsOf.insert(owner);
+
+        AstArray<AstTypeOrPack> parameters;
+        parameters.size = typeArguments.size() + packArguments.size();
+        parameters.data = static_cast<AstTypeOrPack*>(allocator->allocate(sizeof(AstTypeOrPack) * parameters.size));
+
+        for (size_t i = 0; i < typeArguments.size(); ++i)
+            parameters.data[i] = {Luau::visit(*this, typeArguments[i]->ty), {}};
+
+        for (size_t i = 0; i < packArguments.size(); ++i)
+            parameters.data[typeArguments.size() + i] = {{}, rehydrate(packArguments[i])};
+
+        writingArgumentsOf.erase(owner);
+        return parameters;
+    }
+
+    // A reference to the alias that `ty` is the target of, or nullptr when `ty` has no alias or the alias's name doesn't
+    // mean `ty` where the annotation goes.
+    template<typename T>
+    AstType* aliasReference(const T& ty, const std::vector<TypeId>& typeArguments, const std::vector<TypePackId>& packArguments)
+    {
+        if (!ty.name || !options.site || isBanned(*ty.name) || writingArgumentsOf.count(&ty))
+            return nullptr;
+
+        if (std::find(genericNames.begin(), genericNames.end(), *ty.name) != genericNames.end())
+            return nullptr;
+
+        auto [it, isNew] = aliases.try_emplace(&ty);
+        if (isNew)
+            it->second = findAlias(*options.site, *ty.name, Type{ty}, typeArguments, packArguments);
+
+        if (!it->second)
+            return nullptr;
+
+        // `alias` is a copy because writing the arguments can add to `aliases`
+        const AliasReference alias = *it->second;
+
+        std::optional<AstName> prefix;
+        std::optional<Location> prefixLocation;
+        if (alias.prefix)
+        {
+            prefix = AstName(allocateString(*allocator, *alias.prefix));
+            prefixLocation = Location();
+        }
+
+        AstArray<AstTypeOrPack> parameters = writeArguments(&ty, typeArguments, packArguments);
+        return allocator->alloc<AstTypeReference>(
+            Location(), prefix, AstName(allocateString(*allocator, alias.name)), prefixLocation, Location(), parameters.size != 0, parameters
+        );
+    }
+
+    AstType* aliasReference(const UnionType& ty)
+    {
+        return aliasReference(ty, ty.instantiatedTypeParams, ty.instantiatedTypePackParams);
+    }
+
+    AstType* aliasReference(const IntersectionType& ty)
+    {
+        return aliasReference(ty, ty.instantiatedTypeParams, ty.instantiatedTypePackParams);
+    }
+
+    // Only a plain alias can be written: a function type doesn't record the type arguments of a generic one.
+    AstType* aliasReference(const FunctionType& ty)
+    {
+        return aliasReference(ty, {}, {});
+    }
+
+    // What to write for `ty` once it's written out as `written`. When a cycle inside it was written as a marker,
+    // `ty`'s alias replaces all of it: `{ Tree }` for `{ number | <Cycle> }`. `markersBefore` is the count from before
+    // `ty` was written.
+    template<typename T>
+    AstType* withoutMarkers(const T& ty, AstType* written, size_t markersBefore)
+    {
+        const size_t markersAfter = markers;
+        if (markersAfter == markersBefore)
+            return written;
+
+        AstType* reference = aliasReference(ty);
+        if (!reference)
+            return written;
+
+        // Only the markers in the reference's type arguments are left
+        markers = markersBefore + (markers - markersAfter);
+        return reference;
+    }
+
 public:
     TypeRehydrationVisitor(Allocator* alloc, SyntheticNames* syntheticNames, const TypeRehydrationOptions& options = TypeRehydrationOptions())
         : allocator(alloc)
@@ -114,6 +310,11 @@ public:
     }
 
     AstTypePack* rehydrate(TypePackId tp);
+
+    bool wroteCycleMarker() const
+    {
+        return markers > 0;
+    }
 
     AstType* operator()(const PrimitiveType& ptv)
     {
@@ -184,21 +385,12 @@ public:
     {
         RecursionCounter counter(&count);
 
-        if (ttv.name && options.bannedNames.find(*ttv.name) == options.bannedNames.end())
+        if (ttv.name && !isBanned(*ttv.name))
         {
-            AstArray<AstTypeOrPack> parameters;
-            parameters.size = ttv.instantiatedTypeParams.size();
-            parameters.data = static_cast<AstTypeOrPack*>(allocator->allocate(sizeof(AstTypeOrPack) * parameters.size));
+            if (writingArgumentsOf.count(&ttv))
+                return cycle();
 
-            for (size_t i = 0; i < ttv.instantiatedTypeParams.size(); ++i)
-            {
-                parameters.data[i] = {Luau::visit(*this, ttv.instantiatedTypeParams[i]->ty), {}};
-            }
-
-            for (size_t i = 0; i < ttv.instantiatedTypePackParams.size(); ++i)
-            {
-                parameters.data[i] = {{}, rehydrate(ttv.instantiatedTypePackParams[i])};
-            }
+            AstArray<AstTypeOrPack> parameters = writeArguments(&ttv, ttv.instantiatedTypeParams, ttv.instantiatedTypePackParams);
 
             return allocator->alloc<AstTypeReference>(
                 Location(), std::nullopt, AstName(ttv.name->c_str()), std::nullopt, Location(), parameters.size != 0, parameters
@@ -206,12 +398,7 @@ public:
         }
 
         if (hasSeen(&ttv))
-        {
-            if (ttv.name)
-                return allocator->alloc<AstTypeReference>(Location(), std::nullopt, AstName(ttv.name->c_str()), std::nullopt, Location());
-            else
-                return allocator->alloc<AstTypeReference>(Location(), std::nullopt, AstName("<Cycle>"), std::nullopt, Location());
-        }
+            return cycle("<Cycle>");
 
         AstArray<AstTableProp> props;
         props.size = countPropEntries(ttv.props);
@@ -277,26 +464,11 @@ public:
     // to the same type, so the arguments of a type whose arguments are being written are left out.
     AstType* externTypeReference(const ExternType& etv, char* name)
     {
-        const size_t typeCount = etv.instantiatedTypeParams.size();
-        const size_t packCount = etv.instantiatedTypePackParams.size();
-        const bool writeArguments = typeCount + packCount != 0 && writingArgumentsOf.count(&etv) == 0;
-        if (!writeArguments)
+        const bool hasArguments = !etv.instantiatedTypeParams.empty() || !etv.instantiatedTypePackParams.empty();
+        if (!hasArguments || writingArgumentsOf.count(&etv))
             return allocator->alloc<AstTypeReference>(Location(), std::nullopt, AstName{name}, std::nullopt, Location());
 
-        writingArgumentsOf.insert(&etv);
-
-        AstArray<AstTypeOrPack> parameters;
-        parameters.size = typeCount + packCount;
-        parameters.data = static_cast<AstTypeOrPack*>(allocator->allocate(sizeof(AstTypeOrPack) * parameters.size));
-
-        for (size_t i = 0; i < typeCount; ++i)
-            parameters.data[i] = {Luau::visit(*this, etv.instantiatedTypeParams[i]->ty), {}};
-
-        for (size_t i = 0; i < packCount; ++i)
-            parameters.data[typeCount + i] = {{}, rehydrate(etv.instantiatedTypePackParams[i])};
-
-        writingArgumentsOf.erase(&etv);
-
+        AstArray<AstTypeOrPack> parameters = writeArguments(&etv, etv.instantiatedTypeParams, etv.instantiatedTypePackParams);
         return allocator->alloc<AstTypeReference>(Location(), std::nullopt, AstName{name}, std::nullopt, Location(), true, parameters);
     }
 
@@ -368,7 +540,13 @@ public:
         RecursionCounter counter(&count);
 
         if (hasSeen(&ftv))
-            return allocator->alloc<AstTypeReference>(Location(), std::nullopt, AstName("<Cycle>"), std::nullopt, Location());
+        {
+            AstType* reference = aliasReference(ftv);
+            return reference ? reference : cycle("<Cycle>");
+        }
+
+        const size_t markersBefore = markers;
+        const size_t outerGenericNames = genericNames.size();
 
         AstArray<AstGenericType*> generics;
         generics.size = ftv.generics.size();
@@ -379,7 +557,10 @@ public:
         for (auto it = ftv.generics.begin(); it != ftv.generics.end(); ++it)
         {
             if (auto gtv = get<GenericType>(follow(*it)))
+            {
                 generics.data[numGenerics++] = allocator->alloc<AstGenericType>(Location(), AstName(gtv->name.c_str()), nullptr);
+                genericNames.push_back(gtv->name);
+            }
         }
 
         AstArray<AstGenericTypePack*> genericPacks;
@@ -437,9 +618,11 @@ public:
             retTailAnnotation = rehydrate(*retTail);
 
         auto returnAnnotation = allocator->alloc<AstTypePackExplicit>(Location(), AstTypeList{returnTypes, retTailAnnotation});
-        return allocator->alloc<AstTypeFunction>(
+        AstType* written = allocator->alloc<AstTypeFunction>(
             Location(), generics, genericPacks, AstTypeList{argTypes, argTailAnnotation}, argNames, returnAnnotation
         );
+        genericNames.resize(outerGenericNames);
+        return withoutMarkers(ftv, written, markersBefore);
     }
     AstType* operator()(const ErrorType&)
     {
@@ -461,6 +644,14 @@ public:
     }
     AstType* operator()(const UnionType& uv)
     {
+        if (!writing.insert(&uv).second)
+        {
+            AstType* reference = aliasReference(uv);
+            return reference ? reference : cycle();
+        }
+
+        const size_t markersBefore = markers;
+
         AstArray<AstType*> unionTypes;
         unionTypes.size = uv.options.size();
         unionTypes.data = static_cast<AstType**>(allocator->allocate(sizeof(AstType*) * unionTypes.size));
@@ -468,10 +659,20 @@ public:
         {
             unionTypes.data[i] = Luau::visit(*this, uv.options[i]->ty);
         }
-        return allocator->alloc<AstTypeUnion>(Location(), unionTypes);
+        AstType* result = withoutMarkers(uv, allocator->alloc<AstTypeUnion>(Location(), unionTypes), markersBefore);
+        writing.erase(&uv);
+        return result;
     }
     AstType* operator()(const IntersectionType& uv)
     {
+        if (!writing.insert(&uv).second)
+        {
+            AstType* reference = aliasReference(uv);
+            return reference ? reference : cycle();
+        }
+
+        const size_t markersBefore = markers;
+
         AstArray<AstType*> intersectionTypes;
         intersectionTypes.size = uv.parts.size();
         intersectionTypes.data = static_cast<AstType**>(allocator->allocate(sizeof(AstType*) * intersectionTypes.size));
@@ -479,7 +680,9 @@ public:
         {
             intersectionTypes.data[i] = Luau::visit(*this, uv.parts[i]->ty);
         }
-        return allocator->alloc<AstTypeIntersection>(Location(), intersectionTypes);
+        AstType* result = withoutMarkers(uv, allocator->alloc<AstTypeIntersection>(Location(), intersectionTypes), markersBefore);
+        writing.erase(&uv);
+        return result;
     }
     AstType* operator()(const LazyType& ltv)
     {
@@ -498,10 +701,14 @@ public:
     }
     AstType* operator()(const NegationType& ntv)
     {
+        if (!writing.insert(&ntv).second)
+            return cycle();
+
         AstArray<AstTypeOrPack> params;
         params.size = 1;
         params.data = static_cast<AstTypeOrPack*>(allocator->allocate(sizeof(AstTypeOrPack)));
         params.data[0] = AstTypeOrPack{Luau::visit(*this, ntv.ty->ty), nullptr};
+        writing.erase(&ntv);
 
         return allocator->alloc<AstTypeReference>(Location(), std::nullopt, AstName("negate"), std::nullopt, Location(), true, params);
     }
@@ -623,14 +830,20 @@ public:
         return scope;
     }
 
-    AstType* typeAst(std::optional<TypeId> type)
+    TypeRehydrationOptions optionsFor(const Scope* scope, Position position)
     {
-        if (!type)
-            return nullptr;
-        return Luau::visit(TypeRehydrationVisitor(allocator, &syntheticNames), (*type)->ty);
+        TypeRehydrationOptions options;
+        if (scope)
+            options.site = TypeAnnotationSite{scope, position};
+        return options;
     }
 
-    AstArray<Luau::AstType*> typeAstPack(TypePackId type)
+    AstType* typeAst(TypeId type, const TypeRehydrationOptions& options)
+    {
+        return Luau::visit(TypeRehydrationVisitor(allocator, &syntheticNames, options), type->ty);
+    }
+
+    AstArray<Luau::AstType*> typeAstPack(TypePackId type, const TypeRehydrationOptions& options)
     {
         const auto& [v, tail] = flatten(type);
 
@@ -639,7 +852,7 @@ public:
         result.data = static_cast<AstType**>(allocator->allocate(sizeof(AstType*) * v.size()));
         for (size_t i = 0; i < v.size(); ++i)
         {
-            result.data[i] = Luau::visit(TypeRehydrationVisitor(allocator, &syntheticNames), v[i]->ty);
+            result.data[i] = typeAst(v[i], options);
         }
         return result;
     }
@@ -655,15 +868,27 @@ public:
 
     virtual bool visitLocal(AstLocal* local)
     {
-        AstType* annotation = local->annotation;
-        if (!annotation)
-        {
-            if (auto scope = getScope(local->location))
-            {
-                if (auto result = scope->lookup(local))
-                    local->annotation = typeAst(*result);
-            }
-        }
+        if (local->annotation || leftUnannotated.count(local))
+            return true;
+
+        ScopePtr scope = getScope(local->location);
+        if (!scope)
+            return true;
+
+        std::optional<TypeId> type = scope->lookup(local);
+        if (!type)
+            return true;
+
+        const TypeRehydrationOptions options = optionsFor(scope.get(), local->location.begin);
+        TypeRehydrationVisitor visitor(allocator, &syntheticNames, options);
+        AstType* annotation = Luau::visit(visitor, (*type)->ty);
+
+        // The annotation of `local B = require(...)` can't use the types of `B`. When the module's type mentions a
+        // recursive alias, no annotation for it parses. The `require` already gives `B` its type.
+        if (visitor.wroteCycleMarker() && scope->importedTypeBindings.count(local->name.value))
+            leftUnannotated.insert(local);
+        else
+            local->annotation = annotation;
         return true;
     }
 
@@ -700,13 +925,17 @@ public:
             {
                 TypePackId ret = result->returnType;
 
+                // The return annotation can't name an alias that the body declares. Its names resolve outside the body.
+                ScopePtr signatureScope = getScope(fn->location);
+                const TypeRehydrationOptions options = optionsFor(signatureScope.get(), fn->body->location.begin);
+
                 AstTypePack* variadicAnnotation = nullptr;
                 const auto& [v, tail] = flatten(ret);
 
                 if (tail)
-                    variadicAnnotation = TypeRehydrationVisitor(allocator, &syntheticNames).rehydrate(*tail);
+                    variadicAnnotation = TypeRehydrationVisitor(allocator, &syntheticNames, options).rehydrate(*tail);
 
-                fn->returnAnnotation = allocator->alloc<AstTypePackExplicit>(Location(), AstTypeList{typeAstPack(ret), variadicAnnotation});
+                fn->returnAnnotation = allocator->alloc<AstTypePackExplicit>(Location(), AstTypeList{typeAstPack(ret, options), variadicAnnotation});
             }
         }
 
@@ -717,6 +946,9 @@ private:
     Module& module;
     Allocator* allocator;
     SyntheticNames syntheticNames;
+
+    // Locals that visitLocal decided to leave without an annotation. It runs again at each use of a local.
+    std::unordered_set<const AstLocal*> leftUnannotated;
 };
 
 void attachTypeData(SourceModule& source, Module& result)
