@@ -10,7 +10,10 @@
 
 #include "doctest.h"
 
+LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
+LUAU_FASTFLAG(LuwuGenericNominals)
+LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(DebugLuwuCompilerTrustsTypeAnnotations)
 LUAU_FASTFLAG(LuwuAttributesEverywhere)
@@ -562,6 +565,37 @@ return Cat
 
     REQUIRE(1 == result.warnings.size());
     CHECK_EQ(result.warnings[0].text, "Variable 'Cat' shadows class 'Cat' declared at line 2");
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "LocalShadowLuwuBuiltinClasses")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    const char* source = R"(
+local Some = 1
+local Ok = 2
+local Err = 3
+local Error = 4
+local function None() end
+return Some, Ok, Err, Error, None
+)";
+
+    fileResolver.source["game/a"] = source;
+    std::vector<LintWarning> found = warningsWithCode(lintModule("game/a"), LintWarning::Code_LocalShadow);
+    REQUIRE(5 == found.size());
+    CHECK_EQ(found[0].text, "Variable 'Some' shadows the builtin 'Some'");
+
+    fileResolver.source["game/b"] = source;
+    configResolver.configFiles["game/b"].language = Language::Luau;
+    CHECK(warningsWithCode(lintModule("game/b"), LintWarning::Code_LocalShadow).empty());
 }
 
 TEST_CASE_FIXTURE(Fixture, "LocalUnused")
@@ -5816,14 +5850,14 @@ if a ~= none then end -- ok
 )");
 
     REQUIRE_EQ(5, result.warnings.size());
-    CHECK_EQ(result.warnings[0].text, "'x' can be 'none' but never 'nil', so this is always true; did you mean 'x ~= none' or 'if x then'?");
+    CHECK_EQ(result.warnings[0].text, "'x' can be 'None' but never 'nil', so this is always true; did you mean 'x ~= None' or 'if x then'?");
     CHECK_EQ(result.warnings[0].location, Location(Position(13, 3), Position(13, 11)));
-    CHECK_EQ(result.warnings[1].text, "'x' can be 'none' but never 'nil', so this is always false; did you mean 'x == none' or 'if not x then'?");
-    CHECK_EQ(result.warnings[2].text, "'i' can be 'nil' but never 'none', so this is always true; did you mean 'i ~= nil' or 'while i do'?");
+    CHECK_EQ(result.warnings[1].text, "'x' can be 'None' but never 'nil', so this is always false; did you mean 'x == None' or 'if not x then'?");
+    CHECK_EQ(result.warnings[2].text, "'i' can be 'nil' but never 'None', so this is always true; did you mean 'i ~= nil' or 'while i do'?");
     // Not a condition: `t.value` on its own isn't a boolean.
-    CHECK_EQ(result.warnings[3].text, "'t.value' can be 'none' but never 'nil', so this is always true; did you mean 't.value ~= none'?");
+    CHECK_EQ(result.warnings[3].text, "'t.value' can be 'None' but never 'nil', so this is always true; did you mean 't.value ~= None'?");
     // `if flag then` would also skip `false`.
-    CHECK_EQ(result.warnings[4].text, "'flag' can be 'none' but never 'nil', so this is always true; did you mean 'flag ~= none'?");
+    CHECK_EQ(result.warnings[4].text, "'flag' can be 'None' but never 'nil', so this is always true; did you mean 'flag ~= None'?");
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "NilNoneComparisonNeedsTheNonePrimitive")
@@ -6941,6 +6975,326 @@ return map, shadowed, count, point
     CHECK_EQ(found[2].location, Location({6, 14}, {6, 20}));
 }
 
+// Luwu try expressions: `Ok`, `Err`, `Some` and `None` are Luwu-only globals. A local with one of their names is the
+// module's own.
+TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsResultGlobalsInLuauFiles")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    fileResolver.source["game/a"] = R"(
+local good = Ok(1)
+local bad = Err("no")
+local hit = Some(2)
+local empty = None
+local function shadowed(Ok: (number) -> number)
+    return Ok(1)
+end
+return good, bad, hit, empty, shadowed
+)";
+    configResolver.configFiles["game/a"].language = Language::Luau;
+
+    std::vector<std::string> names;
+    for (const LintWarning& warning : lintModule("game/a").warnings)
+        if (warning.code == LintWarning::Code_LuwuOnlyApi)
+            names.push_back(warning.text.substr(0, warning.text.find(' ')));
+
+    CHECK_EQ(names, std::vector<std::string>{"'Ok'", "'Err'", "'Some'", "'None'"});
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "DiscardedResultErrorMessage")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    LintResult result = lint(R"(
+--!strict
+local missing = Error.NotFound("a.txt")
+missing:message("no config")
+missing:defect()
+local named = missing:message("no config"):misuse()
+return named
+)");
+
+    std::vector<unsigned> discarded;
+    for (const LintWarning& warning : result.warnings)
+    {
+        if (warning.code == LintWarning::Code_DiscardedResult)
+            discarded.push_back(warning.location.begin.line);
+    }
+    CHECK_EQ(discarded, std::vector<unsigned>{3, 4});
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsErrorGlobalsInLuauFiles")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    fileResolver.source["game/a"] = R"(
+local missing = Error.NotFound()
+local function check(ok: boolean)
+    if not ok then
+        unreachable("checked above")
+    end
+    todo()
+end
+return missing, check
+)";
+    configResolver.configFiles["game/a"].language = Language::Luau;
+
+    std::vector<std::string> names;
+    for (const LintWarning& warning : lintModule("game/a").warnings)
+        if (warning.code == LintWarning::Code_LuwuOnlyApi)
+            names.push_back(warning.text.substr(0, warning.text.find(' ')));
+
+    CHECK_EQ(names, std::vector<std::string>{"'Error'", "'unreachable'", "'todo'"});
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "ErrorStringsPointAtUnreachableAndTodo")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    LintResult result = lint(R"(
+local function f(n: number, why: string)
+    if n == 1 then error("unreachable: n is never 1") end
+    if n == 2 then error("Unreachable") end
+    if n == 3 then assert(false, "UNREACHABLE: checked above") end
+    if n == 4 then error("TODO") end
+    if n == 5 then error("todo: parse octal") end
+    if n == 6 then error("not implemented") end
+    if n == 7 then error("Unimplemented") end
+    -- not the forms the globals replace
+    if n == 8 then error("todo list is empty") end
+    if n == 9 then error("unreachable", 2) end
+    if n == 10 then error(why) end
+    if n == 11 then assert(n > 0, "unreachable") end
+    if n == 12 then error("the unreachable branch") end
+end
+local function g()
+    local error = print
+    error("unreachable")
+end
+return f, g
+)");
+
+    std::vector<int> lines;
+    std::vector<std::string> texts;
+    for (const LintWarning& warning : result.warnings)
+    {
+        if (warning.code != LintWarning::Code_ErrorStrings)
+            continue;
+        lines.push_back(warning.location.begin.line);
+        texts.push_back(warning.text);
+    }
+
+    REQUIRE_EQ(lines, std::vector<int>{2, 3, 4, 5, 6, 7, 8});
+    CHECK(texts[0].find("unreachable(\"n is never 1\")") != std::string::npos);
+    CHECK(texts[1].find("with a reason") != std::string::npos);
+    CHECK(texts[2].find("unreachable(\"checked above\")") != std::string::npos);
+    CHECK(texts[3].find("todo()") != std::string::npos);
+    CHECK(texts[4].find("todo(\"parse octal\")") != std::string::npos);
+    CHECK(texts[5].find("todo()") != std::string::npos);
+    CHECK(texts[6].find("todo()") != std::string::npos);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "error_strings_fixes_call_the_global")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    auto fixed = [&](const std::string& source)
+    {
+        return applyLintFix(source, lint(source));
+    };
+    CHECK_EQ(fixed("error(\"unreachable: checked above\")\n"), "unreachable(\"checked above\")\n");
+    CHECK_EQ(fixed("error(\"todo: parse octal\")\n"), "todo(\"parse octal\")\n");
+    CHECK_EQ(fixed("error(\"not implemented\")\n"), "todo()\n");
+    // the reason it can't happen is for the author to write
+    CHECK_EQ(fixed("error(\"unreachable\")\n"), std::nullopt);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "ErrorStringsOnlyInLuwuModules")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    fileResolver.source["game/a"] = R"(
+error("unreachable: never")
+)";
+    configResolver.configFiles["game/a"].language = Language::Luau;
+
+    for (const LintWarning& warning : lintModule("game/a").warnings)
+        CHECK_NE(warning.code, LintWarning::Code_ErrorStrings);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "typing_unreachable_and_todo")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    const char* before = "local function check(ok: boolean)\n    if not ok then\n        ";
+    const char* after = "\n    end\n    print(ok)\nend\ncheck(true)\n";
+    checkTypewriting(*this, before, "unreachable(\"ok is checked by the caller\")", after);
+    checkTypewriting(*this, before, "todo(\"the false case\")", after);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "TodoSilencesUnusedBindingsItCanSee")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    LintResult result = lint(R"(
+local function parse(text: string)
+    local tokens = {}
+    local function helper() end
+    if #text > 0 then
+        todo("parse it")
+    end
+    local after = 1
+end
+
+local function nested()
+    local outer = 1
+    local function inner()
+        todo()
+    end
+    return inner
+end
+
+local function sibling()
+    do
+        local inside = 1
+    end
+    todo()
+end
+
+return parse, nested, sibling
+)");
+
+    std::vector<std::string> unused;
+    for (const LintWarning& warning : result.warnings)
+    {
+        bool unusedBinding = warning.code == LintWarning::Code_LocalUnused || warning.code == LintWarning::Code_FunctionUnused;
+        if (unusedBinding)
+            unused.push_back(warning.text.substr(0, warning.text.find(';')));
+    }
+
+    // `after` comes after the call, `outer` only reaches it in a nested function and `inside`'s block ends before it
+    std::sort(unused.begin(), unused.end());
+    CHECK_EQ(
+        unused,
+        std::vector<std::string>{
+            "Variable 'after' is never used",
+            "Variable 'inside' is never used",
+            "Variable 'outer' is never used",
+        }
+    );
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "TodoListsEveryTodoWhenAskedFor")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    const char* source = R"(
+local function count(xs: { number }): number
+    todo("count")
+end
+local function sum(xs: { number }): number
+    todo()
+end
+local function g()
+    local todo = print
+    todo("a to-do list")
+end
+return count, sum, g
+)";
+
+    CHECK(warningsWithCode(lint(source), LintWarning::Code_Todo).empty());
+
+    std::vector<LintWarning> found = warningsWithCode(lint(std::string("--!lint Todo\n") + source), LintWarning::Code_Todo);
+    REQUIRE_EQ(found.size(), 2);
+    CHECK_EQ(found[0].location.begin.line, 3);
+    CHECK(found[0].text.find("count") != std::string::npos);
+    CHECK_EQ(found[1].location.begin.line, 6);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "typing_a_todo_stub")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    const char* before = "--!lint Todo\nlocal function report(xs: { number })\n    ";
+    const char* after = "\nend\nreport({ 1 })\n";
+    checkTypewriting(*this, before, "todo(\"report\")", after);
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsLuwuFunctionsInLuauFiles")
 {
     const std::string source = R"(
@@ -7146,6 +7500,70 @@ return a, b, c, d, e, f, g
     CHECK(luwuOnly("game/c", Language::Luwu).empty());
 }
 
+// Luwu try expressions: `types.raises` in a type function
+TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsTypesRaisesInLuauFiles")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuTryExpressions, true};
+
+    fileResolver.source["game/a"] = R"(
+type function errors(fn)
+    return types.raises(fn)
+end
+return nil
+)";
+    configResolver.configFiles["game/a"].language = Language::Luau;
+
+    std::vector<LintWarning> found;
+    for (const LintWarning& warning : lintModule("game/a").warnings)
+        if (warning.code == LintWarning::Code_LuwuOnlyApi)
+            found.push_back(warning);
+
+    REQUIRE_EQ(found.size(), 1);
+    CHECK_EQ(found[0].location, Location({2, 11}, {2, 23}));
+}
+
+// Luwu try expressions: `debug.rescue` and `rawpcall`
+TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsCatchingFunctionsInLuauFiles")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuTryExpressions, true};
+
+    fileResolver.source["game/a"] = "return debug.rescue(print), rawpcall(print)";
+    configResolver.configFiles["game/a"].language = Language::Luau;
+
+    std::vector<LintWarning> found;
+    for (const LintWarning& warning : lintModule("game/a").warnings)
+        if (warning.code == LintWarning::Code_LuwuOnlyApi)
+            found.push_back(warning);
+
+    REQUIRE_EQ(found.size(), 2);
+    CHECK_EQ(found[0].location.begin, Position({0, 7}));
+    CHECK_EQ(found[1].location.begin, Position({0, 28}));
+}
+
+// Luwu try expressions: DuplicateCondition compares every condition of an `if` chain, `try` expressions included
+TEST_CASE_FIXTURE(BuiltinsFixture, "DuplicateConditionComparesTryExpressions")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuTryExpressions, true};
+
+    LintResult result = lint(R"(
+local function g(): number
+    return 1
+end
+local function f()
+    if try g() then
+        return 1
+    elseif try g() then
+        return 2
+    end
+    return 0
+end
+return f
+)");
+
+    CHECK(warningsWithCode(result, LintWarning::Code_DuplicateCondition).empty());
+}
+
+// Luwu opaque values: `class.Opaque` is a Luwu trait
 // Luwu: `--@[nolint(...)]` is the attribute as a comment, for Luau and Lua files, which upstream couldn't parse with
 // `@[nolint]` in them. It covers the statement after it.
 TEST_CASE_FIXTURE(BuiltinsFixture, "LintAttributeComments")
@@ -7429,7 +7847,7 @@ return f
             misleading.push_back(warning);
 
     REQUIRE_EQ(misleading.size(), 2);
-    CHECK_EQ(misleading[0].text, "this 'a and b or c' always evaluates to 'c' because 'b' is none, use 'if a then b else c' instead");
+    CHECK_EQ(misleading[0].text, "this 'a and b or c' always evaluates to 'c' because 'b' is None, use 'if a then b else c' instead");
     CHECK_EQ(misleading[1].text, "an 'a and b or c' expression is misleading when 'b' is falsy, use 'if a then b else c' instead");
 }
 
@@ -8218,6 +8636,126 @@ return f
     REQUIRE_EQ(found.size(), 2);
     CHECK_EQ(found[0].location.begin.line, 2);
     CHECK_EQ(found[1].location.begin.line, 3);
+}
+
+// Luwu try expressions: hinted calls outside a `try`, where `@[lint(UncaughtErrors)]` turns the lint on
+TEST_CASE_FIXTURE(BuiltinsFixture, "UncaughtErrors")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    LintResult result = lint(R"(
+type NotFound = { kind: "NotFound" }
+local function read(path: string): string ! NotFound
+    return path
+end
+local function guess(path: string): string ! unknown
+    return path
+end
+local function check(path: string)
+    if #path == 0 then
+        error("empty path")
+    end
+    return path
+end
+local function run(f: () -> string)
+    return f()
+end
+
+@[lint(UncaughtErrors)]
+local function load(path: string)
+    local a = read(path)
+    local b = check(path)
+    local c = try read(path)
+    local d = guess(path)
+    local e = try run(function()
+        return read(path)
+    end)
+    return a, b, c, d, e
+end
+
+local outside = read("x")
+return load, outside
+)");
+
+    std::vector<LintWarning> found = warningsWithCode(result, LintWarning::Code_UncaughtErrors);
+    REQUIRE_EQ(found.size(), 3);
+    CHECK_EQ(found[0].text.find("'read' can raise NotFound; write 'try' before the call to handle it"), 0);
+    CHECK_NE(found[0].text.find("https://luwu.org/guide/error-handling.html#catching-failures"), std::string::npos);
+    CHECK_EQ(found[0].location.begin.line, 20);
+    CHECK_EQ(found[1].text.find("'check' can raise string; write 'try' before the call to handle it"), 0);
+    // a `try` around the call that creates a function doesn't cover the function's body
+    CHECK_EQ(found[2].location.begin.line, 25);
+}
+
+// Luwu try expressions: a condition that is only a `try` never fails because `Ok` and `Err` are both truthy
+TEST_CASE_FIXTURE(BuiltinsFixture, "TryTruthiness")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    LintResult result = lint(R"(
+local function read(path: string): boolean
+    return #path > 0
+end
+local n = 0
+if try read("a") then
+    n += 1
+elseif not try read("a very long path that does not fit in a short message") then
+    n += 2
+end
+while (try read("b")) do
+    n += 3
+end
+repeat
+    n += 4
+until try read("c") and n > 2
+local m = if n > 1 then 1 elseif try read("d") then 2 else 3
+
+local kept = try read("e")
+if n > 1 and try read("f") then
+    n += 5
+end
+if read("g") then
+    n += 6
+end
+if (try read("h")).ok then
+    n += 7
+end
+return n, m, kept
+)");
+
+    std::vector<LintWarning> found = warningsWithCode(result, LintWarning::Code_TryTruthiness);
+    REQUIRE_EQ(found.size(), 5);
+
+    CHECK_EQ(found[0].location, Location{{5, 3}, {5, 16}});
+    CHECK_NE(found[0].text.find("'try read(\"a\")' is always truthy"), std::string::npos);
+    CHECK_NE(found[0].text.find("https://luwu.org/guide/error-handling.html#keeping-the-outcome-as-a-value"), std::string::npos);
+
+    // the message shortens a long call and says that `not` makes the condition always false
+    CHECK_EQ(found[1].location.begin, Position{7, 7});
+    CHECK_NE(found[1].text.find("'not try read(...)' is always false"), std::string::npos);
+
+    CHECK_EQ(found[2].location.begin, Position{10, 7});
+    // `try` takes the whole `and`
+    CHECK_NE(found[3].text.find("'try read(\"c\") and n > 2' is always truthy"), std::string::npos);
+    CHECK_EQ(found[4].location.begin.line, 16);
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "DiscardedResult")

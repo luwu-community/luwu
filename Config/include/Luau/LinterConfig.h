@@ -125,7 +125,11 @@ struct LintWarning
         Code_LuaStringHelper = 88,         // Luwu: `s:sub(1, #p) == p` and the like, which `s:startswith(p)` and friends do
         Code_StringOperations = 89,        // Luwu: a string library call that `""` makes pointless or wrong (`s:startswith("")`)
         Code_NestedShadow = 90,            // Luwu Nested Declarations: a nested class, trait or type named like one outside its body
-        Code_LuwuOnlyAttribute = 91,       // Luwu: a Luwu-only attribute (`@noinline`) in a `.luau` or `.lua` file
+        Code_UncaughtErrors = 91,          // Luwu: a call to a function with error hints outside a `try`. Off by default.
+        Code_ErrorStrings = 92,            // Luwu: `error("unreachable")` or `error("TODO")`, which `unreachable()` and `todo()` raise as variants
+        Code_Todo = 93,                    // Luwu: every `todo()` call, to find the code still to write. Off by default.
+        Code_TryTruthiness = 94,           // Luwu: `if try f() then`, which is always true since `Ok` and `Err` are both truthy
+        Code_LuwuOnlyAttribute = 95,       // Luwu: a Luwu-only attribute (`@noinline`) in a `.luau` or `.lua` file
 
         Code__Count
     };
@@ -191,7 +195,6 @@ struct LintOptions
 // clang-format off
 inline constexpr const char* kWarningNames[] = {
     "Unknown",
-
     "UnknownGlobal",
     "DeprecatedGlobal",
     "GlobalUsedAsLocal",
@@ -282,6 +285,10 @@ inline constexpr const char* kWarningNames[] = {
     "LuaStringHelper",
     "StringOperations",
     "NestedShadow",
+    "UncaughtErrors",
+    "ErrorStrings",
+    "Todo",
+    "TryTruthiness",
     "LuwuOnlyAttribute",
 };
 // clang-format on
