@@ -23,6 +23,8 @@ public:
     std::string getFilePath() const;
     std::string getAbsoluteFilePath() const;
 
+    // The same choices as Require's NavigationContext::ConfigStatus. They're separate because this class only walks the file
+    // system and doesn't depend on Require.
     enum class ConfigStatus
     {
         Absent,
