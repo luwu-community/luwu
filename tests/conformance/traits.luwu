@@ -1990,6 +1990,8 @@ do
     fails("trait T scoped x = 1 end class C implements T T.y = 2 end", "trait 'T' has no scoped field 'y' for class 'C' to set")
     fails("trait T scoped function f(self) end end class C implements T T.f = 2 end", "trait 'T' has no scoped field 'f' for class 'C' to set")
     fails("trait T scoped x = 1 end class C implements T function T.x(self) end end", "'x' is a scoped field of trait 'T': write 'T.x = value'")
+    fails("trait T end trait C needs T function T.f() end end", "trait 'T' has no function 'f' for trait 'C' to implement")
+    fails("trait T x = 1 end trait C needs T function T.x() end end", "trait 'T' has no function 'x' for trait 'C' to implement")
 end
 
 -- a scoped field has a value in each object unless it's `scoped shared` or `scoped static`, and is written qualified
