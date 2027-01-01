@@ -853,8 +853,8 @@ static bool checkincludeprivate(lua_State* L, const Class* cls, int arg, const c
     return includeprivate;
 }
 
-// class.fields(x, include_private): the fields of the class or object `x` as ClassMembers (pushfieldlist). Private ones
-// only with include_private (checkincludeprivate). Through the class, the list and its members are the same every call.
+// class.fields(x, private): the fields of the class or object `x` as ClassMembers (pushfieldlist). Private ones
+// only when `private` is true (checkincludeprivate). Through the class, the list and its members are the same every call.
 static int class_memberfields(lua_State* L)
 {
     Object* object = NULL;
@@ -930,8 +930,8 @@ static bool listsreassignable(const Class* cls, bool withprivate)
     return false;
 }
 
-// class.members(x, include_private): the members of the class, trait or object `x` as ClassMembers (pushmemberlist).
-// Private ones only with include_private (checkincludeprivate). Through the class, the list is the same every call unless
+// class.members(x, private): the members of the class, trait or object `x` as ClassMembers (pushmemberlist).
+// Private ones only when `private` is true (checkincludeprivate). Through the class, the list is the same every call unless
 // the class has a field that can be reassigned (listsreassignable).
 static int class_members(lua_State* L)
 {
@@ -1150,8 +1150,8 @@ static int class_parent(lua_State* L)
     return 1;
 }
 
-// Luwu Nested Declarations (rfcs/nested-declarations.md): class.children(C, include_private) -> the classes and traits
-// declared in C's body, in declaration order. Private ones are left out unless include_private is true, which only C's
+// Luwu Nested Declarations (rfcs/nested-declarations.md): class.children(C, private) -> the classes and traits
+// declared in C's body, in declaration order. Private ones are left out unless `private` is true, which only C's
 // code may pass: a private class is as hidden from reflection as a private field.
 static int class_children(lua_State* L)
 {
