@@ -1310,6 +1310,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     {
         std::optional<ClaimedMember> onValue;
         std::optional<ClaimedMember> onObjects;
+        // The metamethod that operators on the declaring class or trait value call. One that takes `Self` isn't read by name.
+        std::optional<ClaimedMember> ownMetamethod;
     };
 
     DenseHashMap<AstName, ClaimedName> claimedMemberNames{{}};
@@ -1323,6 +1325,46 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     auto readByBoth = [&](Placement placement)
     {
         return readByValue(placement) && placement.isPlacedOn(PlacementWord::Objects);
+    };
+
+    // Reports a member whose name `other` has already. `sameValue` is whether the class or trait value has both.
+    auto reportDuplicate = [&](const Name& name, const ClaimedMember& member, const ClaimedMember& other, bool sameValue)
+    {
+        // the shared one of the two, when the other has a single reader: the fix is to take a reader away from it
+        const ClaimedMember* shared = nullptr;
+        if (readByBoth(member.placement) && !readByBoth(other.placement))
+            shared = &member;
+        else if (readByBoth(other.placement) && !readByBoth(member.placement))
+            shared = &other;
+
+        bool fieldAndShared = shared && !sameValue && (member.isObjectField || other.isObjectField);
+
+        if (fieldAndShared)
+            report(name.location, "Duplicate %s member '%s': only a 'static' member can share a name with an object field", kind, name.name.value);
+        else if (shared && shared->isImplicitMethod)
+            report(
+                name.location,
+                "Duplicate %s member '%s': '%s.%s' would read both members. A method is shared with the %s value unless it's written "
+                "'inherit(objects) function %s(self)'",
+                kind,
+                name.name.value,
+                nameLocal->name.value,
+                name.name.value,
+                kind,
+                name.name.value
+            );
+        else if (shared && shared->isWrittenShared && sameValue)
+            report(
+                name.location,
+                "Duplicate %s member '%s': '%s.%s' would read both members. Write 'inherit(objects)' in place of 'shared' to put the "
+                "shared one on objects only",
+                kind,
+                name.name.value,
+                nameLocal->name.value,
+                name.name.value
+            );
+        else
+            report(name.location, "Duplicate %s member '%s'", kind, name.name.value);
     };
 
     // Reserves a member's name, or reports it when a member some reader also reads has it already
@@ -1356,43 +1398,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             return true;
         }
 
-        // the shared one of the two, when the other has a single reader: the fix is to take a reader away from it
-        const ClaimedMember* shared = nullptr;
-        if (readByBoth(member.placement) && !readByBoth(other->placement))
-            shared = &member;
-        else if (readByBoth(other->placement) && !readByBoth(member.placement))
-            shared = other;
-
-        bool sameValue = onValue && claimed.onValue;
-        bool fieldAndShared = shared && !sameValue && (member.isObjectField || other->isObjectField);
-
-        if (fieldAndShared)
-            report(name.location, "Duplicate %s member '%s': only a 'static' member can share a name with an object field", kind, name.name.value);
-        else if (shared && shared->isImplicitMethod)
-            report(
-                name.location,
-                "Duplicate %s member '%s': '%s.%s' would read both members. A method is shared with the %s value unless it's written "
-                "'inherit(objects) function %s(self)'",
-                kind,
-                name.name.value,
-                nameLocal->name.value,
-                name.name.value,
-                kind,
-                name.name.value
-            );
-        else if (shared && shared->isWrittenShared && sameValue)
-            report(
-                name.location,
-                "Duplicate %s member '%s': '%s.%s' would read both members. Write 'inherit(objects)' in place of 'shared' to put the "
-                "shared one on objects only",
-                kind,
-                name.name.value,
-                nameLocal->name.value,
-                name.name.value
-            );
-        else
-            report(name.location, "Duplicate %s member '%s'", kind, name.name.value);
-
+        reportDuplicate(name, member, *other, onValue && claimed.onValue);
         return false;
     };
 
@@ -2930,9 +2936,20 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             bool ownMetamethod = valueMetamethod && functionPlacement.isPlacedOn(PlacementWord::Own);
             bool hasMemberSlot = isTrait && (expectLocation || functionPlacement.isPlacedOn(PlacementWord::Classes));
 
+            // `-Box` would have two functions to call if a shared `__unm(self)` were next to an `__unm(Self)`. Both belong to
+            // the declaring value.
+            bool sharedMetamethod =
+                metamethod && takesSelf && placementLocation && onObjects && functionPlacement.isPlacedOn(PlacementWord::Own);
+            std::optional<ClaimedMember> otherMetamethod;
+            if (ownMetamethod || sharedMetamethod)
+                otherMetamethod = claimedMemberNames[name.name].ownMetamethod;
+
             bool claimed = false;
             if (qualifiedTrait)
                 claimed = claimQualifiedName(qualifiedName, name.location);
+            // two that take `Self`, or two shared ones, are duplicates by name below
+            else if (otherMetamethod && otherMetamethod->placement.isPlacedOn(PlacementWord::Objects) != onObjects)
+                reportDuplicate(name, claim, *otherMetamethod, /* sameValue= */ true);
             else if (ownMetamethod)
                 claimed = claimQualifiedName(std::string("Self.") + name.name.value, name.location) && (!hasMemberSlot || claimMemberName(name, claim));
             // a parameter's field is read through objects, so only a function the class value alone reads may share its name
@@ -2942,6 +2959,9 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 claimed = claimScopedName(name);
             else
                 claimed = claimMemberName(name, claim);
+
+            if (claimed && (ownMetamethod || sharedMetamethod))
+                claimedMemberNames[name.name].ownMetamethod = claim;
 
             if (claimed)
             {
