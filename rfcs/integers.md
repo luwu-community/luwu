@@ -14,9 +14,9 @@ of a 64-bit signed integer.
 ```luwu
 const minimum_size = 2048u64
 -- raises Error.Overflow if the size doesn't fit in a u64
-const length = integer.u64(fs.path("./content.flac"):expect_file():size())
+const length = integer.u64(fs.path("./content.flac"):size())
 if length < minimum_size then
-    error("music file is too small")
+    error(Error.Underflow(length, minimum_size, "music file is too small"))
 end
 ```
 
@@ -89,6 +89,19 @@ can't be negated this way: `-5u8` is a parse error that suggests `-5i8`.
 Underscores can separate digits and the suffix, like in any number literal: `7_u64` is the same as `7u64`, and
 `1_000_000int` is the same as `1000000int`.
 
+A decimal literal can have a point and an exponent when its value is a whole number:
+
+```luwu
+const population = 8e9int
+const budget = 1.4e3int -- 1400int
+const one = 100e-2u8 -- 1u8
+```
+
+- The value is read exactly from the digits and never goes through a number. A large literal like `1e30int` loses no precision.
+- A literal with a fraction left over is a parse error, like `1.5int` or `1e-3int`.
+- An exponent that adds more than 100,000 zeros is a parse error.
+- Hexadecimal literals have no exponent, because `e` is a digit there.
+
 ### Semantics
 
 #### Comparisons and hashes
@@ -103,16 +116,14 @@ Integers' `__lt` and `__le` raise for invalid comparisons when compared to any t
 an integer of the exact same mode:
 
 ```luwu
-print(try 7int == 7u8) -- Ok(false)
-print(try 500u32 == 500u32) -- Ok(true)
-print(try 4int < 5u8) -- Err(Error.InvalidComparison)
-print(try 5int <= 5int) -- Ok(true)
-print(try 5int >= 7u8) -- Err(Error.InvalidComparison)
-print(try 5 >= 7u8) -- Err(Error.InvalidComparison)
-print(try 5int > -7u8) -- trick one, SyntaxError because code refuses to parse you can't have negative u8
+print(7int == 7u8) -- false
+print(500u32 == 500u32) -- true
+print(4int < 5u8) -- raises Error.InvalidOperation with Defect blame
+print(5int <= 5int) -- true
+print(5int >= 7u8) -- raises Error.InvalidOperation
+print(5 >= 7u8) -- raises Error.InvalidOperation
+print(5int > -7u8) -- trick one, SyntaxError because code refuses to parse you can't have negative u8
 ```
-
-Note that all comparisons prod
 
 Integer table keys of the same value but different modes don't collide:
 
@@ -128,7 +139,7 @@ print(lookup[5int]) -- five
 
 #### Arithmetic and comparisons
 
-The arithmetic operators work on integers and give integers:
+The arithmetic operators work on integers and give integers of the same mode:
 
 - `+`, `-`, `*` and unary `-`;
 - `/` and `//`, which both divide to an integer;
@@ -157,9 +168,16 @@ wrapped negation when you want it.
 operand is negative:
 
 ```luwu
-print(7int / 2int, 7int // 2int, 7int % 2int) -- 3 3 1
-print(-7int / 2int, -7int // 2int, -7int % 2int) -- -3 -4 1
-print(7i8 / -2i8, 7i8 // -2i8, 7i8 % -2i8) -- -3 -4 -1
+-- same signs
+print(7int / 2int) -- 3
+print(7int // 2int) -- 3
+print(7int % 2int) -- 1
+
+-- one negative operand
+print(-7int / 2int) -- -3
+print(-7int // 2int) -- -4
+print(-7int % 2int) -- 1
+print(7int % -2int) -- -1
 ```
 
 Rust's `%` is the remainder of `/` instead and has the sign of the dividend. Luwu's `%` follows `//` so that integer
@@ -258,14 +276,27 @@ function integer.tonumber(i: integer): Result<number, number>
 - If `from` is a string, parses `from` as an integer of mode `to`, raising one of `IntegerErrors` as needed.
   - If `from` ends with a suffix and `to` is `nil` or unspecified, casts into an integer of that suffix.
   - Raises underflow/overflow if `from` ends with a suffix (`"100u8"`) but the integer doesn't fit in that suffix.
+  - Accepts a point and an exponent under the same rules as [literals](#literals): `"1.0"` is 1 and `"1e3"` is 1000.
+  - Raises `Error.Fractional` if the number in `from` has a fractional component, like `"1.5"` or `"1.5u8"`.
 - If `from` is a number, casts it to mode `to`. If `from` has a fractional component, raises `Error.Fractional`
   with `f` as its context's value.
   A number above the mode's largest value raises `Error.Overflow` and one below its smallest value raises
-  `Error.Underflow`, which includes `math.huge` and `-math.huge`. A NaN raises `Error.InvalidValue`.
+  `Error.Underflow`, which includes `math.huge` and `-math.huge`. A NaN raises `Error.NaN`.
 - If `from` is an integer but is not an integer of mode `to`, performs a checked cast of `from` into mode `to`.
 - If `from` is value with a `__tointeger` metamethod, returns the integer returned by `from:__tointeger(to)`.
   *See [`__tointeger` metamethod](#__tointeger-metamethod).*
 - Raises an unspecified runtime error if any of the arguments are invalid.
+
+The blame of each error decides whether `try` can catch it:
+
+| Error | Raised when | Blame | Caught by `try` |
+| --- | --- | --- | --- |
+| `Error.CannotBeParsed` | a string isn't a number, like `"abc"`, or its exponent adds more than 100,000 zeros | `Failure` | yes |
+| `Error.Overflow` | the value is above the mode's largest value | `Failure` | yes |
+| `Error.Underflow` | the value is below the mode's smallest value | `Failure` | yes |
+| `Error.Fractional` | a number has a fractional component, like `1.5` or `"1.5"` | `Failure` | yes |
+| `Error.NaN` | a number is NaN | `Failure` | yes |
+| `Error.InvalidType` | an argument has a type that can't be cast | `Misuse` | no |
 
 ```luwu
 const a = integer.cast(14, integer.u8)
@@ -290,10 +321,11 @@ variant into registers the way a `try` result is kept in registers. Matching the
 
 ```luwu
 const res = match integer.tonumber(foo())
-    case is Ok(f) then f
-    case is Err(lossy) then do
+    case Ok(f) then f
+    case Err(lossy) then do
         warn(`result of foo() was rounded because a number can't hold it exactly`)
         give lossy
+    else unreachable("integer.tonumber always gives an Ok or an Err")
 ```
 
 We raise error variants (builtin classes), such as `Error.Overflow(value, mode)` instead of returning `nil` because there's
@@ -310,20 +342,17 @@ const picked = do
     end
 
     repeat
-        match try integer.cast(input.readline("Pick an integer"))
-        case is Ok(int) then
-            give int
-        case is Err(is Error.Fractional(what, got)) then
+        try const chosen = integer.cast(input.readline("Pick an integer")) then
+            give chosen
+        catch Error.Fractional(what, got) then
             retries -= 1
             print(`Integers can't have decimal points (got {got})\n{try_again()}`)
-        case is Err(err is Error.CannotBeParsed) then
+        catch err is Error.CannotBeParsed then
             retries -= 1
             print(`That's not a valid integer: {err}\n{try_again()}`)
-        case is Err(err is Error.Overflow(value, mode) | Error.Underflow(value, mode)) then
+        catch err is Error.Overflow(value, mode) | Error.Underflow(value, mode) then
             retries -= 1
             print(`The integer you passed ({value}) is not valid for the chosen mode {mode}: {err}\n{try_again()}`)
-        else
-            unreachable("All cases should be handled here")
         end
     until retries == 0
     give 10int
@@ -332,38 +361,111 @@ const picked = do
 Since `try` is pratically free on success and is easy to use, this means there's less of a performance and political cost
 to raising errors at runtime in Luwu vs. Luau.
 
+##### Responding to a failed cast
+
+Ask again when a person typed the value. A casino game reads a bet from a text box:
+
+```luwu
+try const bet = integer.cast(bet_box.text, integer.u32) then
+    place_bet(bet)
+catch Error.CannotBeParsed | Error.Fractional then -- "abc" or "1.5"
+    show_hint("Type a whole number, like 50.")
+catch Error.Overflow then
+    show_hint("That's more than the table allows.")
+catch Error.Underflow then -- "-5"
+    show_hint("You can't bet less than 0.")
+end
+```
+
+Use the closest value that fits when a small error doesn't matter. Brightening a photo can push a color past 255:
+
+```luwu
+const red = try integer.u8(math.round(pixel.red * brightness))
+    catch Error.Overflow then 255u8
+    catch Error.Underflow then 0u8
+```
+
+Refuse the whole operation when a wrong value would cost somebody something. A bank must not wrap a balance back to 0:
+
+```luwu
+try const balance = integer.cadd(account.balance, amount) then
+    account.balance = balance
+catch Error.Overflow then
+    refuse_deposit(account, amount)
+end
+```
+
+Use a default when there's nothing to calculate yet. The average of an empty list of ping times is NaN:
+
+```luwu
+const ping = try integer.u32(math.round(total / #samples))
+    catch Error.NaN then 0u32
+```
+
+Check the type of a value from outside the program. No `catch` arm takes an `Error.InvalidType`, because it has `Misuse` blame. Discord sends user
+IDs as strings, but the type checker can't know what decoded JSON holds:
+
+```luwu
+const function read_user_id(id: unknown): integer?
+    return nil if type(id) ~= "string"
+    return try integer.cast(id, integer.u64)
+        catch Error.CannotBeParsed | Error.Fractional | Error.Overflow | Error.Underflow then nil
+end
+```
+
 #### Integer namespaces with `integer.Mode`
 
 We add namespaces for each supported mode as objects of a builtin class `Mode`, exposed as `integer.Mode`.
 We chose to call this class `Mode` instead of `IntegerLibrary` or `IntegerMode` to prevent stuttering.
 
-A mode's `min` and `max` are the smallest and largest integers of that mode, such as `integer.u8.max == 255u8`. An `int`
-has no smallest or largest value, so `integer.dynamic.min` and `integer.dynamic.max` are limits below and above every
-other `int`, bigints included. Code written for every mode works on `int`: starting a search for the largest value at
-`mode.min` or clamping to `mode.min` and `mode.max` gives the same results for an `int` as for a sized integer. Use
-`integer.i64.min` and `integer.i64.max` for the range of a 64-bit integer.
+A mode's `min` and `max` are the smallest and largest integers of that mode. For example, `integer.u8.max` is `255u8`.
+
+An `int` has no smallest or largest value. Its `min` and `max` are limits below and above every other `int`, bigints included. They let code written
+for every mode work on an `int` too, such as a search for the largest value that starts at `mode.min`. For the range of a 64-bit integer, use the
+limits of `integer.i64`.
 
 ```luwu
-assert(integer.dynamic.min < -(2int ^ 200int) and 2int ^ 200int < integer.dynamic.max)
-print(integer.dynamic.max, integer.dynamic.min) -- inf -inf
+const .{ min, max } = integer.dynamic
+
+assert(min < -(2int ^ 200int) and 2int ^ 200int < max)
+print(min, max) -- -inf inf
+print(string.format("%q", max)) -- integer.dynamic.max
+print(integer.tonumber(max)) -- Ok(inf)
+print(integer.abs(min) == max) -- true
+print(integer.isbig(max)) -- false
 ```
 
-The limits print as `inf` and `-inf`, `string.format`'s `%q` writes them as `integer.dynamic.max` and
-`integer.dynamic.min`, and `integer.tonumber` converts them to `math.huge` and `-math.huge`. Casting a limit to a sized
-mode raises `Error.Overflow` or `Error.Underflow`. Passing one to a library function other than `cast`, `tonumber`,
-`mode`, `isbig`, `min`, `max`, `clamp`, `abs` and `signum` raises an error. `integer.isbig` returns `false` for both, and
-`integer.abs(integer.dynamic.min)` is `integer.dynamic.max`.
+Only these library functions accept a limit:
 
-Arithmetic on a limit gives what the same arithmetic on `math.huge` gives, with a limit in place of an infinity and 0 in
-place of a zero. An `int` has no NaN, so arithmetic that gives NaN for `math.huge` raises an error: `max - max`,
-`max * 0int`, `max / max` and every `%` with a limit. Division by `0int` raises like it does for every `int`. A limit
-only mixes with an `int`, except as the exponent of `^`, where `2u8 ^ integer.dynamic.max` raises and `1u8` and `0u8`
-to any power stay `1u8` and `0u8`.
+- **Conversion and reflection:** `cast`, `tonumber`, `mode`, and `isbig`
+- **Comparison and sign:** `min`, `max`, `clamp`, `abs`, and `signum`
+
+We raise an `Error.InvalidValue` with `Misuse` blame when code passes a limit to any other function of the library. Casting a limit to a sized mode
+raises an `Error.Overflow` or `Error.Underflow` with `Failure` blame, because no sized integer is that large or small.
+
+Arithmetic on a limit follows the same rules as arithmetic on `math.huge`. A limit takes the place of an infinity, and the
+integer 0 takes the place of a zero:
 
 ```luwu
-assert(integer.dynamic.max + 1int == integer.dynamic.max and -integer.dynamic.max == integer.dynamic.min)
-assert(5int // integer.dynamic.max == 0int and 2int ^ integer.dynamic.max == integer.dynamic.max)
+print(max + 1int == max) -- true
+print(-max == min) -- true
+print(5int // max) -- 0
+print(2int ^ max == max) -- true
 ```
+
+An `int` has no NaN. We raise an `Error.InvalidOperation` with `Defect` blame when the same arithmetic on `math.huge` gives NaN:
+
+```luwu
+print(max - max) -- raises
+print(max * 0int) -- raises
+print(max / max) -- raises
+print(5int % max) -- raises, like every remainder with a limit
+```
+
+Limits also raise an `Error.DivisionByZero` when they're divided by `0int`.
+
+A limit can only be mixed with another `int`. The one exception is a limit as the exponent of a sized 0 or 1, because the result doesn't change:
+`1u8 ^ integer.dynamic.max` is `1u8`. Any other sized base raises the `Error.InvalidOperation`.
 
 Although field access is fast, we further optimize field access on `Mode` through the `integer` library to be constant loads in safeenv
 (sandboxed mode) when the `integer` library isn't shadowed.
@@ -626,7 +728,7 @@ type IntegerErrors<E = Magic> =
     | Error.Overflow
     | Error.Underflow
     | Error.Fractional
-    | Error.InvalidValue
+    | Error.NaN
     | E -- inferred based on error variants of `__tointeger` on custom data structures
     | Error.Runtime -- `__tointeger` hit a regular RuntimeError
 
@@ -927,11 +1029,10 @@ wraps with two shifts whose widths come from a table indexed by the mode, instea
 modes. New opcodes for integer arithmetic are fine wherever they make integers faster, as long as numbers and vectors
 keep their speed.
 
-Integer methods compile like string methods (`rfcs/string-extensions.md`): a method call with an integer method's name
-tries the builtin first, with the method call as its fallback. On a table or object receiver the builtin misses. Native
-code checks the receiver's tag before the builtin, so a class method named `replace` runs within 0.2 to 0.5 ns of one
-with any other name, measured against a call of about 10 ns. Interpreted, the miss is a call into the builtin that
-returns at once, about 1 ns on a 15 ns call. A name both strings and integers use adds one more tag check to the miss.
+Integer methods compile like [string methods](string-extensions.md): a method call with an integer method's name tries the builtin first and falls
+back to the method call. On a table or object receiver the builtin misses. Native code checks the receiver's tag before the builtin. This keeps a
+class method named `replace` within 0.2 to 0.5 ns of one with any other name, measured against a call of about 10 ns. Interpreted, the miss is a call
+into the builtin that returns at once, about 1 ns on a 15 ns call. A name both strings and integers use adds one more tag check to the miss.
 
 ## Compatibility
 
@@ -949,22 +1050,39 @@ Luau 0.730's `7i` syntax is no longer accepted. It will be caught in parser reco
 to change one or all usecases in a module to `i64` or the dynamically-sized `int`. Calls to `integer.create` will fail at
 runtime and static analysis will direct users to `integer.cast` with a type error.
 
-Luau modules don't keep Luau 0.730's integers either. `7i` in a Luau module is a parse error: "Luau integers such as
-'7i' are no longer supported by the Luwu VM nor by Luau. Consider migrating this module to Luwu to use Luwu's integers".
-Keeping them would mean duplicating much of the `integer` library, keeping functions of the same name with different
-implementations depending on the module's language, and tracking which values a `7i` literal made. Accepting only the
-literal syntax wouldn't keep existing Luau code working either, because Luau code can't use arithmetic operators on
-integers at all and does everything through the `integer` library.
+We removed Luau 0.730's integers from Luau modules too. A `7i` literal there is a parse error:
+
+```luau
+local lives = 7i
+-- SyntaxError: Luau integers such as '7i' are no longer supported by the Luwu VM nor by Luau.
+-- Consider migrating this module to Luwu to use Luwu's integers
+```
+
+To keep them, we would have to:
+
+- duplicate much of the `integer` library
+- give functions of the same name a different implementation in each language
+- track which values came from a `7i` literal because they would have to follow Luau's separate semantics
+
+Accepting only the literal wouldn't keep existing Luau code working. That code does all its integer math through the old `integer` library, because
+Luau's integers have no arithmetic operators.
 
 In a Lua module, `7i` is "Integers such as '7i' aren't supported in Lua modules. Consider migrating this module to Luwu
 to use Luwu's integers".
 
-Lua 5.3's integer functions (`math.tointeger`, `math.type`, `math.ult`, `math.maxinteger`, `math.mininteger`) don't
-exist in Luau or Luwu. Reading one is a type error in Luau and Luwu modules. A Luau module says "Luau (based on Lua 5.1)
-doesn't support Lua 5.3's integers", and a Luwu module names the equivalent to write instead, such as `integer.i64.min`
-for `math.mininteger`. Lua modules are rarely type checked, so they get the `LuaIntegerUse` lint instead, "Luwu
-typechecking doesn't support Lua integers", which `--!nolint LuaIntegerUse` silences. A `--!nocheck` Luau or Luwu
-module gets the same lint with its language's message.
+Luau and Luwu don't have the integer functions and constants of Lua 5.3:
+
+```lua
+math.tointeger, math.type, math.ult, math.maxinteger, math.mininteger
+```
+
+Code that reads one gets a message that depends on the kind of module:
+
+- **Luwu modules:** a type error that names the equivalent to write instead, such as `integer.i64.min` for `math.mininteger`.
+- **Luau modules:** the type error "Luau (based on Lua 5.1) doesn't support Lua 5.3's integers".
+- **Lua modules:** the lint "Luwu typechecking doesn't support Lua integers", because Lua modules are rarely type checked. The lint is called
+  `LuaIntegerUse`, and `--!nolint LuaIntegerUse` silences it.
+- **Luau and Luwu modules with `--!nocheck`:** the same lint. Its message is the one for the module's language.
 
 ## Drawbacks
 
