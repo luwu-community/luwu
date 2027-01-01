@@ -3799,8 +3799,7 @@ void Parser::describeGlobs(const AstDestructurePattern& pattern, const GlobSourc
     }
 }
 
-// Makes the errors' made up names camelCase when most of the file's locals with several words are
-void Parser::useCamelCaseInGlobs(AstStatBlock* root)
+bool prefersCamelCase(AstStatBlock* root)
 {
     struct LocalStyles : AstVisitor
     {
@@ -3837,7 +3836,13 @@ void Parser::useCamelCaseInGlobs(AstStatBlock* root)
 
     LocalStyles styles;
     root->visit(&styles);
-    if (styles.camelCase <= styles.snakeCase)
+    return styles.camelCase > styles.snakeCase;
+}
+
+// Makes the errors' made up names camelCase when the file's style is camelCase
+void Parser::useCamelCaseInGlobs(AstStatBlock* root)
+{
+    if (!prefersCamelCase(root))
         return;
 
     for (AstExprGlobDestructure* glob : globs)
