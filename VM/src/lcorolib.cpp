@@ -20,6 +20,14 @@ static int costatus(lua_State* L)
     return 1;
 }
 
+// A finished coroutine whose results don't fit drops them: resuming it again would call the last one
+static l_noret resultserror(lua_State* L, lua_State* co, int nres)
+{
+    if (co->status == LUA_OK)
+        lua_settop(co, 0);
+    luaG_raisetoolarge(L, LUWU_ERRORAT_CALLER, nres, luaG_errortext(L, "too many results to resume"));
+}
+
 // Resumes `co` with `narg` arguments. With `keeprecord` (coroutine.wrap), an error recorded in the coroutine stays
 // recorded for the caller to raise again (luaD_resumerecorded).
 static int auxresume(lua_State* L, lua_State* co, int narg, bool keeprecord)
@@ -63,7 +71,7 @@ static int auxresume(lua_State* L, lua_State* co, int narg, bool keeprecord)
             // can leave the resuming thread with fewer than LUA_MINSTACK free slots, so a few results are checked too.
             int count = nres + 1;
             if ((count > LUA_MINSTACK || stacklimitreached(L, count)) && !lua_checkstack(L, count))
-                luaG_raisetoolarge(L, LUWU_ERRORAT_CALLER, nres, luaG_errortext(L, "too many results to resume"));
+                resultserror(L, co, nres);
             lua_xmove(co, L, nres); // move yielded values
         }
         return nres;
@@ -99,7 +107,7 @@ static int auxresumecont(lua_State* L, lua_State* co)
     {
         int nres = cast_int(co->top - co->base);
         if (!lua_checkstack(L, nres + 1))
-            luaG_raisetoolarge(L, LUWU_ERRORAT_CALLER, nres, luaG_errortext(L, "too many results to resume"));
+            resultserror(L, co, nres);
         lua_xmove(co, L, nres); // move yielded values
         return nres;
     }
@@ -136,6 +144,9 @@ static int coresumey(lua_State* L)
 
     if (r == CO_STATUS_BREAK)
         return interruptThread(L, co);
+
+    if (r == CO_STATUS_ERROR)
+        luaD_interruptaftercatch(L);
 
     return coresumefinish(L, r);
 }
@@ -282,6 +293,8 @@ static const luaL_Reg co_funcs[] = {
 
 int luaopen_coroutine(lua_State* L)
 {
+    LuaOpeningBuiltins opening(L);
+
     luaL_register(L, LUA_COLIBNAME, co_funcs);
 
     lua_pushcclosurek(L, coresumey, "resume", 0, coresumecont);

@@ -645,6 +645,18 @@ struct InternalTypeFunctionFinder : TypeOnceVisitor
     }
 };
 
+// Luwu: a type function that couldn't be reduced can be reduced later in the check, once the types it refers to are known. Its
+// error no longer applies then, and describing it needs a type function that is gone.
+static void dropErrorsAboutReducedTypeFunctions(ErrorVec& errors)
+{
+    auto isReduced = [](const TypeError& error)
+    {
+        const UninhabitedTypeFunction* uninhabited = get<UninhabitedTypeFunction>(error);
+        return uninhabited && !get<TypeFunctionInstanceType>(follow(uninhabited->ty));
+    };
+    errors.erase(std::remove_if(errors.begin(), errors.end(), isReduced), errors.end());
+}
+
 void check(
     NotNull<BuiltinTypes> builtinTypes,
     NotNull<TypeFunctionRuntime> typeFunctionRuntime,
@@ -664,6 +676,7 @@ void check(
     typeChecker.visit(sourceModule.root);
 
     typeChecker.reportNoTypeNotes();
+    dropErrorsAboutReducedTypeFunctions(module->errors);
 
     unfreeze(module->interfaceTypes);
     copyErrors(module->errors, module->interfaceTypes, builtinTypes);
@@ -7207,6 +7220,9 @@ static bool isOkToCompare(
     if (NormalizationResult::False != typesHaveIntersection)
         return true;
 
+    if (!normLeft || !normRight)
+        return true;
+
     // We allow anything to be compared to nil or none.
     if (normLeft->isNil() || normRight->isNil() || normLeft->isNone() || normRight->isNone())
         return true;
@@ -7359,6 +7375,13 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
     visit(expr->left, ValueContext::RValue);
     visit(expr->right, ValueContext::RValue);
 
+    return checkBinaryOperator(expr, overrideKey);
+}
+
+// Luwu: upstream checks the operator inside `visit`. `visit` recurses once per chained operator. This function's frame
+// holds every error the check can report. Keep that frame of several kilobytes out of the recursion.
+LUAU_NOINLINE TypeId TypeChecker2::checkBinaryOperator(AstExprBinary* expr, AstNode* overrideKey)
+{
     NotNull<Scope> scope = stack.back();
 
     bool isEquality = expr->op == AstExprBinary::Op::CompareEq || expr->op == AstExprBinary::Op::CompareNe;
