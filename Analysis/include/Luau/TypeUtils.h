@@ -579,6 +579,12 @@ private:
     T previous;
 };
 
+/**
+ * Luwu Classes (rfcs/classes): what Analysis knows about a class beyond its props, when `ty` is the type of its
+ * objects. Null for any other type, extern types included.
+ */
+const ClassFieldUserData* getClassFieldUserData(TypeId ty);
+
 // The same for a type or class. Modules that import it read the attribute from the TypeFun.
 void applyDeprecatedAttribute(TypeFun& typeFun, const AstArray<AstAttr*>& attributes);
 
