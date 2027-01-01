@@ -509,7 +509,8 @@ struct Printer
         Position closeParenthesesPosition,
         const AstArray<Position>& commaPositions,
         const AstArray<std::optional<AstArgumentName>>& argNames,
-        const AstArray<Position>& argNamesColonPositions
+        const AstArray<Position>& argNamesColonPositions,
+        const AstArray<AstArray<AstAttr*>>& argAttributes = {}
     )
     {
         size_t typeCount = list.types.size + (list.tailType != nullptr ? 1 : 0);
@@ -525,6 +526,8 @@ struct Printer
             // bool shouldParenthesize = unconditionallyParenthesize && list.types.size != 1; // don't parenthesize singleton type packs
             maybeAdvanceAndWrite(openParenthesesPosition, "(", shouldParenthesize);
 
+            if (argAttributes.size > 0)
+                visualizeAttributesOf(argAttributes.data[0], nullptr);
             ArgNameInserter(writer, argNames, argNamesColonPositions)();
 
             // Only variadic tail
@@ -545,11 +548,13 @@ struct Printer
 
             CommaSeparatorInserter comma(writer, commaPositions.size > 0 ? commaPositions.begin() : nullptr);
             ArgNameInserter argName(writer, argNames, argNamesColonPositions);
-            for (const auto& el : list.types)
+            for (size_t i = 0; i < list.types.size; ++i)
             {
                 comma();
+                if (i < argAttributes.size)
+                    visualizeAttributesOf(argAttributes.data[i], nullptr);
                 argName();
-                visualizeTypeAnnotation(*el);
+                visualizeTypeAnnotation(*list.types.data[i]);
             }
 
             if (list.tailType)
@@ -1197,13 +1202,13 @@ struct Printer
 
                 // The statement starts at its attributes, so the `local`/`const` keyword has to be
                 // advanced to rather than written where we happen to be.
-                if (a->keywordLocation.has_value())
+                if (a->keywordLocation.has_value() && !a->isExported)
                     advance(a->keywordLocation->begin);
             }
 
             if (FFlag::LuauExportValueSyntax && a->isExported)
             {
-                writer.keyword("export");
+                visualizeExportKeyword(a->isExported, a->exportLocation);
 
                 // Luwu: `export value = y` has no keyword after `export`
                 if (a->keywordLocation.has_value())
@@ -1484,8 +1489,7 @@ struct Printer
 
                 visualizeAttributesOf(a->attributes, nullptr);
 
-                if (a->exported)
-                    writer.keyword("export");
+                visualizeExportKeyword(a->exported, a->exportLocation);
 
                 if (cstNode)
                     advance(cstNode->typeKeywordPosition);
@@ -1577,8 +1581,8 @@ struct Printer
             if (writeTypes)
             {
                 const auto cstNode = lookupCstNode<CstStatTypeFunction>(t);
-                if (t->exported)
-                    writer.keyword("export");
+                visualizeAttributesOf(t->attributes, nullptr);
+                visualizeExportKeyword(t->exported, t->exportLocation);
                 if (cstNode)
                     advance(cstNode->typeKeywordPosition);
                 else
@@ -1644,8 +1648,7 @@ struct Printer
         {
             visualizeAttributesOf(c->attributes, nullptr);
 
-            if (c->exported)
-                writer.keyword("export");
+            visualizeExportKeyword(c->exported, c->exportLocation);
 
             // With attributes the statement starts at them rather than at `class`, so advance to the
             // keyword instead of assuming we are already sitting on it.
@@ -2617,6 +2620,17 @@ struct Printer
         }
     }
 
+    // Prints the `export` of a type or class. Attributes can put it on a later line than the statement's start.
+    void visualizeExportKeyword(bool exported, const std::optional<Location>& exportLocation)
+    {
+        if (!exported)
+            return;
+
+        if (exportLocation)
+            advance(exportLocation->begin);
+        writer.keyword("export");
+    }
+
     void visualizeAttribute(AstAttr& attribute)
     {
         // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): a `--@[...]` comment is dropped
@@ -2873,7 +2887,8 @@ struct Printer
                 cstNode ? cstNode->closeArgsPosition : Position::missing(),
                 cstNode ? cstNode->argumentsCommaPositions : Luau::AstArray<Position>{},
                 a->argNames,
-                cstNode ? cstNode->argumentNameColonPositions : Luau::AstArray<Position>{}
+                cstNode ? cstNode->argumentNameColonPositions : Luau::AstArray<Position>{},
+                a->argAttributes
             );
 
             if (cstNode)

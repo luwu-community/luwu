@@ -2521,12 +2521,34 @@ end
 
 TEST_CASE("prettyPrint_attributes_beyond_functions")
 {
-    ScopedFastFlag fflags[] = {{FFlag::LuauCstAttr, true}, {FFlag::LuwuAttributesEverywhere, true}};
+    ScopedFastFlag fflags[] = {
+        {FFlag::LuauCstAttr, true},
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuauExportValueSyntax, true},
+    };
 
     // Type alias.
     std::string code = R"(
         @deprecated
         type Puppy = string
+    )";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+
+    // Type functions.
+    code = R"(
+        @deprecated
+        type function same(t)
+            return t
+        end
+        @deprecated
+        export type function exported(t) return t end
+    )";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+
+    // Parameters of a function type.
+    code = R"(
+        type Speak = (@deprecated volume: number) -> ()
+        type Sing = (string, @[deprecated { use = "pitch" }] volume: number, pitch: number) -> ()
     )";
     CHECK_EQ(code, prettyPrint(code, {}, true).code);
 
@@ -3006,6 +3028,36 @@ TEST_CASE("pretty_print_explicit_type_instantiations")
     CHECK_EQ("f              () t.f              () t:f           ()", prettyPrint(code).code);
 
     code = "f < < A , B , C... > >( ) t.f < < A, B, C... > >  ( )  t:f< < A, B, C > > ( )";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+}
+
+TEST_CASE("attributes_on_exported_types_and_classes")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauCstAttr, true},
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuauExportValueSyntax, true},
+    };
+
+    std::string code = R"(
+@[deprecated { use = "Dog" }]
+export type Puppy = string
+
+@deprecated   export   type Pup = string
+
+@deprecated
+export class Kitten
+end
+
+@deprecated   export   class Kit
+end
+
+@deprecated
+export sound = "woof"
+
+@deprecated   export   volume: number = 1
+    )";
     CHECK_EQ(code, prettyPrint(code, {}, true).code);
 }
 

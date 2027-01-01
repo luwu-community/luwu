@@ -13,6 +13,7 @@
 #include <initializer_list>
 #include <optional>
 #include <tuple>
+#include <vector>
 
 namespace Luau
 {
@@ -237,9 +238,6 @@ private:
     // no attribute applies to.
     void reportStatementAttributes(const AstArray<AstAttr*>& attributes);
 
-    // False for an attribute from a `--@[...]` comment when a compiler is parsing: valid Luau has to keep compiling.
-    bool reportsAttributeErrors(const AstAttr* attr) const;
-
     // "Attribute '@x' can only be applied to ..." / "... cannot be applied to ...".
     void reportAttributeNotAllowed(const Location& location, const char* attributeName, const char* allowedPositionsHint, AstAttr::Context context);
 
@@ -263,7 +261,7 @@ private:
 
     // Reports an attribute written as `@...` in a Luau or Lua module on a position upstream can't parse attributes on.
     void checkAttributeLanguage(const Location& location, const char* attributeName, bool hasArguments, AstAttr::Context context);
-    void addCommentAttributeFix(const Location& location);
+    std::optional<ParseError::Fix> commentAttributeFix(const Location& location) const;
 
     // attributes local function Name funcbody
     // attributes function funcname funcbody
@@ -359,6 +357,14 @@ private:
     // Called with the `type` keyword parsed; returns the declared type.
     bool misplacedTypeDeclarationFollows(const Location& typeKeywordLocation);
     AstType* parseMisplacedTypeDeclaration(const Location& typeKeywordLocation);
+    void reportMisplacedTypeDeclaration(const AstStatTypeAlias* alias, const Location& typeKeywordLocation);
+    void addMisplacedParameterTypeFixes();
+
+    // Checks the attributes of a type declaration. The current token is the one after `type`.
+    void validateTypeAttributes(const AstArray<AstAttr*>& attributes);
+
+    // Parses `export type ...` from `type` on. `start` is where the statement or its first attribute begins.
+    AstStat* parseExportedType(const Location& start, const Location& exportLocation, const AstArray<AstAttr*>& attributes);
 
     // type Name `=' Type
     AstStat* parseTypeAlias(
@@ -424,7 +430,8 @@ private:
         const std::optional<Location>& qualifierLocation,
         AstClassMemberVisibility visibility,
         bool declared,
-        bool isTrait
+        bool isTrait,
+        const char* kind
     );
 
     // Luwu Classes (rfcs/classes): skips what follows a parameter that didn't end at a `,` or `)`, up to the one after it
@@ -436,7 +443,12 @@ private:
     void pushClassPrimaryConstructorParams(AstClassPrimaryConstructor* primaryConstructor);
 
     // type function Name ... end
-    AstStat* parseTypeFunction(const Location& start, bool exported, Position typeKeywordPosition);
+    AstStat* parseTypeFunction(
+        const Location& start,
+        bool exported,
+        Position typeKeywordPosition,
+        const AstArray<AstAttr*>& attributes
+    );
 
     AstDeclaredExternTypeProperty parseDeclaredExternTypeMethod(const AstArray<AstAttr*>& attributes);
     AstDeclaredExternTypeProperty parseDeclaredExternTypeMethod_DEPRECATED();
@@ -536,6 +548,9 @@ private:
         bool allowAttributes = false
     );
 
+    // Parses the parameters of a declared function or method, up to the closing parenthesis.
+    std::tuple<bool, Location, AstTypePack*> parseDeclaredParameters(TempVector<Binding>& result);
+
     AstType* parseOptionalType();
 
     // TypeList ::= Type [`,' TypeList]
@@ -549,13 +564,16 @@ private:
     //      |   `{' [PropList] `}'
     //      |   `(' [TypeList] `)' `->` ReturnType
 
-    // Returns the variadic annotation, if it exists.
+    // Returns the variadic annotation, if it exists. `resultAttributes` ends at the last parameter with attributes.
     AstTypePack* parseTypeList(
         TempVector<AstType*>& result,
         TempVector<std::optional<AstArgumentName>>& resultNames,
+        std::vector<AstArray<AstAttr*>>& resultAttributes,
         TempVector<Position>* commaPositions = nullptr,
         TempVector<Position>* nameColonPositions = nullptr
     );
+
+    AstArray<AstAttr*> parseTypeParameterAttributes();
 
     AstTypePack* parseOptionalReturnType(Position* returnSpecifierPosition = nullptr);
     AstTypePack* parseReturnType();
@@ -774,6 +792,11 @@ private:
     void addEditToReported(const Location& location, const Location& range, std::string replacement);
     // Luwu: the source code at `location`. It counts lines, so call it only for errors.
     std::string sourceAt(const Location& location) const;
+    // Luwu: the spaces and tabs that `line` starts with
+    std::string indentationOf(unsigned int line) const;
+    // Luwu: `start`, or the start of the comments on the lines right above it, for a fix that inserts code before a declaration.
+    // The parser only knows comments when options.captureComments is set.
+    Position startWithComments(Position start) const;
     void addConfusableFix();
     void reportDestructuringNeedsKeyword(const Location& location);
 
@@ -1022,13 +1045,44 @@ private:
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): what the type being parsed is the type of, which says
     // where to move a `type X = T` written there instead (parseMisplacedTypeDeclaration)
-    enum class TypeDeclarationSite
+    struct TypeDeclarationSite
     {
-        Statement,
-        TableField,
-        ConstructorParameter,
+        enum class Kind
+        {
+            Statement,
+            TableProperty,
+            ConstructorParameter,
+            ClassField,
+        };
+        Kind kind = Kind::Statement;
+        // where the table property or class field starts. Attributes and modifiers are part of it.
+        Position start = Position::missing();
+        // "class", "trait", or "enum", for a parameter or a field
+        const char* bodyKind = "";
+        // the access specifier written on the parameter or field, or nothing
+        const char* specifier = "";
+        // what the type's `:` follows: the name of the property, parameter or field, or a table indexer's brackets
+        std::optional<Location> name = std::nullopt;
     };
-    TypeDeclarationSite typeDeclarationSite = TypeDeclarationSite::Statement;
+
+    // A type declared at a constructor parameter's type. The error is reported before the class body starts.
+    // addMisplacedParameterTypeFixes adds the quick fix once the parser knows where the body is.
+    struct MisplacedParameterType
+    {
+        size_t errorIndex;
+        // from the `type` keyword to the end of the declared type
+        Location declaration;
+        std::string name;
+        const char* specifier;
+        const char* bodyKind;
+    };
+
+    struct MisplacedTypes
+    {
+        TypeDeclarationSite site;
+        std::vector<MisplacedParameterType> atParameters;
+    };
+    MisplacedTypes misplacedTypes;
 
     struct TypeDeclarationSiteGuard
     {
@@ -1037,14 +1091,14 @@ private:
 
         TypeDeclarationSiteGuard(Parser& parser, TypeDeclarationSite site)
             : parser(parser)
-            , enclosing(parser.typeDeclarationSite)
+            , enclosing(parser.misplacedTypes.site)
         {
-            parser.typeDeclarationSite = site;
+            parser.misplacedTypes.site = site;
         }
 
         ~TypeDeclarationSiteGuard()
         {
-            parser.typeDeclarationSite = enclosing;
+            parser.misplacedTypes.site = enclosing;
         }
     };
 

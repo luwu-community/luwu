@@ -233,6 +233,8 @@ public:
     bool tryDispatchPositional(NotNull<const Constraint> constraint, TypeId subjectType, size_t position, TypeId resultType);
 
     bool tryDispatch(const AssignPropConstraint& c, NotNull<const Constraint> constraint);
+    // Marks the property that `c` assigned as deprecated, for `@deprecated module.dog = "woof"`.
+    void deprecateAssignedProperty(const AssignPropConstraint& c);
     bool tryDispatch(const AssignIndexConstraint& c, NotNull<const Constraint> constraint);
     bool tryDispatch(const UnpackConstraint& c, NotNull<const Constraint> constraint);
     bool tryDispatch(const ReduceConstraint& c, NotNull<const Constraint> constraint, bool force);
