@@ -184,6 +184,9 @@ struct ConstraintGenerator
 
     bool recursionLimitMet = false;
 
+    // True when `run` stopped partway through the module because of a recursion limit. Some of the module's types can then never be solved.
+    bool hitRecursionLimitException = false;
+
     NotNull<ConstraintGraph> cgraph;
 
     CFG::TypeStateMap* typestate = nullptr;
@@ -296,6 +299,9 @@ private:
 
         // Sometimes the type we're discriminating against is implicitly nil.
         bool shouldAppendNilType = false;
+
+        // Luwu: the refined value is a table's property (`event.kind`)
+        bool isProperty = false;
 
         // Luwu: the tests on properties that refine this def: the path from it to the property (`enc` for `h` in
         // `not h.enc`, empty for `h.enc` itself) and the property's discriminant (`falsy`)

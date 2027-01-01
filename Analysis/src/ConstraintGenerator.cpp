@@ -159,8 +159,7 @@ static std::optional<AstExpr*> forwardedRequirePath(AstStatBlock* block)
         return std::nullopt;
 
     AstExpr* value = ret->list.data[0];
-    while (const AstExprGroup* group = value->as<AstExprGroup>())
-        value = group->expr;
+    value = unwrapGroup(value);
 
     if (const AstExprCall* call = value->as<AstExprCall>())
         return matchRequire(*call);
@@ -404,7 +403,18 @@ ConstraintGenerator::ConstraintGenerator(
 
 ConstraintSet ConstraintGenerator::run(AstStatBlock* block)
 {
-    visitModuleRoot(block);
+    // Luwu: past a recursion limit, `run` reports CodeTooComplex and returns an empty constraint set.
+    // Upstream raises an internal compiler error.
+    try
+    {
+        visitModuleRoot(block);
+    }
+    catch (const RecursionLimitException&)
+    {
+        reportCodeTooComplex(block->location);
+        hitRecursionLimitException = true;
+        return ConstraintSet{NotNull{rootScope}, {}, {}, DenseHashMap<Scope*, TypeId>{nullptr}, std::move(errors)};
+    }
 
     if (FFlag::DebugLuauCyclicRequireTypeInference)
         return ConstraintSet{NotNull{rootScope}, {}, {}, DenseHashMap<Scope*, TypeId>{nullptr}, std::move(errors)};
@@ -439,6 +449,8 @@ void ConstraintGenerator::visitModuleRoot(AstStatBlock* block)
     localTypeFunctionScope->location = block->location;
     typeFunctionRuntime->rootScope = localTypeFunctionScope;
 
+    // A module can be given any arguments. A value read from `...` would get an error type once narrowed if the pack had no type.
+    rootScope->varargPack = builtinTypes->anyTypePack;
     rootScope->returnType = freshTypePack(scope, Polarity::Positive);
     TypeId moduleFnTy = arena->addType(FunctionType{TypeLevel{}, builtinTypes->anyTypePack, rootScope->returnType});
 
@@ -731,6 +743,7 @@ void ConstraintGenerator::unionRefinements(
         dest.insert(def, {});
         dest.get(def)->discriminantTypes.push_back(makeUnion(scope, location, leftDiscriminantTy, rightDiscriminantTy));
         dest.get(def)->shouldAppendNilType |= partition.shouldAppendNilType || rhsIt->second.shouldAppendNilType;
+        dest.get(def)->isProperty = partition.isProperty;
     }
 }
 
@@ -805,6 +818,7 @@ void ConstraintGenerator::computeRefinement(
         {
             refis->insert(key->def, {});
             refis->get(key->def)->discriminantTypes.push_back(discriminantTy);
+            refis->get(key->def)->isProperty = key->propName.has_value();
             if (testsProperty)
             {
                 refis->get(key->def)->propertyTests.emplace_back(propertyPath, propertyDiscriminantTy);
@@ -848,6 +862,7 @@ struct FindSimplificationBlockers : IterativeTypeVisitor
     FindSimplificationBlockers()
         : IterativeTypeVisitor("FindSimplificationBlockers", /* skipBoundTypes */ true)
     {
+        ignoresCycles = true;
     }
 
     bool visit(TypeId) override
@@ -930,7 +945,9 @@ void ConstraintGenerator::applyRefinements(const ScopePtr& scope, Location locat
 
     for (auto& [def, partition] : refinements)
     {
-        if (std::optional<TypeId> defTy = lookup(scope, location, def))
+        // Luwu: branches that read a property give it a merged definition. Refining the table covers the property when the
+        // merged definition has no type in this scope. Upstream makes a type up from the branches and gives `never`.
+        if (std::optional<TypeId> defTy = lookup(scope, location, def, /* prototype */ !partition.isProperty))
         {
             TypeId ty = *defTy;
             // Intersect ty with every discriminant type. If either type is not
@@ -4876,7 +4893,7 @@ ConstraintGenerator::FunctionSignature ConstraintGenerator::checkFunctionSignatu
 
     const FunctionType* expectedFunction = expectedType ? get<FunctionType>(*expectedType) : nullptr;
     // This check ensures that expectedType is precisely optional and not any (since any is also an optional type)
-    if (expectedType && isOptional(*expectedType) && !get<AnyType>(*expectedType))
+    if (expectedType && mayBeNilOrNone(*expectedType) && !get<AnyType>(*expectedType))
     {
         if (auto ut = get<UnionType>(*expectedType))
         {

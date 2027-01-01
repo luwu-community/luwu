@@ -38,6 +38,11 @@ struct PushScope
         // If somehow this stack has _shrunk_ to be smaller than we expect,
         // something very strange has happened.
         LUAU_ASSERT(stack.size() > previousSize);
+
+        const DfgScope* ending = stack[previousSize];
+        for (const Def* def : ending->locals)
+            ending->endedLocals->insert(def);
+
         while (stack.size() > previousSize)
             stack.pop_back();
     }
@@ -151,6 +156,9 @@ void DfgScope::inherit(const DfgScope* childScope)
 
     for (const auto& [k1, a1] : childScope->props)
     {
+        if (endedLocals->contains(k1))
+            continue;
+
         for (const auto& [k2, a2] : a1)
             props[k1][k2] = a2;
     }
@@ -177,10 +185,21 @@ DataFlowGraph DataFlowGraphBuilder::build(
     builder.handle = handle;
     builder.graph.neverReturningCalls = neverReturningCalls;
 
+    DenseHashSet<const Def*> endedLocals{nullptr};
     DfgScope* moduleScope = builder.scopes.emplace_back(new DfgScope{nullptr, DfgScope::ScopeType::Linear}).get();
+    moduleScope->endedLocals = &endedLocals;
     PushScope ps{builder.scopeStack, moduleScope};
     builder.visitBlockWithoutChildScope(block);
     builder.resolveCaptures();
+
+    for (const auto& [_, properties] : moduleScope->props)
+        builder.graph.modulePropertyOwners += properties.empty() ? 0 : 1;
+
+    for (const std::unique_ptr<DfgScope>& scope : builder.scopes)
+    {
+        for (const auto& [_, properties] : scope->props)
+            builder.graph.scopePropertyOwners += properties.empty() ? 0 : 1;
+    }
 
     if (FFlag::DebugLuauFreezeArena)
     {
@@ -189,6 +208,16 @@ DataFlowGraph DataFlowGraphBuilder::build(
     }
 
     return std::move(builder.graph);
+}
+
+size_t DataFlowGraph::countModulePropertyOwners() const
+{
+    return modulePropertyOwners;
+}
+
+size_t DataFlowGraph::countScopePropertyOwners() const
+{
+    return scopePropertyOwners;
 }
 
 DataFlowGraph DataFlowGraphBuilder::empty(NotNull<DefArena> defArena, NotNull<RefinementKeyArena> keyArena)
@@ -290,6 +319,9 @@ void DataFlowGraphBuilder::joinProps(DfgScope* result, const DfgScope& a, const 
 
     for (const auto& [def, a1] : a.props)
     {
+        if (result->endedLocals->contains(def))
+            continue;
+
         result->props.try_insert(def, {});
         if (auto a2 = b.props.find(def))
             phinodify(result, a1, *a2, NotNull{def});
@@ -299,6 +331,9 @@ void DataFlowGraphBuilder::joinProps(DfgScope* result, const DfgScope& a, const 
 
     for (const auto& [def, a1] : b.props)
     {
+        if (result->endedLocals->contains(def))
+            continue;
+
         result->props.try_insert(def, {});
         if (a.props.find(def))
             continue;
@@ -497,6 +532,11 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatIf* i)
     else if ((thencf | elsecf) == ControlFlow::None)
         join(scope, thenScope, elseScope);
 
+    // Luwu: nothing reads a branch's properties after this join. Upstream keeps them, so each branch of an `if` chain holds
+    // a copy of what all the branches after it read, a global's members included.
+    thenScope->props = DfgScope::Props{nullptr};
+    elseScope->props = DfgScope::Props{nullptr};
+
     if (thencf == elsecf)
         return thencf;
     else if (matches(thencf, ControlFlow::Returns | ControlFlow::Throws) && matches(elsecf, ControlFlow::Returns | ControlFlow::Throws))
@@ -628,6 +668,7 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatLocal* l)
         def = getHoistedDef(local).value_or(def);
         graph.localDefs[local] = def;
         currentScope()->bindings[local] = def;
+        currentScope()->locals.push_back(def);
         captures[local].allVersions.push_back(def);
     }
 
@@ -655,6 +696,7 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatFor* f)
         DefId def = defArena->freshCell(f->var, f->var->location);
         graph.localDefs[f->var] = def;
         currentScope()->bindings[f->var] = def;
+        currentScope()->locals.push_back(def);
         captures[f->var].allVersions.push_back(def);
 
         cf = visit(f->body);
@@ -685,6 +727,7 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatForIn* f)
             DefId def = defArena->freshCell(local, local->location);
             graph.localDefs[local] = def;
             currentScope()->bindings[local] = def;
+            currentScope()->locals.push_back(def);
             captures[local].allVersions.push_back(def);
         }
 
@@ -814,6 +857,7 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatLocalFunction* l)
     DefId def = getHoistedDef(l->name).value_or(defArena->freshCell(l->name, l->location));
     graph.localDefs[l->name] = def;
     currentScope()->bindings[l->name] = def;
+    currentScope()->locals.push_back(def);
     captures[l->name].allVersions.push_back(def);
     visitExpr(l->func);
 
