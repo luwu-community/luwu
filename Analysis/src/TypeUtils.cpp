@@ -1859,6 +1859,30 @@ std::optional<TypeId> undecidedLiteral(TypeId ty)
     return ft->lowerBound;
 }
 
+TypeId positionalObjectType(TypeId ty)
+{
+    ty = follow(ty);
+    const IntersectionType* intersection = get<IntersectionType>(ty);
+    if (!intersection)
+        return ty;
+
+    for (TypeId part : intersection->parts)
+        if (getClassFieldUserData(part))
+            return follow(part);
+
+    return ty;
+}
+
+TypeId enumAsUnion(NotNull<TypeArena> arena, TypeId ty)
+{
+    std::vector<TypeId> variants = enumVariants(arena, ty);
+    if (variants.empty())
+        return follow(ty);
+    if (variants.size() == 1)
+        return follow(variants[0]);
+    return arena->addType(UnionType{std::move(variants)});
+}
+
 void applyDeprecatedAttribute(TypeFun& typeFun, const AstArray<AstAttr*>& attributes)
 {
     typeFun.deprecatedInfo = shareDeprecatedInfo(attributes);

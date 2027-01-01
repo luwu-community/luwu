@@ -12,6 +12,7 @@
 
 #include <string.h>
 
+LUAU_FASTFLAG(DebugLuwuNamelessFields)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 LUAU_FASTFLAG(LuauCstAttr)
@@ -106,7 +107,11 @@ const char* const kLocalMemberError = "Remove 'local' here: a %s's members aren'
 
 const char* const kClassModifierOrder =
     "expect, 'class to implement' or 'trait to implement', public or private, variant or associated, scoped, shared, static or own, final, "
-    "const";
+    "const, position(n)";
+
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): LOP_GETPOSITIONAL's operand
+// holds position - 1 in 8 bits, and its last value is `.0` (LBC_POSITION_ZERO)
+constexpr unsigned kMaxClassPosition = 254;
 
 // Only ask this from a position that is unambiguously a field or a function, so the caller's message
 // can say which one it is.
@@ -221,10 +226,12 @@ LUAU_NOINLINE AstClassPrimaryConstructor* Parser::parseClassPrimaryConstructor(
 
             // A qualifier is only a qualifier when a parameter follows it, and an attribute can only
             // introduce one.
+            // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a numerical
+            // field's name is a number, `public 1: Node`
             auto qualifierIntroducesParam = [&]()
             {
                 Lexeme::Type next = lexer.lookahead().type;
-                return next == Lexeme::Name ||
+                return next == Lexeme::Name || numericalFieldNameFollows(lexer.lookahead()) ||
                        (FFlag::LuwuAttributesEverywhere && (next == Lexeme::Attribute || next == Lexeme::AttributeOpen));
             };
 
@@ -299,43 +306,93 @@ LUAU_NOINLINE AstClassPrimaryConstructor* Parser::parseClassPrimaryConstructor(
                 }
             }
 
-            // a primary constructor's parameters are function parameters that happen to belong to a
-            // class, so their defaults ride on the same flag function parameter defaults do
-            TypeDeclarationSite parameterSite;
-            parameterSite.kind = TypeDeclarationSite::Kind::ConstructorParameter;
-            parameterSite.bodyKind = kind;
-            parameterSite.specifier = specifierText(qualifiers.qualifierLocation, qualifiers.visibility);
-            TypeDeclarationSiteGuard site(*this, parameterSite);
-            Binding binding = declared ? parseDeclaredClassBinding(qualifiers.declaredDefaultLocation)
-                                       : parseBinding(/* isConst= */ false, /* allowDefault= */ true, /* allowAttributes= */ true);
-
-            if (attributesBeforeQualifier.size > 0)
+            // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): `position(n) name`
+            bool abandonedParam = false;
+            if (classPositionFollows())
             {
-                if (binding.attributes.size > 0)
+                size_t errorsBefore = parseErrors.size();
+                qualifiers.positionModifier = parseClassPositionModifier();
+
+                // its classes have their own constructors and positions
+                if (isTrait)
                 {
-                    // Same rule, and same recovery, as a class member's: report it but keep both, so
-                    // the parameter behaves as written.
-                    report(
-                        binding.attributes.data[0]->location,
-                        "Attributes on a class member must all be written on the same side of the access specifier"
-                    );
+                    Location written = qualifiers.positionModifier->location;
+                    report(written, "Remove 'position(n)': a trait's parameters have no positions");
+                    addEditToReported(written, written, "");
+                    qualifiers.positionModifier = std::nullopt;
                 }
 
-                binding.attributes = concatAttributes(attributesBeforeQualifier, binding.attributes);
+                // the parameter may not be typed yet
+                bool paramFollows = lexer.current().type == Lexeme::Name || numericalFieldNameFollows(lexer.current());
+                if (!paramFollows && parseErrors.size() == errorsBefore)
+                    report(lexer.current().location, "Expected a parameter after 'position(n)', got %s", lexer.current().toString().c_str());
+                abandonedParam = !paramFollows;
             }
 
-            // Every parameter declares a field, so the keywords banned from field names are banned here
-            // too (rfcs/classes).
-            if (isDisallowedClassMemberName(binding.name.name))
-                report(binding.name.location, "Fields are not allowed to be named '%s'", binding.name.name.value);
+            if (!abandonedParam)
+            {
+                // a primary constructor's parameters are function parameters that happen to belong to a
+                // class, so their defaults ride on the same flag function parameter defaults do
+                TypeDeclarationSite parameterSite;
+                parameterSite.kind = TypeDeclarationSite::Kind::ConstructorParameter;
+                parameterSite.bodyKind = kind;
+                parameterSite.specifier = specifierText(qualifiers.qualifierLocation, qualifiers.visibility);
+                TypeDeclarationSiteGuard site(*this, parameterSite);
+                std::optional<Binding> parsed;
 
-            if (argNames.contains(binding.name.name))
-                report(binding.name.location, "Duplicate primary constructor parameter '%s'", binding.name.name.value);
-            else
-                argNames.insert(binding.name.name);
+                // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a numerical field
+                // (`public 1: Node`) needs its access specifier, so the list reads as parameters
+                if (!declared && numericalFieldNameFollows(lexer.current()))
+                {
+                    Name name = parseClassNumericalFieldName(qualifiers.positionModifier);
+                    qualifiers.positionModifier = std::nullopt;
 
-            args.push_back(binding);
-            argQualifiers.push_back(qualifiers);
+                    if (name.name != nameError && !qualifiers.qualifierLocation)
+                        report(
+                            name.location,
+                            "Give the numerical field '%s' an access specifier, 'public %s' or 'private %s', to make it a parameter",
+                            name.name.value,
+                            name.name.value,
+                            name.name.value
+                        );
+
+                    parsed = parseBindingAfterName(name, /* isConst= */ false, /* allowDefault= */ true, {});
+                }
+                else if (declared)
+                    parsed = parseDeclaredClassBinding(qualifiers.declaredDefaultLocation);
+                else
+                    parsed = parseBinding(/* isConst= */ false, /* allowDefault= */ true, /* allowAttributes= */ true);
+
+                Binding binding = *parsed;
+
+                if (attributesBeforeQualifier.size > 0)
+                {
+                    if (binding.attributes.size > 0)
+                    {
+                        // Same rule, and same recovery, as a class member's: report it but keep both, so
+                        // the parameter behaves as written.
+                        report(
+                            binding.attributes.data[0]->location,
+                            "Attributes on a class member must all be written on the same side of the access specifier"
+                        );
+                    }
+
+                    binding.attributes = concatAttributes(attributesBeforeQualifier, binding.attributes);
+                }
+
+                // Every parameter declares a field, so the keywords banned from field names are banned here
+                // too (rfcs/classes).
+                if (isDisallowedClassMemberName(binding.name.name))
+                    report(binding.name.location, "Fields are not allowed to be named '%s'", binding.name.name.value);
+
+                if (argNames.contains(binding.name.name))
+                    report(binding.name.location, "Duplicate primary constructor parameter '%s'", binding.name.name.value);
+                else
+                    argNames.insert(binding.name.name);
+
+                args.push_back(binding);
+                argQualifiers.push_back(qualifiers);
+            }
         }
 
         // A parameter with a mistake in it, like `x number`, is one error: the ones after it and the body still parse
@@ -393,6 +450,23 @@ LUAU_NOINLINE AstClassPrimaryConstructor* Parser::parseClassPrimaryConstructor(
     primaryConstructor->args = copy(vars);
     primaryConstructor->argsDefaults = copy(varsDefaults);
     primaryConstructor->argsQualifiers = copy(argQualifiers);
+
+    // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): positions in a parameter
+    // list are all written or all implicit, so no reader has to work out what a parameter after `position(none)` gets
+    if (classParametersWritePositions(*primaryConstructor))
+    {
+        for (size_t i = 0; i < primaryConstructor->args.size; ++i)
+        {
+            AstLocal* param = primaryConstructor->args.data[i];
+            bool written = primaryConstructor->argsQualifiers.data[i].positionModifier || classNumericalFieldPosition(param->name);
+            if (!written)
+                report(
+                    param->location,
+                    "Add 'position(n)' or 'position(none)' to '%s': when one parameter has a position modifier, every parameter needs one",
+                    param->name.value
+                );
+        }
+    }
     primaryConstructor->argLocation = Location(start, end);
 
     return primaryConstructor;
@@ -624,6 +698,10 @@ bool Parser::classBodyLooksLikeStatement(const Location& classStart)
     bool inheritPatternFollows = traitsEnabled() && inheritWritten && next == '(' &&
                                  lexer.lookahead().location.begin.line == lexer.current().location.begin.line;
     if (inheritPatternFollows)
+        return false;
+
+    // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): `position(n)` too
+    if (classPositionFollows())
         return false;
 
     if (next == '(' || next == '.' || next == ',' || next == '[')
@@ -933,6 +1011,151 @@ void Parser::reportClassModifierOrder(const std::vector<WrittenClassModifier>& w
     Location location(written.front().location, written.back().location);
     report(location, "Write '%s' instead: modifiers go in the order %s", text.c_str(), kClassModifierOrder);
     addEditToReported(location, location, std::move(replacement));
+}
+
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): whether the current token,
+// a number, is a numerical field's name (`1: string`). Without the feature it's the error it always was.
+bool Parser::numericalFieldNameFollows(const Lexeme& lexeme)
+{
+    return FFlag::DebugLuwuNamelessFields && destructuringAvailable() && lexeme.type == Lexeme::Number;
+}
+
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): `position(` starts the
+// modifier wherever a field's modifiers go. Anywhere else `position` names a member.
+bool Parser::classPositionFollows()
+{
+    const Lexeme& current = lexer.current();
+    bool onLine = lexer.lookahead().location.begin == current.location.end;
+    return destructuringAvailable() && current.type == Lexeme::Name && AstName(current.name) == "position" && lexer.lookahead().type == '(' &&
+           onLine;
+}
+
+// position(n) or position(none)
+AstClassPositionModifier Parser::parseClassPositionModifier()
+{
+    LUAU_ASSERT(classPositionFollows());
+    Location start = lexer.current().location;
+    nextLexeme(); // `position`
+
+    MatchLexeme matchParen = lexer.current();
+    nextLexeme(); // `(`
+
+    std::optional<unsigned> position;
+    const Lexeme& current = lexer.current();
+
+    if (current.type == Lexeme::Name && AstName(current.name) == "none")
+    {
+        nextLexeme();
+    }
+    else if (current.type == Lexeme::Number)
+    {
+        std::string text(current.data, current.getLength());
+        std::optional<unsigned> written = classNumericalFieldPosition(AstName(text.c_str()));
+
+        if (text == "0")
+            report(current.location, "Position 0 is a symbol's field; positions in a class or trait start at 1");
+        else if (!written)
+            report(current.location, "Expected a whole number from 1 or 'none' in 'position(...)', got '%s'", text.c_str());
+        else if (*written > kMaxClassPosition)
+            report(current.location, "Positions stop at %u; '%s' is too large", kMaxClassPosition, text.c_str());
+        else
+            position = written;
+
+        nextLexeme();
+    }
+    else
+    {
+        report(current.location, "Expected a whole number from 1 or 'none' in 'position(...)', got %s", current.toString().c_str());
+    }
+
+    Location end = lexer.current().location;
+    expectMatchAndConsume(')', matchParen);
+
+    return AstClassPositionModifier{Location(start, end), position};
+}
+
+// A numerical field's name (`1: string`): its position, as digits
+Parser::Name Parser::parseClassNumericalFieldName(const std::optional<AstClassPositionModifier>& modifier)
+{
+    LUAU_ASSERT(lexer.current().type == Lexeme::Number);
+    Location location = lexer.current().location;
+    std::string text(lexer.current().data, lexer.current().getLength());
+    nextLexeme();
+
+    // the field still parses with an error name, so its type and default don't report more errors
+    std::optional<unsigned> position = classNumericalFieldPosition(AstName(text.c_str()));
+    if (!position)
+    {
+        report(location, "Expected identifier or valid numerical position when parsing class field name, got '%s'", text.c_str());
+        return Name(nameError, location);
+    }
+
+    if (*position > kMaxClassPosition)
+        report(location, "Positions stop at %u; '%s' is too large", kMaxClassPosition, text.c_str());
+
+    if (modifier && modifier->position == position)
+    {
+        report(
+            modifier->location, "Remove this 'position' modifier, the name of a positional-only field is just its position '%s'", text.c_str()
+        );
+        addEditToReported(modifier->location, modifier->location, "");
+    }
+    else if (modifier)
+        report(modifier->location, "A numerical field's name is its position and may not be overridden by the 'position' modifier");
+
+    return Name(names.getOrAdd(text.c_str()), location);
+}
+
+// The positions a class or trait skips, and two members that claim one position
+void Parser::reportClassPositions(const AstStatClass& cls)
+{
+    AstClassPositions positions(cls);
+    const char* kind = cls.isTrait ? "trait" : "class";
+
+    for (const AstClassPositions::Overlap& overlap : positions.overlaps)
+        report(
+            overlap.second.location,
+            "Field '%s' can't have position %u: field '%s' already has it",
+            overlap.second.name.value,
+            overlap.position,
+            overlap.first.name.value
+        );
+
+    // A trait's object positions may skip: the classes that implement it fill them in
+    auto reportSkips = [&](const std::vector<AstClassPosition>& list, bool own)
+    {
+        for (size_t i = 0; i < list.size(); ++i)
+        {
+            if (list[i].name.value)
+                continue;
+
+            size_t first = i;
+            while (i < list.size() && !list[i].name.value)
+                ++i;
+
+            LUAU_ASSERT(i < list.size());
+            const AstClassPosition& after = list[i];
+
+            std::string skipped =
+                i - first == 1 ? format("position %d", int(first + 1)) : format("positions %d to %d", int(first + 1), int(i));
+            const char* ownText = own ? "its own " : "";
+            report(cls.name->location, "This %s skips %s%s", kind, ownText, skipped.c_str());
+
+            if (after.fromModifier)
+                report(after.location, "This field '%s' with 'position(%d)' skips %s", after.name.value, int(i + 1), skipped.c_str());
+            else
+                report(after.location, "This field '%s' skips %s", after.name.value, skipped.c_str());
+        }
+    };
+
+    // The traits a class implements may fill its gaps; the VM checks the class once it has their members
+    // (luaR_implementtraits)
+    if (cls.implements.size > 0)
+        return;
+
+    if (!cls.isTrait)
+        reportSkips(positions.objects, /* own= */ false);
+    reportSkips(positions.values, /* own= */ cls.isTrait);
 }
 
 // Luwu Classes (rfcs/classes): the grammar is also in the RFC's "Class definition syntax" section.
@@ -1634,6 +1857,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         std::optional<Location> scopedLocation;
         std::optional<Location> finalLocation;
         std::optional<Location> constLocation;
+        std::optional<AstClassPositionModifier> positionModifier;
         // Luwu Enums (rfcs/nested-declarations.md): AstClassNestedDeclaration::variantLocation and associatedLocation
         std::optional<Location> variantLocation;
         std::optional<Location> associatedLocation;
@@ -1674,10 +1898,18 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         // member *named* `public`. The RFC disallows that name, and reporting it is clearer than reporting a missing
         // field name (rfcs/classes). An attribute can only introduce a method, so it counts as a member following the
         // specifier: `private @native function ...`.
+        // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a numerical field's
+        // name is a number, `public const 1: Node`
+        auto memberNameFollows = [&]()
+        {
+            Lexeme::Type next = lexer.lookahead().type;
+            return next == Lexeme::Name || numericalFieldNameFollows(lexer.lookahead());
+        };
+
         auto modifierIntroducesMember = [&]()
         {
             Lexeme::Type next = lexer.lookahead().type;
-            return next == Lexeme::Name || next == Lexeme::ReservedFunction || next == Lexeme::Attribute || next == Lexeme::AttributeOpen ||
+            return memberNameFollows() || next == Lexeme::ReservedFunction || next == Lexeme::Attribute || next == Lexeme::AttributeOpen ||
                    localFollows();
         };
 
@@ -1699,6 +1931,31 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             AstName word(lexer.current().name);
             Location location = lexer.current().location;
             bool memberFollows = modifierIntroducesMember();
+
+            // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): `position(n)` goes right
+            // in front of the field's name
+            if (classPositionFollows())
+            {
+                size_t errorsBefore = parseErrors.size();
+                AstClassPositionModifier modifier = parseClassPositionModifier();
+                written.push_back({WrittenClassModifier::Position, "position(n)", modifier.location});
+                if (!positionModifier)
+                    positionModifier = modifier;
+
+                // The field may not be typed yet, and the class's `end` mustn't be read as its name. `position(1): T`
+                // left the name out, which the field reports.
+                Lexeme::Type next = lexer.current().type;
+                bool fieldFollows = next == Lexeme::Name || numericalFieldNameFollows(lexer.current()) || next == ':' || next == '=' ||
+                                    next == Lexeme::ReservedFunction;
+                if (!fieldFollows)
+                {
+                    if (parseErrors.size() == errorsBefore)
+                        report(lexer.current().location, "Expected a field after 'position(n)', got %s", lexer.current().toString().c_str());
+                    abandonedMember = true;
+                    break;
+                }
+                continue;
+            }
 
             // Luwu Classes (rfcs/classes): functions in a class are always const, so `const function` is rejected
             // rather than being read as a field -- it's valid outside a class, and easy to paste into one. The `const`
@@ -1903,8 +2160,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             }
 
             // The remaining modifiers can't be followed by an attribute
-            bool nameOrFunctionFollows =
-                lexer.lookahead().type == Lexeme::Name || lexer.lookahead().type == Lexeme::ReservedFunction || localFollows();
+            bool nameOrFunctionFollows = memberNameFollows() || lexer.lookahead().type == Lexeme::ReservedFunction || localFollows();
             if (!nameOrFunctionFollows)
                 break;
 
@@ -1946,7 +2202,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 if (!variantLocation && !associatedLocation)
                     slot = location;
             }
-            else if (word == "const" && lexer.lookahead().type == Lexeme::Name)
+            else if (word == "const" && memberNameFollows())
             {
                 written.push_back({WrittenClassModifier::Const, "const", location});
                 if (!constLocation)
@@ -1992,6 +2248,12 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             {
                 report(*constLocation, "Remove 'const': types are always immutable");
                 addEditToReported(*constLocation, *constLocation, "");
+            }
+
+            if (positionModifier)
+            {
+                report(positionModifier->location, "Remove 'position(n)': a %s declared in a %s has no position", word.value, kind);
+                addEditToReported(positionModifier->location, positionModifier->location, "");
             }
 
             // Luwu Enums (rfcs/nested-declarations.md): a class, trait or enum declared in an enum is a variant unless it's
@@ -2258,16 +2520,35 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             if (finalLocation && constLocation)
                 report(*constLocation, "'final' fields are already const");
 
-            std::optional<Name> propName = parseNameOpt("class field name");
-            if (!propName)
+            // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a numerical field's
+            // name is its position, `1: string`. `position(1): string` left the name out, and is read as that field.
+            std::optional<Name> propName;
+            bool numericalName = numericalFieldNameFollows(lexer.current());
+            bool positionWithoutName = positionModifier && positionModifier->position && (lexer.current().type == ':' || lexer.current().type == '=');
+
+            if (numericalName)
             {
-                nextLexeme(); // skip the unexpected token to avoid an infinite loop
-                continue;
+                propName = parseClassNumericalFieldName(positionModifier);
+                positionModifier = std::nullopt;
+            }
+            else if (positionWithoutName)
+            {
+                std::string position = std::to_string(*positionModifier->position);
+                propName = Name(names.getOrAdd(position.c_str()), positionModifier->location);
+            }
+            else
+            {
+                propName = parseNameOpt("class field name");
+                if (!propName)
+                {
+                    nextLexeme(); // skip the unexpected token to avoid an infinite loop
+                    continue;
+                }
             }
 
             // Luwu Traits (rfcs/classes/traits.md): `Animal.species = value` gives trait Animal's scoped field its value for
             // this class
-            AstExpr* qualifiedTrait = parseMemberQualifier(*propName, "class field name");
+            AstExpr* qualifiedTrait = numericalName || positionWithoutName ? nullptr : parseMemberQualifier(*propName, "class field name");
             // Luwu Nested Declarations (rfcs/nested-declarations.md): `own const Argument = class InvalidArgument ... end`
             if (!qualifiedTrait && lexer.current().type == '=' && nestedClassKeywordFollowsEquals())
             {
@@ -2330,6 +2611,12 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             // trait. A scoped field is in the trait's slot. Neither can be a constructor parameter's field.
             Placement fieldPlacement = placementLocation ? placement.in(isTrait) : PlacementWord::Objects;
             bool onClassValue = fieldPlacement.isOnValue() || scopedLocation;
+
+            // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a field only the class
+            // value reads (`static position(1) name`) is a member of its own next to the parameter's object field
+            if (paramIndex >= 0 && !scopedLocation && fieldPlacement.isValueOnly())
+                paramIndex = -1;
+
             if (onClassValue && paramIndex >= 0)
             {
                 Location modifier = scopedLocation ? *scopedLocation : *placementLocation;
@@ -2380,6 +2667,20 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                     *this, {TypeDeclarationSite::Kind::ClassField, memberStart, kind, specifier, propName->location}
                 );
                 propType = parseType();
+            }
+
+            if (positionWithoutName)
+            {
+                AstTypeReference* named = propType ? propType->as<AstTypeReference>() : nullptr;
+                bool plainName = named && !named->prefix && !named->hasParameterList;
+                std::string example = propName->name.value + std::string(": ") + (plainName ? named->name.value : "T");
+                report(
+                    positionModifier->location,
+                    "Did you forget this field's name? To define a nameless field, use '%s' syntax instead",
+                    example.c_str()
+                );
+                addEditToReported(positionModifier->location, positionModifier->location, propName->name.value);
+                positionModifier = std::nullopt;
             }
 
             // Luwu Traits (rfcs/classes/traits.md): a trait's per-object scoped field, or a class's value for one
@@ -2576,6 +2877,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                         equalsLocation,
                         defaultValue,
                         attributes,
+                        positionModifier,
                     }
                 );
             }
@@ -2583,6 +2885,13 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         else
         {
             validateAttributeContexts(attributes, AstAttr::Context::InlinableFunction);
+
+            // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md)
+            if (positionModifier)
+            {
+                report(positionModifier->location, "Remove 'position(n)': functions can't have positions");
+                addEditToReported(positionModifier->location, positionModifier->location, "");
+            }
 
             // `const shared function`, where the `const` came before another modifier
             if (constLocation)
@@ -3133,6 +3442,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     markVariants(cls);
     if (!outerClassLocal && !declared)
         reportEnumRefs(cls);
+
+    reportClassPositions(*cls);
 
     // A declared class has no value, so its name is not a class name for assignment and lookup; a clash with a
     // class's type name is reported by the type checker.
