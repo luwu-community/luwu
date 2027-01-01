@@ -9164,16 +9164,241 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "class_members_lists_members_of_classes_trait
             variant class Circle(public const r: number) end
         end
 
+        trait Made
+            expect static function make(): boolean
+            scoped tag = "made"
+        end
+        local trait_only = class.members(Made)
+
         local trait_fields = class.fields(Named)
         local enum_fields = class.fields(Shape)
     )");
 
     LUAU_REQUIRE_NO_ERRORS(result);
-    CHECK_EQ(toString(requireType("trait_fields")), "{Member<unknown>}");
-    CHECK_EQ(toString(requireType("enum_fields")), "{Member<unknown>}");
-    CHECK_EQ(toString(requireType("of_class")), "{Member<unknown>}");
-    CHECK_EQ(toString(requireType("of_trait")), "{Member<unknown>}");
+    CHECK_EQ(toString(requireType("trait_fields")), "{Member<string>}");
+    CHECK_EQ(toString(requireType("trait_only")), "{Member<(() -> boolean) | string>}");
+    CHECK_EQ(toString(requireType("enum_fields")), "{Member<never>}");
+    CHECK_EQ(toString(requireType("of_class")), "{Member<number | string>}");
+    CHECK_EQ(toString(requireType("of_trait")), "{Member<string>}");
     CHECK_EQ(toString(requireType("kind")), "\"field\" | \"function\"");
+}
+
+// Luwu class reflection (rfcs/classes): the lists of `class.fields` and `class.members` have the union of the types of the
+// members they list
+TEST_CASE_FIXTURE(BuiltinsFixture, "class_member_lists_have_the_types_of_their_members")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    CheckResult result = check(R"(
+        class Account(public const owner: string, private pin: boolean = true)
+            public balance = 0
+            public static limit: vector = vector.zero
+            public function rename(self, name: string) end
+
+            public function all(self): number
+                local inside = class.fields(self, true)
+                return #inside
+            end
+        end
+
+        local ada = Account("Ada")
+        local fields = class.fields(ada)
+        local of_class = class.fields(Account)
+        local without_private = class.fields(ada, false)
+        local with_private = class.fields(ada, true)
+        local members = class.members(ada)
+        local class_members = class.members(Account)
+        local function maybe_private(private: boolean)
+            return class.fields(ada, private)
+        end
+        local maybe = maybe_private(true)
+        local value = fields[1]:get(ada)
+
+        class Sealed(private const key: string)
+            public function open(self) return self.key end
+        end
+        local none = class.fields(Sealed("k"))
+
+        class Holder(public a: string?, public b: string, public c: nil) end
+        local nils = class.fields(Holder)
+
+        class Defaults
+            public a = 1
+            public b = 2
+            public c = "c"
+        end
+        local defaults = class.fields(Defaults())
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("fields")), "{Member<number | string>}");
+    CHECK_EQ(toString(requireType("of_class")), "{Member<number | string>}");
+    CHECK_EQ(toString(requireType("without_private")), "{Member<number | string>}");
+    CHECK_EQ(toString(requireType("with_private")), "{Member<boolean | number | string>}");
+    CHECK_EQ(toString(requireTypeAtPosition(Position{8, 25})), "{Member<boolean | number | string>}");
+    CHECK_EQ(toString(requireType("maybe")), "{Member<boolean | number | string>}");
+    CHECK_EQ(toString(requireType("value")), "number | string");
+    CHECK_EQ(toString(requireType("members")), "{Member<((Account) -> number) | ((Account, string) -> ()) | number | string>}");
+    CHECK_EQ(toString(requireType("class_members")), "{Member<((Account) -> number) | ((Account, string) -> ()) | number | string | vector>}");
+    CHECK_EQ(toString(requireType("none")), "{Member<never>}");
+    CHECK_EQ(toString(requireType("nils")), "{Member<string?>}");
+    CHECK_EQ(toString(requireType("defaults")), "{Member<number | string>}");
+}
+
+// Luwu class reflection (rfcs/classes): a list has `unknown` members when the value can have members that its type doesn't say
+TEST_CASE_FIXTURE(BuiltinsFixture, "class_member_lists_are_unknown_when_a_member_can_be_missing")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    CheckResult result = check(R"(
+        trait Named
+            public name = "named"
+            public function names(self)
+                return class.fields(self)
+            end
+        end
+        trait Aged
+            public age = 1
+        end
+
+        class Box<T>(public value: T)
+        end
+
+        local function lists(any_object: object, any_class: class, named: Named, both: Named & Aged, implementor: class<Named>, x: unknown)
+            return class.fields(any_object), class.fields(any_class), class.members(named), class.fields(both), class.fields(implementor)
+        end
+        local any_object, any_class, named, both, implementor = lists(Box(1), Box, nil :: any, nil :: any, nil :: any, nil)
+        local generic = class.fields(Box)
+        local generic_member = class.member(Box, "value")
+        local of_number = class.fields(Box(1))
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    for (const char* name : {"any_object", "any_class", "named", "both", "implementor", "generic"})
+    {
+        CAPTURE(name);
+        CHECK_EQ(toString(requireType(name)), "{Member<unknown>}");
+    }
+    CHECK_EQ(toString(requireType("generic_member")), "Member<unknown>");
+    CHECK_EQ(toString(requireType("of_number")), "{Member<number>}");
+}
+
+// Luwu class reflection (rfcs/classes): a method can return the list that it is in, and code after a loop over an empty list
+// still runs
+TEST_CASE_FIXTURE(BuiltinsFixture, "class_member_lists_in_their_own_methods_and_of_no_members")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        class Mirror(public label: string)
+            public function everything(self)
+                return class.members(self)
+            end
+            public function of_class(self)
+                return class.members(Mirror)
+            end
+        end
+        local count = #Mirror("m"):everything() + #Mirror("m"):of_class()
+
+        class Empty
+            private key = "k"
+            public function open(self): string return self.key end
+        end
+        local function read(empty: Empty): number
+            for _, field in class.fields(empty) do
+                local value = field:get(empty)
+                print(field.name, value)
+            end
+            return 1
+        end
+        local after = read(Empty())
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("count")), "number");
+    CHECK_EQ(toString(requireType("after")), "number");
+}
+
+// Luwu class reflection (rfcs/classes): code that takes a member of any type takes one from a list, and `is` still
+// checks its words on that member
+TEST_CASE_FIXTURE(BuiltinsFixture, "class_member_is_covariant")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        class Point(public const x: number, public y: string)
+        end
+
+        local function describe(member: class.Member<unknown>): string
+            return member.name
+        end
+        local function count(members: { read class.Member<unknown> }): number
+            return #members
+        end
+        local function first<T>(members: { class.Member<T> }): class.Member<T>
+            return members[1]
+        end
+
+        for _, member in class.members(Point) do
+            describe(member)
+        end
+        describe(class.member(Point, "x"))
+        count(class.fields(Point))
+        local one = first(class.fields(Point))
+
+        local narrowed: class.Member<number> = class.member(Point, "y")
+        for _, member in class.fields(Point) do
+            member:is("public", "private")
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK(get<TypeMismatch>(result.errors[0]));
+    CHECK_EQ(result.errors[0].location.begin.line, 22);
+    CHECK(get<ContradictoryMemberWords>(result.errors[1]));
+    CHECK_EQ(toString(requireType("one")), "Member<number | string>");
 }
 
 // Luwu class reflection (rfcs/classes): `member:is` takes only the words that describe a member

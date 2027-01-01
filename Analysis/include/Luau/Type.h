@@ -1775,6 +1775,8 @@ std::vector<TypeId> filterMap(TypeId type, TypeIdPredicate predicate);
 // Any classes which derive from this type will have typeof return this type.
 inline constexpr char kTypeofRootTag[] = "typeofRoot";
 
+// Marks a generic class whose type arguments are covariant because its objects can't be changed (`class.Member`)
+inline constexpr char kCovariantArgumentsTagName[] = "covariantArguments";
 void attachTag(TypeId ty, const std::string& tagName);
 void attachTag(Property& prop, const std::string& tagName);
 
