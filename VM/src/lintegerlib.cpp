@@ -292,21 +292,35 @@ static l_noret cannotbeparsed(lua_State* L, int text, const char* message)
     luaR_raisevariant(L, LUWU_BUILTIN_ERR_CANNOTBEPARSED, 0, text, 1);
 }
 
-// Whether `digits` is a decimal number with a nonzero digit after its point, like `1.5` or `.25`
-static bool isfraction(const char* digits)
+// Replaces the string on top of the stack with the digits of the value it writes: `-1.4e3` becomes `-1400`.
+// Raises for a fraction what casting that number raises. `text` is the stack index of the string being parsed.
+static void expanddecimal(lua_State* L, int text, const char* expected)
 {
-    const char* point = strchr(digits, '.');
-    if (!point)
-        return false;
+    const char* clean = lua_tostring(L, -1);
+    bool negative = clean[0] == '-';
 
-    const char* fraction = point + 1;
-    size_t wholelen = size_t(point - digits);
-    size_t fractionlen = strlen(fraction);
-    const char* const kDigits = "0123456789";
-    if (strspn(digits, kDigits) != wholelen || strspn(fraction, kDigits) != fractionlen)
-        return false;
+    Luau::DecimalInteger decimal;
+    Luau::DecimalIntegerResult read = Luau::parseDecimalInteger(clean + (negative ? 1 : 0), decimal);
+    if (read == Luau::DecimalIntegerResult::Malformed)
+        cannotbeparsed(L, text, expected);
+    if (read == Luau::DecimalIntegerResult::TooLarge)
+        cannotbeparsed(L, text, "the exponent is too large for an integer");
+    if (read == Luau::DecimalIntegerResult::Fraction)
+    {
+        double n = 0;
+        luaO_str2d(clean, &n);
+        lua_pushnumber(L, n);
+        luaR_raisefailure(L, LUWU_BUILTIN_ERR_FRACTIONAL, text, lua_gettop(L));
+    }
 
-    return strspn(fraction, "0") != fractionlen;
+    size_t signlen = negative ? 1 : 0;
+    luaL_Strbuf digits;
+    char* out = luaL_buffinitsize(L, &digits, signlen + decimal.length);
+    if (negative)
+        out[0] = '-';
+    decimal.write(out + signlen);
+    luaL_pushresultsize(&digits, signlen + decimal.length);
+    lua_remove(L, -2);
 }
 
 // Parses the string at stack `text` and pushes it as an integer. Without a `mode` (-1) the integer has the string's
@@ -355,12 +369,11 @@ static void pushparsed(lua_State* L, int text, int mode)
     luaL_pushresult(&digits);
     const char* clean = lua_tostring(L, -1);
 
-    // a fraction raises what casting that number raises
-    double n = 0;
-    if (base == 10 && suffix < 0 && isfraction(clean + (negative ? 1 : 0)) && luaO_str2d(clean, &n))
+    bool scientific = base == 10 && strpbrk(clean, ".eE") != nullptr;
+    if (scientific)
     {
-        lua_pushnumber(L, n);
-        luaR_raisefailure(L, LUWU_BUILTIN_ERR_FRACTIONAL, text, lua_gettop(L));
+        expanddecimal(L, text, kExpected);
+        clean = lua_tostring(L, -1);
     }
 
     uint64_t magnitude = 0;

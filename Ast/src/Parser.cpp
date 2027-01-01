@@ -7261,6 +7261,24 @@ AstExpr* Parser::parseNumber()
             prefixLength = 2;
         }
 
+        // `1.4e3int` is 1400: a decimal literal can have a point and an exponent as long as its value is whole
+        bool scientific = base == 10 && scratchData.find_first_of(".eE") != std::string::npos;
+        if (scientific)
+        {
+            DecimalInteger decimal;
+            DecimalIntegerResult read = parseDecimalInteger(scratchData.c_str(), decimal);
+            if (read == DecimalIntegerResult::Malformed)
+                return reportExprError(start, {}, "Malformed integer");
+            if (read == DecimalIntegerResult::Fraction)
+                return reportExprError(start, {}, "'%s' isn't a whole number: integer literals can't have a fraction", written.c_str());
+            if (read == DecimalIntegerResult::TooLarge)
+                return reportExprError(start, {}, "The exponent of '%s' is too large for an integer literal", written.c_str());
+
+            std::string expanded(decimal.length, '0');
+            decimal.write(&expanded[0]);
+            scratchData = std::move(expanded);
+        }
+
         uint64_t magnitude = 0;
         ParseIntResult parsed = parseIntegerMagnitude(scratchData.c_str() + prefixLength, base, magnitude);
 
