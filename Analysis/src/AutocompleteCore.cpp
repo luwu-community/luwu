@@ -15,6 +15,7 @@
 #include "Luau/LuwuOnlyApi.h"
 #include "Luau/TimeTrace.h"
 #include "Luau/ToString.h"
+#include "Luau/TraitResolver.h"
 #include "Luau/Subtyping.h"
 #include "Luau/TypeInfer.h"
 #include "Luau/TypePack.h"
@@ -35,6 +36,7 @@ LUAU_FASTFLAG(LuwuIfLocal)
 LUAU_FASTFLAG(LuwuTableComprehensions)
 LUAU_FASTFLAG(LuwuDoExpr)
 LUAU_FASTFLAG(DebugLuwuLiteralTypes)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAGVARIABLE(DebugLuauMagicVariableNames)
 LUAU_FASTFLAGVARIABLE(LuauAutocompleteExport)
 LUAU_FASTFLAG(LuauExportValueSyntax)
@@ -796,9 +798,9 @@ static void autocompleteProps(
                 // class's definition block.
                 if (prop.isPrivate)
                 {
-                    bool insideOwningClass =
-                        owner && !nodes.empty() && isInsideClassDeclaration(owner, module.name, nodes.back()->location);
-                    if (!insideOwningClass)
+                    bool readable =
+                        owner && !nodes.empty() && canReadPrivateMember(owner, prop, module.name, nodes.back()->location);
+                    if (!readable)
                         continue;
                 }
                 Luau::TypeId type;
@@ -1018,22 +1020,142 @@ AutocompleteEntryMap autocompleteProps(
     return result;
 }
 
+// Luwu Nested Declarations (rfcs/nested-declarations.md): calls `visit` with the name and declaration of everything declared
+// in the class body `scope` is for and in the bodies around it, innermost first
+template<typename F>
+static void forEachNestedDeclaration(const ScopePtr& scope, F&& visit)
+{
+    for (const Scope* body = scope.get(); body; body = body->enclosingBody)
+    {
+        for (const auto& [name, nested] : body->nestedDeclarations)
+            visit(name, nested);
+    }
+}
+
+// The types a module's name or a declaration's path (`Status.Markers`) holds, or nullptr when it holds none
+static const std::unordered_map<Name, TypeFun>* findTypesUnder(const ScopePtr& scopeAtPosition, const std::string& path)
+{
+    for (const Scope* scope = scopeAtPosition.get(); scope; scope = scope->parent.get())
+    {
+        if (auto it = scope->importedTypeBindings.find(path); it != scope->importedTypeBindings.end())
+            return &it->second;
+    }
+
+    return nullptr;
+}
+
 AutocompleteEntryMap autocompleteModuleTypes(const Module& module, const ScopePtr& scopeAtPosition, Position position, std::string_view moduleName)
 {
     AutocompleteEntryMap result;
-    ScopePtr startScope = scopeAtPosition;
-    for (ScopePtr& scope = startScope; scope; scope = scope->parent)
+    if (const auto* types = findTypesUnder(scopeAtPosition, std::string(moduleName)))
     {
-        if (auto it = scope->importedTypeBindings.find(std::string(moduleName)); it != scope->importedTypeBindings.end())
-        {
-            for (const auto& [name, ty] : it->second)
-                result[name] = AutocompleteEntry{AutocompleteEntryKind::Type, ty.type};
-
-            break;
-        }
+        for (const auto& [name, ty] : *types)
+            result[name] = AutocompleteEntry{AutocompleteEntryKind::Type, ty.type};
     }
 
     return result;
+}
+
+// Luwu Traits (rfcs/classes/traits.md): whether a trait is declared under `path`, at any depth
+static bool holdsTrait(const ScopePtr& scope, const std::string& path)
+{
+    const auto* types = findTypesUnder(scope, path);
+    if (!types)
+        return false;
+
+    return std::any_of(
+        types->begin(),
+        types->end(),
+        [&](const auto& entry)
+        {
+            return traitObjectType(entry.second) || holdsTrait(scope, path + "." + entry.first);
+        }
+    );
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): the keywords a declaration in a class, trait, or enum body starts with
+static std::vector<std::string> nestedDeclarationKeywords()
+{
+    return {"class", "trait", "enum"};
+}
+
+// Luwu Enums (rfcs/nested-declarations.md): whether the declaration at the cursor has only its `variant` or `associated`
+// typed so far (`associated |`, `variant cl|`)
+static bool followsVariantWord(const AstStatClass* classStat, Position position)
+{
+    for (const Location& word : classStat->variantWordLocations)
+    {
+        if (word.end.line != position.line || position <= word.end)
+            continue;
+
+        bool declarationTyped = std::any_of(
+            classStat->nestedDeclarations.begin(),
+            classStat->nestedDeclarations.end(),
+            [&](const AstClassNestedDeclaration& nested)
+            {
+                if (!nested.classDecl && !nested.typeAlias)
+                    return false;
+
+                Position keyword = nested.classDecl ? nested.classDecl->keywordLocation.begin : nested.typeAlias->location.begin;
+                return word.end <= keyword && keyword < position;
+            }
+        );
+        if (!declarationTyped)
+            return true;
+    }
+
+    return false;
+}
+
+// Luwu Traits (rfcs/classes/traits.md): where the cursor is in an `implements` or `needs` list
+struct TraitListCursor
+{
+    // the class or trait the list belongs to
+    const AstStatClass* classStat = nullptr;
+    // what is written before the name at the cursor: `Status.Markers` in `needs Status.Markers.|`. Empty at a first name.
+    std::string path;
+};
+
+static std::optional<TraitListCursor> findTraitListCursor(const std::vector<AstNode*>& ancestry, Position position)
+{
+    const AstStatClass* classStat = nullptr;
+    for (auto it = ancestry.rbegin(); it != ancestry.rend() && !classStat; ++it)
+        classStat = (*it)->as<AstStatClass>();
+    if (!classStat)
+        return std::nullopt;
+
+    for (const AstArray<AstClassTraitRef>* refs : {&classStat->needs, &classStat->implements})
+    {
+        const std::optional<Location>& keyword = refs == &classStat->needs ? classStat->needsLocation : classStat->implementsLocation;
+        if (!keyword)
+            continue;
+
+        Position previousEnd = keyword->end;
+        for (const AstClassTraitRef& ref : *refs)
+        {
+            if (ref.isVariantOf)
+                continue;
+
+            // the cursor follows the keyword or a comma where no name is typed yet
+            if (previousEnd < position && position < ref.location.begin)
+                return TraitListCursor{classStat, ""};
+            previousEnd = ref.location.end;
+
+            if (ref.trait->is<AstExprError>() || !ref.trait->location.containsClosed(position))
+                continue;
+
+            AstExpr* name = ref.trait;
+            while (AstExprIndexName* index = name->as<AstExprIndexName>())
+            {
+                if (index->opPosition < position)
+                    return TraitListCursor{classStat, traitRefPrefix(qualifierTraitRef(index)).value_or("")};
+                name = index->expr;
+            }
+            return TraitListCursor{classStat, ""};
+        }
+    }
+
+    return std::nullopt;
 }
 
 static void autocompleteStringSingleton(TypeId ty, bool addQuotes, AstNode* node, Position position, AutocompleteEntryMap& result)
@@ -1399,6 +1521,14 @@ AutocompleteEntryMap autocompleteTypeNames(
                     ty.type->documentationSymbol
                 };
         }
+
+        forEachNestedDeclaration(
+            scope,
+            [&](const Name& name, const Scope::NestedDeclaration& nested)
+            {
+                result.try_emplace(name, AutocompleteEntry{AutocompleteEntryKind::Type, nested.type.type});
+            }
+        );
 
         for (const auto& [name, _] : scope->importedTypeBindings)
         {
@@ -1808,6 +1938,19 @@ static AutocompleteEntryMap autocompleteStatement(
             }
         }
 
+        forEachNestedDeclaration(
+            scope,
+            [&](const Name& name, const Scope::NestedDeclaration& nested)
+            {
+                if (!nested.value)
+                    return;
+
+                AutocompleteEntry entry{AutocompleteEntryKind::Binding, nested.value->typeId};
+                entry.parens = getParenRecommendation(nested.value->typeId, ancestry, TypeCorrectKind::None);
+                result.try_emplace(name, std::move(entry));
+            }
+        );
+
         scope = scope->parent;
     }
 
@@ -2017,6 +2160,21 @@ static AutocompleteContext autocompleteExpression(
                     };
                 }
             }
+
+            forEachNestedDeclaration(
+                scope,
+                [&](const Name& name, const Scope::NestedDeclaration& nested)
+                {
+                    if (!nested.value)
+                        return;
+
+                    TypeId ty = nested.value->typeId;
+                    TypeCorrectKind typeCorrect = checkTypeCorrectKind(module, typeArena, builtinTypes, node, position, ty);
+                    AutocompleteEntry entry{AutocompleteEntryKind::Binding, ty, /* deprecated= */ false, /* wrongIndexType= */ false, typeCorrect};
+                    entry.parens = getParenRecommendation(ty, ancestry, typeCorrect);
+                    result.try_emplace(name, std::move(entry));
+                }
+            );
 
             scope = scope->parent;
         }
@@ -3104,6 +3262,24 @@ AutocompleteResult autocomplete_(
         return {std::move(keywords), ancestry, AutocompleteContext::Keyword};
     }
 
+    // Luwu Traits (rfcs/classes/traits.md): an `implements` or `needs` list takes traits, and what a trait can be read from
+    if (std::optional<TraitListCursor> cursor = findTraitListCursor(ancestry, position))
+    {
+        AutocompleteEntryMap names = cursor->path.empty() ? autocompleteTypeNames(*module, scopeAtPosition, position, ancestry)
+                                                          : autocompleteModuleTypes(*module, scopeAtPosition, position, cursor->path);
+        AutocompleteEntryMap traits;
+        for (auto& [name, entry] : names)
+        {
+            bool isItself = cursor->path.empty() && name == cursor->classStat->memberName();
+            bool isTrait = entry.kind == AutocompleteEntryKind::Type && entry.type && traitObjectType(TypeFun{*entry.type});
+            std::string path = cursor->path.empty() ? name : cursor->path + "." + name;
+            if (!isItself && (isTrait || holdsTrait(scopeAtPosition, path)))
+                traits[name] = std::move(entry);
+        }
+
+        return {std::move(traits), ancestry, AutocompleteContext::Type};
+    }
+
     AstNode* node = ancestry.back();
 
     // Luwu Destructuring (rfcs/destructuring.md): a `.` alone where an expression goes is a `.{...}` table with its `{`
@@ -3159,7 +3335,7 @@ AutocompleteResult autocomplete_(
     else if (auto typeReference = node->as<AstTypeReference>())
     {
         if (typeReference->prefix)
-            return {autocompleteModuleTypes(*module, scopeAtPosition, position, typeReference->prefix->value), ancestry, AutocompleteContext::Type};
+            return {autocompleteModuleTypes(*module, scopeAtPosition, position, typeReference->prefixKey()), ancestry, AutocompleteContext::Type};
         else
             return {autocompleteTypeNames(*module, scopeAtPosition, position, ancestry), ancestry, AutocompleteContext::Type};
     }
@@ -3469,6 +3645,15 @@ AutocompleteResult autocomplete_(
             return {std::move(ret), ancestry, AutocompleteContext::Keyword};
         }
 
+        // A declaration on the next line reads as the one the word belongs to, and then the cursor is in that declaration
+        const AstStatClass* body = classStat->outerClass && position <= classStat->keywordLocation.begin ? classStat->outerClass : classStat;
+        if (followsVariantWord(body, position))
+        {
+            for (const std::string& keyword : nestedDeclarationKeywords())
+                ret[keyword] = {AutocompleteEntryKind::Keyword};
+            return {std::move(ret), ancestry, AutocompleteContext::Keyword};
+        }
+
         ret["public"] = {AutocompleteEntryKind::Keyword};
         ret["private"] = {AutocompleteEntryKind::Keyword};
         ret["function"] = {AutocompleteEntryKind::Keyword};
@@ -3490,6 +3675,27 @@ AutocompleteResult autocomplete_(
             ret["scoped"] = {AutocompleteEntryKind::Keyword};
         }
 
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): any body can hold declarations. A trait or enum says which
+        // of them are variants, and each pair of words is offered whole (`associated enum`).
+        if (FFlag::DebugLuwuNestedDeclarations)
+        {
+            ret["type"] = {AutocompleteEntryKind::Keyword};
+            for (const std::string& keyword : nestedDeclarationKeywords())
+            {
+                ret[keyword] = {AutocompleteEntryKind::Keyword};
+                if (classStat->isTrait)
+                {
+                    ret["variant " + keyword] = {AutocompleteEntryKind::Keyword};
+                    ret["associated " + keyword] = {AutocompleteEntryKind::Keyword};
+                }
+            }
+        }
+        if (FFlag::DebugLuwuNestedDeclarations && classStat->isTrait)
+        {
+            ret["variant"] = {AutocompleteEntryKind::Keyword};
+            ret["associated"] = {AutocompleteEntryKind::Keyword};
+        }
+
         // Luwu Traits (rfcs/classes/traits.md): on the declaration's own line, before its first member, the next word may
         // start its `implements` (a class) or `needs` (a trait) list
         unsigned headerLine = classStat->name->location.end.line;
@@ -3497,9 +3703,9 @@ AutocompleteResult autocomplete_(
             headerLine = classStat->primaryConstructor->argLocation.end.line;
 
         bool onHeaderLine = position.line == headerLine;
-        if (FFlag::LuwuTraits && onHeaderLine && classStat->isTrait && classStat->needs.size == 0)
+        if (FFlag::LuwuTraits && onHeaderLine && classStat->isTrait && !classStat->needsLocation)
             ret["needs"] = {AutocompleteEntryKind::Keyword};
-        else if (FFlag::LuwuTraits && onHeaderLine && !classStat->isTrait && classStat->implements.size == 0)
+        else if (FFlag::LuwuTraits && onHeaderLine && !classStat->isTrait && !classStat->implementsLocation)
             ret["implements"] = {AutocompleteEntryKind::Keyword};
 
         if (FFlag::LuwuTraits && !onHeaderLine && !classStat->isTrait)

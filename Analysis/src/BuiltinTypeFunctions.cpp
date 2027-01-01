@@ -1480,6 +1480,20 @@ TypeFunctionReductionResult<TypeId> refineTypeFunction(
             discriminant = workingType;
         }
 
+        // Luwu Enums (rfcs/nested-declarations.md): a failed check for the trait `T` gives `~(T | class<T>)`. Applying `~T`
+        // and `~class<T>` in turn is the same as applying both together. An enum is only split by one class at a time.
+        if (auto nt = get<NegationType>(discriminant))
+        {
+            const UnionType* negated = get<UnionType>(follow(nt->ty));
+            if (negated && std::all_of(begin(negated), end(negated), [](TypeId option) { return is<ExternType>(follow(option)); }))
+            {
+                discriminantTypes.pop_back();
+                for (TypeId option : negated)
+                    discriminantTypes.push_back(ctx->arena->addType(NegationType{option}));
+                continue;
+            }
+        }
+
         // if not, we try distributivity: a & (b | c) <=> (a & b) | (a & c)
         if (auto ut = get<UnionType>(discriminant))
         {

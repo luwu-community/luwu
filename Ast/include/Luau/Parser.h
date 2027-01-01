@@ -77,6 +77,8 @@ struct WrittenClassModifier
         Expect,
         Target,
         Access,
+        // Luwu Enums (rfcs/nested-declarations.md): `variant` or `associated`
+        Variant,
         Scoped,
         Placement,
         Final,
@@ -150,6 +152,8 @@ private:
         std::vector<Location>* extraEndSuspects
     );
     void noteEndClosing(const Position& openerBegin);
+    void noteDedentedClassEnd(const Location& classStart, const Location& header, AstName name);
+    bool reportDedentedClassEnd(const Location& outerStart, const char* outerKind, const Location& outerKeyword);
     void skipExtraEnd();
     bool blockEnds();
     bool classBodyEnds();
@@ -378,6 +382,16 @@ private:
     AstStat* parseReturn();
     AstStatReturn* finishReturn(const Location& start, TempVector<AstExpr*>& list, TempVector<Position>& commaPositions);
 
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): `[export] type Slot = T` as a table type's entry
+    bool typeEntryFollows();
+    AstStatTypeAlias* parseTypeEntry();
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): `type Reason = T` where a type is expected, which is an error.
+    // Called with the `type` keyword parsed; returns the declared type.
+    bool misplacedTypeDeclarationFollows(const Location& typeKeywordLocation);
+    AstType* parseMisplacedTypeDeclaration(const Location& typeKeywordLocation);
+    void reportMisplacedTypeDeclaration(const AstStatTypeAlias* alias, const Location& typeKeywordLocation);
+    void addMisplacedParameterTypeFixes();
+
     // Checks the attributes of a type declaration. The current token is the one after `type`.
     void validateTypeAttributes(const AstArray<AstAttr*>& attributes);
 
@@ -403,7 +417,10 @@ private:
         const Location& classKeywordLocation,
         const AstArray<AstAttr*>& classAttributes = {nullptr, 0},
         bool declared = false,
-        bool isTrait = false
+        bool isTrait = false,
+        AstLocal* outerClassLocal = nullptr,
+        const std::optional<Name>& memberName = std::nullopt,
+        bool isEnum = false
     );
 
     // Luwu Traits (rfcs/classes/traits.md): the entries of an `implements` or `needs` list, after the keyword.
@@ -411,7 +428,18 @@ private:
 
     // True when the class body is looking at something that reads as a statement rather than a class
     // member, which means the class was never closed. See its definition.
-    bool classBodyLooksLikeStatement();
+    // Given where the declaration of the class whose body is being parsed starts
+    bool classBodyLooksLikeStatement(const Location& classStart);
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): whether a `type`, `class` or `trait` declaration starts here in a
+    // class or trait body
+    bool nestedClassDeclarationFollows();
+    bool nestedClassKeywordFollowsEquals();
+    // Luwu Enums (rfcs/nested-declarations.md): makes the variants declared in `cls`'s body implement or need it
+    // (AstStatClass::variantOf), once `cls` is built
+    void markVariants(AstStatClass* cls);
+    // Luwu Enums (rfcs/nested-declarations.md): reports an `implements` or `needs` entry in `root`'s declaration that names
+    // an enum declared there. Given a top-level class or trait.
+    void reportEnumRefs(AstStatClass* root);
 
     // Luwu Traits (rfcs/classes/traits.md): whether a qualified field starts here, as in `A.b = v`
     bool assignsDottedName();
@@ -434,7 +462,8 @@ private:
         const std::optional<Location>& qualifierLocation,
         AstClassMemberVisibility visibility,
         bool declared,
-        bool isTrait
+        bool isTrait,
+        const char* kind
     );
 
     // Luwu Classes (rfcs/classes): skips what follows a parameter that didn't end at a `,` or `)`, up to the one after it
@@ -473,7 +502,7 @@ private:
     bool classFollowsOpen(const Location& openLocation);
     AstStat* reportOpenClass(const Location& openLocation, AstStat* stat);
     AstExpr* parseClassRefExpr();
-    AstStat* parseClassType(const Location& start, const Location& classKeywordLocation, bool exported, bool isTrait = false);
+    AstStat* parseClassType(const Location& start, const Location& classKeywordLocation, bool exported, bool isTrait = false, bool isEnum = false);
     bool legacyDeclareClass();
     void skipClassOnlyExternTypeKeywords();
     AstType* untypedDeclarationType(const Location& location);
@@ -871,6 +900,7 @@ private:
     bool continuesOnSameLine();
     bool startsConstDeclaration();
     bool startsTypeAliasDeclaration();
+    bool startsClassMember();
     bool nextLineStartsStatement(bool (*cantContinue)(const Lexeme& afterName));
     bool nextLineStartsUnpatternedStatement();
     bool statementReportedError();
@@ -952,6 +982,11 @@ private:
     void addEditToReported(const Location& location, const Location& range, std::string replacement);
     // Luwu: the source code at `location`. It counts lines, so call it only for errors.
     std::string sourceAt(const Location& location) const;
+    // Luwu: the spaces and tabs that `line` starts with
+    std::string indentationOf(unsigned int line) const;
+    // Luwu: `start`, or the start of the comments on the lines right above it, for a fix that inserts code before a declaration.
+    // The parser only knows comments when options.captureComments is set.
+    Position startWithComments(Position start) const;
     void addConfusableFix();
     void reportDestructuringNeedsKeyword(const Location& location);
 
@@ -1128,6 +1163,8 @@ private:
     Position statementStart{0, 0};
 
     unsigned int recursionCounter;
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): how many class bodies the declaration being parsed is in
+    unsigned int nestedDeclarationDepth;
 
     // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): where the expression directly inside the innermost `(` being parsed
     // starts, so a `do` expression can tell it is parenthesized.
@@ -1218,6 +1255,15 @@ private:
 
     // Luwu: `end`s that may be extra, each indented past the opener it closes with the block's code continuing after it
     std::vector<Location> extraEndSuspects;
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the last nested class closed by a dedented `end`
+    struct DedentedClassEnd
+    {
+        Location header;
+        AstName name;
+        Position end;
+    };
+    std::optional<DedentedClassEnd> dedentedClassEnd;
     // Luwu: in a recovery parse, the `end` to report as extra and skip
     std::optional<Location> extraEnd;
 
@@ -1260,6 +1306,90 @@ private:
     };
     std::optional<SelfClassContext> selfClass;
     SelfClassContext::NoClass setNoClass(SelfClassContext::NoClass part);
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): a name written in a class or trait body. A declaration
+    // nested in the body can come after the name, so names are matched to declarations when each body ends.
+    struct BodyName
+    {
+        // an AstExprGlobal, an AstExprLocal for a local declared outside the body, or an AstTypeReference
+        AstNode* node;
+        AstName name;
+        // The bodies whose declarations the name can mean, by depth. A local declared in a body is found before the
+        // declarations of the bodies around it. A body's declarations can't be named in its `implements` or `needs` list.
+        size_t minDepth;
+        size_t maxDepth;
+        // the name is assigned to, which a class or trait can't be
+        bool isAssigned = false;
+    };
+    std::vector<BodyName> bodyNames;
+    // the size of localStack at the start of each body being parsed
+    std::vector<size_t> bodyLocals;
+    // each local's index in localStack, for the locals declared inside a body
+    DenseHashMap<AstLocal*, size_t> bodyLocalIndices{nullptr};
+    bool inTraitList = false;
+
+    void pushLocalInScope(AstLocal* local);
+    void recordBodyName(AstNode* node, AstName name, AstLocal* local);
+    void resolveBodyNames(const AstArray<AstClassNestedDeclaration>& declarations, AstName outerName, size_t namesBegin);
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): what the type being parsed is the type of, which says
+    // where to move a `type X = T` written there instead (parseMisplacedTypeDeclaration)
+    struct TypeDeclarationSite
+    {
+        enum class Kind
+        {
+            Statement,
+            TableProperty,
+            ConstructorParameter,
+            ClassField,
+        };
+        Kind kind = Kind::Statement;
+        // where the table property or class field starts. Attributes and modifiers are part of it.
+        Position start = Position::missing();
+        // "class", "trait", or "enum", for a parameter or a field
+        const char* bodyKind = "";
+        // the access specifier written on the parameter or field, or nothing
+        const char* specifier = "";
+        // what the type's `:` follows: the name of the property, parameter or field, or a table indexer's brackets
+        std::optional<Location> name = std::nullopt;
+    };
+
+    // A type declared at a constructor parameter's type. The error is reported before the class body starts.
+    // addMisplacedParameterTypeFixes adds the quick fix once the parser knows where the body is.
+    struct MisplacedParameterType
+    {
+        size_t errorIndex;
+        // from the `type` keyword to the end of the declared type
+        Location declaration;
+        std::string name;
+        const char* specifier;
+        const char* bodyKind;
+    };
+
+    struct MisplacedTypes
+    {
+        TypeDeclarationSite site;
+        std::vector<MisplacedParameterType> atParameters;
+    };
+    MisplacedTypes misplacedTypes;
+
+    struct TypeDeclarationSiteGuard
+    {
+        Parser& parser;
+        TypeDeclarationSite enclosing;
+
+        TypeDeclarationSiteGuard(Parser& parser, TypeDeclarationSite site)
+            : parser(parser)
+            , enclosing(parser.misplacedTypes.site)
+        {
+            parser.misplacedTypes.site = site;
+        }
+
+        ~TypeDeclarationSiteGuard()
+        {
+            parser.misplacedTypes.site = enclosing;
+        }
+    };
 
     std::vector<ParseError> parseErrors;
     // Luwu: whether the last report was left out because the error before it is at the same location
@@ -1327,6 +1457,10 @@ private:
     std::vector<AstExprTable::Item> scratchItem;
     std::vector<CstExprTable::Item> scratchCstItem;
     std::vector<AstArgumentName> scratchArgName;
+    std::vector<AstQualifierName> scratchQualifierNames;
+    std::vector<AstTypeReferenceQualifier> scratchTypeReferenceQualifiers;
+    std::vector<AstStatTypeAlias*> scratchTypeDeclarations;
+    std::vector<AstClassNestedDeclaration> scratchNestedDeclarations;
     std::vector<AstGenericType*> scratchGenericTypes;
     std::vector<AstGenericTypePack*> scratchGenericTypePacks;
     std::vector<std::optional<AstArgumentName>> scratchOptArgName;
