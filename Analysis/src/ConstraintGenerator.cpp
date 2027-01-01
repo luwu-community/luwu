@@ -2668,14 +2668,27 @@ void ConstraintGenerator::prototypeClass(
     auto classFieldUserData = std::make_shared<ClassFieldUserData>();
     classFieldUserData->fieldNames = std::move(instanceFieldNames);
 
-    // Luwu Traits (rfcs/classes/traits.md): only a class is destructured by position (see compileClassDeclaration)
-    if (classDecl->primaryConstructor && !classDecl->isTrait)
+    // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a class's positions are
+    // its primary constructor's parameters unless it says otherwise. A trait's are the ones it expects of its classes,
+    // which may skip; a trait's parameters have none.
+    AstClassPositions positions(*classDecl);
+    auto positionNames = [](const std::vector<AstClassPosition>& list)
     {
-        std::vector<Name> positionalFields;
-        for (AstLocal* param : classDecl->primaryConstructor->args)
-            positionalFields.emplace_back(param->name.value);
-        classFieldUserData->positionalFields = std::move(positionalFields);
-    }
+        std::vector<Name> names;
+        for (const AstClassPosition& position : list)
+            names.emplace_back(position.name.value ? position.name.value : "");
+        return names;
+    };
+
+    bool hasPositions = !positions.objects.empty() || (classDecl->primaryConstructor && !classDecl->isTrait);
+    if (hasPositions)
+        classFieldUserData->positionalFields = positionNames(positions.objects);
+    classFieldUserData->classValuePositionalFields = positionNames(positions.classValues);
+
+    // the positions the class or trait value reads, like its objects'
+    auto valueUserData = std::make_shared<ClassFieldUserData>();
+    if (!positions.values.empty())
+        valueUserData->positionalFields = positionNames(positions.values);
 
     TypeId classInstanceTy = arena->addType(
         ExternType{
@@ -2762,6 +2775,37 @@ void ConstraintGenerator::prototypeClass(
     // list, so neither it nor the constructor is the POD table constructor below.
     bool hasCustomInit = memberIndex.hasConstructor;
 
+    // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the POD constructor's table
+    // may give a field with a position by name, as an array item or with a number key (`Edge { "a", 3 }`,
+    // `Name { [2] = "T" }`), so each such field is optional by name and the items have the union of their types
+    if (!hasCustomInit && !classDecl->primaryConstructor && !classDecl->isTrait)
+    {
+        std::vector<TypeId> positionTypes;
+        for (const AstClassPosition& position : AstClassPositions(*classDecl).objects)
+        {
+            auto prop = position.name.value ? ctorArgTable->props.find(position.name.value) : ctorArgTable->props.end();
+            if (prop == ctorArgTable->props.end() || !prop->second.readTy)
+                continue;
+
+            positionTypes.push_back(*prop->second.readTy);
+            prop->second = Property::readonly(makeOption(builtinTypes, *arena, *prop->second.readTy));
+        }
+
+        if (!positionTypes.empty())
+        {
+            TypeId items = positionTypes.size() == 1 ? positionTypes[0] : arena->addType(UnionType{positionTypes});
+            ctorArgTable->indexer = TableIndexer{builtinTypes->numberType, items};
+            anyRequiredCtorArg = std::any_of(
+                ctorArgTable->props.begin(),
+                ctorArgTable->props.end(),
+                [](const auto& entry)
+                {
+                    return entry.second.readTy && !isOptional(*entry.second.readTy);
+                }
+            );
+        }
+    }
+
     // Blocked alongside ctorTy, and filled in with it once the parameters resolve.
     TypeId primaryInitTy = nullptr;
 
@@ -2826,8 +2870,9 @@ void ConstraintGenerator::prototypeClass(
 
     // Luwu Traits (rfcs/classes/traits.md): a trait's value is a `trait`, not a `class`
     TypeId valueRoot = classDecl->isTrait ? builtinTypes->traitType : builtinTypes->classType;
-    TypeId externTy =
-        arena->addType(ExternType{typeName, staticProps, valueRoot, metatableTy, Tags{}, nullptr, module->name, classDecl->location});
+    TypeId externTy = arena->addType(
+        ExternType{typeName, staticProps, valueRoot, metatableTy, Tags{}, std::move(valueUserData), module->name, classDecl->location}
+    );
     getMutable<ExternType>(externTy)->path = path;
     getMutable<ExternType>(classInstanceTy)->path = path;
     getMutable<ExternType>(classInstanceTy)->isVariant = classDecl->variantOf && !classDecl->isTrait;
@@ -8712,6 +8757,18 @@ void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExprIndexExpr* e
     TypeId indexTy = check(scope, expr->index).ty;
     TypeId propTy = arena->addType(BlockedType{});
     module->astTypes[expr] = propTy;
+
+    // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): `pos.1 = value` has the
+    // type of the field at that position, and TypeChecker2 checks the value against that type
+    const AstExprConstantNumber* number = expr->positional ? expr->index->as<AstExprConstantNumber>() : nullptr;
+    if (number && number->value >= 1)
+    {
+        size_t position = size_t(number->value) - 1;
+        auto read = addConstraint(scope, expr->expr->location, HasIndexerConstraint{propTy, lhsTy, indexTy, position});
+        getMutable<BlockedType>(propTy)->setOwner(read);
+        return;
+    }
+
     auto aic = addConstraint(scope, expr->location, AssignIndexConstraint{lhsTy, indexTy, rhsType, propTy});
     getMutable<BlockedType>(propTy)->setOwner(aic);
 }
