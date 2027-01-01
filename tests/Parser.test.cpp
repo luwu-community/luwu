@@ -1016,7 +1016,36 @@ TEST_CASE_FIXTURE(Fixture, "integer_literal_suffixes")
 
     // `n` was the dynamic suffix before `int`
     matchParseError("return 7n", "Malformed number");
-    matchParseError("return 1.5int", "Malformed integer");
+    matchParseError("return 1.5int", "'1.5int' isn't a whole number: integer literals can't have a fraction");
+}
+
+// Luwu Integers (rfcs/integers.md): a decimal literal can have a point and an exponent when its value is whole
+TEST_CASE_FIXTURE(Fixture, "integer_literals_with_exponents")
+{
+    ScopedFastFlag integers{FFlag::DebugLuwuIntegers, true};
+
+    ParseResult result = tryParse("return 1e8int, 1.4e3int, 100e-2u8, 0x1e8int, 1e23int");
+    REQUIRE(result.errors.empty());
+    AstStatReturn* ret = result.root->body.data[0]->as<AstStatReturn>();
+    REQUIRE(ret);
+
+    const int64_t expected[] = {100000000, 1400, 1, 0x1e8};
+    for (size_t i = 0; i < 4; i++)
+    {
+        AstExprConstantInteger* literal = ret->list.data[i]->as<AstExprConstantInteger>();
+        REQUIRE(literal);
+        CHECK_EQ(literal->value, expected[i]);
+    }
+
+    AstExprConstantInteger* big = ret->list.data[4]->as<AstExprConstantInteger>();
+    REQUIRE(big);
+    CHECK_EQ(std::string(big->stringValue), "100000000000000000000000");
+
+    matchParseError("return 1.4e0int", "'1.4e0int' isn't a whole number: integer literals can't have a fraction");
+    matchParseError("return 1e-3int", "'1e-3int' isn't a whole number: integer literals can't have a fraction");
+    matchParseError("return 1e3u8", "'1e3u8' is out of range for u8 (0 to 255)");
+    matchParseError("return 1e999999999int", "The exponent of '1e999999999int' is too large for an integer literal");
+    matchParseError("return 1eint", "Malformed integer");
 }
 
 // Luwu Integers (rfcs/integers.md): a negated literal can be the smallest value of its mode
