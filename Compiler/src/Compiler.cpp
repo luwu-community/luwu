@@ -2587,7 +2587,8 @@ struct Compiler
 
     // Luwu Classes (rfcs/classes): finds code that may list a class's private members. Such code can't be inlined outside
     // its class. `class.fields`, `class.members`, and `class.children` raise when a function outside the class passes
-    // `true` as their second argument, even for a class with no private members. Visit a call before its callee.
+    // `true` as their second argument, even for a class with no private members. `class.member` raises when a function outside
+    // the class names a private member. Visit a call before its callee.
     struct PrivateListingCheck
     {
         Compiler* self;
@@ -2596,7 +2597,7 @@ struct Compiler
 
         static bool isListingName(AstName name)
         {
-            return name == "fields" || name == "members" || name == "children";
+            return name == "fields" || name == "members" || name == "children" || name == "member";
         }
 
         // Whether `expr` is `class`, in parentheses or a cast included
@@ -2615,7 +2616,7 @@ struct Compiler
 
         bool isListing(AstExpr* expr)
         {
-            // `class[key]` can be any of the three
+            // `class[key]` can be any of these functions
             if (AstExprIndexExpr* index = expr->as<AstExprIndexExpr>())
                 return isClassLibrary(index->expr);
             if (AstExprIndexName* index = expr->as<AstExprIndexName>(); index && isListingName(index->index) && isClassLibrary(index->expr))
