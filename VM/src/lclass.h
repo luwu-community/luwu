@@ -236,7 +236,6 @@ LUAI_FUNC const Closure* luaR_accessor(lua_State* L);
 // Whether `cl`, a result of luaR_accessor, is native code: an embedder may read any member (see luaR_checkprivateaccess)
 LUAI_FUNC bool luaR_isnativeaccessor(const Closure* cl);
 
-
 // Whether a trait's member at `off` is scoped to the trait (`scoped function name`, `scoped name = value`). Implementing
 // classes don't get a scoped member.
 LUAI_FUNC bool luaR_isscoped(const Class* trait, uint32_t off);
@@ -244,9 +243,6 @@ LUAI_FUNC bool luaR_isscoped(const Class* trait, uint32_t off);
 // Luwu Traits (rfcs/classes/traits.md): who may provide a trait's expected member at `off`, a LuauClassExpectTarget, or 0
 // when anyone may
 LUAI_FUNC uint8_t luaR_expecttarget(const Class* trait, uint32_t off);
-
-// Luwu Classes (rfcs/classes): the closure of the Luwu code a VM-internal C function acts for, or NULL
-LUAI_FUNC const Closure* luaR_callinglua(lua_State* L);
 
 // Luwu opaque values: the metafield that marks a table or userdata opaque when its value is truthy. The name isn't
 // final, so nothing else spells it.
@@ -430,6 +426,9 @@ LUAI_FUNC uint32_t luaR_tagmember(const TValue* sym, const LuaTable* traits, TSt
 // Luwu Tags (rfcs/tags.md): whether `cl` may use the private field and constructor of the tag that implements `traits`. Only
 // native code and the tag's `with` body may.
 LUAI_FUNC bool luaR_ownstag(const LuaTable* traits, const Closure* cl);
+// Luwu Tags (rfcs/tags.md): whether `cl` may use the private members of the traits in `traits` (LuwuTagInfo::traits). Native
+// code and the code of those traits may.
+LUAI_FUNC bool luaR_ownstagtraits(const LuaTable* traits, const Closure* cl);
 // Luwu Tags (rfcs/tags.md): the `__wrap` of the `with` body in `traits`, or NULL
 LUAI_FUNC const TValue* luaR_tagwrap(lua_State* L, const LuaTable* traits);
 LUAI_FUNC bool luaR_readtagmember(lua_State* L, const TValue* sym, TString* name, const Closure* accessor, StkId val);
@@ -439,6 +438,17 @@ LUAI_FUNC const TValue* luaR_tagmetamethod(lua_State* L, const TValue* sym, TStr
 
 // Luwu Tags (rfcs/tags.md): the `with` body in a tag's `traits` (LuwuTagInfo::traits), or NULL
 LUAI_FUNC Class* luaR_tagbody(const LuaTable* traits);
+// Luwu Tags (rfcs/tags.md): the trait at `index` (from 1) in a tag's `traits` (LuwuTagInfo::traits), or NULL past the last
+LUAI_FUNC Trait* luaR_tagtraitat(const LuaTable* traits, int index);
+// Luwu Tags (rfcs/tags.md): luaR_tagmember for reflection. Through a constructor it also finds what only the constructor's
+// tags read.
+LUAI_FUNC uint32_t luaR_declaredtagmember(const TValue* sym, const LuaTable* traits, TString* name, Class** provider);
+// Luwu Tags (rfcs/tags.md): whether `trait` gives its member at `off` to the tag `sym`. A constructor counts for the tags
+// it makes too.
+LUAI_FUNC bool luaR_tagreadsmember(const TValue* sym, const Class* trait, uint32_t off);
+// Luwu Tags (rfcs/tags.md): what a tag with `traits` (LuwuTagInfo::traits) reads from the member at `off` of its trait
+// `provider`. It's nil for an optional function that nothing defines.
+LUAI_FUNC const TValue* luaR_tagmembervalue(const LuaTable* traits, const Class* provider, uint32_t off);
 // Luwu Tags (rfcs/tags.md): whether `trait` is one of a tag's `traits` (LuwuTagInfo::traits)
 LUAI_FUNC bool luaR_tagtraitentry(const LuaTable* traits, const Class* trait);
 
@@ -932,6 +942,10 @@ LUAI_FUNC bool luaR_collectionprep(lua_State* L, StkId ra);
  */
 LUAI_FUNC bool luaR_collectionnext(lua_State* L, StkId ra, int aux);
 
+// Luwu Text: adds the `n` values at `pieces` to the end of `text` in place, for `text .. a .. b`, and returns whether it
+// could: every value must be a string of valid UTF-8 or another Text. Anything else is left to `__concat`.
+LUAI_FUNC bool luaR_textappend(lua_State* L, Object* text, StkId pieces, int n);
+
 /**
  * Luwu collections: runs the builtin `bfid` (LBF_VEC_PUSH to LBF_COLLECTION_BACK) for a method call on `arg0`. The other
  * parameters are the ones every builtin takes. When `arg0` is an object of a builtin class that has the method, this runs
@@ -956,7 +970,7 @@ LUAI_FUNC void luaR_addarticle(struct luaL_Strbuf* b, const char* name);
 // userdata there as a block.
 LUAU_FORCEINLINE LuauStorage* luaR_storage(Object* object)
 {
-    if ((object->storagekind & LUAR_STORAGE_CONTAINER) == 0)
+    if ((object->storagekind & LUAR_STORAGE_BLOCK) == 0)
         return NULL;
 
     const TValue* member = &luaR_members(object)[LUAR_STORAGE_MEMBER];

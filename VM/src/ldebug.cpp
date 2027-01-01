@@ -65,8 +65,8 @@ static int getownprotocount(Proto* p)
     return p->sizep;
 }
 
-// Returns the site whose code is at pc, or -1 when it wasn't inlined.
-static int getinlinesite(const Proto* p, int pc)
+// Returns the range that holds pc, or NULL when nothing up to there was inlined.
+static const InlineRange* getinlinerange(const Proto* p, int pc)
 {
     int lo = 0;
     int hi = p->sizeinlineranges;
@@ -81,7 +81,14 @@ static int getinlinesite(const Proto* p, int pc)
             hi = mid;
     }
 
-    return lo > 0 ? p->inlineranges[lo - 1].site : -1;
+    return lo > 0 ? &p->inlineranges[lo - 1] : NULL;
+}
+
+// Returns the site whose code is at pc, or -1 when it wasn't inlined.
+static int getinlinesite(const Proto* p, int pc)
+{
+    const InlineRange* range = getinlinerange(p, pc);
+    return range ? range->site : -1;
 }
 
 // Returns the frame of the code that ci is running. That code can belong to an inlined function.
@@ -500,8 +507,10 @@ static LuwuErrorRecord& beginerrorrecord(lua_State* L, LuwuBuiltinClass variant,
     record.blame = uint8_t(luaR_variantblame(variant));
     if (ci && isLua(ci))
     {
-        record.source = getluaproto(ci)->source;
-        record.line = currentline(L, ci);
+        // the code running in ci can belong to an inlined function
+        StackFrame frame = getinnermostframe(L, ci);
+        record.source = getframeproto(&frame)->source;
+        record.line = getframeline(L, &frame);
     }
     return record;
 }
@@ -906,7 +915,7 @@ l_noret luaG_raisedenied(
 )
 {
     TValue context[LUWU_CONTEXT__COUNT];
-    setvaluecontext(L, context, value);
+    luaG_setvaluecontext(L, context, value);
     raiseblamed(L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_PERMISSIONDENIED, LUWU_BLAME_FAILURE, 0, context, NULL, 0, message);
 }
 
@@ -1246,6 +1255,40 @@ static TString* getimportname(const Proto* p, int pc, int reg, const TValue* ind
     return failedfirst ? root : first;
 }
 
+// The register of the value that an instruction indexes or calls, or -1
+static int getfailingregister(const Proto* p, int pc, LuwuBuiltinClass variant)
+{
+    // this one has a constant in place of B
+    if (opcodeat(p, pc) == LOP_GETIMPORT)
+        return -1;
+
+    uint32_t insn = p->code[pc];
+    return variant == LUWU_BUILTIN_ERR_NOTCALLABLE ? LUAU_INSN_A(insn) : LUAU_INSN_B(insn);
+}
+
+// Names the value in register `reg` that the instruction at `pc` failed to index or call. In code made by runtime inlining, the
+// instruction it was copied from gives the name: the copy can keep the value in another register, and has no names of locals.
+static TString* getfailingname(const Proto* p, int pc, int reg, LuwuBuiltinClass variant, LuwuNameKind* kind)
+{
+    if (!p->deoptimized)
+        return getobjname(p, pc, reg, kind);
+
+    const InlineRange* range = getinlinerange(p, pc);
+    // a metamethod's value isn't in the instruction's register
+    if (!range || reg != getfailingregister(p, pc, variant))
+        return NULL;
+
+    const Proto* origin = range->originsite == -1 ? p : p->inlinesites[range->originsite].p;
+    while (origin->deoptimized)
+        origin = origin->deoptimized;
+
+    int originpc = range->originpc + (pc - range->startpc);
+    LUAU_ASSERT(originpc < origin->sizecode);
+
+    int originreg = getfailingregister(origin, originpc, variant);
+    return originreg == -1 ? NULL : getobjname(origin, originpc, originreg, kind);
+}
+
 // Raises a NotIndexable or NotCallable error about `value`, named when it's a register of the running Luwu code
 static l_noret raisenamederror(lua_State* L, LuwuBuiltinClass variant, const TValue* value, const TValue* index)
 {
@@ -1260,7 +1303,7 @@ static l_noret raisenamederror(lua_State* L, LuwuBuiltinClass variant, const TVa
         if (index && opcodeat(p, pc) == LOP_GETIMPORT)
             name = getimportname(p, pc, reg, index, &kind);
         else
-            name = getobjname(p, pc, reg, &kind);
+            name = getfailingname(p, pc, reg, variant, &kind);
     }
 
     TValue fields[4];
@@ -1400,9 +1443,16 @@ l_noret luaG_typeerrorL(lua_State* L, const TValue* o, const char* op)
     if (strcmp(op, "get length of") == 0)
         operationerror(L, TM_LEN, o, NULL);
 
-    LUAU_ASSERT(strcmp(op, "iterate over") == 0);
+    TMS event = TM_ITER;
+    if (strcmp(op, "push to") == 0)
+        event = TM_PUSH;
+    else if (strcmp(op, "pop from") == 0)
+        event = TM_POP;
+    else
+        LUAU_ASSERT(strcmp(op, "iterate over") == 0);
+
     TString* message = luaG_errortext(L, "attempt to %s a %s value", op, luaT_objtypename(L, o));
-    luaG_raiseoperation(L, LUWU_ERRORAT_RUNNING, TM_ITER, o, NULL, message);
+    luaG_raiseoperation(L, LUWU_ERRORAT_RUNNING, event, o, NULL, message);
 }
 
 l_noret luaG_forerrorL(lua_State* L, const TValue* o, const char* what)
@@ -2690,7 +2740,9 @@ void luaG_saveframes(lua_State* L, int first, int levels, TValue* frames)
         found = luaG_callerframe(L, &frame);
     }
 
-    LUAU_ASSERT(saved == count);
+    // Luwu sandboxed calls: the walk stops at the sandbox boundary, which can be above the catching frame
+    for (; saved < count; saved++)
+        setnilvalue(&frames[saved]);
 }
 
 void luaG_addsavedframes(

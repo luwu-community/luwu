@@ -1,0 +1,85 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+-- `try e case ...` matches on the result of `try e`, like `match (try e) case ...`
+print("testing try with case arms")
+
+-- the test harness defines catchbugs: a plain `try` doesn't catch the bugs below
+catchbugs()
+
+local function read(path: string): string
+    if path == "" then
+        error({ kind = "NotFound" })
+    end
+    if path == "?" then
+        error("broken")
+    end
+    return `contents of {path}`
+end
+
+local function load(path: string): string
+    return try read(path)
+        case is Ok(content) then content
+        case is Err(.{kind}) when kind == "NotFound" then "missing"
+        case other then `other: {other.error}`
+end
+
+assert(load("a") == "contents of a")
+assert(load("") == "missing")
+assert(string.find(load("?"), "broken", 1, true))
+
+-- `match (try e)`: the arms are the match's, not the try's
+local function first(path: string): string
+    return match (try read(path))
+        case is Ok(content) then content
+        else "failed"
+end
+assert(first("b") == "contents of b")
+assert(first("") == "failed")
+
+-- a `when` right after the tried expression is the first arm
+local function load_or(path: string, fallback: string?): string
+    const content = try read(path)
+        when fallback then fallback
+        case is Ok(content) then content
+        catch err then "failed"
+    return content
+end
+assert(load_or("c", "fallback") == "fallback")
+assert(load_or("c") == "contents of c")
+assert(load_or("") == "failed")
+
+-- in a condition that `when` is the next clause, and parentheses make it an arm
+local function condition(path: string, ready: boolean): string
+    if const r = try read(path) when ready then
+        return class.name(r)
+    end
+    if const text = (try read(path) when path == "" then "empty" catch err then "failed") when text == "empty" then
+        return text
+    end
+    return "neither"
+end
+assert(condition("c", true) == "Ok")
+assert(condition("", false) == "empty")
+assert(condition("c", false) == "neither")
+
+-- a statement assigning a variable named `case` after a `try` is still a statement
+local case = 1
+local r = try read("c")
+case = 2
+assert(case == 2 and r:ok() == "contents of c")
+
+-- `try` before a bundle or a `.{x}` table, while `try.x` would read a field
+const spread = try .(1, table.unpack({ 2, 3 }))
+assert(class.name(spread:ok()) == "Bundle3" and spread:ok()[3] == 3)
+const too_many = try .(1, table.unpack(table.create(1024, 0)))
+assert(too_many:err() ~= nil)
+const x = 4
+const record = try .{x}
+assert(record:ok().x == 4)
+
+-- a pattern that binds nothing tests a Result's error anywhere a value goes
+local unreached = Err(Error.Unreachable("checked above"))
+assert(unreached is Err(is Error.Unreachable(is "checked above")))
+assert(not (unreached is Err(is Error.Unreachable(is "other"))))
+assert(not (Ok(1) is Err(is Error.Unreachable)))
+
+return "OK"

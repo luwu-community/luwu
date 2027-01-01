@@ -17,6 +17,7 @@
 #include "Luau/ToString.h"
 #include "Luau/Type.h"
 #include "Luau/TypeArena.h"
+#include "Luau/TypeChecker2.h"
 #include "Luau/TypeFunction.h"
 #include "Luau/TypeUtils.h"
 #include "Luau/Typos.h"
@@ -30,6 +31,7 @@ LUAU_FASTINTVARIABLE(LuauNonStrictTypeCheckerRecursionLimit, 300)
 LUAU_FASTFLAGVARIABLE(LuauAddRecursionCounterToNonStrictTypeChecker)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuHelpfulSubtypingErrors)
+LUAU_FASTFLAG(DebugLuwuTryExpressions)
 
 namespace Luau
 {
@@ -563,6 +565,9 @@ struct NonStrictTypeChecker
 
     NonStrictContext visit(AstStatClass* declClass)
     {
+        if (FFlag::DebugLuwuTryExpressions)
+            recordBlame(*module, declClass);
+
         for (auto prop : declClass->members)
         {
             if (auto property = get_if<AstClassProperty>(&prop))
@@ -1029,7 +1034,9 @@ struct NonStrictTypeChecker
 
     NonStrictContext visit(AstExprIfElse* ifElse)
     {
-        NonStrictContext condB = visitIfCondition(ifElse->condition, ifElse->clauses);
+        NonStrictContext condB;
+        if (!ifElse->repeatsCondition())
+            condB = visitIfCondition(ifElse->condition, ifElse->clauses);
         NonStrictContext thenB = visit(ifElse->trueExpr, ValueContext::RValue);
         NonStrictContext elseB = visit(ifElse->falseExpr, ValueContext::RValue);
         return NonStrictContext::disjunction(builtinTypes, arena, condB, NonStrictContext::conjunction(builtinTypes, arena, thenB, elseB));

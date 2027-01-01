@@ -197,9 +197,39 @@ static bool memberisfield(const Object* member)
 static int classmember_get(lua_State* L)
 {
     const TValue* fields = luaR_members(luaR_checknativeself(L, classmemberclass(L), "get"));
+    const TValue* object = luaA_toobject(L, 2);
+
+    // Luwu Tags (rfcs/tags.md): the field of a tag, read from a tag of the same declaration
+    if (ttistag(&fields[kMemberOwner]))
+    {
+        int id = tagid(&fields[kMemberOwner]);
+        TValue payload;
+        bool holdsfield = object && ttistag(object) && tagid(object) == id && luaY_getpayload(object, &payload);
+        if (!holdsfield)
+            luaL_typeerror(L, 2, getstr(luaY_name(L->global, id)));
+
+        luaA_pushvalue(L, &payload);
+        return 1;
+    }
+
     const Class* owner = classvalue(&fields[kMemberOwner]);
 
-    const TValue* object = luaA_toobject(L, 2);
+    // Luwu Tags (rfcs/tags.md): a member that a tag gets from its `with` body or another of its traits. A constructor isn't
+    // one of the tags it makes.
+    const LuaTable* traits = object && ttistag(object) && !ttistagconstructor(object) ? luaY_traitsof(L->global, object) : NULL;
+    if (traits && ttisnumber(&fields[kMemberOffset]) && luaR_tagtraitentry(traits, owner))
+    {
+        // the constructor reads the trait's static members too. A trait can also have members that no tag reads.
+        uint32_t offset = uint32_t(nvalue(&fields[kMemberOffset]));
+        TValue constructor;
+        luaY_settag(L, &constructor, tagid(object), NULL);
+        if (luaR_tagreadsmember(&constructor, owner, offset))
+        {
+            luaA_pushvalue(L, luaR_tagmembervalue(traits, owner, offset));
+            return 1;
+        }
+    }
+
     bool ofOwner = object && ttisobject(object) && objectvalue(object)->lclass == owner;
     if (!ofOwner)
         luaL_typeerror(L, 2, getstr(owner->name));
@@ -237,17 +267,27 @@ static Luau::Placement placementof(const Class* owner, uint32_t offset)
     return luaR_placement(owner->members[offset].flags).in(owner->istrait);
 }
 
+// Luwu Tags (rfcs/tags.md): `placement` as reflection names it. A tag reads a member as an object does, so `tags` is only
+// named for a member that no object reads.
+static Luau::Placement reportedplacement(Luau::Placement placement)
+{
+    return placement.isPlacedOn(Luau::PlacementWord::Objects) ? placement.without(Luau::PlacementWord::Tags) : placement;
+}
+
 // Pushes the placement of the member at `offset` of `owner`: `own`, `static`, or `shared`. Any other placement is pushed as
 // its `inherit(...)` pattern. A field stored in each object is `inherit(objects)`.
 static void pushplacement(lua_State* L, const Class* owner, uint32_t offset)
 {
     Luau::Placement placement = placementof(owner, offset);
     LUAU_ASSERT(!placement.empty());
+    // Luwu Tags (rfcs/tags.md): the compiler leaves `tags` out of a trait's `shared` member when tags are off
+    if (reportedplacement(placement) == reportedplacement(Luau::kSharedPlacement))
+        placement = Luau::kSharedPlacement;
     // a class's member that only its value reads is `static`, and `in` gives it both `own` and `classes`
     if (const char* keyword = Luau::toString(Luau::keywordOf(placement)))
         lua_pushstring(L, keyword);
     else
-        lua_pushstring(L, Luau::toString(placement).c_str());
+        lua_pushstring(L, Luau::toString(reportedplacement(placement)).c_str());
 }
 
 // The flags (LBC_CLASSMEMBER_*) of the member that the class.Member `member` describes. A bundle's position is a const field
@@ -269,7 +309,7 @@ static bool memberisconst(const Object* member)
 
 // Luwu Nested Declarations (rfcs/nested-declarations.md): whether the class.Member `member` describes a variant of the enum
 // or trait it's declared in
-static bool memberisvariant(const Object* member)
+static bool memberisvariant(lua_State* L, const Object* member)
 {
     if (!(describedflags(member) & LBC_CLASSMEMBER_NESTED))
         return false;
@@ -277,6 +317,9 @@ static bool memberisvariant(const Object* member)
     const TValue* fields = luaR_members(member);
     const Class* owner = classvalue(&fields[kMemberOwner]);
     const TValue* nested = &owner->slots[uint32_t(nvalue(&fields[kMemberOffset])) - owner->fieldcount];
+    if (ttistag(nested))
+        return luaY_isvariant(L->global, nested);
+
     // `Option.None` is a primitive without a class to mark as a variant
     return ttissymnone(nested) || (ttisclass(nested) && classvalue(nested)->isvariant);
 }
@@ -287,10 +330,11 @@ static bool memberhasplacement(const Object* member, Luau::Placement asked)
 {
     const TValue* fields = luaR_members(member);
     if (!ttisnumber(&fields[kMemberOffset]))
-        return asked == Luau::PlacementWord::Objects;
+        return reportedplacement(asked) == Luau::PlacementWord::Objects;
 
     const Class* owner = classvalue(&fields[kMemberOwner]);
-    return placementof(owner, uint32_t(nvalue(&fields[kMemberOffset]))) == asked.in(owner->istrait);
+    Luau::Placement placement = placementof(owner, uint32_t(nvalue(&fields[kMemberOffset])));
+    return reportedplacement(placement) == reportedplacement(asked.in(owner->istrait));
 }
 
 // Whether the class.Member `member` describes one that its trait expects, and `target` may provide it: a
@@ -327,9 +371,9 @@ static bool memberis(lua_State* L, const Object* member, int arg, const char* wo
     if (asks("nested"))
         return (describedflags(member) & LBC_CLASSMEMBER_NESTED) != 0;
     if (asks("variant"))
-        return memberisvariant(member);
+        return memberisvariant(L, member);
     if (asks("associated"))
-        return (describedflags(member) & LBC_CLASSMEMBER_NESTED) != 0 && !memberisvariant(member);
+        return (describedflags(member) & LBC_CLASSMEMBER_NESTED) != 0 && !memberisvariant(L, member);
     if (asks("scoped"))
         return (describedflags(member) & LBC_CLASSMEMBER_SCOPED) != 0;
     if (asks("expect"))
@@ -542,6 +586,8 @@ struct MemberInfo
     uint32_t offset = 0;
     // the value for `Some(value)`, or null for `none`
     const TValue* value = nullptr;
+    // Luwu Tags (rfcs/tags.md): the tag's constructor when the member is a tag's field, which has no class
+    const TValue* tag = nullptr;
 };
 
 // Sets field `field` of the new `member`. A new object is white, but filling it allocates, so each store has a barrier.
@@ -551,8 +597,8 @@ static void setmemberfield(lua_State* L, Object* member, ClassMemberField field,
     luaC_barrier(L, member, value);
 }
 
-// Pushes a new class.Member of `cls` saying `info`. The strings are the class's own and interned literals, so the member
-// itself and a `Some` are all that's allocated.
+// Pushes a new class.Member of `cls`, or of `info.tag` when that's set, saying `info`. The strings are the class's own and
+// interned literals, so the member itself and a `Some` are all that's allocated.
 static void pushnewmember(lua_State* L, Class* cls, const MemberInfo& info)
 {
     Class* membercls = classmemberclass(L);
@@ -588,7 +634,14 @@ static void pushnewmember(lua_State* L, Class* cls, const MemberInfo& info)
     setmemberfield(L, member, kMemberPlacement, L->top - 1);
     L->top--;
 
-    setclassvalue(L, &value, cls);
+    if (info.tag)
+    {
+        setobj(L, &value, info.tag);
+    }
+    else
+    {
+        setclassvalue(L, &value, cls);
+    }
     setmemberfield(L, member, kMemberOwner, &value);
     if (info.hasoffset)
     {
@@ -609,9 +662,8 @@ static void pushnewmember(lua_State* L, Class* cls, const MemberInfo& info)
     L->top -= 2;
 }
 
-// Pushes a new class.Member for the member at `offset` of `cls`. Through an object its value is `Some(value)`; a field
-// read through the class has none.
-static void pushnewclassmember(lua_State* L, Class* cls, uint32_t offset, Object* object)
+// What a new class.Member says about the member at `offset` of `cls`, apart from its value
+static MemberInfo describemember(const Class* cls, uint32_t offset)
 {
     uint32_t flags = cls->members[offset].flags;
     bool isfield = offset < cls->fieldcount;
@@ -624,8 +676,17 @@ static void pushnewclassmember(lua_State* L, Class* cls, uint32_t offset, Object
     info.isfunction = !isfield && !isclassfield;
     info.position = isfield ? cls->members[offset].position : 0;
     info.offset = offset;
+    return info;
+}
+
+// Pushes a new class.Member for the member at `offset` of `cls`. Through an object its value is `Some(value)`; a field
+// read through the class has none.
+static void pushnewclassmember(lua_State* L, Class* cls, uint32_t offset, Object* object)
+{
+    MemberInfo info = describemember(cls, offset);
+    bool isfield = offset < cls->fieldcount;
     // Luwu Traits (rfcs/classes/traits.md): an expected member has no value in its trait
-    if (flags & LBC_CLASSMEMBER_EXPECTED)
+    if (cls->members[offset].flags & LBC_CLASSMEMBER_EXPECTED)
         info.value = nullptr;
     else if (!isfield)
         info.value = &cls->slots[offset - cls->fieldcount];
@@ -757,14 +818,84 @@ static Class* checkclassorobject(lua_State* L, Object** object)
 // of trait defaults the class runs
 static bool callerreadsprivate(lua_State* L, const Class* cls)
 {
-    const Closure* caller = luaR_callinglua(L);
+    const Closure* caller = luaR_accessor(L);
     return caller && luaR_closureownsprivateaccess(cls, caller);
 }
 
-// class.member(x, name): the member `name` of the class or object `x`, as a class.Member. Raises when the class has no such
+// Luwu Tags (rfcs/tags.md): pushes a new class.Member for the field that `tag` is declared with. It has a value unless `tag`
+// is a constructor.
+static void pushtagfield(lua_State* L, const TValue* tag)
+{
+    int id = tagid(tag);
+    TValue constructor;
+    luaY_settag(L, &constructor, id, NULL);
+
+    MemberInfo info;
+    info.name = luaY_field(L->global, id);
+    info.isprivate = luaY_info(L->global, id)->privatefield;
+    info.position = 1;
+    info.hasoffset = false;
+    info.tag = &constructor;
+    TValue payload;
+    if (luaY_getpayload(tag, &payload))
+        info.value = &payload;
+
+    pushnewmember(L, NULL, info);
+}
+
+// Luwu Tags (rfcs/tags.md): pushes a new class.Member for the member at `offset` of `provider`, one of a tag's `traits`
+static void pushtagmember(lua_State* L, const LuaTable* traits, Class* provider, uint32_t offset)
+{
+    MemberInfo info = describemember(provider, offset);
+    if (!(provider->members[offset].flags & LBC_CLASSMEMBER_EXPECTED))
+        info.value = luaR_tagmembervalue(traits, provider, offset);
+    pushnewmember(L, provider, info);
+}
+
+// Luwu Tags (rfcs/tags.md): class.member for the tag at argument 1: its field, or a member it gets from its `with` body or
+// another of its traits
+static int tagmember(lua_State* L)
+{
+    // the tag is copied because pushing can move the stack it's on
+    TValue tag;
+    setobj(L, &tag, luaA_toobject(L, 1));
+    int id = tagid(&tag);
+    const LuaTable* traits = luaY_traitsof(L->global, &tag);
+    const char* text = luaL_checkstring(L, 2);
+    TString* name = tsvalue(luaA_toobject(L, 2));
+
+    bool isfield = luaY_field(L->global, id) == name;
+    Class* provider = NULL;
+    uint32_t offset = isfield || !traits ? LUAR_NOMEMBER : luaR_declaredtagmember(&tag, traits, name, &provider);
+    if (!isfield && offset == LUAR_NOMEMBER)
+        luaG_raisenotfoundmember(
+            L, &tag, name,
+            luaG_errortext(L, "tag '%s' has no member '%s'", getstr(luaY_name(L->global, id)), text)
+        );
+
+    const Closure* caller = luaR_accessor(L);
+    bool hidden = isfield ? luaR_hidestagfield(L, &tag)
+                          : (provider->members[offset].flags & LBC_CLASSMEMBER_PRIVATE) && !luaR_ownstagtraits(traits, caller);
+    if (hidden)
+        luaG_raisedenied(
+            L, &tag,
+            luaG_errortext(L, "'%s' is private to tag '%s'", text, getstr(luaY_name(L->global, id)))
+        );
+
+    if (isfield)
+        pushtagfield(L, &tag);
+    else
+        pushtagmember(L, traits, provider, offset);
+    return 1;
+}
+
+// class.member(x, name): the member `name` of the class, trait, object, or tag `x`, as a class.Member. Raises when the class has no such
 // member, or it's private and the caller isn't the class's code. A bundle's positions are members `"1"` to `"n"`.
 static int class_member(lua_State* L)
 {
+    if (lua_istag(L, 1))
+        return tagmember(L);
+
     Object* object = NULL;
     Class* cls = checkclassorobject(L, &object);
     const char* name = luaL_checkstring(L, 2);
@@ -790,7 +921,7 @@ static int class_member(lua_State* L)
 
     uint32_t off = uint32_t(nvalue(offset));
     // Luwu Traits (rfcs/classes/traits.md): a trait's code may read the members the trait declares private
-    const Closure* caller = luaR_callinglua(L);
+    const Closure* caller = luaR_accessor(L);
     bool mayread = callerreadsprivate(L, cls) || (caller && luaR_traitownsprivateaccess(cls, caller, off));
     if ((cls->members[off].flags & LBC_CLASSMEMBER_PRIVATE) && !mayread)
         luaG_raiseclassdenied(
@@ -866,10 +997,59 @@ static bool checkincludeprivate(lua_State* L, const Class* cls, int arg, const c
     return includeprivate;
 }
 
-// class.fields(x, private): the fields of the class or object `x` as ClassMembers (pushfieldlist). Private ones
+// Luwu Tags (rfcs/tags.md): class.fields and class.members for the tag at argument 1. Pushes a new frozen list of the field
+// the tag is declared with, then `withbody` the members of its `with` body. Private ones are listed when argument 2 is
+// true, which only the tag's code may pass.
+static int listtagmembers(lua_State* L, bool withbody)
+{
+    // the tag is copied because pushing can move the stack it's on
+    TValue tag;
+    setobj(L, &tag, luaA_toobject(L, 1));
+    int id = tagid(&tag);
+    const LuaTable* traits = luaY_traitsof(L->global, &tag);
+
+    bool withprivate = luaL_optboolean(L, 2, false);
+    if (withprivate && !luaR_ownstag(traits, luaR_accessor(L)))
+        luaG_raisedenied(
+            L, &tag,
+            luaG_errortext(
+                L, "only code inside '%s' can list its private %s", getstr(luaY_name(L->global, id)), withbody ? "members" : "fields"
+            )
+        );
+
+    lua_checkstack(L, 2);
+    lua_createtable(L, 0, 0);
+    int count = 0;
+
+    bool hasfield = luaY_field(L->global, id) != NULL;
+    if (hasfield && (withprivate || !luaY_info(L->global, id)->privatefield))
+    {
+        pushtagfield(L, &tag);
+        lua_rawseti(L, -2, ++count);
+    }
+
+    Class* body = withbody && traits ? luaR_tagbody(traits) : NULL;
+    for (uint32_t offset = body ? body->fieldcount : 0; body && offset < body->membercount; offset++)
+    {
+        bool isprivate = (body->members[offset].flags & LBC_CLASSMEMBER_PRIVATE) != 0;
+        if ((isprivate && !withprivate) || !luaR_tagreadsmember(&tag, body, offset))
+            continue;
+
+        pushtagmember(L, traits, body, offset);
+        lua_rawseti(L, -2, ++count);
+    }
+
+    lua_setreadonly(L, -1, true);
+    return 1;
+}
+
+// class.fields(x, private): the fields of the class, trait, object, or tag `x` as ClassMembers (pushfieldlist). Private ones
 // only when `private` is true (checkincludeprivate). Through the class, the list and its members are the same every call.
 static int class_memberfields(lua_State* L)
 {
+    if (lua_istag(L, 1))
+        return listtagmembers(L, /* withbody= */ false);
+
     Object* object = NULL;
     Class* cls = checkclassorobject(L, &object);
     checkreflectable(L, cls, "list the fields");
@@ -943,11 +1123,14 @@ static bool listsreassignable(const Class* cls, bool withprivate)
     return false;
 }
 
-// class.members(x, private): the members of the class, trait or object `x` as ClassMembers (pushmemberlist).
+// class.members(x, private): the members of the class, trait, object, or tag `x` as ClassMembers (pushmemberlist).
 // Private ones only when `private` is true (checkincludeprivate). Through the class, the list is the same every call unless
 // the class has a field that can be reassigned (listsreassignable).
 static int class_members(lua_State* L)
 {
+    if (lua_istag(L, 1))
+        return listtagmembers(L, /* withbody= */ true);
+
     Object* object = NULL;
     Class* cls = checkclassorobject(L, &object);
     checkreflectable(L, cls, "list the members");
@@ -986,13 +1169,44 @@ static void pushtraitlist(lua_State* L, Class* cls)
     lua_setreadonly(L, -1, true);
 }
 
-// class.traits(x): the traits of the class, trait, or object `x` (pushtraitlist). A class and an object of it give the same
+// Pushes a new frozen list of the traits that `tag` implements: the listed ones first, then the ones they need. Its `with` body
+// is a trait without a name, and is left out.
+static void pushtagtraitlist(lua_State* L, const TValue* tag)
+{
+    // pushing can move the stack that `tag` is on
+    const LuaTable* traits = luaY_traitsof(L->global, tag);
+    lua_checkstack(L, 2);
+    lua_createtable(L, 0, 0);
+
+    const Class* body = traits ? luaR_tagbody(traits) : NULL;
+    const Class* trait;
+    int count = 0;
+    for (int i = 1; traits && (trait = luaR_tagtraitat(traits, i)) != NULL; i++)
+    {
+        if (trait == body)
+            continue;
+
+        luaA_pushclass(L, const_cast<Class*>(trait));
+        lua_rawseti(L, -2, ++count);
+    }
+    lua_setreadonly(L, -1, true);
+}
+
+// class.traits(x): the traits of the class, trait, object, or tag `x` (pushtraitlist). A class and an object of it give the same
 // cached list. For a class these are the traits implemented by objects of the class. class.implements(x, trait) can still
 // be false because it asks about the class value.
 static int class_traits(lua_State* L)
 {
+    // Luwu Tags (rfcs/tags.md): a tag, its constructor and the values it makes list the tag's traits
+    if (lua_istag(L, 1))
+    {
+        pushtagtraitlist(L, luaA_toobject(L, 1));
+        return 1;
+    }
+
     Object* object = NULL;
     Class* cls = checkclassorobject(L, &object);
+
     checkreflectable(L, cls, "list the traits");
 
     pushreflection(L, cls);
@@ -1064,11 +1278,39 @@ static const luaR_NativeMember kClassPathMembers[] = {
     {"__tostring", classpath_tostring, 0, nullptr},
 };
 
-// class.path(C) -> a class.Path from the outermost class or trait C is nested in to C
+// Luwu Tags (rfcs/tags.md): the name that reaches the tag `id` from the class or trait it's declared in. It's the tag's name
+// unless the member has another one (`own const Entry = tag MenuEntry`).
+static TString* tagnameinouter(lua_State* L, const Class* outerclass, int id)
+{
+    for (uint32_t offset = outerclass->fieldcount; offset < outerclass->membercount; offset++)
+    {
+        const TValue* nested = &outerclass->slots[offset - outerclass->fieldcount];
+        bool isdeclaration = (outerclass->members[offset].flags & LBC_CLASSMEMBER_NESTED) && ttistag(nested);
+        if (isdeclaration && tagid(nested) == id)
+            return outerclass->members[offset].name;
+    }
+    return luaY_name(L->global, id);
+}
+
+// class.path(C) -> a class.Path to the class, trait, or tag C from the outermost class or trait it's nested in
 static int class_path(lua_State* L)
 {
-    luaL_checktype(L, 1, LUA_TCLASS);
-    Class* lclass = classvalue(luaA_toobject(L, 1));
+    // Luwu Tags (rfcs/tags.md): a constructor and a tag that holds nothing are declarations, unlike a tag with a value
+    TValue tag;
+    setnilvalue(&tag);
+    Class* lclass;
+    if (lua_istag(L, 1))
+    {
+        setobj(L, &tag, luaA_toobject(L, 1));
+        if (!luaY_istype(&tag))
+            luaL_argerror(L, 1, "a tag that holds a value has no path; pass the tag's constructor");
+        lclass = luaY_isplain(tagid(&tag)) ? NULL : luaY_info(L->global, tagid(&tag))->outerclass;
+    }
+    else
+    {
+        luaL_checktype(L, 1, LUA_TCLASS);
+        lclass = classvalue(luaA_toobject(L, 1));
+    }
     // the two lists go in slots 2 and 3, where extra arguments would be
     lua_settop(L, 1);
     lua_checkstack(L, 4);
@@ -1077,10 +1319,21 @@ static int class_path(lua_State* L)
     int depth = 0;
     for (const Class* c = lclass; c; c = c->outerclass)
         depth++;
+    if (ttistag(&tag))
+        depth++;
 
     lua_createtable(L, depth, 0);
     lua_createtable(L, depth, 0);
     int index = depth;
+    if (ttistag(&tag))
+    {
+        TString* name = lclass ? tagnameinouter(L, lclass, tagid(&tag)) : luaY_name(L->global, tagid(&tag));
+        luaA_pushvalue(L, &tag);
+        lua_rawseti(L, 2, index);
+        lua_pushlstring(L, getstr(name), name->len);
+        lua_rawseti(L, 3, index);
+        index--;
+    }
     for (Class* c = lclass; c; c = c->outerclass, index--)
     {
         luaA_pushclass(L, c);
@@ -1153,8 +1406,8 @@ static int class_children(lua_State* L)
 
     if (includeprivate)
     {
-        const Closure* caller = luaR_callinglua(L);
-        bool readsprivate = !caller || luaR_closureownsprivateaccess(lclass, caller);
+        const Closure* caller = luaR_accessor(L);
+        bool readsprivate = luaR_isnativeaccessor(caller) || luaR_closureownsprivateaccess(lclass, caller);
         if (!readsprivate)
             luaG_raisedenied(
                 L, L->base,
