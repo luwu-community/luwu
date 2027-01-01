@@ -8,6 +8,7 @@
 #include "Luau/Common.h"
 #include "Luau/Confusables.h"
 #include "Luau/Helpifier.h"
+#include "Luau/LuwuFlags.h"
 #include "Luau/StringUtils.h"
 #include "Luau/TimeTrace.h"
 
@@ -12457,6 +12458,11 @@ bool Parser::checkLuwuFeature(const Location& location, const LuwuFeature& featu
     }
 
     return true;
+}
+
+bool Parser::luauClassModule() const
+{
+    return options.language != Language::Luwu && luauClassCompat();
 }
 
 AstStatError* Parser::reportLuwuFeatureStat(const Location& location, const AstArray<AstExpr*>& expressions, const LuwuFeature& feature)
