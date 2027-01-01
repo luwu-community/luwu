@@ -201,7 +201,7 @@ bool NormalizedType::isUnknown() const
 
     // Check is extern type: the nominal component is `unknown` only when every
     // nominal root (see BuiltinTypes::nominalRoots) is present with no negations.
-    std::array<TypeId, 4> nominalRoots = builtinTypes->nominalRoots();
+    BuiltinTypes::NominalRoots nominalRoots = builtinTypes->nominalRoots();
     bool isTopExternType = externTypes.externTypes.size() == nominalRoots.size();
     if (isTopExternType)
     {
@@ -621,8 +621,8 @@ static int tyvarIndex(TypeId ty)
 static bool isTop(NotNull<BuiltinTypes> builtinTypes, const NormalizedExternType& externTypes)
 {
     // The top of the nominal lattice is every nominal root (userdata/class/
-    // object/vector) present with no negations.
-    std::array<TypeId, 4> roots = builtinTypes->nominalRoots();
+    // object/vector/trait) present with no negations.
+    BuiltinTypes::NominalRoots roots = builtinTypes->nominalRoots();
     if (externTypes.externTypes.size() != roots.size())
         return false;
 
@@ -1319,6 +1319,8 @@ void Normalizer::unionExternTypes(NormalizedExternType& heres, const NormalizedE
 
     for (const TypeId thereTy : theres.ordering)
     {
+        consumeFuelForMember(heres);
+
         const TypeIds& thereNegations = theres.externTypes.at(thereTy);
 
         // If it happens that there are _no_ extern types in the current map, or the
@@ -2031,34 +2033,27 @@ std::optional<NormalizedType> Normalizer::negateNormal(const NormalizedType& her
             result.booleans = builtinTypes->trueType;
     }
 
-    if (here.externTypes.isNever())
+    // ~((A & ~B) | C) is ~(A & ~B) & ~C, and ~(A & ~B) is ~A | B. ~A keeps every value under the other roots: a vector
+    // isn't an `A` either.
+    resetToTop(builtinTypes, result.externTypes);
+    for (TypeId hereTy : here.externTypes.ordering)
     {
-        resetToTop(builtinTypes, result.externTypes);
-    }
-    else if (isTop(builtinTypes, result.externTypes))
-    {
-        result.externTypes.resetToNever();
-    }
-    else
-    {
-        // need to ensure extern types that actually refer to 'objects' remain
-        // rooted to 'object' instead of 'userdata' now that externtype can refer
-        // to either an object of a class or an actual extern type userdata
-        std::map<TypeId, TypeIds> negationsByRoot;
+        // A type's hierarchy root is its `root` pointer, or itself if it is a root.
+        TypeId hereRoot = get<ExternType>(hereTy)->root.value_or(hereTy);
 
-        for (const auto& [hereParent, hereNegations] : here.externTypes.externTypes)
+        NormalizedExternType complement;
+        for (TypeId root : builtinTypes->nominalRoots())
         {
-            // A type's hierarchy root is its `root` pointer, or itself if it is a root.
-            TypeId root = get<ExternType>(hereParent)->root.value_or(hereParent);
-            if (hereParent != root)
-                negationsByRoot[root].insert(hereParent);
-
-            for (TypeId hereNegation : hereNegations)
-                unionExternTypesWithExternType(result.externTypes, hereNegation);
+            if (root != hereRoot)
+                complement.pushPair(root, TypeIds{});
+            else if (root != hereTy)
+                complement.pushPair(root, TypeIds{hereTy});
         }
 
-        for (auto& [root, negations] : negationsByRoot)
-            result.externTypes.pushPair(root, std::move(negations));
+        for (TypeId hereNegation : here.externTypes.externTypes.at(hereTy))
+            complement.pushPair(hereNegation, TypeIds{});
+
+        intersectExternTypes(result.externTypes, complement);
     }
 
     result.nils = get<NeverType>(here.nils) ? builtinTypes->nilType : builtinTypes->neverType;
@@ -2265,6 +2260,58 @@ TypeId Normalizer::intersectionOfBools(TypeId here, TypeId there)
         return there;
 }
 
+// Adds `ty & ~negations` to a union, unless a member already covers it.
+static void addExternTypeMember(NormalizedExternType& result, TypeId ty, TypeIds negations)
+{
+    auto coveredBy = [](TypeId negation, const TypeIds& others)
+    {
+        return std::any_of(
+            others.begin(),
+            others.end(),
+            [&](TypeId other)
+            {
+                return isSubclass(negation, other);
+            }
+        );
+    };
+
+    for (TypeId resultTy : result.ordering)
+    {
+        TypeIds& resultNegations = result.externTypes.at(resultTy);
+
+        // (A & ~B) | (A & ~C) only leaves out what both members leave out
+        if (resultTy == ty)
+        {
+            TypeIds shared;
+            for (TypeId negation : resultNegations)
+            {
+                if (coveredBy(negation, negations))
+                    shared.insert(negation);
+            }
+            for (TypeId negation : negations)
+            {
+                if (coveredBy(negation, resultNegations))
+                    shared.insert(negation);
+            }
+            resultNegations = std::move(shared);
+            return;
+        }
+
+        bool covered = isSubclass(ty, resultTy) && std::all_of(
+                                                       resultNegations.begin(),
+                                                       resultNegations.end(),
+                                                       [&](TypeId negation)
+                                                       {
+                                                           return coveredBy(negation, negations);
+                                                       }
+                                                   );
+        if (covered)
+            return;
+    }
+
+    result.pushPair(ty, std::move(negations));
+}
+
 void Normalizer::intersectExternTypes(NormalizedExternType& heres, const NormalizedExternType& theres)
 {
     consumeFuel();
@@ -2279,190 +2326,138 @@ void Normalizer::intersectExternTypes(NormalizedExternType& heres, const Normali
         return;
     }
 
-    // For intersections of two distinct class sets, we must normalize to a map
-    // where, for each entry, one of the following is true:
-    // - The class is the superclass of all other classes in the map
-    // - The class is a subclass of another class B in the map _and_ a subclass
-    //   of one of B's negations.
-    //
-    // Once we have identified the common superclass, we proceed down the list
-    // of class types. For each class and negation pair in the incoming set, we
-    // check each entry in the current set.
-    // - If the incoming class is exactly identical to a class in the current
-    //   set, we union the negations together and move on.
-    // - If the incoming class is a subclass of a class in the current set, we
-    //   replace the current class with the incoming class. We keep negations
-    //   that are a subclass of the incoming class, and discard ones that
-    //   aren't.
-    // - If the incoming class is a superclass of a class in the current set, we
-    //   take the negations that are a subclass of the current class and union
-    //   them with the negations for the current class.
-    // - If the incoming class is unrelated to any class in the current set, we
-    //   declare the result of the intersection operation to be never.
-    for (const TypeId thereTy : theres.ordering)
+    // (A | B) & (C | D) is (A & C) | (A & D) | (B & C) | (B & D)
+    NormalizedExternType result;
+    result.shapeExtensions = std::move(heres.shapeExtensions);
+
+    for (TypeId hereTy : heres.ordering)
     {
-        const TypeIds& thereNegations = theres.externTypes.at(thereTy);
-
-        for (auto it = heres.ordering.begin(); it != heres.ordering.end();)
+        for (TypeId thereTy : theres.ordering)
         {
-            TypeId hereTy = *it;
-            TypeIds& hereNegations = heres.externTypes.at(hereTy);
+            // each `& (A | B)` can double the members
+            consumeFuelForMember(result);
 
-            if (isSubclass(thereTy, hereTy))
-            {
-                // If thereTy is a subtype of hereTy, we need to replace hereTy
-                // by thereTy and combine their negation lists.
-                //
-                // If any types in the negation list are not subtypes of
-                // thereTy, they need to be removed from the negation list.
-                TypeIds negations = std::move(hereNegations);
-
-                for (auto nIt = negations.begin(); nIt != negations.end();)
-                {
-                    if (!isSubclass(*nIt, thereTy))
-                    {
-                        nIt = negations.erase(nIt);
-                    }
-                    else
-                    {
-                        ++nIt;
-                    }
-                }
-
-                unionExternTypes(negations, thereNegations);
-
-                it = heres.ordering.erase(it);
-                heres.externTypes.erase(hereTy);
-                heres.pushPair(thereTy, std::move(negations));
-                break;
-            }
-            else if (isSubclass(hereTy, thereTy))
-            {
-                // If thereTy is a supertype of hereTy, we need to extend the
-                // negation list of hereTy by that of thereTy.
-                //
-                // If any of the types of thereTy's negations are not subtypes
-                // of hereTy, they must not be added to hereTy's negation list.
-                //
-                // If any of the types of thereTy's negations are supertypes of
-                // hereTy, then hereTy must be removed entirely.
-                //
-                // If any of the types of thereTy's negations are supertypes of
-                // the negations of herety, the former must supplant the latter.
-                TypeIds negations = thereNegations;
-
-                bool erasedHere = false;
-
-                for (auto nIt = negations.begin(); nIt != negations.end();)
-                {
-                    if (isSubclass(hereTy, *nIt))
-                    {
-                        // eg SomeExternType & (class & ~SomeExternType)
-                        // or SomeExternType & (class & ~ParentExternType)
-                        heres.externTypes.erase(hereTy);
-                        it = heres.ordering.erase(it);
-                        erasedHere = true;
-                        break;
-                    }
-
-                    // eg SomeExternType & (class & ~Unrelated)
-                    if (!isSubclass(*nIt, hereTy))
-                        nIt = negations.erase(nIt);
-                    else
-                        ++nIt;
-                }
-
-                if (!erasedHere)
-                {
-                    unionExternTypes(hereNegations, negations);
-                    ++it;
-                }
-            }
-            else if (hereTy == thereTy)
-            {
-                unionExternTypes(hereNegations, thereNegations);
-                break;
-            }
+            TypeId both;
+            if (isSubclass(hereTy, thereTy))
+                both = hereTy;
+            else if (isSubclass(thereTy, hereTy))
+                both = thereTy;
+            // Luwu Traits (rfcs/classes/traits.md): a class can implement two unrelated traits
+            else if (isTraitLike(get<ExternType>(hereTy)) && isTraitLike(get<ExternType>(thereTy)))
+                both = intersectTraits(hereTy, thereTy);
             else
+                continue;
+
+            // `Dog & ~Cat` is `Dog`. A negation is only kept when it removes part of the type.
+            TypeIds negations;
+            bool isEmpty = false;
+            for (const TypeIds* memberNegations : std::initializer_list<const TypeIds*>{&heres.externTypes.at(hereTy), &theres.externTypes.at(thereTy)})
             {
-                it = heres.ordering.erase(it);
-                heres.externTypes.erase(hereTy);
+                for (TypeId negation : *memberNegations)
+                {
+                    // Dog & ~Animal
+                    isEmpty |= isSubclass(both, negation);
+                    if (isSubclass(negation, both))
+                        unionExternTypesWithExternType(negations, negation);
+                }
             }
+
+            if (!isEmpty)
+                addExternTypeMember(result, both, std::move(negations));
         }
     }
+
+    heres = std::move(result);
+}
+
+TypeId Normalizer::intersectTraits(TypeId here, TypeId there)
+{
+    std::vector<TypeId> traits;
+    auto addTraits = [&](TypeId ty)
+    {
+        const ExternType* et = get<ExternType>(ty);
+        LUAU_ASSERT(et);
+
+        if (et->traitIntersection.empty())
+            traits.push_back(ty);
+        else
+            for (TypeId trait : et->traitIntersection)
+                traits.push_back(follow(trait));
+    };
+
+    addTraits(here);
+    addTraits(there);
+
+    std::sort(traits.begin(), traits.end());
+    traits.erase(std::unique(traits.begin(), traits.end()), traits.end());
+
+    // A trait another one in the list needs is implied by it (`Renderable & Element` is `Renderable`); of two traits
+    // that need each other, the first one stays
+    std::vector<TypeId> minimal;
+    for (size_t i = 0; i < traits.size(); ++i)
+    {
+        bool implied = false;
+        for (size_t j = 0; j < traits.size() && !implied; ++j)
+        {
+            if (i == j || !isSubclass(traits[j], traits[i]))
+                continue;
+
+            bool mutual = isSubclass(traits[i], traits[j]);
+            implied = !mutual || j < i;
+        }
+
+        if (!implied)
+            minimal.push_back(traits[i]);
+    }
+
+    LUAU_ASSERT(!minimal.empty());
+    if (minimal.size() == 1)
+        return minimal[0];
+
+    if (TypeId* cached = &cachedTraitIntersections[minimal]; *cached)
+        return *cached;
+
+    // printed in name order, whichever order the refinements came in
+    std::vector<TypeId> named = minimal;
+    std::sort(
+        named.begin(),
+        named.end(),
+        [](TypeId a, TypeId b)
+        {
+            return get<ExternType>(a)->name < get<ExternType>(b)->name;
+        }
+    );
+
+    std::string name;
+    ExternType::Props props;
+    for (TypeId trait : named)
+    {
+        const ExternType* traitType = get<ExternType>(trait);
+
+        if (!name.empty())
+            name += " & ";
+        name += traitType->name;
+
+        for (const auto& [propName, prop] : traitType->props())
+            props.try_emplace(propName, prop);
+    }
+
+    TypeId intersection =
+        arena->addType(ExternType{name, std::move(props), builtinTypes->objectType, std::nullopt, Tags{}, nullptr, ModuleName{}, std::nullopt});
+
+    ExternType* intersectionType = getMutable<ExternType>(intersection);
+    intersectionType->implementedTraits = named;
+    intersectionType->traitIntersection = named;
+
+    cachedTraitIntersections[minimal] = intersection;
+    return intersection;
 }
 
 void Normalizer::intersectExternTypesWithExternType(NormalizedExternType& heres, TypeId there)
 {
-    consumeFuel();
-
-    for (auto it = heres.ordering.begin(); it != heres.ordering.end();)
-    {
-        TypeId hereTy = *it;
-        const TypeIds& hereNegations = heres.externTypes.at(hereTy);
-
-        // If the incoming class _is_ the current class, we skip it. Maybe
-        // another entry will have a different story. We check for this first
-        // because isSubclass will be true if the types are equal, and entering
-        // either of those branches below will trigger wrong behaviors.
-        if (hereTy == there)
-        {
-            ++it;
-        }
-        // If the incoming class is a subclass of this type, we replace the
-        // current class with the incoming class. We preserve negations that are
-        // a subclass of the incoming class, and discard ones that aren't.
-        else if (isSubclass(there, hereTy))
-        {
-            TypeIds negations = std::move(hereNegations);
-            bool emptyIntersectWithNegation = false;
-
-            for (auto nIt = negations.begin(); nIt != negations.end();)
-            {
-                if (isSubclass(there, *nIt))
-                {
-                    // Hitting this block means that the incoming class is a
-                    // subclass of this type, _and_ one of its negations is a
-                    // superclass of this type, e.g.:
-                    //
-                    //  Dog & ~Animal
-                    //
-                    // Clearly this intersects to never, so we mark this class as
-                    // being removed from the normalized class type.
-                    emptyIntersectWithNegation = true;
-                    break;
-                }
-
-                if (!isSubclass(*nIt, there))
-                {
-                    nIt = negations.erase(nIt);
-                }
-                else
-                {
-                    ++nIt;
-                }
-            }
-
-            it = heres.ordering.erase(it);
-            heres.externTypes.erase(hereTy);
-            if (!emptyIntersectWithNegation)
-                heres.pushPair(there, std::move(negations));
-            break;
-        }
-        // If the incoming class is a superclass of the current class, we don't
-        // insert it into the map.
-        else if (isSubclass(hereTy, there))
-        {
-            return;
-        }
-        // If the incoming class is completely unrelated to the current class,
-        // we drop the current class from the map.
-        else
-        {
-            it = heres.ordering.erase(it);
-            heres.externTypes.erase(hereTy);
-        }
-    }
+    NormalizedExternType theres;
+    theres.pushPair(there, TypeIds{});
+    intersectExternTypes(heres, theres);
 }
 
 void Normalizer::intersectExternTypesWithShape(NormalizedExternType& heres, TypeId there)
@@ -2492,9 +2487,9 @@ void Normalizer::intersectExternTypesWithShape(NormalizedExternType& heres, Type
             TypeId hereTy = *it;
             ExternType* externTy = getMutable<ExternType>(hereTy);
 
-            auto found = externTy->props.find(name);
+            auto found = externTy->props().find(name);
             // if the property isn't present, we can move onto the next property since it's a fine extension.
-            if (found == externTy->props.end())
+            if (found == externTy->props().end())
             {
                 isCoincident = false;
                 continue;
@@ -3879,6 +3874,13 @@ bool Normalizer::initializeFuel()
 void Normalizer::clearFuel()
 {
     fuel = std::nullopt;
+}
+
+void Normalizer::consumeFuelForMember(const NormalizedExternType& members)
+{
+    const size_t kMembersPerFuel = 64;
+    for (size_t compared = 0; compared <= members.ordering.size(); compared += kMembersPerFuel)
+        consumeFuel();
 }
 
 void Normalizer::consumeFuel()

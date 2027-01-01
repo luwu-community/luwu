@@ -18,6 +18,7 @@
 #include <atomic>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -126,6 +127,10 @@ struct GenericType
     bool explicitName = false;
 
     Polarity polarity = Polarity::Unknown;
+
+    // Luwu Traits (rfcs/classes/traits.md): the `Self` a trait function is generic over. Printed as `Self`, without the
+    // `<Self>` the function would otherwise list it in, and `Self & Trait` (its `self`) as just `Self`.
+    bool traitSelf = false;
 };
 
 // When an equality constraint is found, it is then "bound" to that type,
@@ -318,6 +323,11 @@ struct MagicRefinementContext
     NotNull<Scope> scope;
     const class AstExprCall* callSite;
     std::vector<std::optional<TypeId>> discriminantTypes;
+
+    // Luwu: upstream's context has only the three above. A refinement that depends on another argument's type
+    // (`class.isinstance(x, C)` refines `x` by `C`) needs the arguments, and the solver for its builtin types.
+    NotNull<struct ConstraintSolver> solver;
+    TypePackId arguments;
 };
 
 struct MagicFunctionTypeCheckContext
@@ -423,6 +433,15 @@ struct FunctionType
     bool isNodiscard = false;
     std::string nodiscardReason;
 
+    // Luwu user-defined refinements: from `@[truthy(param, Type)]`. A call that returns a truthy value refines its
+    // argument for parameter `argIndex` (counting `self`) to `type`.
+    struct TruthyRefinement
+    {
+        size_t argIndex;
+        TypeId type;
+    };
+    std::optional<TruthyRefinement> truthyRefinement;
+
     // Set when this function type is the target of a `type X = (...) -> ...` alias. See TableType::name/syntheticName.
     std::optional<std::string> name;
     std::optional<std::string> syntheticName;
@@ -488,6 +507,14 @@ struct Property
     // Luwu Classes (rfcs/classes): true if this property was declared `const` on a class.
     // Const members may only be assigned to from within the class's own `__init` constructor.
     bool isConst = false;
+
+    // Luwu Traits (rfcs/classes/traits.md): a trait's `final` field, which is also const. Only the trait sets it, from its
+    // default, so not even an implementing class's `__init` may assign it.
+    bool isFinal = false;
+
+    // Luwu Traits (rfcs/classes/traits.md): a `shared` field read through an object. It's one value on the class, which
+    // only the class value may write.
+    bool isSharedField = false;
 
     // If this property was inferred from an expression, this field will be
     // populated with the source location of the corresponding table property.
@@ -612,6 +639,31 @@ struct Klass
 
 using NominalRelation = Variant<Obj, Klass>;
 
+struct SharedNominalArena;
+
+// Luwu Generic Nominals (rfcs/generics-on-extern-types.md): what an instantiation of a generic class (`List<number>`) needs to build its members
+// from its template. Set while the members haven't been built. See ExternType::props.
+struct LazyNominalMembers
+{
+    // The instantiation the members belong to; the template maps onto it, so `self: List<T>` becomes `List<number>`
+    TypeId instantiation = nullptr;
+    // Where the members are allocated: the module's own arena while it is checked, or for an instantiation it exports,
+    // an arena all of them share, which the modules that import them build into from their own threads
+    TypeArena* arena = nullptr;
+    std::shared_ptr<SharedNominalArena> sharedArena;
+    // The members built so far. One the solver hasn't finished in the template is built on a later read.
+    std::set<Name> builtNames;
+    // Set after the first build, which puts every member in, pending ones as the template's
+    bool attempted = false;
+    // Set once every member is built, after which they never change. Modules that import an instantiation read it from
+    // different threads: the members are written under `mutex` and published by this.
+    std::atomic<bool> built{false};
+    std::mutex mutex;
+};
+
+// Luwu Generic Nominals (rfcs/generics-on-extern-types.md): builds the members of an instantiation of a generic class (see ExternType::props)
+void buildNominalMembers(const ExternType& etv);
+
 /** The type of an external userdata exposed to Luau.
  *
  * Extern types behave like tables in many ways, but there are some important differences:
@@ -625,7 +677,46 @@ struct ExternType
     using Props = TableType::Props;
 
     Name name;
-    Props props;
+
+    // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): the members. An instantiation of a generic class (`List<number>`) is its template and
+    // its type arguments; its members are substituted from the template's on first read and kept. Every `List<U>` in a
+    // signature (`map<U>(...): List<U>`) is an instantiation, so building them eagerly would copy all of List's members
+    // once per generic method: n instantiations of n members each, almost none of them ever read.
+    Props& props();
+    const Props& props() const;
+    // The members without building them: empty for an instantiation nothing has read yet. For code that walks types
+    // (visitors, substitution), which reach an instantiation's contents through its type arguments instead.
+    const Props& builtProps() const
+    {
+        return memberStorage;
+    }
+
+    // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): set on an instantiation of a generic class, to the class's template
+    std::optional<TypeId> genericTemplate;
+
+    // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): whether the members still have to be built (see props)
+    bool hasUnbuiltMembers() const
+    {
+        return lazyMembers && !lazyMembers->built.load(std::memory_order_acquire);
+    }
+
+    // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): the template of a generic class or extern type (`Box`, written `Box<T>` in its own
+    // members), whose type arguments are its own generics
+    bool isGenericTemplate() const
+    {
+        return !genericTemplate && (!instantiatedTypeParams.empty() || !instantiatedTypePackParams.empty());
+    }
+
+    // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): an instantiation or a template, either of which changes
+    // through its type arguments when substituted into
+    bool isGenericNominal() const
+    {
+        return genericTemplate || isGenericTemplate();
+    }
+    // Written only while the instantiation is made or copied, before anything else can read it
+    std::shared_ptr<LazyNominalMembers> lazyMembers;
+    mutable Props memberStorage;
+
     std::optional<TypeId> parent;
 
     // The root of this type's nominal hierarchy: `userdata` for an embedder
@@ -664,6 +755,163 @@ struct ExternType
      */
     std::optional<NominalRelation> relation;
 
+    // Luwu Traits (rfcs/classes/traits.md): the object types of the traits a class implements (listed, and implied through
+    // `needs`), or of the traits a trait's `needs` list names. An object whose class implements a trait is a subtype
+    // of it (isSubclass follows these), which is what lets a trait's function take `self` of every implementing class.
+    std::vector<TypeId> implementedTraits;
+
+    // Luwu Traits (rfcs/classes/traits.md): a member as its trait declares it. Two members of a trait may share a name when no
+    // reader reads both, or when one is scoped, so a name alone doesn't say which member is meant.
+    struct Member
+    {
+        enum class Kind
+        {
+            Field,
+            Function,
+            // A function that values find in their metatable by its name (`__add`)
+            Metamethod,
+        };
+
+        // allow(similar-code): Analysis can't include lua.h, and the bytecode's bits for these mean other things on other members
+        enum Modifier
+        {
+            // Read qualified only (`obj:Trait:name()`, `Class:Trait.name`), from each implementing class
+            Scoped = 1 << 0,
+            // The trait asks for the member and doesn't provide it
+            Expected = 1 << 1,
+            // An expected function a class may leave out. Its type is `F?`.
+            Optional = 1 << 2,
+            Final = 1 << 3,
+        };
+
+        // Who has to define an expected member, from its placement and `expectTarget`
+        enum class ExpectedOf
+        {
+            // an implementing class, or a trait between it and this one: `expect`
+            ClassOrTrait,
+            // an implementing class: `expect class to implement`
+            Class,
+            // a trait needing this one: `expect trait to implement`
+            Trait,
+            // an implementing class, or a trait it implements, as its value's member: `expect own`
+            OwnOfClassOrTrait,
+            // an implementing class, as its value's member: `expect class to implement own`
+            OwnOfClass,
+            // each trait needing this one, as its value's member: `expect trait to implement own`
+            OwnOfTrait,
+            // each trait needing this one, from a trait between them: `expect inherit(traits)`
+            ForTraits,
+        };
+
+        // What an implementing class replaces with itself in its copy of a member that names `Self`
+        struct SelfTypes
+        {
+            // A function's generic for `Self`, and its `self`'s type (`Self & Trait`). A function without `self` that names
+            // `Self`, like `__create(p: Self)`, has no `self` type.
+            TypeId generic = nullptr;
+            TypeId self = nullptr;
+            // A field's type with TraitInfo::selfMarker for `Self`
+            TypeId fieldTemplate = nullptr;
+        };
+
+        Name name;
+        Kind kind;
+        // Who reads the member. A metamethod taking `self` without a placement modifier is only its objects'.
+        Placement placement;
+        // Modifier bits
+        int modifiers = 0;
+        // Whether a function takes `self`
+        bool takesSelf = false;
+        // Who may provide an expected member
+        AstClassExpectTarget expectTarget = AstClassExpectTarget::Any;
+        // The member as it's declared, in the trait's own generics. Objects read the copy in the object type's `props`, and the
+        // trait's value the one in its own `props`, which in a generic trait is generic over the trait's parameters.
+        Property prop;
+        SelfTypes selfTypes;
+
+        // Whether the member has every one of `wanted`, which are Modifier bits
+        bool hasModifiers(int wanted) const;
+        // Whether any of `readers` reads the member
+        bool isPlacedOn(Placement readers) const;
+        bool isField() const;
+        // Whether implementing classes' values read the member by its name. They only use a metamethod taking `self` as an
+        // operator.
+        bool isReadOnClassValues() const;
+        // Whether each trait needing this one gets a copy of the member
+        bool isCopiedToTraits() const;
+        // That copy, which can't be written through
+        Property asReadOnTraits() const;
+        ExpectedOf expectedOf() const;
+    };
+
+    // Luwu Traits (rfcs/classes/traits.md): set on the object type of a trait. A trait is modeled as a class whose object
+    // type implementing classes are subtypes of.
+    struct TraitInfo
+    {
+        // The members the trait declares, its parameters' fields included, in order of name. A member the trait has from a
+        // trait it needs isn't here, only in `props`.
+        std::vector<Member> members;
+
+        // The unscoped member `name` that one of `readers` reads, or nullptr
+        const Member* find(const Name& name, Placement readers) const;
+        // The scoped member `name`, or nullptr
+        const Member* findScoped(const Name& name) const;
+        // The member `obj:Trait.name` reads: a scoped one, or one on the trait's value
+        const Member* findQualified(const Name& name, bool scoped) const;
+
+        // Whether the trait takes parameters, which keeps `needs` from implying it.
+        bool hasParameters = false;
+        // Whether the trait's members are written with `public`/`private` (all or none of them are), so a message showing
+        // one of them as a class would write it says which.
+        bool hasAccessSpecifiers = false;
+        // The trait's parameters in order, and whether each has a default. Each is also a field of the trait, whose
+        // type is what an `implements` argument for it is checked against.
+        struct Parameter
+        {
+            Name name;
+            bool hasDefault = false;
+        };
+        std::vector<Parameter> parameters;
+        // `trait<Trait>`: the value of any trait that needs this one, with the members placed on
+        // `traits`. A class method only needing traits get (`inherit(traits) function f(Self)`) has it for `Self`, and needing
+        // traits' values are subtypes of it.
+        std::optional<TypeId> implementorTrait;
+        // The type arguments each `needs` entry gives its trait (`needs Base<T>`), written in this trait's own generics.
+        // A class implementing this trait with type arguments substitutes them in, to get the instantiation it implements.
+        std::vector<std::pair<TypeId, std::vector<TypeId>>> neededTypeArguments;
+        // `class<Trait>`: the class value of any class implementing the trait. Callable when the trait expects `__init`,
+        // and carrying the trait's functions, expected ones included. Implementing classes' values are subtypes of it.
+        std::optional<TypeId> implementorClass;
+        // Whether one of the trait's members that implementing classes get needs an object: a field of each object, a
+        // member only objects read or a method taking `self`. When neither this trait nor a trait it needs has one,
+        // implementing classes' values implement the trait too (`class.implements(Cat, Trait)`).
+        bool needsObject = false;
+        // Whether one of the trait's members isn't copied onto the values of traits needing it: anything placed other
+        // than `inherit(traits)` or `own`, or a method taking `self`. When neither this trait nor a trait it needs has one,
+        // the values of traits needing it implement it too (`class.implements(Json, Codec)`).
+        bool notOnTraitValues = false;
+        // `Self` in the trait's field templates (Member::SelfTypes). The fields themselves (props) read `Self` as the trait.
+        std::optional<TypeId> selfMarker;
+
+        // Whether an instantiation of a generic trait has a type of its own, or reads it from its template
+        enum class HeldBy
+        {
+            Instantiation,
+            Template,
+        };
+        // Calls `visit(TypeId&, HeldBy)` on every type in `info`, a TraitInfo or a const one. The bindings name every field, so
+        // a new one doesn't build until it's listed here.
+        template<typename Info, typename Visit>
+        static void forEachType(Info& info, Visit visit);
+    };
+    std::optional<TraitInfo> traitInfo;
+
+    // Luwu Traits (rfcs/classes/traits.md): set on the type the normalizer makes for an intersection of traits (`A & B`), to its traits. One class
+    // can implement several traits, so unlike two unrelated classes, two traits intersect to something inhabited: the
+    // objects of classes implementing all of them. Such a type is a subtype of each trait (it lists them in
+    // `implementedTraits`), has all their members, and a type is a subtype of it when it is a subtype of every one.
+    std::vector<TypeId> traitIntersection;
+
     // True if this ExternType is a generic nominal type instantiation (see LuwuGenericNominals)
     // that still contains an unresolved generic somewhere inside it. Substitution visitors use
     // this to decide whether to descend into it looking for further generics to replace.
@@ -699,6 +947,51 @@ struct ExternType
         std::optional<TableIndexer> indexer
     );
 };
+
+template<typename Info, typename Visit>
+void ExternType::TraitInfo::forEachType(Info& info, Visit visit)
+{
+    auto visitOptional = [&](auto& type, HeldBy holder)
+    {
+        if (type)
+            visit(*type, holder);
+    };
+    auto visitNullable = [&](auto& type, HeldBy holder)
+    {
+        if (type)
+            visit(type, holder);
+    };
+
+    auto& [members, hasParameters, hasAccessSpecifiers, parameters, implementorTrait, neededTypeArguments, implementorClass, needsObject,
+           notOnTraitValues, selfMarker] = info;
+
+    visitOptional(implementorClass, HeldBy::Instantiation);
+    for (auto& [trait, arguments] : neededTypeArguments)
+    {
+        visit(trait, HeldBy::Template);
+        for (auto& argument : arguments)
+            visit(argument, HeldBy::Template);
+    }
+    visitOptional(implementorTrait, HeldBy::Template);
+    visitOptional(selfMarker, HeldBy::Instantiation);
+
+    for (auto& member : members)
+    {
+        auto& [name, kind, placement, modifiers, takesSelf, expectTarget, prop, selfTypes] = member;
+        HeldBy holder = member.hasModifiers(Member::Scoped) ? HeldBy::Instantiation : HeldBy::Template;
+        visitOptional(prop.readTy, holder);
+        visitOptional(prop.writeTy, holder);
+
+        auto& [generic, self, fieldTemplate] = selfTypes;
+        visitNullable(generic, HeldBy::Instantiation);
+        visitNullable(self, HeldBy::Instantiation);
+        visitNullable(fieldTemplate, HeldBy::Instantiation);
+    }
+}
+
+// Luwu Classes (rfcs/classes): "class" or "trait" when `etv` is the type of a class or trait value (written `class<Name>`
+// or `trait<Name>`), and nullptr for anything else, including the objects' type
+const char* nominalValueKind(const ExternType& etv);
 
 // Data required to initialize a user-defined function and its environment
 struct UserDefinedFunctionData
@@ -1117,8 +1410,26 @@ struct BuiltinTypes
 
     // Every nominal-type root, for logic that reasons about the whole extern
     // lattice rather than one type (e.g. the normalizer's top/unknown checks).
-    // These are the parentless extern-type tops: userdata/class/object/vector.
-    std::array<TypeId, 4> nominalRoots() const;
+    // These are the parentless extern-type tops: userdata/class/object/vector, and trait with traits enabled.
+    struct NominalRoots
+    {
+        std::array<TypeId, 5> roots;
+        size_t count;
+
+        const TypeId* begin() const
+        {
+            return roots.data();
+        }
+        const TypeId* end() const
+        {
+            return roots.data() + count;
+        }
+        size_t size() const
+        {
+            return count;
+        }
+    };
+    NominalRoots nominalRoots() const;
 
     friend TypeId makeStringMetatable(NotNull<BuiltinTypes> builtinTypes, SolverMode mode);
     friend void makeVectorMetatable(NotNull<BuiltinTypes> builtinTypes);
@@ -1142,6 +1453,9 @@ public:
     const TypeId externType;
     const TypeId objectType;
     const TypeId classType;
+    // Luwu Traits (rfcs/classes/traits.md): the top of trait values (`trait Name` binds one). It is its own root, not a
+    // `class`: a trait can't be constructed or passed to `class.isinstance`.
+    const TypeId traitType;
     // `vector` is a language primitive that reuses the ExternType representation (fields x/y/z + a
     // metatable). It is its own nominal root (parent/root nullopt); its props/metatable are filled
     // in by makeVectorMetatable during global setup.
@@ -1182,6 +1496,24 @@ const Property* lookupExternTypeProp(const ExternType* cls, const Name& name);
 
 // Whether `cls` is a subclass of `parent`
 bool isSubclass(const ExternType* cls, const ExternType* parent);
+
+// Luwu Traits (rfcs/classes/traits.md): the instantiation of `nominal`'s generic declaration that `cls` is, extends,
+// implements or needs, or nullptr. The caller compares the type arguments, which may differ from `nominal`'s.
+const ExternType* findNominalSupertype(const ExternType* cls, const ExternType* nominal);
+
+// Luwu Traits (rfcs/classes/traits.md): a trait, or an intersection of traits. Two of these may share instances even when neither is a subtype
+// of the other, unlike two classes, which are final.
+bool isTraitLike(const ExternType* ty);
+// Luwu Traits (rfcs/classes/traits.md): whether implementing classes' values implement the trait `trait` too: neither it
+// nor a trait it needs has a member that needs an object (TraitInfo::needsObject)
+bool traitDescribesClassValues(const ExternType* trait);
+// Luwu Traits (rfcs/classes/traits.md): whether the values of traits needing `trait` implement it too: neither it nor a
+// trait it needs has a member those values don't get (TraitInfo::notOnTraitValues)
+bool traitDescribesTraitValues(const ExternType* trait);
+
+// Luwu Traits (rfcs/classes/traits.md): a member of a class or trait type: a field or function on the type itself, or a
+// function in its metatable
+const Property* findNominalMember(const ExternType* type, const Name& name);
 
 Type* asMutable(TypeId ty);
 

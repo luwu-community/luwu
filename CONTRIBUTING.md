@@ -45,12 +45,13 @@ Contributions to this project are expected to follow the existing code style:
 - A function whose parameters don't comfortably fit on one line gets one parameter per line:
 
   ```cpp
-  LuauClass* luaR_newclass(
+  Class* luaR_newclass(
       lua_State* L,
       TString* name,
-      uint32_t numberofinstancemembers,
+      uint32_t fieldcount,
       uint32_t numberofstaticmembers,
-      bool hasmemberdefaults
+      bool hasmemberdefaults,
+      bool istrait
   )
   ```
 
