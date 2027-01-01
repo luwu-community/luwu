@@ -503,12 +503,20 @@ TEST_CASE_FIXTURE(IntegersFixture, "upstream_integer_library_is_gone")
 {
     CheckResult result = check(R"(
         --!strict
-        local i = integer.create(5)
+        local create = integer.create
+        local add = integer.add
+        local lt = integer.lt
     )");
 
-    LUAU_REQUIRE_ERROR_COUNT(1, result);
-    bool namesCreate = toString(result.errors[0]).find("'create'") != std::string::npos;
-    CHECK(namesCreate);
+    // each error names the replacement instead of suggesting a similarly spelled function
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    const char* names[] = {"integer.create", "integer.add", "integer.lt"};
+    for (size_t i = 0; i < 3; i++)
+    {
+        const LuaIntegerUse* use = get<LuaIntegerUse>(result.errors[i]);
+        REQUIRE(use);
+        CHECK_EQ(use->name, names[i]);
+    }
 }
 
 TEST_CASE_FIXTURE(IntegersFixture, "typing_integer_code")
