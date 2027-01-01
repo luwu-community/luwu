@@ -293,6 +293,23 @@ static l_noret cannotbeparsed(lua_State* L, int text, const char* message)
     luaR_raisevariant(L, LUWU_BUILTIN_ERR_CANNOTBEPARSED, 0, text, 1);
 }
 
+// Whether `digits` is a decimal number with a nonzero digit after its point, like `1.5` or `.25`
+static bool isfraction(const char* digits)
+{
+    const char* point = strchr(digits, '.');
+    if (!point)
+        return false;
+
+    const char* fraction = point + 1;
+    size_t wholelen = size_t(point - digits);
+    size_t fractionlen = strlen(fraction);
+    const char* const kDigits = "0123456789";
+    if (strspn(digits, kDigits) != wholelen || strspn(fraction, kDigits) != fractionlen)
+        return false;
+
+    return strspn(fraction, "0") != fractionlen;
+}
+
 // Parses the string at stack `text` and pushes it as an integer. Without a `mode` (-1) the integer has the string's
 // suffix, or is dynamically-sized.
 static void pushparsed(lua_State* L, int text, int mode)
@@ -339,6 +356,14 @@ static void pushparsed(lua_State* L, int text, int mode)
     luaL_pushresult(&digits);
     const char* clean = lua_tostring(L, -1);
 
+    // a fraction raises what casting that number raises
+    double n = 0;
+    if (base == 10 && suffix < 0 && isfraction(clean + (negative ? 1 : 0)) && luaO_str2d(clean, &n))
+    {
+        lua_pushnumber(L, n);
+        luaR_raisefailure(L, LUWU_BUILTIN_ERR_FRACTIONAL, text, lua_gettop(L));
+    }
+
     uint64_t magnitude = 0;
     Luau::ParseIntResult parsed = Luau::parseIntegerMagnitude(clean + (negative ? 1 : 0), base, magnitude);
     if (parsed == Luau::ParseIntResult::Malformed)
@@ -378,12 +403,12 @@ static void pushfromnumber(lua_State* L, int idx, IntegerMode mode)
 {
     double n = lua_tonumber(L, idx);
     if (n != n)
-        invalidargument(L, idx, idx, "NaN isn't an integer");
+        luaR_raisefailure(L, LUWU_BUILTIN_ERR_NAN, idx, idx);
 
     bool fractional = !isinf(n) && n != floor(n);
     if (fractional)
     {
-        luaR_raisevariant(L, LUWU_BUILTIN_ERR_FRACTIONAL, idx, idx, 0);
+        luaR_raisefailure(L, LUWU_BUILTIN_ERR_FRACTIONAL, idx, idx);
     }
 
     TValue result;
@@ -1046,7 +1071,9 @@ static int mode_call(lua_State* L)
 {
     IntegerMode mode = luaZ_checkmode(L, 1);
     luaL_checkany(L, 2);
-    return castto(L, 2, int(mode));
+    // removes the mode so that errors about the value name it argument #1, as the caller passed it
+    lua_remove(L, 1);
+    return castto(L, 1, int(mode));
 }
 
 // `IntegerMode<u8>`, so a printed mode doesn't read like a string

@@ -2444,6 +2444,16 @@ static int nativememberrank(const lua_ClassMember& member)
     return memberplacement(member).isValueOnly() ? 2 : 1;
 }
 
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the class or trait whose statement declares the function `fn`, or NULL.
+// A native class can't take such a function. Its code reads `self` by the slots of the class it was compiled for, and giving it
+// another owner takes away its access to that class's private members.
+static const Class* declaringclass(const TValue* fn)
+{
+    const Closure* cl = clvalue(fn);
+    const Class* owner = cl->isC ? NULL : cl->l.p->ownerclass;
+    return owner && owner->madeby == MadeBy::User ? owner : NULL;
+}
+
 // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): lua_newclass and lua_newtrait
 static void newnativeclass(
     lua_State* L,
@@ -2499,6 +2509,8 @@ static void newnativeclass(
         const TValue* value = L->top - numfunctions + checked++;
         if (!ttisfunction(value))
             nativeclasserror(L, name, luaG_errortext(L, "member '%s' of %s '%s' needs a function, got %s", members[i].name, kind, name, luaT_objtypename(L, value)));
+        if (const Class* owner = declaringclass(value))
+            nativeclasserror(L, name, luaG_errortext(L, "member '%s' of %s '%s' can't be a function of '%s': wrap the function in a C function", members[i].name, kind, name, getstr(owner->name)));
     }
 
     luaC_checkGC(L);
@@ -2783,6 +2795,11 @@ void lua_setqualified(lua_State* L, int idx, int traitidx, const char* name)
         luaG_contracterror(
             L, classdef,
             luaG_errortext(L, "class '%s' implements '%s' with a %s instead of a function", getstr(classdef->name), name, luaT_objtypename(L, L->top - 1))
+        );
+    if (const Class* owner = declaringclass(L->top - 1))
+        luaG_contracterror(
+            L, classdef,
+            luaG_errortext(L, "class '%s' can't implement '%s' with a function of '%s': wrap the function in a C function", getstr(classdef->name), name, getstr(owner->name))
         );
 
     // the class can't construct anything until lua_implementtraits checks this against the trait

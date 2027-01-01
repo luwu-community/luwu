@@ -621,13 +621,16 @@ static l_noret raiseerror(
     const TValue* context,
     const TValue* own,
     int count,
-    bool onpurpose
+    bool onpurpose,
+    bool failure = false
 )
 {
     LUAU_ASSERT(variant >= LUWU_BUILTIN_ERR_FIRST && variant <= LUWU_BUILTIN_ERR_LAST);
     LuwuErrorRecord& record = beginerrorrecord(L, variant, errorframe(L, at));
     record.subkind = subkind;
     record.onpurpose = onpurpose;
+    if (failure)
+        record.blame = LUWU_BLAME_FAILURE;
     adderrorcontext(L, record, context);
     for (int i = 0; i < count; i++)
         adderrorfield(L, record, &own[i]);
@@ -645,6 +648,16 @@ l_noret luaG_raiseerror(
 )
 {
     raiseerror(L, variant, subkind, at, context, own, count, /* onpurpose= */ false);
+}
+
+l_noret luaG_raisefailure(
+    lua_State* L,
+    LuwuBuiltinClass variant,
+    LuwuErrorAt at,
+    const TValue* context
+)
+{
+    raiseerror(L, variant, 0, at, context, NULL, 0, /* onpurpose= */ false, /* failure= */ true);
 }
 
 l_noret luaG_raiseonpurpose(
@@ -692,8 +705,7 @@ static l_noret raisetext(
     throwerrorrecord(L);
 }
 
-// Sets `context` to a context that has only `value`. NULL is no value.
-static void setvaluecontext(lua_State* L, TValue* context, const TValue* value)
+void luaG_setvaluecontext(lua_State* L, TValue* context, const TValue* value)
 {
     for (int i = 0; i < LUWU_CONTEXT__COUNT; i++)
         setnilvalue(&context[i]);
@@ -713,7 +725,7 @@ l_noret luaG_raiseabout(
 )
 {
     TValue context[LUWU_CONTEXT__COUNT];
-    setvaluecontext(L, context, value);
+    luaG_setvaluecontext(L, context, value);
     raisetext(L, at, variant, 0, context, NULL, 0, message);
 }
 
@@ -751,7 +763,7 @@ l_noret luaG_raiseexpected(
 {
     LUAU_ASSERT(variant == LUWU_BUILTIN_ERR_INVALIDVALUE || variant == LUWU_BUILTIN_ERR_INVALIDTYPE);
     TValue context[LUWU_CONTEXT__COUNT];
-    setvaluecontext(L, context, value);
+    luaG_setvaluecontext(L, context, value);
     setsvalue(L, &context[LUWU_CONTEXT_SUBJECT], luaS_new(L, subject));
     TValue own[1];
     setsvalue(L, &own[0], luaS_new(L, expected));
@@ -770,7 +782,7 @@ l_noret luaG_raiseoutofrange(
     TValue given;
     setnvalue(&given, value);
     TValue context[LUWU_CONTEXT__COUNT];
-    setvaluecontext(L, context, &given);
+    luaG_setvaluecontext(L, context, &given);
     TValue own[2];
     setnvalue(&own[0], min);
     setnvalue(&own[1], max);
@@ -787,7 +799,7 @@ l_noret luaG_raisetoolarge(
     TValue given;
     setnvalue(&given, size);
     TValue context[LUWU_CONTEXT__COUNT];
-    setvaluecontext(L, context, &given);
+    luaG_setvaluecontext(L, context, &given);
     raisetext(L, at, LUWU_BUILTIN_ERR_OVERFLOW, 0, context, NULL, 0, message);
 }
 
@@ -1576,7 +1588,7 @@ l_noret luaG_assertionerror(lua_State* L, const TValue* message)
 l_noret luaG_isinstanceerror(lua_State* L, const TValue* classvalue)
 {
     TValue context[LUWU_CONTEXT__COUNT];
-    setvaluecontext(L, context, classvalue);
+    luaG_setvaluecontext(L, context, classvalue);
     setsvalue(L, &context[LUWU_CONTEXT_OPERATION], luaS_newliteral(L, "isinstance"));
     setnvalue(&context[LUWU_CONTEXT_SUBJECT], 2);
     TValue expected;

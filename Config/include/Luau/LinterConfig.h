@@ -109,6 +109,7 @@ struct LintWarning
         Code_NestedShadow = 74,            // Luwu Nested Declarations: a nested class, trait or type named like one outside its body
         Code_RecursiveTag = 75,            // Luwu Tags: a recursive function returning or storing a tag it declares, which is new in each call
         Code_TryTruthiness = 76,           // Luwu: `if try f() then`, which is always true since `Ok` and `Err` are both truthy
+        Code_LuwuOnlyAttribute = 77,       // Luwu: a Luwu-only attribute (`@noinline`) in a `.luau` or `.lua` file
 
         Code__Count
     };
@@ -248,6 +249,7 @@ inline constexpr const char* kWarningNames[] = {
     "NestedShadow",
     "RecursiveTag",
     "TryTruthiness",
+    "LuwuOnlyAttribute",
 };
 // clang-format on
 

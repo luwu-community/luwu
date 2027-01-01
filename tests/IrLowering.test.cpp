@@ -8845,7 +8845,7 @@ bb_fallback_2:
   %17 = LOAD_POINTER R0
   CHECK_STORAGE %17, 64i, bb_fallback_1
   SET_SAVEDPC 2u
-  %20 = INVOKE_FASTCALL 141u, R2, R0, R1, undef, 2i, -1i
+  %20 = INVOKE_FASTCALL 144u, R2, R0, R1, undef, 2i, -1i
   CHECK_FASTCALL_RES %20, bb_fallback_1
   ADJUST_STACK_TO_REG R2, %20
   JUMP bb_3
