@@ -105,6 +105,7 @@ struct LintWarning
         Code_Todo = 70,                    // Luwu: every `todo()` call, to find the code still to write. Off by default.
         Code_NestedShadow = 71,            // Luwu Nested Declarations: a nested class, trait or type named like one outside its body
         Code_TryTruthiness = 72,           // Luwu: `if try f() then`, which is always true since `Ok` and `Err` are both truthy
+        Code_LuwuOnlyAttribute = 73,       // Luwu: a Luwu-only attribute (`@noinline`) in a `.luau` or `.lua` file
 
         Code__Count
     };
@@ -240,6 +241,7 @@ inline constexpr const char* kWarningNames[] = {
     "Todo",
     "NestedShadow",
     "TryTruthiness",
+    "LuwuOnlyAttribute",
 };
 // clang-format on
 
