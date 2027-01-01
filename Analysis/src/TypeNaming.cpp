@@ -1,6 +1,8 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/TypeNaming.h"
 
+#include "Luau/StringUtils.h"
+
 #include "Luau/Scope.h"
 
 #include <cctype>
@@ -51,11 +53,6 @@ bool isUncountable(const std::string& word)
         "physics",  "means",    "offspring", "staff",   "music",    "money",
     };
     return words.count(word) != 0;
-}
-
-bool endsWith(const std::string& s, const std::string& suffix)
-{
-    return s.size() >= suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
 bool isVowel(char c)
