@@ -1,0 +1,185 @@
+--!strict
+--[=[
+    Writes the public C headers from `c_api.luwon`. Needs seal 0.9 or later, cmake, and a C compiler named `cc`.
+
+    seal tools/c_api/main.luwu                  writes the headers, then compiles each one as C and as C++
+    seal tools/c_api/main.luwu check            writes nothing, and fails when a header is out of date
+    seal tools/c_api/main.luwu contracts        lists the functions that have no contract
+    seal tools/c_api/main.luwu import <header>  prints an entry for each declaration c_api.luwon lacks
+]=]
+
+const fs = require("@std/fs")
+const env = require("@std/env")
+const process = require("@std/process")
+const .{ Header, HEADERS, Manifest } = require("./manifest")
+const .{ entries_of } = require("./import")
+const manifest = require("./manifest")
+type Header = manifest.Header
+type Manifest = manifest.Manifest
+
+const TOOLS = script:parent()
+const ROOT = fs.path.join(TOOLS, "..", "..")
+const MANIFEST = fs.path.join(TOOLS, "c_api.luwon")
+--- The code of the headers as they were last generated
+const GENERATED = fs.path.join(TOOLS, "generated.txt")
+const USAGE = "usage: seal tools/c_api/main.luwu [check | contracts | import <header>]"
+
+const function fail(message: string): never
+    print(`c_api: {message}`)
+    process.exit(1)
+end
+
+const function read_manifest(): Manifest
+    const parsed = try Manifest.parse(fs.readfile(MANIFEST))
+    if parsed is Err(err) then
+        const message = tostring(err)
+        fail(`couldn't read c_api.luwon: {string.match(message, "^(.-)\nstack traceback") or message}`)
+    end
+    return parsed:expect("c_api.luwon was read")
+end
+
+const function read_header(header: Header): string
+    return fs.readfile(fs.path.join(ROOT, header.path))
+end
+
+--- The compiler flags for the folders the headers include each other from
+const INCLUDE_FLAGS = {
+    for _, header in HEADERS
+    give `-I{string.match(header.path, "^%w+/include")}`
+}
+
+--- What the compiler says is wrong with the header, compiled as `language`, or nil when it compiles
+const function compile_errors(header: Header, language: string): string?
+    const args = { "-x", language, "-fsyntax-only", "-ICommon/include", header.path }
+    -- appends the include flags to `args`
+    table.move(INCLUDE_FLAGS, 1, #INCLUDE_FLAGS, #args + 1, args)
+    const result = process.run({
+        program = "cc",
+        args = args,
+        cwd = ROOT,
+    })
+    return if result.ok then nil else result.stderr
+end
+
+--- Fails when a header doesn't compile as C or as C++
+const function check_compiles()
+    for
+        _, header in HEADERS
+        when const errors = compile_errors(header, "c") or compile_errors(header, "c++")
+    do
+        fail(`{header.path} doesn't compile:\n{errors}`)
+    end
+end
+
+--- Fails when a function added since the headers were last generated has no contract
+const function check_new_functions(api: Manifest)
+    const generated_before = fs.readfile(GENERATED)
+    for
+        _, func in api:functions()
+        when func.contract == nil
+        when not generated_before:contains(` {func.name}(`)
+    do
+        fail(`{func.name} is new, so it needs a contract. Read its implementation and list what callers have to know, `
+            .. "or write 'contract = {}' when there's nothing.")
+    end
+end
+
+--- Records the code of the headers because the build check can't run seal
+const function record_code()
+    const paths = {
+        for _, header in HEADERS
+        give header.path
+    }
+    const result = process.run({
+        program = "cmake",
+        args = { `-DRECORD={table.concat(paths, ";")}`, "-P", "tools/c_api/check.cmake" },
+        cwd = ROOT,
+    })
+    if not result.ok then
+        fail(`couldn't record the headers for the build check:\n{result.stderr}`)
+    end
+end
+
+const function print_unchecked_count(api: Manifest)
+    const functions = api:functions()
+    const unchecked = {
+        for _, func in functions
+        when func.contract == nil
+        give func
+    }
+    print(`c_api: {#unchecked} of {#functions} functions have no contract`)
+end
+
+const function generate()
+    const api = read_manifest()
+    check_new_functions(api)
+    for _, header in HEADERS do
+        const text = api:render(header)
+        if read_header(header) ~= text then
+            fs.writefile(fs.path.join(ROOT, header.path), text)
+            print(`c_api: wrote {header.path}`)
+        end
+    end
+    record_code()
+    check_compiles()
+    print_unchecked_count(api)
+end
+
+const function check()
+    const api = read_manifest()
+    for _, header in HEADERS do
+        const up_to_date = read_header(header) == api:render(header)
+        if not up_to_date then
+            fail(`{header.path} doesn't match c_api.luwon. Change c_api.luwon, then run: seal tools/c_api/main.luwu`)
+        end
+    end
+    check_compiles()
+    print_unchecked_count(api)
+end
+
+const function list_contracts()
+    const api = read_manifest()
+    for _, func in api:functions() when func.contract == nil do
+        print(`{func.header}: {func.name}`)
+    end
+    print_unchecked_count(api)
+end
+
+--- Prints an entry for each declaration of `header` that c_api.luwon doesn't have
+const function print_new_entries(header: Header)
+    const text = read_manifest():name_pointers(header, read_header(header))
+    const known = fs.readfile(MANIFEST)
+    for
+        _, entry in entries_of(header, text)
+        -- compares the fields before the contract. The file's entry can have a longer contract.
+        when const fields = string.match(entry, "^(.-\n)        contract = ") or string.match(entry, "^(.*)    },\n$") or entry
+        when not known:contains(fields)
+    do
+        print(entry)
+    end
+end
+
+const function import(name: string)
+    for _, header in HEADERS when header.name == name do
+        return print_new_entries(header)
+    end
+
+    const names = {
+        for _, header in HEADERS
+        give header.name
+    }
+    fail(`there's no header called '{name}'. The headers are {table.concat(names, ", ")}.`)
+end
+
+const .(command, argument) = .(env.args[1], env.args[2])
+if command == nil then
+    generate()
+elseif command == "check" then
+    check()
+elseif command == "contracts" then
+    list_contracts()
+elseif command == "import" and argument then
+    import(argument)
+else
+    fail(USAGE)
+end
