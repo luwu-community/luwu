@@ -684,12 +684,14 @@ private:
         std::optional<TypeId> expectedType
     );
 
-    void visitLValue(const ScopePtr& scope, AstExpr* expr, TypeId rhsType);
     std::optional<TypeId> expectedTypeOfAssignedBundle(const ScopePtr& scope, AstExpr* target, AstExpr* value);
+    // `deprecatedInfo` is the `@deprecated` attribute above the assignment. It applies to the assigned property.
+    using DeprecatedInfoPtr = std::shared_ptr<const AstAttr::DeprecatedInfo>;
+    void visitLValue(const ScopePtr& scope, AstExpr* expr, TypeId rhsType, const DeprecatedInfoPtr& deprecatedInfo = nullptr);
     void visitLValue(const ScopePtr& scope, AstExprLocal* local, TypeId rhsType);
     void visitLValue(const ScopePtr& scope, AstExprGlobal* global, TypeId rhsType);
-    void visitLValue(const ScopePtr& scope, AstExprIndexName* expr, TypeId rhsType);
-    void visitLValue(const ScopePtr& scope, AstExprIndexExpr* indexExpr, TypeId rhsType);
+    void visitLValue(const ScopePtr& scope, AstExprIndexName* expr, TypeId rhsType, const DeprecatedInfoPtr& deprecatedInfo = nullptr);
+    void visitLValue(const ScopePtr& scope, AstExprIndexExpr* indexExpr, TypeId rhsType, const DeprecatedInfoPtr& deprecatedInfo = nullptr);
 
     struct FunctionSignature
     {

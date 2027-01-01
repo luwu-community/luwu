@@ -1896,6 +1896,21 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 continue;
             }
 
+            // The attributes are kept, and the field behaves as if they were written before `const`.
+            const Lexeme::Type afterWord = lexer.lookahead().type;
+            if (word == "const" && FFlag::LuwuAttributesEverywhere && (afterWord == Lexeme::Attribute || afterWord == Lexeme::AttributeOpen))
+            {
+                written.push_back({WrittenClassModifier::Const, "const", location});
+                if (!constLocation)
+                    constLocation = location;
+
+                nextLexeme();
+                report(lexer.current().location, "Attributes on a %s field must be written before 'const'", kind);
+                AstArray<AstAttr*> after = parseAttributes(AstAttr::Context::ClassMember, FFlag::LuauCstAttr ? &cstAttrLists : nullptr);
+                attributes = concatAttributes(attributes, after);
+                continue;
+            }
+
             // The remaining modifiers can't be followed by an attribute
             bool nameOrFunctionFollows =
                 lexer.lookahead().type == Lexeme::Name || lexer.lookahead().type == Lexeme::ReservedFunction || localFollows();
@@ -3300,10 +3315,7 @@ AstDeclaredExternTypeProperty Parser::parseDeclaredExternTypeMethod(const AstArr
     Location varargLocation;
     AstTypePack* varargAnnotation = nullptr;
     if (lexer.current().type != ')')
-    {
-        DeclaredParameters declaredParameters(*this);
-        std::tie(vararg, varargLocation, varargAnnotation) = parseBindingList(args, /* allowDot3 */ true, /* allowDefault= */ false);
-    }
+        std::tie(vararg, varargLocation, varargAnnotation) = parseDeclaredParameters(args);
 
     expectMatchAndConsume(')', matchParen);
 
@@ -3314,6 +3326,7 @@ AstDeclaredExternTypeProperty Parser::parseDeclaredExternTypeMethod(const AstArr
 
     TempVector<AstType*> vars(scratchType);
     TempVector<std::optional<AstArgumentName>> varNames(scratchOptArgName);
+    std::vector<AstArray<AstAttr*>> parameterAttributes;
 
     if (args.size() == 0 || args[0].name.name != "self" || args[0].annotation != nullptr)
     {
@@ -3326,6 +3339,7 @@ AstDeclaredExternTypeProperty Parser::parseDeclaredExternTypeMethod(const AstArr
     for (size_t i = 1; i < args.size(); ++i)
     {
         varNames.push_back(AstArgumentName{args[i].name.name, args[i].name.location});
+        parameterAttributes.push_back(args[i].attributes);
 
         if (args[i].annotation)
             vars.push_back(args[i].annotation);
@@ -3336,9 +3350,10 @@ AstDeclaredExternTypeProperty Parser::parseDeclaredExternTypeMethod(const AstArr
     if (vararg && !varargAnnotation)
         report(start, "All declaration parameters aside from 'self' must be annotated");
 
-    AstType* fnType = allocator.alloc<AstTypeFunction>(
+    AstTypeFunction* fnType = allocator.alloc<AstTypeFunction>(
         Location(start, end), attributes, generics, genericPacks, AstTypeList{copy(vars), varargAnnotation}, copy(varNames), retTypes
     );
+    fnType->argAttributes = copy(parameterAttributes.data(), parameterAttributes.size());
 
     return AstDeclaredExternTypeProperty{fnName.name, fnName.location, fnType, true, Location(start, end)};
 }
@@ -3504,10 +3519,7 @@ AstStat* Parser::parseDeclaration(const Location& start, const AstArray<AstAttr*
         AstTypePack* varargAnnotation = nullptr;
 
         if (lexer.current().type != ')')
-        {
-            DeclaredParameters declaredParameters(*this);
-            std::tie(vararg, varargLocation, varargAnnotation) = parseBindingList(args, /* allowDot3= */ true, /* allowDefault= */ false);
-        }
+            std::tie(vararg, varargLocation, varargAnnotation) = parseDeclaredParameters(args);
 
         expectMatchAndConsume(')', matchParen);
 
@@ -3521,6 +3533,7 @@ AstStat* Parser::parseDeclaration(const Location& start, const AstArray<AstAttr*
 
         TempVector<AstType*> vars(scratchType);
         TempVector<AstArgumentName> varNames(scratchArgName);
+        std::vector<AstArray<AstAttr*>> parameterAttributes;
 
         // Luwu Declare Statements (rfcs/declare-statements.md): a declared *value* may leave its types out, so an
         // untyped parameter is `any` and an untyped `...` is `...any`. Upstream requires every parameter's type.
@@ -3537,6 +3550,7 @@ AstStat* Parser::parseDeclaration(const Location& start, const AstArray<AstAttr*
 
             vars.push_back(annotation);
             varNames.push_back({args[i].name.name, args[i].name.location});
+            parameterAttributes.push_back(args[i].attributes);
         }
 
         if (vararg && !varargAnnotation)
@@ -3549,7 +3563,7 @@ AstStat* Parser::parseDeclaration(const Location& start, const AstArray<AstAttr*
 
         checkDuplicateDeclaration(globalName);
 
-        return allocator.alloc<AstStatDeclareFunction>(
+        AstStatDeclareFunction* declaration = allocator.alloc<AstStatDeclareFunction>(
             Location(start, end),
             attributes,
             globalName.name,
@@ -3564,6 +3578,8 @@ AstStat* Parser::parseDeclaration(const Location& start, const AstArray<AstAttr*
             start,
             functionLocation
         );
+        declaration->paramAttributes = copy(parameterAttributes.data(), parameterAttributes.size());
+        return declaration;
     }
     // When FFlag::LuauAllowGlobalDeclarationToBeCalledClass is set, `declare class : T` is parsed as a
     // global variable declaration whose name is `class`, not as a malformed class declaration. This allows

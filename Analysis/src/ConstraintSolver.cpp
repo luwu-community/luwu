@@ -996,7 +996,11 @@ bool ConstraintSolver::tryDispatch(NotNull<const Constraint> constraint, bool fo
     else if (auto spc = get<HasIndexerConstraint>(*constraint))
         success = tryDispatch(*spc, constraint);
     else if (auto uc = get<AssignPropConstraint>(*constraint))
+    {
         success = tryDispatch(*uc, constraint);
+        if (success && uc->deprecatedInfo)
+            deprecateAssignedProperty(*uc);
+    }
     else if (auto uc = get<AssignIndexConstraint>(*constraint))
         success = tryDispatch(*uc, constraint);
     else if (auto uc = get<UnpackConstraint>(*constraint))
@@ -2826,6 +2830,21 @@ bool ConstraintSolver::tryDispatch(const HasIndexerConstraint& c, NotNull<const 
         unblock(subjectType, Location{});
 
     return result;
+}
+
+void ConstraintSolver::deprecateAssignedProperty(const AssignPropConstraint& c)
+{
+    TypeId assigned = follow(c.lhsType);
+    if (const MetatableType* metatable = get<MetatableType>(assigned))
+        assigned = follow(metatable->table);
+
+    // Changes only a table that is still being built. Every value annotated with a declared type shares that type.
+    TableType* table = getMutable<TableType>(assigned);
+    if (!table || table->state != TableState::Unsealed || assigned->owningArena != arena)
+        return;
+
+    if (auto prop = table->props.find(c.propName); prop != table->props.end())
+        applyDeprecation(prop->second, *c.deprecatedInfo);
 }
 
 bool ConstraintSolver::tryDispatch(const AssignPropConstraint& c, NotNull<const Constraint> constraint)
