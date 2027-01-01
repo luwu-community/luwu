@@ -5186,7 +5186,7 @@ TEST_CASE("ClassMembers")
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuTraits, true},
         {FFlag::LuwuNonePrimitive, true},
-        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuBundles, false},
         {FFlag::DebugLuwuTryExpressions, true},
         {FFlag::LuwuDefaultArguments, true},
         {FFlag::DebugLuwuNestedDeclarations, true},
@@ -5198,6 +5198,21 @@ TEST_CASE("ClassMembers")
     luwu_CompileOptions optimized = defaultOptions();
     optimized.optimizationLevel = 2;
     runConformance("class_members.luwu", setcatchbugs, nullptr, nullptr, &optimized);
+}
+
+// Luwu class reflection (rfcs/classes) of Luwu bundles, which have members only when the `bundle` library is on
+TEST_CASE("ClassMembersOfBundles")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    runConformance("class_members_bundles.luwu");
 }
 
 TEST_CASE("Traits")
@@ -8588,7 +8603,6 @@ TEST_CASE("ClassMembersCApi")
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuTraits, true},
         {FFlag::LuwuNonePrimitive, true},
-        {FFlag::DebugLuwuBundles, true},
         {FFlag::DebugLuwuTryExpressions, true},
         {FFlag::DebugLuwuNestedDeclarations, true},
     };

@@ -17,7 +17,6 @@
 #include "Luau/Common.h"
 
 LUAU_FASTFLAG(LuwuNonePrimitive)
-LUAU_FASTFLAG(DebugLuwuBundles)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 
@@ -1202,9 +1201,9 @@ int luaopen_class(lua_State* L)
 {
     luaL_register(L, LUA_CLASSLIBNAME, classlib);
 
-    // Luwu class reflection (rfcs/classes): a class.Member's modifiers are a bundle and its value an option. The class
+    // Luwu class reflection (rfcs/classes): a class.Member's value is an option, and errors are Error variants. The class
     // is named ClassMember and exposed as class.Member, so the library's name doesn't stutter.
-    if (FFlag::DebugLuwuBundles && FFlag::DebugLuwuTryExpressions && FFlag::LuwuNonePrimitive)
+    if (FFlag::DebugLuwuTryExpressions && FFlag::LuwuNonePrimitive)
     {
         Class* classmember =
             luaR_newbuiltinclass(L, "ClassMember", kClassMemberMembers, int(sizeof(kClassMemberMembers) / sizeof(kClassMemberMembers[0])), classmember_init);

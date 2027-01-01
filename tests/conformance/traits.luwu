@@ -447,7 +447,8 @@ end
 
 assert(Head("h1"):all() == "h1h2t1t2")
 
-do
+-- with class reflection on, `class.fields` gives a list instead (class_members.luwu)
+if not class.Member then
     local fields = class.fields(Head("x"))
     assert(fields.h1 == "x" and fields.h2 == "h2" and fields.t1 == "t1" and fields.t2 == "t2")
 end
@@ -1854,9 +1855,11 @@ do
         assert(Tallied.read(Tallied) == true and Tallied.read(c) == false)
     end
 
-    -- `class.fields` lists the public object fields
-    local fields = class.fields(c)
-    assert(fields.count == 7 and fields.__ok == nil)
+    -- `class.fields` lists the public object fields. With class reflection on, it gives a list of class.Member.
+    if not class.Member then
+        local fields = class.fields(c)
+        assert(fields.count == 7 and fields.__ok == nil)
+    end
 end
 
 -- a shared `__ok` is read through objects and written through the class

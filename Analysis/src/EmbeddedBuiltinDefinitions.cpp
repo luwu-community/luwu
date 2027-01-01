@@ -1105,7 +1105,7 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
 
 bool classReflectionEnabled()
 {
-    return FFlag::LuwuTraits && FFlag::DebugLuwuBundles && resultLibraryEnabled();
+    return FFlag::LuwuTraits && resultLibraryEnabled();
 }
 
 std::string getErrorDefinitionSource()

@@ -179,38 +179,6 @@ expectfail("const field", "const", function()
     x.name = "z"
 end)
 
--- a bundle's positions are public const fields named "1" to "n"
-local b = bundle.pack(5, "s", nil)
-local positions = class.fields(b)
-assert(#positions == 3 and table.isfrozen(positions))
-assert(positions[1].name == "1" and positions[3].name == "3")
-assert(positions[2].position == 2 and positions[2]:is("public", "field", "const") and positions[2].visibility == "public")
-assert(positions[1].value:get() == 5 and positions[3].value ~= none and positions[3].value:get() == nil)
-assert(positions[2]:get(b) == "s" and positions[2]:get(bundle.pack(1, 2, 3)) == 2)
-assert(tostring(positions[1]) == "public const 1 = 5" and tostring(positions[2]) == 'public const 2 = "s"')
-assert(class.member(b, "2").value:get() == "s" and class.member(b, 2).position == 2)
-assert(#class.fields(bundle.pack()) == 0)
-
--- through a bundle class, a position has no value, and members are made once
-local Bundle3 = class.of(b)
-assert(#class.fields(Bundle3) == 3 and class.fields(Bundle3)[1].value == none)
-assert(class.fields(Bundle3) == class.fields(Bundle3) and class.member(Bundle3, "1") == class.fields(Bundle3)[1])
-assert(tostring(class.member(Bundle3, "1")) == "public const 1")
-
--- a bundle's methods are still members, and positions past its size aren't
-assert(class.member(b, "sub").value:get() ~= nil)
-expectfail("position past the size", "has no member '4'", class.member, b, "4")
-expectfail("position zero", "has no member '0'", class.member, b, "0")
-expectfail("leading zero", "has no member '01'", class.member, b, "01")
-
--- BigBundle's size is its object's: through the class it has no positions
-local big = bundle.pack(1, 2, 3, 4, 5, 6, 7, 8)
-assert(#class.fields(big) == 8 and class.fields(big)[8].value:get() == 8)
-assert(#class.fields(class.of(big)) == 0)
-local eighth = class.member(big, "8")
-assert(eighth:get(bundle.pack(9, 9, 9, 9, 9, 9, 9, 10)) == 10)
-expectfail("position past a smaller BigBundle", "out of range", eighth.get, eighth, bundle.pack(1, 2, 3, 4, 5, 6, 7))
-
 --- Luwu opaque values: nothing reflects on an opaque class or its objects
 class Sealed implements class.Opaque
     public label = "sealed"
@@ -280,7 +248,7 @@ assert(tostring(class.member(Npc, "hp")) == "public hp")
 -- a member's placement is `own`, `static`, or `shared`. Any other placement is an `inherit(...)` pattern.
 assert(class.member(Npc, "make").placement == "static" and class.member(Npc, "max").placement == "shared")
 assert(class.member(Npc, "wave").placement == "inherit(objects)" and class.member(Npc, "hp").placement == "inherit(objects)")
-assert(points.placement == "own" and class.member(bundle.pack(1), "1").placement == "inherit(objects)")
+assert(points.placement == "own")
 
 --- member:is(...) is true when all of its words describe the member
 trait Limits
@@ -301,7 +269,6 @@ assert(most:is("inherit(classes & own)") and most:is("static", "inherit(classes 
 assert(points:is("own") and points:is("inherit(own)") and not points:is("static"))
 assert(class.member(Npc, "heal"):is("shared") and class.member(Npc, "heal"):is("inherit(own & classes & objects)"))
 assert(class.member(Npc, "hp"):is("inherit(objects)", "field") and class.member(Npc, "wave"):is("inherit(objects)", "function"))
-assert(class.member(bundle.pack(1), "1"):is("inherit(objects)", "const"))
 
 trait Reaching
     inherit(classes & traits) limit = 1
@@ -478,10 +445,6 @@ assert(Secretive():listallthroughclass() ~= class.members(Secretive))
 assert(class.members(Npc) == class.members(Npc) and table.isfrozen(class.members(Npc("b"))))
 assert(class.members(Npc("c"))[1].value:get() == "c")
 assert(class.members(Npc)[1] == class.member(Npc, "name"))
-
--- a bundle lists its positions, then its methods
-local pair = class.members(bundle.pack(1, 2))
-assert(pair[1].name == "1" and pair[2].name == "2" and pair[3].kind == "function")
 
 expectfail("members of an opaque class", "can't list the members of class 'Sealed': it's opaque", class.members, Sealed)
 collectgarbage()
@@ -736,7 +699,6 @@ assert(readby(Contract, "traits") == "step everywhere")
 assert(readby(Contract, "objects", "classes") == "run stop helper limit everywhere")
 assert(readby(Contract, "objects", "traits") == "step everywhere")
 assert(not class.member(Contract, "NAME"):on("objects") and not class.member(Contract, "NAME"):on("traits"))
-assert(class.member(bundle.pack(1), "1"):on("objects") and not class.member(bundle.pack(1), "1"):on("classes"))
 
 -- a class's member on the class value is there for `classes`, whichever keyword placed it
 assert(class.member(Placed, "a"):on("classes") and class.member(Placed, "b"):on("classes") and not class.member(Placed, "b"):on("objects"))

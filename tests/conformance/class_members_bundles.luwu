@@ -1,0 +1,53 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+-- Luwu class reflection (rfcs/classes) of bundles: each position is a member
+--!nocheck
+print("testing class members of bundles")
+
+const function expectfail(title, expected, f, ...)
+    const ok, err = pcall(f, ...)
+    assert(not ok, `{title}: succeeded`)
+    assert(string.find(tostring(err), expected, 1, true), `{title} expected:\n\t{expected}\nActual:\n\t{err}`)
+end
+
+-- a bundle's positions are public const fields named "1" to "n"
+const b = bundle.pack(5, "s", nil)
+const positions = class.fields(b)
+assert(#positions == 3 and table.isfrozen(positions))
+assert(positions[1].name == "1" and positions[3].name == "3")
+assert(positions[2].position == 2 and positions[2]:is("public", "field", "const") and positions[2].visibility == "public")
+assert(positions[1].value:get() == 5 and positions[3].value ~= none and positions[3].value:get() == nil)
+assert(positions[2]:get(b) == "s" and positions[2]:get(bundle.pack(1, 2, 3)) == 2)
+assert(tostring(positions[1]) == "public const 1 = 5" and tostring(positions[2]) == 'public const 2 = "s"')
+assert(class.member(b, "2").value:get() == "s" and class.member(b, 2).position == 2)
+assert(#class.fields(bundle.pack()) == 0)
+
+-- through a bundle class, a position has no value, and members are made once
+const Bundle3 = class.of(b)
+assert(#class.fields(Bundle3) == 3 and class.fields(Bundle3)[1].value == none)
+assert(class.fields(Bundle3) == class.fields(Bundle3) and class.member(Bundle3, "1") == class.fields(Bundle3)[1])
+assert(tostring(class.member(Bundle3, "1")) == "public const 1")
+
+-- a bundle's methods are still members, and positions past its size aren't
+assert(class.member(b, "sub").value:get() ~= nil)
+expectfail("position past the size", "has no member '4'", class.member, b, "4")
+expectfail("position zero", "has no member '0'", class.member, b, "0")
+expectfail("leading zero", "has no member '01'", class.member, b, "01")
+
+-- BigBundle's size is its object's: through the class it has no positions
+const big = bundle.pack(1, 2, 3, 4, 5, 6, 7, 8)
+assert(#class.fields(big) == 8 and class.fields(big)[8].value:get() == 8)
+assert(#class.fields(class.of(big)) == 0)
+const eighth = class.member(big, "8")
+assert(eighth:get(bundle.pack(9, 9, 9, 9, 9, 9, 9, 10)) == 10)
+expectfail("position past a smaller BigBundle", "out of range", eighth.get, eighth, bundle.pack(1, 2, 3, 4, 5, 6, 7))
+
+-- a bundle lists its positions, then its methods
+const pair = class.members(bundle.pack(1, 2))
+assert(pair[1].name == "1" and pair[2].name == "2" and pair[3].kind == "function")
+
+-- a position is read through the bundle and can't be changed
+const first = class.member(bundle.pack(1), "1")
+assert(first.placement == "inherit(objects)" and first:is("inherit(objects)", "const"))
+assert(first:on("objects") and not first:on("classes"))
+
+return "OK"
