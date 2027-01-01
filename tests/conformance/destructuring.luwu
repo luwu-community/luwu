@@ -297,15 +297,15 @@ do
     fails(function()
         const .(q) = Pod { x = 1 }
         return q
-    end, "can't destructure an object of class 'Pod' positionally: 'Pod' has no primary constructor")
+    end, "can't destructure an object of class 'Pod' positionally: 'Pod' has no positions")
     fails(function()
         const .(q) = Custom(1)
         return q
-    end, "'Custom' has no primary constructor")
+    end, "'Custom' has no positions")
     fails(function()
         const .(n, a, extra) = Tabby("Taz", 12)
         return extra
-    end, "can't destructure an object of class 'Tabby' at position 3: its primary constructor has 2 parameters")
+    end, "can't destructure an object of class 'Tabby' at position 3: it has 2 positions")
     fails(function()
         const .(l, s) = Key("a", "b")
         return s

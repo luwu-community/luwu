@@ -2071,22 +2071,72 @@ const lua_compat = {
     Function {
         name = "lua_getpositionalcount",
         docs = [[
-            Luwu Destructuring (rfcs/destructuring.md): the number of positions of the class or object at `idx`, its primary
-            constructor's parameters, which `.(a, b)` destructures; -1 for a class without a primary constructor or any other value
+            Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the number of positions of
+            the object, class or trait at `idx`, which `.(a, b)` destructures: an object's are its class's object positions, and a
+            class or trait value's are its own (`static position(1) x`). 0 for a class or object without positions, -1 for any other
+            value. This function and the four after it raise for builtin classes, like lua_getfieldcount.
         ]],
         params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
         returns = c.int,
-        contract = { index_in_frame },
+        contract = { index_in_frame, Raises("the value at `idx` is a builtin class or an object of one") },
     },
     Function {
-        name = "lua_getpositionalslot",
+        name = "lua_getpositionalname",
         docs = [[
-            Luwu Destructuring (rfcs/destructuring.md): the member slot, counted from 1, of position `position` (from 1) of the class
-            or object at `idx`; 0 when it has no such position
+            Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): pushes the name of the field
+            at position `position` (from 1) of the object, class or trait at `idx` ("1" for a numerical field) and returns 1, or pushes
+            nothing and returns 0 when it has no such position
         ]],
         params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("position", c.int) },
         returns = c.int,
-        contract = { index_in_frame },
+        contract = {
+            index_in_frame,
+            Precondition("the stack has room for one more value"),
+            Pushes("a string, unless it returns 0"),
+            Raises("the value at `idx` is a builtin class or an object of one"),
+        },
+    },
+    Function {
+        name = "lua_getposition",
+        docs = [[
+            Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): pushes the value at position
+            `position` (from 1) of the object, class or trait at `idx`, like `obj.1`, and returns its type, or pushes nothing and
+            returns LUA_TNONE when it has no such position. Like every C read, it ignores `private`.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("position", c.int) },
+        returns = c.int,
+        contract = {
+            index_in_frame,
+            Precondition("the stack has room for one more value"),
+            Pushes("the field's value, unless it returns LUA_TNONE"),
+            Raises("the value at `idx` is a builtin class or an object of one"),
+        },
+    },
+    Function {
+        name = "lua_getconstructorcount",
+        docs = [[
+            Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the number of parameters of
+            the primary constructor of the class or object at `idx`; -1 without a primary constructor or for any other value
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = { index_in_frame, Raises("the value at `idx` is a builtin class or an object of one") },
+    },
+    Function {
+        name = "lua_getconstructorname",
+        docs = [[
+            Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): pushes the name of the field
+            that parameter `param` (from 1) of the primary constructor fills and returns 1, or pushes nothing and returns 0 when
+            there's no such parameter
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("param", c.int) },
+        returns = c.int,
+        contract = {
+            index_in_frame,
+            Precondition("the stack has room for one more value"),
+            Pushes("a string, unless it returns 0"),
+            Raises("the value at `idx` is a builtin class or an object of one"),
+        },
     },
     Function {
         name = "lua_setclassopaque",
@@ -2279,6 +2329,10 @@ const lua_compat = {
             {
                 const char* name;
                 int flags; // LUA_CLASSMEMBER_*
+                // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the field's position, 1 to
+                // 254, read only when `flags` has LUA_CLASSMEMBER_POSITIONAL. Which values read it follows the field's placement, as
+                // in a class body.
+                int position;
             } lua_ClassMember;
         ]],
     },
@@ -2346,6 +2400,10 @@ const lua_compat = {
     Macro {
         docs = [[ traits only: each trait that needs this one, which gets the member as OWN ]],
         code = [[ #define LUA_CLASSMEMBER_TRAITS (1 << 12) ]],
+    },
+    Macro {
+        docs = [[ a field with a position (`position(n) name`), in lua_ClassMember::position ]],
+        code = [[ #define LUA_CLASSMEMBER_POSITIONAL (1 << 13) ]],
     },
     Macro {
         docs = [[ the placements the language spells with a keyword ]],

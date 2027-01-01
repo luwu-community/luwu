@@ -1,0 +1,24 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+print("testing positional writes to bundles")
+
+local function refuses(target: unknown, position: number, write: () -> ())
+    local raised = debug.rescue(write).error
+    assert(class.isinstance(raised, Error.ReadOnly), tostring(raised))
+    assert(raised.target == target)
+
+    local message = `a bundle can't be changed; b:with({position}, value) makes a copy with that position replaced`
+    assert(string.find(tostring(raised), message, 1, true), tostring(raised))
+end
+
+local small = bundle.pack(10, 20)
+refuses(small, 1, function() small.1 = 5 end)
+refuses(small, 2, function() small.2 = 5 end)
+-- `small.9 = 5` and `small[9] = 5` raise the same error, even though the bundle has only two values
+refuses(small, 9, function() small.9 = 5 end)
+assert(small[1] == 10 and small[2] == 20)
+
+local big = bundle.pack(1, 2, 3, 4, 5, 6, 7, 8)
+refuses(big, 1, function() big.1 = 5 end)
+refuses(big, 8, function() big.8 = 5 end)
+
+return "OK"
