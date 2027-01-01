@@ -447,7 +447,8 @@ end
 
 assert(Head("h1"):all() == "h1h2t1t2")
 
-do
+-- with class reflection on, `class.fields` gives a list instead (class_members.luwu)
+if not class.Member then
     local fields = class.fields(Head("x"))
     assert(fields.h1 == "x" and fields.h2 == "h2" and fields.t1 == "t1" and fields.t2 == "t2")
 end
@@ -1854,9 +1855,11 @@ do
         assert(Tallied.read(Tallied) == true and Tallied.read(c) == false)
     end
 
-    -- `class.fields` lists the public object fields
-    local fields = class.fields(c)
-    assert(fields.count == 7 and fields.__ok == nil)
+    -- `class.fields` lists the public object fields. With class reflection on, it gives a list of class.Member.
+    if not class.Member then
+        local fields = class.fields(c)
+        assert(fields.count == 7 and fields.__ok == nil)
+    end
 end
 
 -- a shared `__ok` is read through objects and written through the class
@@ -1990,6 +1993,8 @@ do
     fails("trait T scoped x = 1 end class C implements T T.y = 2 end", "trait 'T' has no scoped field 'y' for class 'C' to set")
     fails("trait T scoped function f(self) end end class C implements T T.f = 2 end", "trait 'T' has no scoped field 'f' for class 'C' to set")
     fails("trait T scoped x = 1 end class C implements T function T.x(self) end end", "'x' is a scoped field of trait 'T': write 'T.x = value'")
+    fails("trait T end trait C needs T function T.f() end end", "trait 'T' has no function 'f' for trait 'C' to implement")
+    fails("trait T x = 1 end trait C needs T function T.x() end end", "trait 'T' has no function 'x' for trait 'C' to implement")
 end
 
 -- a scoped field has a value in each object unless it's `scoped shared` or `scoped static`, and is written qualified

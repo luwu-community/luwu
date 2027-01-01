@@ -274,6 +274,9 @@ struct FunctionArgument
 {
     Name name;
     Location location;
+    // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): the parameter's `@deprecated` attribute, or
+    // null without one.
+    std::shared_ptr<const AstAttr::DeprecatedInfo> deprecatedInfo = nullptr;
 };
 
 struct FunctionDefinition
@@ -479,6 +482,9 @@ struct TableIndexer
     TypeId indexType;
     TypeId indexResultType;
     bool isReadOnly = false;
+    // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): the indexer's `@deprecated` attribute, or
+    // null without one.
+    std::shared_ptr<const AstAttr::DeprecatedInfo> deprecatedInfo = nullptr;
 };
 
 struct Property
@@ -497,6 +503,9 @@ struct Property
 
     bool deprecated = false;
     std::string deprecatedSuggestion;
+    // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): the `reason` of a `@deprecated` attribute, or
+    // null without one. A pointer because almost no property has a reason.
+    std::shared_ptr<const std::string> deprecatedReason;
 
     // Luwu Classes (rfcs/classes): true if this property was declared `private` on a class.
     // Private members may only be accessed from within the class's own definition block.
@@ -1341,6 +1350,10 @@ struct TypeFun
     // so copies in other modules keep it. Unset, it's the module whose scope holds this TypeFun.
     std::optional<ModuleName> definitionModuleName;
 
+    // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): the `@deprecated` on the type or class
+    // this names, null without one. Modules that import the type read it from here.
+    std::shared_ptr<const AstAttr::DeprecatedInfo> deprecatedInfo;
+
     TypeFun() = default;
 
     explicit TypeFun(TypeId ty)
@@ -1779,6 +1792,8 @@ std::vector<TypeId> filterMap(TypeId type, TypeIdPredicate predicate);
 // Any classes which derive from this type will have typeof return this type.
 inline constexpr char kTypeofRootTag[] = "typeofRoot";
 
+// Marks a generic class whose type arguments are covariant because its objects can't be changed (`class.Member`)
+inline constexpr char kCovariantArgumentsTagName[] = "covariantArguments";
 void attachTag(TypeId ty, const std::string& tagName);
 void attachTag(Property& prop, const std::string& tagName);
 

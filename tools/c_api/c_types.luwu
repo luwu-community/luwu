@@ -71,31 +71,28 @@ export enum c needs CType, serialization.Luwon
     tag RequireConfiguration, RequireConfigurationInit
 
     --- A pointer to a value the function may write to
-    tag class Ptr(to: CType)
-        function format(self, style: Style): string
-            return if style == "c" then `{self.to:format(style)}*` else `*mut {self.to:format(style)}`
-        end
-    end
-
+    tag Ptr(to: CType)
     --- A pointer to a value the function only reads
-    tag class ConstPtr(to: CType)
-        function format(self, style: Style): string
-            return if style == "c" then `{const_type(self.to)}*` else `*const {self.to:format(style)}`
-        end
-    end
-
+    tag ConstPtr(to: CType)
     --- An array parameter whose items the function only reads, such as `const char* const names[]`
-    tag class ConstArray(of: CType)
-        function format(self, style: Style): string
-            return if style == "c" then `{const_type(self.of)}*` else `*const {self.of:format(style)}`
-        end
+    tag ConstArray(of: CType)
 
-        function declare(self, name: string): string
+    function declare(self, name: string): string
+        if self is c.ConstArray then
             return `{const_type(self.of)} {name}[]`
         end
+        return `{self:format("c")} {name}`
     end
 
     function format(self, style: Style): string
+        if self is c.Ptr then
+            return if style == "c" then `{self.to:format(style)}*` else `*mut {self.to:format(style)}`
+        elseif self is c.ConstPtr then
+            return if style == "c" then `{const_type(self.to)}*` else `*const {self.to:format(style)}`
+        elseif self is c.ConstArray then
+            return if style == "c" then `{const_type(self.of)}*` else `*const {self.of:format(style)}`
+        end
+
         -- a variant's text is its path: `c.int`
         const path = tostring(self)
         const name = string.match(path, "^c%.(.*)$") or path
