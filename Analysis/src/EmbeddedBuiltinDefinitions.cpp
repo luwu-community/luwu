@@ -436,7 +436,7 @@ std::string getBuiltinDefinitionSource()
             classSrc.insert(
                 lastEntryPos + lastEntry.size(),
                 ",\n    parent: @checked (c: class | trait) -> (class | trait)?,\n"
-                "    children: @checked (c: class | trait, include_private: boolean?) -> { class | trait }"
+                "    children: @checked (c: class | trait, private: boolean?) -> { class | trait }"
             );
         }
 
