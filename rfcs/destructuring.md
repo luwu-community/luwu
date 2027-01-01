@@ -67,7 +67,7 @@ The whole value can have a name too. Code that already uses the value stays the 
 
 ```luwu
 const items = getitems() -- { Item }
--- 2 days later this got refactored into { store: string, items: { Item }, manager: Manager, sales: number.... }
+-- 2 days later this got refactored into { store: string, items: { Item }, manager: Manager, sales: number, ... }
 const store_info.{ store as store_name, items } = getitems()
 ```
 
@@ -281,8 +281,8 @@ The patterns were syntax errors before, and no valid program changes meaning. Lu
 
 ## Drawbacks
 
-- It's symbol soup
-- May be confusing to read left to right, especially `as` with their own patterns.
+- It's symbol soup.
+- Patterns may be confusing to read left to right, especially `as` with a pattern after it.
 - The names come before the value. While you type them, the editor doesn't know what they come from and can't suggest any. luwu-lsp works around this
   with a snippet: `const .` completes to `const .{} = `, you type the value first, and Tab goes back into the braces.
 - If upstream accepts a different syntax, code that destructures can't be shared between Luwu and Luau.
@@ -378,8 +378,8 @@ Upstream's RFC lists `.{...}` as its alternative.
 
 ## Future work
 
-Probably don't want to support in parameters because default values will be very wonky.
-Also it would be very confusing.
+We probably don't want to support this in parameters because default values will be very wonky.
+Also, it would be very confusing.
 
 ## Prior art
 
