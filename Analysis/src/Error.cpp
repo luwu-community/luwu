@@ -27,6 +27,7 @@ LUAU_FASTINTVARIABLE(LuauIndentTypeMismatchMaxTypeLength, 10)
 LUAU_FASTFLAGVARIABLE(LuauBetterMissingPropertiesTypeError)
 LUAU_FASTFLAG(LuauBetterPackAndVariadicMismatchErrors)
 LUAU_FASTFLAG(LuwuHelpfulSubtypingErrors)
+LUAU_FASTFLAG(LuwuDeclareStatements)
 
 static std::string wrongNumberOfArgsString(
     size_t expectedCount,
@@ -117,6 +118,168 @@ static const char* externTypeNoun(TypeId t)
 static const char* memberNoun(TypeId t)
 {
     return luwuNominalKind(t) ? "Member" : "Key";
+}
+
+// Luwu: the libraries every Luau runtime has. Their tables are named `typeof(debug)` and so on, which is what
+// upstream prints when a key is missing ("Key 'profilebegin' not found in table 'typeof(debug)'").
+static const char* const kStandardLibraries[] = {
+    "bit32", "buffer", "class", "coroutine", "debug", "math", "os", "string", "table", "utf8", "vector",
+};
+
+// Members some environments add to a standard library and others don't have, so a missing one is reported as
+// unsupported here rather than as a typo. Code checking for one (`debug.profilebegin or fallback`) can't `declare` it
+// either: a library's table can't be extended.
+static const char* const kEnvironmentLibraryMembers[] = {
+    // Roblox.
+    "debug.profilebegin",
+    "debug.profileend",
+    "debug.setmemorycategory",
+    "debug.resetmemorycategory",
+    "debug.getmemorycategory",
+    "debug.dumpcodesize",
+    "utf8.graphemes",
+    "utf8.nfcnormalize",
+    "utf8.nfdnormalize",
+    // Luwu's own, missing when their flags (`LuwuTableDiscard`, `LuwuBufferIsFrozen`) are off.
+    "table.discard",
+    "buffer.isfrozen",
+};
+
+// Globals common environments provide that Luau doesn't: `warn` (Roblox, Lune, seal) and Roblox's own. Upstream says
+// "consider assigning to it first", which is the wrong fix for a global the environment is meant to provide.
+static const char* const kEnvironmentGlobals[] = {
+    "warn",
+    "task",
+    "tick",
+    "time",
+    "wait",
+    "spawn",
+    "delay",
+    "elapsedTime",
+    "game",
+    "workspace",
+    "script",
+    "plugin",
+    "Instance",
+    "Enum",
+    "Vector2",
+    "Vector3",
+    "CFrame",
+    "Color3",
+    "UDim",
+    "UDim2",
+    "BrickColor",
+    "TweenInfo",
+    "Random",
+    "DateTime",
+    "RaycastParams",
+};
+
+static bool isEnvironmentGlobal(const std::string& name)
+{
+    for (const char* global : kEnvironmentGlobals)
+    {
+        if (name == global)
+            return true;
+    }
+    return false;
+}
+
+static std::string describeMissingEnvironmentGlobal(const std::string& name)
+{
+    std::string message = "This environment doesn't support the global '" + name + "'.\n\n"
+                          "Help (environment-specific global):\n"
+                          "  - Some environments provide '" + name + "'; this one doesn't";
+    if (FFlag::LuwuDeclareStatements)
+        message += "\n  - If yours does, add a 'declare' for it";
+    return message;
+}
+
+static std::optional<std::string> standardLibraryName(TypeId t)
+{
+    const TableType* ttv = get<TableType>(t);
+    if (!ttv || !ttv->name)
+        return std::nullopt;
+
+    for (const char* library : kStandardLibraries)
+    {
+        if (*ttv->name == "typeof(" + std::string(library) + ")")
+            return library;
+    }
+    return std::nullopt;
+}
+
+// Library members upstream Luau has and Luwu doesn't, with Luwu's equivalent.
+struct LuauOnlyMember
+{
+    const char* name;
+    const char* luwuEquivalent;
+};
+
+static const LuauOnlyMember kLuauOnlyLibraryMembers[] = {
+    // Luwu Classes (rfcs/classes): upstream's `class` library spells it `classof`.
+    {"class.classof", "class.of"},
+};
+
+// In Luwu code, point at Luwu's equivalent. In Luau code, the member is a real Luau API that Luwu can't check.
+static std::string describeLuauOnlyMember(const LuauOnlyMember& member, bool inLuwuFile)
+{
+    std::string message = "'" + std::string(member.name) + "' is a Luau-only API and doesn't exist in Luwu";
+    if (inLuwuFile)
+        return message + ". Did you mean '" + member.luwuEquivalent + "'?";
+    return message + "; diagnostics for it may be limited.";
+}
+
+static std::string readThroughAny(const std::string& library, const std::string& key)
+{
+    return "(" + library + " :: any)." + key;
+}
+
+static bool isEnvironmentLibraryMember(const std::string& qualified)
+{
+    for (const char* member : kEnvironmentLibraryMembers)
+    {
+        if (qualified == member)
+            return true;
+    }
+    return false;
+}
+
+std::optional<std::string> UnknownProperty::suggestedExpression() const
+{
+    std::optional<std::string> library = standardLibraryName(follow(table));
+    if (!library)
+        return std::nullopt;
+
+    const std::string qualified = *library + "." + key;
+    for (const LuauOnlyMember& member : kLuauOnlyLibraryMembers)
+    {
+        if (qualified == member.name)
+            return language == Language::Luwu ? std::optional<std::string>{member.luwuEquivalent} : std::nullopt;
+    }
+
+    if (isEnvironmentLibraryMember(qualified))
+        return readThroughAny(*library, key);
+    return std::nullopt;
+}
+
+static std::string describeMissingLibraryMember(const std::string& library, const std::string& key, bool inLuwuFile)
+{
+    const std::string qualified = library + "." + key;
+    for (const LuauOnlyMember& member : kLuauOnlyLibraryMembers)
+    {
+        if (qualified == member.name)
+            return describeLuauOnlyMember(member, inLuwuFile);
+    }
+
+    if (isEnvironmentLibraryMember(qualified))
+    {
+        return "This environment doesn't support '" + qualified + "'.\n\n" +
+               "Help (environment-specific API):\n"
+               "  - Some environments add '" + key + "' to the '" + library + "' library; this one doesn't\n"
+               "  - To use it where it exists, read it through 'any': '" + readThroughAny(library, key) + "'";
+    }
+    return "The '" + library + "' library has no member '" + key + "'";
 }
 
 // A class declaration produces two extern types that both stringify as the bare class name, so a
@@ -1013,6 +1176,8 @@ struct ErrorConverter
         case UnknownSymbol::Binding:
             if (e.traitQualifier && e.unbound == UnknownSymbol::Unbound::NotDefined)
                 return unknownTraitQualifierMessage(e, *e.traitQualifier);
+            if (isEnvironmentGlobal(e.name))
+                return describeMissingEnvironmentGlobal(e.name);
             return unknownVariableMessage(e);
         case UnknownSymbol::Type:
             switch (e.qualifier)
@@ -1037,6 +1202,8 @@ struct ErrorConverter
     std::string operator()(const Luau::UnknownProperty& e) const
     {
         TypeId t = follow(e.table);
+        if (std::optional<std::string> library = standardLibraryName(t))
+            return describeMissingLibraryMember(*library, e.key, e.language == Language::Luwu);
         if (get<TableType>(t))
             return "Key '" + e.key + "' not found in table '" + Luau::toString(t) + "'";
         else if (get<ExternType>(t))
@@ -1914,6 +2081,19 @@ struct ErrorConverter
                (modifier ? std::string(modifier) + " " : "") + member + " = value'";
     }
 
+    std::string operator()(const MetamethodMissingSelf& e) const
+    {
+        return "Add 'self' before '" + e.parameter + "': '" + e.metamethod + "' gets the table as its first argument";
+    }
+
+    std::string operator()(const ImpossiblePattern& e) const
+    {
+        std::string message = e.value + " can never be " + e.className + ": it's '" + toString(e.valueType) + "'";
+        if (e.missingTry)
+            message += ". Write 'try' before the call to test its result";
+        return message;
+    }
+
     std::string operator()(const ExpandingTraitEntry& e) const
     {
         const char* verb = e.isTrait ? "need" : "implement";
@@ -2486,6 +2666,16 @@ bool ClassTypeofSpelling::operator==(const ClassTypeofSpelling& rhs) const
 bool ScopedFieldPlacement::operator==(const ScopedFieldPlacement& rhs) const
 {
     return traitName == rhs.traitName && field == rhs.field && className == rhs.className && placement == rhs.placement;
+}
+
+bool MetamethodMissingSelf::operator==(const MetamethodMissingSelf& rhs) const
+{
+    return metamethod == rhs.metamethod && parameter == rhs.parameter;
+}
+
+bool ImpossiblePattern::operator==(const ImpossiblePattern& rhs) const
+{
+    return value == rhs.value && className == rhs.className && *valueType == *rhs.valueType && missingTry == rhs.missingTry;
 }
 
 bool ExpandingTraitEntry::operator==(const ExpandingTraitEntry& rhs) const
@@ -3132,6 +3322,8 @@ void copyError(T& e, TypeArena& destArena, CloneState& cloneState)
     else if constexpr (std::is_same_v<T, Typo> || std::is_same_v<T, UnreachableCodeUse> || std::is_same_v<T, NoTypeUse>)
     {
     }
+    else if constexpr (std::is_same_v<T, ImpossiblePattern>)
+        e.valueType = clone(e.valueType);
     else if constexpr (std::is_same_v<T, InconsistentReturn>)
     {
         e.othersReturn = clone(e.othersReturn);
@@ -3144,8 +3336,8 @@ void copyError(T& e, TypeArena& destArena, CloneState& cloneState)
     {
     }
     else if constexpr (std::is_same_v<T, LoopVariableMistake> || std::is_same_v<T, ClassTypeofSpelling> ||
-                       std::is_same_v<T, ScopedFieldPlacement> || std::is_same_v<T, ExpandingTraitEntry> ||
-                       std::is_same_v<T, UnlistedNeededTrait>)
+                       std::is_same_v<T, ScopedFieldPlacement> || std::is_same_v<T, MetamethodMissingSelf> ||
+                       std::is_same_v<T, ExpandingTraitEntry> || std::is_same_v<T, UnlistedNeededTrait>)
     {
     }
     else if constexpr (std::is_same_v<T, UninitializableClassField>)

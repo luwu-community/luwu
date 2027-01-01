@@ -109,22 +109,6 @@ bool isClassInheritWordPrefix(const char* name)
     return false;
 }
 
-// Luwu Traits (rfcs/classes/traits.md): `pattern` as source text, like `inherit(own & classes)`. It keeps the order the user wrote and
-// leaves out the words in `removed`.
-std::string classInheritPatternText(const AstClassInheritPattern& pattern, Placement removed = Placement())
-{
-    std::string words;
-    for (const AstClassInheritWordAt& word : pattern.words)
-    {
-        if (removed.isPlacedOn(word.word))
-            continue;
-        if (!words.empty())
-            words += " & ";
-        words += toString(word.word);
-    }
-    return "inherit(" + words + ")";
-}
-
 const char* classExpectTargetText(AstClassExpectTarget target)
 {
     return target == AstClassExpectTarget::Trait ? "trait to implement" : "class to implement";
@@ -207,6 +191,7 @@ LUAU_NOINLINE AstClassPrimaryConstructor* Parser::parseClassPrimaryConstructor(
     // dummyFunction push.
     static Function dummyFunction;
     functionStack.emplace_back(dummyFunction);
+    functionStack.back().defaultValue = true;
 
     bool reportedUnclosed = false;
 
@@ -2020,6 +2005,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 // push for default argument expressions elsewhere in this file).
                 static Function dummyFunction;
                 functionStack.emplace_back(dummyFunction);
+                functionStack.back().defaultValue = true;
 
                 // A field initializer is the only place a primary constructor's parameters are
                 // visible; they are not in scope for the class's methods.
@@ -2747,6 +2733,7 @@ AstArray<AstClassTraitRef> Parser::parseClassTraitRefs(bool allowArgs, AstClassP
             // scope, like a field default; they get the same function depth for the same reason (see parseClassStat).
             static Function dummyFunction;
             functionStack.emplace_back(dummyFunction);
+            functionStack.back().defaultValue = true;
 
             unsigned int localsBegin = saveLocals();
 
