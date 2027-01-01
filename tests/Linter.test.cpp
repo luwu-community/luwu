@@ -5965,6 +5965,15 @@ return math
     CHECK_EQ(found[1].location.begin.line, 3);
 }
 
+// `collectgarbage` is the command line tool's global and not the language's
+TEST_CASE_FIXTURE(BuiltinsFixture, "BuiltinShadowLeavesOutEmbedderGlobals")
+{
+    LintResult result = lint("local collectgarbage = 1\nlocal gcinfo = 2\nreturn collectgarbage + gcinfo\n");
+    std::vector<LintWarning> found = warningsWithCode(result, LintWarning::Code_BuiltinShadow);
+    REQUIRE_EQ(found.size(), 1);
+    CHECK_EQ(found[0].text, "'gcinfo' hides the builtin 'gcinfo' here");
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "BuiltinShadowOfNoneIsOnlyForLuwuFiles")
 {
     const char* source = "local none = 1\nreturn none\n";

@@ -5873,13 +5873,7 @@ private:
         if (name == "none")
             return !context->module || context->module->language == Language::Luwu;
 
-        static const std::unordered_set<std::string_view> kStandardGlobals = {
-            "assert", "error", "getfenv", "setfenv", "getmetatable", "setmetatable", "ipairs", "pairs", "next", "pcall",
-            "xpcall", "print", "rawequal", "rawget", "rawset", "rawlen", "select", "tonumber", "tostring", "type", "typeof",
-            "unpack", "gcinfo", "collectgarbage", "newproxy", "require", "bit32", "buffer", "coroutine", "debug", "math",
-            "os", "string", "table", "utf8", "vector", "_G", "_VERSION",
-        };
-        return kStandardGlobals.count(name.value) != 0;
+        return isLuauGlobal(name.value);
     }
 
     void check(AstName name, const Location& location)

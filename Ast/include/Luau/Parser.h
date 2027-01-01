@@ -778,6 +778,9 @@ public:
         unsigned char left, right;
     };
 
+    // Luwu: how tightly `op` binds on each side, for printers that add the parentheses an edited tree needs
+    static BinaryOpPriority binaryOpPriority(AstExprBinary::Op op);
+
 private:
     AstExpr* parseBinaryTail(AstExpr* expr, const Location& start, unsigned int limit);
     bool onlyStartsValue(const Lexeme& l);

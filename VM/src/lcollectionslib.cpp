@@ -21,6 +21,7 @@
 #include "lvm.h"
 
 #include <algorithm>
+#include <vector>
 
 #include <ctype.h>
 #include <math.h>
@@ -2291,6 +2292,15 @@ static const uint32_t kMaxEntries = 1u << 26;
 // A new or cleared block has this many slots
 static const uint32_t kInitialSlots = 4;
 
+// luaR_readycontainer for the argument at stack `idx` when it's an object. Callers take pointers to arguments after this
+// because building entries can grow the stack.
+static void readyargument(lua_State* L, int idx)
+{
+    const TValue* value = L->base + idx - 1;
+    if (ttisobject(value))
+        luaR_readycontainer(L, objectvalue(value));
+}
+
 static uint32_t countof(const Object* container)
 {
     const LuauStorage* storage = luaR_storage(container);
@@ -2504,6 +2514,7 @@ static NewEntries argumententries(lua_State* L, int first)
 
 static NewEntries listentries(lua_State* L, Object* container, const char* method, int idx)
 {
+    readyargument(L, idx);
     const TValue* items = L->base + idx - 1;
     bool fromcontainer = ttisobject(items) && (objectvalue(items)->storagekind & LUAR_STORAGE_CONTAINER) != 0;
     if (fromcontainer)
@@ -2531,6 +2542,8 @@ static NewEntries listentries(lua_State* L, Object* container, const char* metho
 // be a container of the same class as `container`: a list or a container of the other class raises.
 static NewEntries sameclassentries(lua_State* L, Object* container, int idx)
 {
+    if (idx <= lua_gettop(L))
+        readyargument(L, idx);
     const TValue* value = idx <= lua_gettop(L) ? L->base + idx - 1 : luaO_nilobject;
     bool sameclass = ttisobject(value) && objectvalue(value)->lclass == container->lclass;
     if (!sameclass)
@@ -3216,6 +3229,15 @@ static Object* pushcopy(lua_State* L, Object* container, uint32_t offset, uint32
     if (!storage)
         return result;
 
+    // A class's constructor can give the new container an empty block of its own (ast.NodeList types its entries). The
+    // copy's block replaces it, so it's freed here.
+    if (LuauStorage* made = luaR_storage(result))
+    {
+        LUAU_ASSERT(made->count == 0 && made->views == 0);
+        setstorage(result, NULL);
+        luaM_free_(L, made, luaR_storagesize(made->capacity, made->slotshift), made->memcat);
+    }
+
     LuauStorage* copy = newstoragelike(L, result, storage, count);
     for (uint32_t i = 0; i < count; i++)
     {
@@ -3524,6 +3546,7 @@ static int containerremove(lua_State* L, Object* container)
 static int containerabsorb(lua_State* L, Object* container)
 {
     lua_settop(L, 3);
+    readyargument(L, 2);
     const TValue* items = L->base + 1;
     bool istable = lua_istable(L, 2);
     bool sameclass = ttisobject(items) && objectvalue(items)->lclass == container->lclass;
@@ -3876,10 +3899,12 @@ static int findentry(lua_State* L, Object* container, const TValue* value, int f
     return 0;
 }
 
-// Whether `value` is a needle of several entries rather than one entry: a container of the same class as `container`
-// that isn't of its element type, which a container of containers can have
-static bool isneedle(lua_State* L, Object* container, const TValue* value)
+// Whether the argument at stack `idx` is a needle of several entries rather than one entry: a container of the same class
+// as `container` that isn't of its element type, which a container of containers can have
+static bool isneedle(lua_State* L, Object* container, int idx)
 {
+    readyargument(L, idx);
+    const TValue* value = L->base + idx - 1;
     const LuauStorage* storage = luaR_storage(container);
     if (storage && hastype(L, storage, value))
         return false;
@@ -4137,7 +4162,7 @@ static int containerfind(lua_State* L, Object* container)
         init = 1;
 
     int position = 0;
-    if (isneedle(L, container, L->base + 1))
+    if (isneedle(L, container, 2))
         position = findneedle(L, container, sameclassentries(L, container, 2), init, count);
     else
         position = findentry(L, container, L->base + 1, init, count);
@@ -4157,7 +4182,7 @@ static int containercontains(lua_State* L, Object* container)
     lua_settop(L, 2);
     int count = int(countof(container));
     bool found = false;
-    if (isneedle(L, container, L->base + 1))
+    if (isneedle(L, container, 2))
         found = findneedle(L, container, sameclassentries(L, container, 2), 1, count) != 0;
     else
         found = findentry(L, container, L->base + 1, 1, count) != 0;
@@ -4180,7 +4205,7 @@ static int containercount(lua_State* L, Object* container)
     TValue copy;
     setobj(L, &copy, L->base + 1);
     const TValue* value = &copy;
-    if (isneedle(L, container, value))
+    if (isneedle(L, container, 2))
     {
         NewEntries needle = sameclassentries(L, container, 2);
         int found = 0;
@@ -5031,6 +5056,7 @@ static int containerfrom(lua_State* L)
     bool typed = !lua_isnoneornil(L, 2);
     GivenType type = typed ? checkgiventype(L, 2, containerclass, "from") : GivenType{};
 
+    readyargument(L, 1);
     const TValue* items = L->base;
     bool iscontainer = ttisobject(items) && (objectvalue(items)->storagekind & LUAR_STORAGE_CONTAINER) != 0;
     if (typed && type.tag == LUAR_STORAGE_INTEGER && lua_istable(L, 1))
@@ -5081,9 +5107,13 @@ static int containerfrom(lua_State* L)
 }
 
 // A method of a `Kind` container that `Method` implements for both: checks `self` and runs it
+static Object* checkdeque(lua_State* L, const char* method);
+
 template<LuwuBuiltinClass Kind, int (*Method)(lua_State*, Object*)>
 static int containermethod(lua_State* L)
 {
+    if (Kind == LUWU_BUILTIN_VECDEQUE)
+        return Method(L, checkdeque(L, runningname(L)));
     return Method(L, luaR_checknativeself(L, builtinclass(L, Kind), runningname(L)));
 }
 
@@ -5196,9 +5226,17 @@ static const luaR_NativeMember kGroupsMembers[] = {
 
 // VecDeque: a double-ended queue on a ring. Pushing at the front moves the head back one slot.
 
+// The VecDeque `self` of `method`: a VecDeque, or an object of a class luaR_newdequeclass built, whose entries this builds
+// when it hasn't yet
 static Object* checkdeque(lua_State* L, const char* method)
 {
-    return luaR_checknativeself(L, builtinclass(L, LUWU_BUILTIN_VECDEQUE), method);
+    bool dequeclass = L->top > L->base && ttisobject(L->base) && objectvalue(L->base)->lclass->fill;
+    if (!dequeclass)
+        return luaR_checknativeself(L, builtinclass(L, LUWU_BUILTIN_VECDEQUE), method);
+
+    Object* dq = objectvalue(L->base);
+    luaR_readycontainer(L, dq);
+    return dq;
 }
 
 static int vecdequepushback(lua_State* L)
@@ -5832,7 +5870,12 @@ bool luaR_collectionprep(lua_State* L, StkId ra)
         group = fill ? -group : group;
     }
 
-    if (object->lclass != builtins[LUWU_BUILTIN_VEC] && object->lclass != builtins[LUWU_BUILTIN_VECDEQUE])
+    // A container whose entries aren't built yet loops through its `__iter` the first time: building them can grow the
+    // stack, which the loop's registers point into
+    bool dequeclass = object->lclass->fill != NULL;
+    if (dequeclass && object->storagekind == LUAR_STORAGE_NONE)
+        return false;
+    if (!dequeclass && object->lclass != builtins[LUWU_BUILTIN_VEC] && object->lclass != builtins[LUWU_BUILTIN_VECDEQUE])
         return false;
 
     setobj2s(L, ra + 1, ra);
@@ -7807,6 +7850,92 @@ static void addclass(
     classdef->typeofname = luaS_new(L, typeofname);
     L->global->builtinclasses[kind] = classdef;
     lua_setfield(L, -2, name);
+}
+
+Class* luaR_newdequeclass(
+    lua_State* L,
+    const char* name,
+    const char* typeofname,
+    const luaR_NativeMember* extra,
+    int extracount,
+    lua_CFunction init,
+    luaR_ContainerFill fill
+)
+{
+    // VecDeque's fields come first and keep their offsets (LUAR_STORAGE_MEMBER, kTypeMember), then the extra fields,
+    // then VecDeque's methods, then the extra functions. VecDeque's statics build VecDeques, so they're left out.
+    std::vector<luaR_NativeMember> members;
+    const size_t dequecount = sizeof(kVecDequeMembers) / sizeof(kVecDequeMembers[0]);
+    auto isfield = [](const luaR_NativeMember& member)
+    {
+        return member.method == NULL && !member.isfunction;
+    };
+    auto isstatic = [](const luaR_NativeMember& member)
+    {
+        return (member.flags & LBC_CLASSMEMBER_ONVALUE) != 0 && (member.flags & LBC_CLASSMEMBER_OBJECTS) == 0;
+    };
+
+    for (size_t i = 0; i < dequecount; ++i)
+    {
+        if (isfield(kVecDequeMembers[i]))
+            members.push_back(kVecDequeMembers[i]);
+    }
+    for (int i = 0; i < extracount; ++i)
+    {
+        if (isfield(extra[i]))
+            members.push_back(extra[i]);
+    }
+    for (size_t i = 0; i < dequecount; ++i)
+    {
+        const luaR_NativeMember& member = kVecDequeMembers[i];
+        if (isfield(member) || isstatic(member))
+            continue;
+
+        // The fast methods treat a container without a block as empty, which a container whose entries aren't built yet
+        // isn't. Its methods go through the C functions, which build them first (checkdeque).
+        luaR_NativeMember method = member;
+        method.fast = NULL;
+        members.push_back(method);
+    }
+    for (int i = 0; i < extracount; ++i)
+    {
+        if (!isfield(extra[i]))
+            members.push_back(extra[i]);
+    }
+
+    Class* classdef = luaR_newbuiltinclass(L, name, members.data(), int(members.size()), init ? init : vecdequeinit);
+    classdef->typeofname = luaS_new(L, typeofname);
+    classdef->fill = fill;
+    return classdef;
+}
+
+void luaR_dequeinit(lua_State* L, Object* dq, Class* elementclass, uint32_t size)
+{
+    // allocated before `dq` changes, so running out of memory leaves it without a storage kind, to be filled again
+    LuauStorage* storage = elementclass ? allocstorage(L, dq, luaR_slotshiftfortag(LUA_TOBJECT), size) : NULL;
+    initstorage(L, dq, LUAR_STORAGE_RING);
+    if (storage)
+    {
+        storage->elementtag = LUA_TOBJECT;
+        storage->elementclass = elementclass;
+        setstoragetyped(L, dq, storage);
+    }
+}
+
+void luaR_dequepushback(lua_State* L, Object* dq, const TValue* value)
+{
+    LuauStorage* storage = luaR_storage(dq);
+    if (storage)
+    {
+        checkelement(L, dq, storage, value);
+        storage = reservestorage(L, dq, storage->count + 1);
+    }
+    else
+    {
+        storage = newstorage(L, dq, value);
+    }
+    storeentry(L, dq, storage, luaR_storageslot(storage, storage->count), value);
+    storage->count++;
 }
 
 // Builds a builtin class the library uses without exporting it. `typeof` gives "object" for its objects, and it's

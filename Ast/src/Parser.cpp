@@ -8371,6 +8371,12 @@ static const Parser::BinaryOpPriority binaryPriority[] = {
 
 static_assert(sizeof(binaryPriority) / sizeof(binaryPriority[0]) == size_t(AstExprBinary::Op__Count), "binaryPriority needs an entry per op");
 
+Parser::BinaryOpPriority Parser::binaryOpPriority(AstExprBinary::Op op)
+{
+    LUAU_ASSERT(op < AstExprBinary::Op__Count);
+    return binaryPriority[op];
+}
+
 static std::optional<std::string> dottedName(AstExpr* expr);
 
 AstExpr* Parser::parseExpr(unsigned int limit)

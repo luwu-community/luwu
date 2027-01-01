@@ -11,10 +11,20 @@
 namespace Luau
 {
 
+// Luwu: where an Allocator gets its pages, for an embedder that limits or counts memory. `allocate` returns NULL when it
+// can't give the memory. Neither function may throw, because the parser calls them.
+struct PageSource
+{
+    void* context = nullptr;
+    void* (*allocate)(void* context, size_t size) = nullptr;
+    void (*release)(void* context, void* page, size_t size) = nullptr;
+};
+
 class Allocator
 {
 public:
     Allocator();
+    explicit Allocator(const PageSource& source);
     Allocator(Allocator&&);
 
     Allocator& operator=(Allocator&&) = delete;
@@ -22,6 +32,17 @@ public:
     ~Allocator();
 
     void* allocate(size_t size);
+
+    // Luwu: whether the source has refused a page. `allocate` still returns memory then, from operator new, so the code
+    // using it can finish or stop cleanly. The owner should stop and raise an error.
+    bool failed() const
+    {
+        return refused;
+    }
+    void clearFailure()
+    {
+        refused = false;
+    }
 
     template<typename T, typename... Args>
     T* alloc(Args&&... args)
@@ -37,10 +58,16 @@ private:
     struct Page
     {
         Page* next;
+        // Luwu: the page's size when it came from `source`, or 0 when it came from operator new
+        size_t sourceSize;
 
         alignas(8) char data[8192];
     };
 
+    Page* newPage(size_t dataSize);
+
+    PageSource source;
+    bool refused = false;
     Page* root;
     size_t offset;
 };

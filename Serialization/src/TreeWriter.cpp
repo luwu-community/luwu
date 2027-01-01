@@ -3040,6 +3040,8 @@ public:
     };
 };
 
+// allow(copied-code): Analysis has the same function for type functions. The two libraries share only the VM's public API.
+// It has no function to read a boolean property.
 static bool optionalFlag(lua_State* L, int options, const char* name)
 {
     lua_getfield(L, options, name);

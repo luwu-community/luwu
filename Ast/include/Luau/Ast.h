@@ -461,6 +461,10 @@ struct AttributeInfo
 // Every attribute this build accepts, including flag-gated ones whose flag is currently on.
 std::vector<AttributeInfo> getKnownAttributes();
 
+std::string toString(AstAttr::Type type);
+template<>
+std::optional<AstAttr::Type> fromString<AstAttr::Type>(std::string_view s);
+
 class AstExpr : public AstNode
 {
 public:
@@ -633,6 +637,10 @@ public:
     AstArray<char> value;
     QuoteStyle quoteStyle;
 };
+
+std::string toString(AstExprConstantString::QuoteStyle style);
+template<>
+std::optional<AstExprConstantString::QuoteStyle> fromString<AstExprConstantString::QuoteStyle>(std::string_view s);
 
 class AstExprLocal : public AstExpr
 {
@@ -866,6 +874,10 @@ public:
     AstArray<Item> items;
 };
 
+std::string toString(AstExprTable::Item::Kind kind);
+template<>
+std::optional<AstExprTable::Item::Kind> fromString<AstExprTable::Item::Kind>(std::string_view s);
+
 class AstExprUnary : public AstExpr
 {
 public:
@@ -887,6 +899,8 @@ public:
 };
 
 std::string toString(AstExprUnary::Op op);
+template<>
+std::optional<AstExprUnary::Op> fromString<AstExprUnary::Op>(std::string_view s);
 
 class AstExprBinary : public AstExpr
 {
@@ -930,6 +944,8 @@ public:
 };
 
 std::string toString(AstExprBinary::Op op);
+template<>
+std::optional<AstExprBinary::Op> fromString<AstExprBinary::Op>(std::string_view s);
 
 // Whether `op` is `==`, `~=`, `<`, `<=`, `>`, or `>=`
 bool isComparison(AstExprBinary::Op op);
@@ -1915,6 +1931,10 @@ enum class AstTableAccess
     ReadWrite = 0b11,
 };
 
+std::string toString(AstTableAccess access);
+template<>
+std::optional<AstTableAccess> fromString<AstTableAccess>(std::string_view s);
+
 struct AstDeclaredExternTypeProperty
 {
     AstName name;
@@ -2320,13 +2340,13 @@ public:
         return scope == Scope::EachRun;
     }
 
-    // whether code reads this declaration through the local `name`, not through a global of that name
     // Luwu Tags (rfcs/tags.md): whether this is a tag with a `with` body, the last trait it implements
     bool hasTagBody() const
     {
         return isTag() && implements.size > 0 && implements.data[implements.size - 1].isTagBody;
     }
 
+    // whether code reads this declaration through the local `name`, not through a global of that name
     bool bindsLocal() const
     {
         return tagStatement.isLocal || isBlockScoped();
@@ -3148,7 +3168,7 @@ public:
 
     void visit(AstVisitor* visitor) override;
 
-    const AstArray<char> value;
+    AstArray<char> value;
 };
 
 class AstTypeGroup : public AstType

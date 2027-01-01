@@ -1,5 +1,5 @@
 # The code of the headers tools/c_api/main.luwu wrote. The build compares the headers with this file.
-c_api.luwon 2074fd2f2f0140f30005c4191225ef5f4dec3386b3b97bcbf155a4e91e1f793b
+c_api.luwon e29c2ea69f36626d1bb1cc5f46a6dee2dc447ca2bcc92331dc8582da2b17fa8e
 == VM/include/lua.h
 #pragma once
 #include <stdarg.h>
@@ -373,6 +373,10 @@ LUA_API int lua_unref(lua_State* L, int ref);
 LUA_API int lua_refpool(lua_State* L, int idx);
 LUA_API void lua_unrefpool(lua_State* L, int ref);
 LUA_API int lua_getrefpool(lua_State* L, int ref);
+LUA_API int lua_cstackdepth(lua_State* L);
+LUA_API int lua_cstacklimit(lua_State* L);
+LUA_API void lua_cstackreserve(lua_State* L, int n);
+LUA_API void lua_cstackrelease(lua_State* L, int n);
 #define lua_tonumber(L, i) lua_tonumberx(L, i, NULL)
 #define lua_tointeger(L, i) lua_tointegerx(L, i, NULL)
 #define lua_tounsigned(L, i) lua_tounsignedx(L, i, NULL)
@@ -693,6 +697,7 @@ LUA_API int luau_getfflag(const char* name);
 LUA_API int luau_setfflagpreset(const char* preset);
 LUA_API int lua_findunuseduserdatatag(lua_State* L);
 LUA_API int lua_findunusedlightuserdatatag(lua_State* L);
+LUA_API const char* lua_namecallwithlen(lua_State* L, int* atom, size_t* len);
 == Compiler/include/luacode.h
 #pragma once
 #include <stddef.h>
@@ -913,6 +918,11 @@ int luwon_load(lua_State* L, const char* chunkname, const char* source, size_t s
 #include "lua.h"
 #define LUA_SERIALIZATIONLIBNAME "serialization"
 LUALIB_API int luaopen_serialization(lua_State* L);
+== AstLib/include/luaast.h
+#pragma once
+#include "lua.h"
+#define LUA_ASTLIBNAME "ast"
+LUALIB_API int luaopen_ast(lua_State* L);
 == Require/include/Luau/Require.h
 #pragma once
 #include "lua.h"

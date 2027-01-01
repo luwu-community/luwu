@@ -87,8 +87,6 @@
 //   Inlined calls: code compiled at -O2 lists the calls the compiler inlined and the instructions that came from each call.
 //   The list follows the inlining cost of a proto. No flag turns the list off.
 //   Luwu string.format fastcall: LBF_STRING_FORMAT, including after the format string of an interpolated string.
-//   Inlined calls: code compiled at -O2 lists the calls the compiler inlined and the instructions that came from each call.
-//   The list follows the inlining cost of a proto. No flag turns the list off.
 
 // # Bytecode type information history
 // Version 1: (from bytecode version 4) Type information for function signature. Currently supported.

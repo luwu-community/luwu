@@ -1,6 +1,7 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #pragma once
 
+#include "Luau/BuiltinGlobals.h"
 #include "Luau/TypesLibraryNames.h"
 
 #include <string>
@@ -77,22 +78,6 @@ inline bool isLuwuOnlyMember(std::string_view library, std::string_view member)
     if (library == "integer")
         return isLuwuOnlyIntegerMember(member);
     return false;
-}
-
-// Luwu: whether `name` is a global library, class or value only Luwu has, such as `collections`. The LuwuOnlyApi lint
-// reports it in Luau and Lua modules, and autocomplete doesn't offer it there.
-inline bool isLuwuOnlyGlobal(std::string_view name)
-{
-    // Luwu try expressions: options and results
-    if (name == "Ok" || name == "Err" || name == "Some" || name == "None" || name == "Option" || name == "Result")
-        return true;
-    // Luwu structured runtime errors: the error variants and the globals that raise them
-    if (name == "Error" || name == "unreachable" || name == "todo")
-        return true;
-    // Luwu try expressions: `pcall` with the error's object and traceback
-    if (name == "rawpcall")
-        return true;
-    return name == "collections" || name == "bundle" || name == "serialization";
 }
 
 } // namespace Luau

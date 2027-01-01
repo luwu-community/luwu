@@ -6,14 +6,22 @@ namespace Luau
 {
 
 Allocator::Allocator()
-    : root(static_cast<Page*>(operator new(sizeof(Page))))
+    : Allocator(PageSource())
+{
+}
+
+Allocator::Allocator(const PageSource& source)
+    : source(source)
+    , root(newPage(sizeof(Page::data)))
     , offset(0)
 {
     root->next = nullptr;
 }
 
 Allocator::Allocator(Allocator&& rhs)
-    : root(rhs.root)
+    : source(rhs.source)
+    , refused(rhs.refused)
+    , root(rhs.root)
     , offset(rhs.offset)
 {
     rhs.root = nullptr;
@@ -28,10 +36,29 @@ Allocator::~Allocator()
     {
         Page* next = page->next;
 
-        operator delete(page);
+        if (page->sourceSize != 0)
+            source.release(source.context, page, page->sourceSize);
+        else
+            operator delete(page);
 
         page = next;
     }
+}
+
+Allocator::Page* Allocator::newPage(size_t dataSize)
+{
+    const size_t size = offsetof(Page, data) + dataSize;
+    void* memory = source.allocate ? source.allocate(source.context, size) : nullptr;
+    const size_t sourceSize = memory ? size : 0;
+    if (!memory)
+    {
+        refused = refused || source.allocate != nullptr;
+        memory = operator new(size);
+    }
+
+    Page* page = static_cast<Page*>(memory);
+    page->sourceSize = sourceSize;
+    return page;
 }
 
 void* Allocator::allocate(size_t size)
@@ -51,9 +78,7 @@ void* Allocator::allocate(size_t size)
 
     // allocate new page
     size_t pageSize = size > sizeof(root->data) ? size : sizeof(root->data);
-    void* pageData = operator new(offsetof(Page, data) + pageSize);
-
-    Page* page = static_cast<Page*>(pageData);
+    Page* page = newPage(pageSize);
 
     page->next = root;
 

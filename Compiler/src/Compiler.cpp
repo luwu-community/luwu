@@ -5540,101 +5540,6 @@ struct Compiler
         return bfid ? *bfid : -1;
     }
 
-    // Luwu String Extensions (rfcs/string-extensions.md): `s:name(...)` where `name` is a string builtin, as that builtin's
-    // fastcall with the method call as its fallback. The builtin takes only a string receiver, so a table or userdata with
-    // its own `name` reaches the NAMECALL and runs that. The fastcall reads its operands from the registers it names, since
-    // the receiver isn't in the call's first argument register until NAMECALL has run. A `tailCall` falls back to a TAILCALL.
-    void compileStringMethodFastcall(
-        AstExprCall* expr,
-        uint8_t target,
-        uint8_t targetCount,
-        bool targetTop,
-        bool multRet,
-        bool tailCall,
-        uint8_t regs,
-        int bfid
-    )
-    {
-        AstExprIndexName* method = expr->func->as<AstExprIndexName>();
-        LUAU_ASSERT(method && expr->args.size <= 2);
-
-        size_t operandCount = expr->args.size + 1;
-        bool secondIsConstant = operandCount == 2 && isConstant(expr->args.data[0]);
-        LuauOpcode opc = fastcallOpcode(operandCount, secondIsConstant);
-
-        uint8_t selfreg = regs;
-        if (int reg = getExprLocalReg(method->expr); reg >= 0)
-            selfreg = uint8_t(reg);
-        else
-            compileExprTempTop(method->expr, regs);
-
-        uint32_t operands[3] = {selfreg, 0, 0};
-        for (size_t i = 0; i < expr->args.size; ++i)
-        {
-            AstExpr* arg = expr->args.data[i];
-
-            if (opc == LOP_FASTCALL2K)
-            {
-                int32_t cid = getConstantIndex(arg);
-                if (cid < 0)
-                    CompileError::raise(expr->location, "Exceeded constant limit; simplify the code to compile");
-                operands[i + 1] = cid;
-            }
-            else if (int reg = getExprLocalReg(arg); reg >= 0)
-            {
-                operands[i + 1] = uint8_t(reg);
-            }
-            else
-            {
-                operands[i + 1] = uint8_t(regs + 2 + i);
-                compileExprTempTop(arg, uint8_t(operands[i + 1]));
-            }
-        }
-
-        if (bytecode.needsDebugRemarks())
-            bytecode.addDebugRemark("builtin string.%s/%d", method->index.value, int(operandCount));
-
-        if (tailCall)
-            closeLocals(0);
-
-        size_t fastcallLabel = bytecode.emitLabel();
-        emitFastcallN(opc, bfid, operands);
-
-        // the fallback: the arguments where CALL expects them after the receiver, then the method lookup
-        for (size_t i = 0; i < expr->args.size; ++i)
-        {
-            uint8_t argReg = uint8_t(regs + 2 + i);
-
-            if (opc == LOP_FASTCALL2K)
-                emitLoadK(argReg, operands[i + 1]);
-            else if (operands[i + 1] != argReg)
-                bytecode.emitABC(LOP_MOVE, argReg, uint8_t(operands[i + 1]), 0);
-        }
-
-        emitNamecall(method, regs, selfreg);
-
-        size_t callLabel = bytecode.emitLabel();
-        if (!bytecode.patchSkipC(fastcallLabel, callLabel))
-            CompileError::raise(expr->func->location, "Exceeded jump distance limit; simplify the code to compile");
-
-        if (tailCall)
-        {
-            // A fastcall that succeeds skips the TAILCALL and returns its results
-            bytecode.emitABC(LOP_TAILCALL, regs, uint8_t(operandCount + 1), 0);
-            bytecode.emitABC(LOP_RETURN, regs, 0, 0);
-            tailCallEmitted = true;
-            return;
-        }
-
-        bytecode.emitABC(LOP_CALL, regs, uint8_t(operandCount + 1), multRet ? 0 : uint8_t(targetCount + 1));
-
-        if (!targetTop)
-        {
-            for (size_t i = 0; i < targetCount; ++i)
-                bytecode.emitABC(LOP_MOVE, uint8_t(target + i), uint8_t(regs + i), 0);
-        }
-    }
-
     // Luwu collections: the `.(key, value)` bundles an `OrderedMap(...)` call builds for its entries, passed as its
     // arguments or as the items of a list literal. Empty when the call passes anything else.
     std::vector<AstExprCall*> orderedMapEntryBundles(AstExprCall* expr)
@@ -5735,10 +5640,11 @@ struct Compiler
         return argsFit ? bits->bfid : -1;
     }
 
-    // `x:name(...)` as the fastcall of the builtin `bfid`, with the method call as its fallback. The builtin runs only for
-    // the receivers it was made for, so anything else reaches the NAMECALL and runs its own `name`. The fastcall reads its
-    // operands from the registers it names, since the receiver isn't in the call's first argument register until NAMECALL
-    // has run. A `tailCall` falls back to a TAILCALL.
+    // Compiles `x:name(...)` as the fastcall of the builtin `bfid` and the method call as the fallback. The builtin only runs
+    // for the kind of receiver it was made for. The NAMECALL finds `name` on any other receiver. The
+    // fastcall names the registers of the operands because the receiver isn't in the call's first argument register until
+    // NAMECALL has run. A `tailCall` falls back to a TAILCALL. The debug remark names the builtin `builtinKind` followed by
+    // `name`.
     void compileMethodFastcall(
         AstExprCall* expr,
         uint8_t target,
@@ -5747,7 +5653,8 @@ struct Compiler
         bool multRet,
         bool tailCall,
         uint8_t regs,
-        int bfid
+        int bfid,
+        const char* builtinKind = "method "
     )
     {
         AstExprIndexName* method = expr->func->as<AstExprIndexName>();
@@ -5787,7 +5694,7 @@ struct Compiler
         }
 
         if (bytecode.needsDebugRemarks())
-            bytecode.addDebugRemark("builtin method %s/%d", method->index.value, int(operandCount));
+            bytecode.addDebugRemark("builtin %s%s/%d", builtinKind, method->index.value, int(operandCount));
 
         if (tailCall)
             closeLocals(0);
@@ -6021,13 +5928,13 @@ struct Compiler
         }
 
         // Luwu String Extensions (rfcs/string-extensions.md): a method call that may be on a string tries the string
-        // builtin first (see compileStringMethodFastcall)
+        // builtin first (see compileMethodFastcall)
         if (FFlag::LuwuStringExtensions && options.optimizationLevel >= 1 && expr->self)
         {
             bool argsFit = expr->args.size <= 2 && (expr->args.size == 0 || !isExprMultRet(expr->args.data[expr->args.size - 1]));
 
             if (int methodBfid = stringMethodBuiltin(expr); methodBfid >= 0 && argsFit)
-                return compileStringMethodFastcall(expr, target, targetCount, targetTop, multRet, tailCall, regs, methodBfid);
+                return compileMethodFastcall(expr, target, targetCount, targetTop, multRet, tailCall, regs, methodBfid, "string.");
         }
 
         // Luwu collections: a method call that may be on a `Vec` or `VecDeque` tries its builtin first

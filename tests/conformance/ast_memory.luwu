@@ -1,0 +1,197 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+-- Luwu ast library: the Lua allocator provides a parse's memory. The garbage collector counts it and the host's limit
+-- applies to it. `used()` gives the bytes the host's allocator has handed out, `limit(bytes)` sets the most it gives,
+-- `collect()` runs a full collection, and `failafter(n)` makes one allocation fail after `n` succeed.
+
+const MEGABYTE = 1024 * 1024
+const statement = "local x = f(1, a.b) -- note\n"
+const source = string.rep(statement, 8000)
+
+-- a parse counts toward the collector's total and the allocator's, and collecting its document frees it
+do
+    collect()
+    const before = used()
+    const counted = gcinfo()
+    local doc = ast.parse(source):expect("parses")
+    const size = used() - before
+    assert(size > 2 * MEGABYTE, size)
+    assert((gcinfo() - counted) * 1024 > 2 * MEGABYTE)
+
+    doc = nil
+    collect()
+    assert(used() - before < MEGABYTE, used() - before)
+end
+
+-- a limit stops a parse, an expression and an update with an error, and the library still works afterwards
+do
+    const doc = ast.parse(source):expect("parses")
+    const broken = string.rep("local = )\n", 20000)
+    collect()
+    for name, work in {
+        parse = function()
+            return ast.parse(string.rep(source, 8))
+        end,
+        expr = function()
+            return ast.expr("{" .. string.rep("f(1, a.b), ", 60000) .. "}")
+        end,
+        update = function()
+            doc:update()
+        end,
+        errors = function()
+            return ast.parse(broken)
+        end,
+    } do
+        limit(used() + 2 * MEGABYTE)
+        const ok, message = pcall(work)
+        limit(math.huge)
+        assert(not ok and string.find(tostring(message), "not enough memory", 1, true), `{name}: {message}`)
+        collect()
+    end
+    assert(doc:source() == source)
+    doc:update()
+    assert(ast.parse("local a = 1"):expect("parses").root.body:at(1):source() == "local a = 1")
+end
+
+-- `update` doesn't keep the parses it replaced. `gcinfo()` counts live memory. `used()` also counts free space in the
+-- allocator's pages, and the amount changes from run to run.
+do
+    collect()
+    const empty = gcinfo()
+    const doc = ast.parse(source):expect("parses")
+    doc:update()
+    collect()
+    const before = gcinfo()
+    const size = before - empty
+    -- a function, so no register still holds a removed statement when the memory is measured
+    const function change(round)
+        doc.root.body:at(1).values:at(1).args:at(1).value = round
+        -- a removed statement has children that hold it as their parent
+        const removed = doc.root.body:at(2)
+        assert(#removed.values == 1)
+        doc.root.body:remove(2)
+        doc:update()
+    end
+    for round = 1, 12 do
+        change(round)
+    end
+    change(0)
+    collect()
+    assert(gcinfo() - before < size / 2, `{gcinfo() - before} KB more, the document has {size} KB`)
+end
+
+-- a node, or a list nothing has read, still works after an update replaced the parse it came from
+do
+    const doc = ast.parse("if a then\n    f(1, 2)\nend\ng(x, y)\nlocal z = 1\n"):expect("parses")
+    const removed = doc.root.body:at(1)
+    const call = doc.root.body:at(2)
+    const args = call.args
+    call.args = ast.NodeList(ast.expr("w"):expect("parses"))
+    doc.root.body:remove(1)
+    for _ = 1, 3 do
+        doc:update()
+        collect()
+    end
+    assert(doc:source() == "g(w)\nlocal z = 1\n", doc:source())
+    assert(removed:source() == "if a then\n    f(1, 2)\nend")
+    assert(#args == 2 and args:at(2):source() == "y")
+
+    call.args = args
+    doc.root.body:insert(1, removed)
+    doc:update()
+    collect()
+    assert(doc:source() == "if a then\n    f(1, 2)\nend\ng(x, y)\nlocal z = 1\n", doc:source())
+    assert(args:at(2):location().line == 4)
+end
+
+-- A failed allocation while nodes or a list are built leaves none of them half built. One inside `update` leaves a
+-- document that still works.
+do
+    const code = [=[
+-- above
+local x = 1 -- after
+function f(a, b) return a + b * x end
+for i = 1, 10 do print(f(i, "s"), {1, 2, k = 3}) end
+if x then x = 2 elseif not x then x = 3 end
+type T = { a: number }
+]=]
+    const function parse()
+        return ast.parse(code):expect("parses")
+    end
+    const function describe(doc)
+        const parts = { tostring(doc.root), doc:source() }
+        for node in doc:query(ast.Node) do
+            table.insert(parts, `{node:location()} {node:parent() ~= nil} {node:source()}`)
+        end
+        for comment in doc:query(ast.Comment) do
+            table.insert(parts, `{comment.text} {comment.owner ~= nil}`)
+        end
+        -- printing a changed node reads the values the lists started with
+        for
+            literal in doc:query(ast.Literal)
+            when type(literal.value) == "number"
+        do
+            literal.value = 7
+        end
+        table.insert(parts, doc:source())
+        return table.concat(parts, "\n")
+    end
+
+    const expected = describe(parse())
+    for name, work in {
+        update = function(doc)
+            doc:update()
+        end,
+        updatebuilt = function(doc)
+            doc
+                :query(ast.Node)
+                :all()
+            doc
+                :query(ast.Comment)
+                :all()
+            doc:update()
+        end,
+        query = function(doc)
+            doc
+                :query(ast.Node)
+                :all()
+        end,
+        print = function(doc)
+            tostring(doc.root)
+        end,
+        comments = function(doc)
+            doc
+                :query(ast.Comment)
+                :all()
+        end,
+    } do
+        local failures = 0
+        repeat
+            const doc = parse()
+            failafter(failures)
+            const ok = pcall(work, doc)
+            failafter(-1)
+            const got = describe(doc)
+            assert(got == expected, `{name}, allocation {failures}:\n{got}`)
+            failures += 1
+            assert(failures < 3000, name)
+        until ok
+    end
+end
+
+-- after `update`, a query gives the comment objects that nodes hold, and each has its owner
+do
+    const doc = ast.parse("-- above\nlocal x = 1 -- after\n"):expect("parses")
+    doc
+        :query(ast.Node)
+        :all()
+    doc:update()
+    const statement = doc.root.body:at(1)
+    const found = doc
+        :query(ast.Comment)
+        :all()
+    assert(#found == 2)
+    assert(found[1] == statement.comments.above[1] and found[2] == statement.comments.after)
+    assert(found[1].owner == statement and found[2].owner == statement)
+end
+
+return "OK"

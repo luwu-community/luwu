@@ -127,8 +127,8 @@ static_assert(sizeof(Object) == ABISWITCH(24, 16, 16), "size mismatch for object
 // Luwu Classes (rfcs/classes): native code finds a member's flags and value with one shift of its offset
 static_assert(sizeof(Member) == ABISWITCH(16, 12, 12), "size mismatch for class member");
 // Luwu Classes (rfcs/classes): every class a program declares has one of these
-static_assert(sizeof(void*) != 8 || sizeof(Class) == 336, "size mismatch for class");
-static_assert(sizeof(void*) != 8 || sizeof(Trait) == 384, "size mismatch for trait");
+static_assert(sizeof(void*) != 8 || sizeof(Class) == 344, "size mismatch for class");
+static_assert(sizeof(void*) != 8 || sizeof(Trait) == 392, "size mismatch for trait");
 
 // The userdata is designed to provide 16 byte alignment for 16 byte and larger userdata sizes
 static_assert(offsetof(Udata, data) == 16, "data must be at precise offset provide proper alignment");

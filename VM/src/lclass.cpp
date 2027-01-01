@@ -126,6 +126,7 @@ Class* luaR_newclass(
     classdef->valuepositions = NULL;
     classdef->valuepositioncount = -1;
     classdef->typeofname = NULL;
+    classdef->fill = NULL;
     classdef->nativedatasize = 0;
     classdef->nativedestructor = NULL;
     classdef->hostnamespace = NULL;
