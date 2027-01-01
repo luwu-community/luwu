@@ -5395,6 +5395,16 @@ void TypeChecker2::visit(AstExprIndexName* indexName, ValueContext context)
         return;
     }
 
+    // Luwu Integers (rfcs/integers.md): reading a function of Luau's integer library says what replaced it
+    if (FFlag::DebugLuwuIntegers)
+    {
+        if (std::optional<std::string> removed = removedLuauIntegerName(indexName))
+        {
+            reportError(LuaIntegerUse{*removed, module->language}, indexName->location);
+            return;
+        }
+    }
+
     // Luwu: `animal.name` after `for animal in animals` (or over a map) already has the loop's error
     if (AstExprLocal* local = indexName->expr->as<AstExprLocal>(); local && forgottenIndexLocals.contains(local->local))
         return;

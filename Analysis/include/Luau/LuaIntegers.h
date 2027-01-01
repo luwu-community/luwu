@@ -16,6 +16,9 @@ std::optional<std::string> luaIntegerName(const AstExprIndexName* node);
 
 // Luwu Integers (rfcs/integers.md): what to say about the Lua 5.3 integer name `name` in a module of `language`. A Luwu
 // module is told what to write instead.
+// `integer.add` and the other names of Luau 0.730's integer library that Luwu's library lacks, or nullopt
+std::optional<std::string> removedLuauIntegerName(const AstExprIndexName* node);
+
 std::string luaIntegerUseMessage(Language language, const std::string& name);
 
 } // namespace Luau
