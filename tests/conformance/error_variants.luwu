@@ -149,10 +149,10 @@ do
     raises(
         Error.OutOfRange,
         bounds,
-        function() buffer.readinteger(small, 5) end,
+        function() buffer.readinteger(small, 5, integer.u8) end,
         {
             value = 5,
-            max = 4,
+            max = 3,
         }
     )
     raises(
@@ -378,25 +378,108 @@ do
     )
     raises(Error.InvalidValue, "wrong number of arguments", function() math.random(1, 2, 3) end, { got = 3 })
 
-    const one, zero = integer.create(1), integer.create(0)
-    const lowest, minus = integer.lshift(one, integer.create(63)), integer.create(-1)
-    for _, name in { "div", "idiv", "rem", "mod", "udiv", "urem" } do
-        const divide = integer[name]
-        raises(Error.DivisionByZero, "division by zero", function() divide(one, zero) end)
+    raises(Error.NotIndexable, "attempt to index vector with 'foo'", function() const v = vector.create(1, 2, 3); const key = "foo"; return v[key] end)
+end
+
+-- integers
+do
+    const max, min = integer.dynamic.max, integer.dynamic.min
+    const seven, small = 7int, 5u8
+    for _, divide in {
+        function() return seven / 0int end,
+        function() return seven // 0int end,
+        function() return seven % 0int end,
+        function() return small // 0u8 end,
+        function() return max // 0int end,
+        function() return max % 0int end,
+        function() return 100000000000000000000int // 0int end,
+    } do
+        raises(Error.DivisionByZero, "attempt to divide by zero", divide)
     end
-    raises(Error.Overflow, "integer overflow", function() integer.div(lowest, minus) end, { value = lowest })
-    raises(Error.Overflow, "integer overflow", function() integer.idiv(lowest, minus) end, { value = lowest })
     raises(
-        Error.OutOfRange,
-        "trying to access non-existent bits",
-        function() integer.extract(one, integer.create(60), integer.create(5)) end,
+        Error.InvalidOperation,
+        "attempt to negate a u8: unsigned integers can't be negative; write 0u8 - x to wrap around zero",
+        function() return -small end,
         {
-            value = 65,
-            max = 64,
+            operator = "unm",
+            left = small,
         }
     )
-    raises(Error.OutOfRange, "trying to access non-existent bits", function() integer.replace(one, one, integer.create(60), integer.create(5)) end)
-    raises(Error.NotIndexable, "attempt to index vector with 'foo'", function() const v = vector.create(1, 2, 3); const key = "foo"; return v[key] end)
+    for _, base in { seven, small, max } do
+        raises(
+            Error.InvalidOperation,
+            "attempt to raise an integer to a negative power",
+            function() return base ^ -1int end,
+            {
+                operator = "pow",
+                left = base,
+                right = -1int,
+            }
+        )
+    end
+    raises(
+        Error.Overflow,
+        "the power is too large: an int can hold at most 2^32 bits",
+        function() return seven ^ 5000000000int end,
+        { value = 10000000000 }
+    )
+    raises(
+        Error.InvalidOperation,
+        "attempt to perform arithmetic on integer.dynamic.max with no integer result (NaN for math.huge)",
+        function() return max - max end,
+        {
+            operator = "sub",
+            left = max,
+            right = max,
+        }
+    )
+    raises(
+        Error.InvalidOperation,
+        "attempt to perform arithmetic on integer.dynamic.min with no integer result (NaN for math.huge)",
+        function() return 0int * min end,
+        {
+            operator = "mul",
+            left = 0int,
+            right = min,
+        }
+    )
+    raises(
+        Error.InvalidValue,
+        "attempt to write the digits of integer.dynamic.max: an int has no largest value",
+        function() string.format("%x", max) end,
+        { got = max }
+    )
+
+    const bytes = buffer.create(4)
+    const bounds = "buffer access out of bounds"
+    raises(Error.OutOfRange, bounds, function() buffer.readinteger(bytes, 3, integer.u16) end, { value = 3 })
+    raises(Error.OutOfRange, bounds, function() buffer.writeinteger(bytes, -1, 1u8) end, { value = -1 })
+
+    const numbers = collections.Vec(1, 2)
+    raises(
+        Error.InvalidType,
+        "tostring needs a Vec of u8 integers, not one of numbers",
+        function() numbers:tostring() end,
+        { got = numbers }
+    )
+    raises(
+        Error.InvalidType,
+        "extend takes a buffer only on a Vec of u8 integers, not one of numbers",
+        function() numbers:extend(bytes) end,
+        { got = numbers }
+    )
+    raises(
+        Error.InvalidValue,
+        "Vec.from: item 2, 256, isn't a whole number in the u8 range",
+        function() collections.Vec.from({ 1, 256 }, integer.u8) end,
+        { got = 256 }
+    )
+    raises(
+        Error.InvalidValue,
+        "Vec.from: a string or buffer gives u8 integers, so its type can only be integer.u8",
+        function() collections.Vec.from("ab", integer.u16) end,
+        { got = integer.u16 }
+    )
 end
 
 -- tables

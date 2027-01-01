@@ -8,6 +8,7 @@ target_sources(Luwu.Common PRIVATE
     Common/include/Luau/ClassMemberWords.h
     Common/include/Luau/Clock.h
     Common/include/Luau/CollectionMethods.h
+    Common/include/Luau/IntegerBuiltins.h
     Common/include/Luau/DenseHash.h
     Common/include/Luau/ExperimentalFlags.h
     Common/include/Luau/FlagPresets.h
@@ -21,6 +22,7 @@ target_sources(Luwu.Common PRIVATE
     Common/include/Luau/NativeNames.h
     Common/include/Luau/Placement.h
     Common/include/Luau/StringUtils.h
+    Common/include/Luau/IntegerParsing.h
     Common/include/Luau/TimeTrace.h
     Common/include/Luau/Utf8.h
     Common/include/Luau/Variant.h
@@ -95,6 +97,7 @@ target_sources(Luwu.Inliner PRIVATE
 # Luwu.Compiler Sources
 target_sources(Luwu.Compiler PRIVATE
     Compiler/include/Luau/Compiler.h
+    Compiler/include/Luau/IntegerCalls.h
     Compiler/include/luacode.h
 
     Compiler/src/Compiler.cpp
@@ -105,6 +108,7 @@ target_sources(Luwu.Compiler PRIVATE
     Compiler/src/CostModel.cpp
     Compiler/src/Facts.cpp
     Compiler/src/FunctionFacts.cpp
+    Compiler/src/IntegerProofs.cpp
     Compiler/src/LocalFacts.cpp
     Compiler/src/TableShape.cpp
     Compiler/src/Types.cpp
@@ -117,6 +121,7 @@ target_sources(Luwu.Compiler PRIVATE
     Compiler/src/CostModel.h
     Compiler/src/Facts.h
     Compiler/src/FunctionFacts.h
+    Compiler/src/IntegerProofs.h
     Compiler/src/LocalFacts.h
     Compiler/src/TableShape.h
     Compiler/src/Types.h
@@ -271,11 +276,13 @@ target_sources(Luwu.Analysis PRIVATE
     Analysis/include/Luau/GlobalTypes.h
     Analysis/include/Luau/Instantiation.h
     Analysis/include/Luau/Instantiation2.h
+    Analysis/include/Luau/IntegerModes.h
     Analysis/include/Luau/IostreamHelpers.h
     Analysis/include/Luau/IterativeTypeVisitor.h
     Analysis/include/Luau/JsonEmitter.h
     Analysis/include/Luau/Linter.h
     Analysis/include/Luau/LuwuOnlyApi.h
+    Analysis/include/Luau/LuaIntegers.h
     Analysis/include/Luau/LValue.h
     Analysis/include/Luau/Metamethods.h
     Analysis/include/Luau/MismatchExplanation.h
@@ -377,11 +384,13 @@ target_sources(Luwu.Analysis PRIVATE
     Analysis/src/GlobalTypes.cpp
     Analysis/src/Instantiation.cpp
     Analysis/src/Instantiation2.cpp
+    Analysis/src/IntegerModes.cpp
     Analysis/src/IostreamHelpers.cpp
     Analysis/src/IterativeTypeVisitor.cpp
     Analysis/src/IterativeTypeFunctionTypeVisitor.cpp
     Analysis/src/JsonEmitter.cpp
     Analysis/src/Linter.cpp
+    Analysis/src/LuaIntegers.cpp
     Analysis/src/LValue.cpp
     Analysis/src/MismatchExplanation.cpp
     Analysis/src/MismatchWording.cpp
@@ -446,6 +455,16 @@ target_sources(Luwu.VM PRIVATE
     VM/src/lapix.cpp
     VM/src/laux.cpp
     VM/src/lbaselib.cpp
+    VM/src/lbigint.cpp
+    VM/src/bigint/Add.cpp
+    VM/src/bigint/Sub.cpp
+    VM/src/bigint/Mul.cpp
+    VM/src/bigint/DivMod.cpp
+    VM/src/bigint/Cmp.cpp
+    VM/src/bigint/ToString.cpp
+    VM/src/bigint/ToString16.cpp
+    VM/src/bigint/FromString.cpp
+    VM/src/linteger.cpp
     VM/src/lbitlib.cpp
     VM/src/lbuffer.cpp
     VM/src/lbuflib.cpp
@@ -474,7 +493,7 @@ target_sources(Luwu.VM PRIVATE
     VM/src/ludata.cpp
     VM/src/lutf8lib.cpp
     VM/src/lveclib.cpp
-    VM/src/lintlib.cpp
+    VM/src/lintegerlib.cpp
     VM/src/lvmexecute.cpp
     VM/src/lclass.cpp
     VM/src/lclasslib.cpp
@@ -486,6 +505,16 @@ target_sources(Luwu.VM PRIVATE
 
     VM/src/lapi.h
     VM/src/lbuffer.h
+    VM/src/lbigint.h
+    VM/src/linteger.h
+    VM/src/bigint/Add.h
+    VM/src/bigint/Sub.h
+    VM/src/bigint/Mul.h
+    VM/src/bigint/DivMod.h
+    VM/src/bigint/Cmp.h
+    VM/src/bigint/ToString.h
+    VM/src/bigint/FromString.h
+    VM/src/bigint/Digits.h
     VM/src/lbuiltins.h
     VM/src/lbytecode.h
     VM/src/lclass.h
@@ -639,6 +668,7 @@ if(TARGET Luwu.UnitTest)
         tests/TypeInfer.cfa.test.cpp
         tests/Placement.test.cpp
         tests/TypeInfer.classes.test.cpp
+        tests/TypeInfer.integers.test.cpp
         tests/TypeInfer.nestedDeclarations.test.cpp
         tests/TypeInfer.const.test.cpp
         tests/TypeInfer.definitions.test.cpp

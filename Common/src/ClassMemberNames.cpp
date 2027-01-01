@@ -54,6 +54,8 @@ const ClassMemberName kNames[] = {
 
     {"__call", ClassMemberNameKind::Metamethod, kBoth, kSharedPlacement, kNoPlacement, false, "(self, ...)", ClassMemberNameReturn::Anything, false, ClassMemberNameAccess::Public},
     {"__iter", ClassMemberNameKind::Metamethod, kBoth, kSharedPlacement, kAnyPlacement, false, "(self)", ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
+    // Luwu Integers (rfcs/integers.md): `integer.cast` and calling a mode convert a value through it, so it isn't a tag method
+    {"__tointeger", ClassMemberNameKind::Metamethod, kBoth, kSharedPlacement, kAnyPlacement, false, "(self): integer", ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
 
     // Classes have their own member lookup and layout, which these would replace
     {"__index", ClassMemberNameKind::ForbiddenMetamethod, kBoth, kSharedPlacement, kNoPlacement, false, nullptr, ClassMemberNameReturn::Anything, false, ClassMemberNameAccess::Any},
