@@ -1,6 +1,7 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 
 #include "Luau/Normalize.h"
+#include "Luau/IntegerModes.h"
 #include "Luau/ToString.h"
 
 #include <algorithm>
@@ -191,7 +192,8 @@ bool NormalizedType::isUnknown() const
     if (FFlag::LuauIntegerType2)
     {
         hasAllPrimitives = isPrim(booleans, PrimitiveType::Boolean) && isPrim(nils, PrimitiveType::NilType) && isNumber(numbers) &&
-                           strings.isString() && isThread(threads) && isBuffer(buffers) && Luau::isNone(nones) && isInteger(integers);
+                           strings.isString() && isThread(threads) && isBuffer(buffers) && Luau::isNone(nones) &&
+                           integerModesOf(integers) == kEveryIntegerMode;
     }
     else
     {
@@ -1770,7 +1772,7 @@ NormalizationResult Normalizer::unionNormals(NormalizedType& here, const Normali
     here.nils = (get<NeverType>(there.nils) ? here.nils : there.nils);
     here.numbers = (get<NeverType>(there.numbers) ? here.numbers : there.numbers);
     if (FFlag::LuauIntegerType2)
-        here.integers = (get<NeverType>(there.integers) ? here.integers : there.integers);
+        here.integers = unionOfIntegers(builtinTypes, *arena, here.integers, there.integers);
     unionStrings(here.strings, there.strings);
     here.threads = (get<NeverType>(there.threads) ? here.threads : there.threads);
     here.buffers = (get<NeverType>(there.buffers) ? here.buffers : there.buffers);
@@ -1930,7 +1932,7 @@ NormalizationResult Normalizer::unionNormalWithTy(
         else if (ptv->type == PrimitiveType::Number)
             here.numbers = there;
         else if (FFlag::LuauIntegerType2 && (ptv->type == PrimitiveType::Integer))
-            here.integers = there;
+            here.integers = unionOfIntegers(builtinTypes, *arena, here.integers, there);
         else if (ptv->type == PrimitiveType::String)
             here.strings.resetToString();
         else if (ptv->type == PrimitiveType::Thread)
@@ -2068,7 +2070,7 @@ std::optional<NormalizedType> Normalizer::negateNormal(const NormalizedType& her
     result.nils = get<NeverType>(here.nils) ? builtinTypes->nilType : builtinTypes->neverType;
     result.numbers = get<NeverType>(here.numbers) ? builtinTypes->numberType : builtinTypes->neverType;
     if (FFlag::LuauIntegerType2)
-        result.integers = get<NeverType>(here.integers) ? builtinTypes->integerType : builtinTypes->neverType;
+        result.integers = complementOfIntegers(builtinTypes, *arena, here.integers);
 
     result.strings = here.strings;
     result.strings.isCofinite = !result.strings.isCofinite;
@@ -2166,7 +2168,7 @@ void Normalizer::subtractPrimitive(NormalizedType& here, TypeId ty)
         here.numbers = builtinTypes->neverType;
         break;
     case PrimitiveType::Integer:
-        here.integers = builtinTypes->neverType;
+        here.integers = intersectionOfIntegers(builtinTypes, *arena, here.integers, complementOfIntegers(builtinTypes, *arena, ty));
         break;
     case PrimitiveType::String:
         here.strings.resetToNever();
@@ -3333,7 +3335,7 @@ NormalizationResult Normalizer::intersectNormals(NormalizedType& here, const Nor
     here.nils = (get<NeverType>(there.nils) ? there.nils : here.nils);
     here.numbers = (get<NeverType>(there.numbers) ? there.numbers : here.numbers);
     if (FFlag::LuauIntegerType2)
-        here.integers = (get<NeverType>(there.integers) ? there.integers : here.integers);
+        here.integers = intersectionOfIntegers(builtinTypes, *arena, here.integers, there.integers);
     intersectStrings(here.strings, there.strings);
     here.threads = (get<NeverType>(there.threads) ? there.threads : here.threads);
     here.buffers = (get<NeverType>(there.buffers) ? there.buffers : here.buffers);
@@ -3632,7 +3634,7 @@ NormalizationResult Normalizer::intersectNormalWithTy(
         else if (ptv->type == PrimitiveType::Number)
             here.numbers = numbers;
         else if (FFlag::LuauIntegerType2 && (ptv->type == PrimitiveType::Integer))
-            here.integers = integers;
+            here.integers = intersectionOfIntegers(builtinTypes, *arena, integers, there);
         else if (ptv->type == PrimitiveType::String)
             here.strings = std::move(strings);
         else if (ptv->type == PrimitiveType::Thread)
@@ -3883,7 +3885,17 @@ TypeId Normalizer::typeFromNormal(const NormalizedType& norm)
         result.push_back(norm.numbers);
     if (FFlag::LuauIntegerType2)
     {
-        if (get<NeverType>(norm.integers) == nullptr)
+        std::optional<IntegerModeSet> modes = integerModesOf(norm.integers);
+        bool severalModes = modes && *modes != kEveryIntegerMode && (*modes & (*modes - 1)) != 0;
+        if (severalModes)
+        {
+            for (int mode = 0; mode < kIntegerModeCount; ++mode)
+            {
+                if (*modes & (1 << mode))
+                    result.push_back(builtinTypes->integerModeTypes[mode]);
+            }
+        }
+        else if (get<NeverType>(norm.integers) == nullptr)
             result.push_back(norm.integers);
     }
     if (norm.strings.isString())
