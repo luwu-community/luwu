@@ -201,9 +201,9 @@ print(match foo()
   can follow before `then <value>`. With a named subject, `when n > 10 then` reads better than `case n when n > 10 then`. The pattern is the
   pattern of `is` (and `is not` and `implements`), literals included: `case is "p" | "patch"`, `case is Point {x, y}`,
   `case implements Named`. A `when` chain after the pattern works as in [If Local](if-local.md).
-- `is` can be left out where a name can't bind: before a literal, `nil`, `none`, a primitive tag, or a name followed by `.`, `(`, or `{`.
-  `case "p" | "patch"`, `case string`, `case Error.NotFound`, and `case Point(x, y)` are patterns. A class name alone needs `is`
-  (`case is Point`), because `case point` binds.
+- `is` can be left out where a name can't bind: before a literal, `nil`, `function`, or a name followed by `.`, `(`, or `{`.
+  `case "p" | "patch"`, `case nil`, `case Error.NotFound`, and `case Point(x, y)` are patterns. The name of a type or class alone needs `is`
+  (`case is string`, `case is Point`), because `case point` binds.
 - A name before `is` is always a new binding. It holds the subject's value, narrowed by the pattern, for the arm's guards and value:
   `case n is number when n > 10 then ...`. With no pattern, `case other` matches every value, `nil` and `false` included.
 - A binding is `const`. Write `case local n is number` to be able to assign `n` in the arm. Assigning it doesn't change the subject.
@@ -236,7 +236,8 @@ A name is taken when it's one of these:
 
 - a local or parameter that's in scope at the pattern;
 - a class or trait of the module, even one declared after the pattern;
-- a primitive tag, `int`, or `none`;
+- a primitive tag like `string`, an integer mode like `int` or `u8`, or `none`. Test for one with `Ok(is string)`, and bind the name with
+  `Ok(const string)`;
 - a builtin class's tag, like `vec`, while its library is on. `text` can still bind;
 - `Some`, `None`, `Ok`, or `Err`. The parser doesn't know which globals exist. It gets these names from a list in its options that an embedder
   can extend.
@@ -270,6 +271,20 @@ end
   or `when` unless it assigns, indexes or calls a variable with that name.
 - `else` is optional. When no arm matches, the statement runs nothing, like an `if` with no `else`.
 - The arms are indented one level under `match`, and the `end` lines up with `match`.
+
+### `try` arms
+
+The arms of a [`try`](try-catch.md) are `match` arms too. They match the `Ok` or `Err` of the tried expression with the patterns and guards described
+here. A `catch` arm matches the error inside the `Err`:
+
+```luwu
+const gold = try load_gold(path)
+    case Ok(saved) when saved < 0 then 0
+    catch Error.NotFound then 0
+```
+
+A `try` has no `else`, because an error that no arm matches is raised again. There are a few other
+[differences from `match`](try-catch.md#differences-from-match).
 
 ### Type system
 
