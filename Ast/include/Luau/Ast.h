@@ -3304,7 +3304,7 @@ public:
 bool isLValue(const AstExpr*);
 bool isConstantLiteral(const AstExpr*);
 bool isLiteralTable(const AstExpr*);
-AstName getIdentifier(AstExpr*);
+AstName getIdentifier(const AstExpr*);
 // Luwu: whether `type` is the name `name` alone, like `string`. `type` can be null.
 bool isTypeNamed(const AstType* type, const char* name);
 
