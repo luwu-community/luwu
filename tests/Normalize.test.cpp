@@ -730,18 +730,9 @@ TEST_CASE_FIXTURE(NormalizeFixture, "union_function_and_top_function")
 
 TEST_CASE_FIXTURE(NormalizeFixture, "negated_function_is_anything_except_a_function")
 {
-    if (FFlag::LuauIntegerType2)
-    {
-        CHECK("(None | boolean | buffer | class | integer | number | object | string | table | thread | " + traitRoot(" | ") + "userdata | vector)?" == toString(normal(R"(
-        Not<fun>
-    )")));
-    }
-    else
-    {
-        CHECK("(None | boolean | buffer | class | number | object | string | table | thread | " + traitRoot(" | ") + "userdata | vector)?" == toString(normal(R"(
-        Not<fun>
-    )")));
-    }
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    CHECK("~function" == toString(normal("Not<fun>")));
 }
 
 TEST_CASE_FIXTURE(NormalizeFixture, "specific_functions_cannot_be_negated")
@@ -764,18 +755,41 @@ TEST_CASE_FIXTURE(NormalizeFixture, "trivial_intersection_inhabited")
 
 TEST_CASE_FIXTURE(NormalizeFixture, "bare_negated_boolean")
 {
-    if (FFlag::LuauIntegerType2)
-    {
-        CHECK("(None | buffer | class | function | integer | number | object | string | table | thread | " + traitRoot(" | ") + "userdata | vector)?" == toString(normal(R"(
-            Not<boolean>
-        )")));
-    }
-    else
-    {
-        CHECK("(None | buffer | class | function | number | object | string | table | thread | " + traitRoot(" | ") + "userdata | vector)?" == toString(normal(R"(
-            Not<boolean>
-        )")));
-    }
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    CHECK("~boolean" == toString(normal("Not<boolean>")));
+}
+
+// Luwu: `unknown` minus a type is written as what it leaves out, not as every kind of value it still holds
+TEST_CASE_FIXTURE(NormalizeFixture, "a_type_that_leaves_little_out_is_a_negation")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+    ScopedFastFlag truthyFalsy{FFlag::LuauTruthyFalsy, true};
+
+    CHECK("~string" == toString(normal("Not<string>")));
+    CHECK("~nil" == toString(normal("Not<nil>")));
+    CHECK("~\"a\"" == toString(normal("Not<\"a\">")));
+    CHECK("~true" == toString(normal("Not<true>")));
+    CHECK("~number & ~string" == toString(normal("Not<string> & Not<number>")));
+    CHECK("~string" == toString(normal("Not<string> & Not<\"a\">")));
+    CHECK("truthy" == toString(normal("Not<false | nil | none>")));
+    CHECK("truthy & ~string" == toString(normal("Not<false | nil | none> & Not<string>")));
+
+    // What it still holds of a kind it leaves out
+    CHECK("\"a\" | ~string" == toString(normal("Not<string & Not<\"a\">>")));
+
+    // Everything is `unknown`, and nothing is `never`
+    CHECK("unknown" == toString(normal("string | Not<string>")));
+    CHECK("never" == toString(normal("string & Not<string>")));
+}
+
+TEST_CASE_FIXTURE(NormalizeFixture, "a_type_of_a_few_kinds_stays_a_union")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    CHECK("boolean | number | string" == toString(normal("number | string | boolean")));
+    CHECK("(boolean | buffer | number | thread)?" == toString(normal("number | boolean | nil | thread | buffer")));
+    CHECK("(string & ~\"a\") | number" == toString(normal("number | (string & Not<\"a\">)")));
 }
 
 TEST_CASE_FIXTURE(NormalizeFixture, "negated_top_table_intersects_the_same_in_either_order")
@@ -1038,40 +1052,19 @@ TEST_CASE_FIXTURE(NormalizeFixture, "crazy_metatable")
 
 TEST_CASE_FIXTURE(NormalizeFixture, "negations_of_extern_types")
 {
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
     createSomeExternTypes(getFrontend());
     CHECK("(Parent & ~Child) | Unrelated" == toString(normal("(Parent & Not<Child>) | Unrelated")));
 
-    if (FFlag::LuauIntegerType2)
-    {
-        CHECK(
-            "((userdata & ~Child) | None | boolean | buffer | class | function | integer | number | object | string | table | thread | " + traitRoot(" | ") + "vector)?" ==
-            toString(normal("Not<Child>"))
-        );
-        CHECK("never" == toString(normal("Not<Parent> & Child")));
-        CHECK(
-            "((userdata & ~Parent) | Child | None | boolean | buffer | class | function | integer | number | object | string | table | thread | " + traitRoot(" | ") + "vector)?" ==
-            toString(normal("Not<Parent> | Child"))
-        );
-        CHECK("(None | boolean | buffer | class | function | integer | number | object | string | table | thread | " + traitRoot(" | ") + "vector)?" == toString(normal("Not<cls>")));
-        CHECK(
-            "(None | Parent | Unrelated | boolean | buffer | class | function | integer | number | object | string | table | thread | " + traitRoot(" | ") + "vector)?" ==
-            toString(normal("Not<cls & Not<Parent> & Not<Child> & Not<Unrelated>>"))
-        );
-    }
-    else
-    {
-        CHECK("((userdata & ~Child) | None | boolean | buffer | class | function | number | object | string | table | thread | " + traitRoot(" | ") + "vector)?" == toString(normal("Not<Child>")));
-        CHECK("never" == toString(normal("Not<Parent> & Child")));
-        CHECK(
-            "((userdata & ~Parent) | Child | None | boolean | buffer | class | function | number | object | string | table | thread | " + traitRoot(" | ") + "vector)?" ==
-            toString(normal("Not<Parent> | Child"))
-        );
-        CHECK("(None | boolean | buffer | class | function | number | object | string | table | thread | " + traitRoot(" | ") + "vector)?" == toString(normal("Not<cls>")));
-        CHECK(
-            "(None | Parent | Unrelated | boolean | buffer | class | function | number | object | string | table | thread | " + traitRoot(" | ") + "vector)?" ==
-            toString(normal("Not<cls & Not<Parent> & Not<Child> & Not<Unrelated>>"))
-        );
-    }
+    CHECK("~Child" == toString(normal("Not<Child>")));
+    CHECK("never" == toString(normal("Not<Parent> & Child")));
+    CHECK("Child | ~Parent" == toString(normal("Not<Parent> | Child")));
+    CHECK("~userdata" == toString(normal("Not<cls>")));
+    CHECK(
+        "Parent | Unrelated | ~userdata" ==
+        toString(normal("Not<cls & Not<Parent> & Not<Child> & Not<Unrelated>>"))
+    );
     CHECK("Child" == toString(normal("(Child | Unrelated) & Not<Unrelated>")));
 }
 
@@ -1105,11 +1098,10 @@ TEST_CASE_FIXTURE(NormalizeFixture, "top_table_type")
 
 TEST_CASE_FIXTURE(NormalizeFixture, "negations_of_tables")
 {
-    CHECK(nullptr == toNormalizedType("Not<{}>", !FFlag::DebugLuauForceOldSolver ? 1 : 0));
-    if (FFlag::LuauIntegerType2)
-        CHECK("(None | boolean | buffer | class | function | integer | number | object | string | thread | " + traitRoot(" | ") + "userdata | vector)?" == toString(normal("Not<tbl>")));
-    else
-        CHECK("(None | boolean | buffer | class | function | number | object | string | thread | " + traitRoot(" | ") + "userdata | vector)?" == toString(normal("Not<tbl>")));
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    CHECK(nullptr == toNormalizedType("Not<{}>", 1));
+    CHECK("~table" == toString(normal("Not<tbl>")));
     CHECK("table" == toString(normal("Not<Not<tbl>>")));
 }
 
