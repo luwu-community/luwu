@@ -295,6 +295,7 @@ public:
         // An `if` or a `match`. Either is a statement or an expression.
         Chain = 1 << 11,
         Return = 1 << 12,
+        TypeFunction = 1 << 13,
 
         AnyFunction = Function | InlinableFunction,
 
@@ -316,9 +317,9 @@ public:
         // Every position a statement-level attribute could still turn out to be. Attributes are
         // parsed before the statement that follows them is known, so they are checked against this
         // set first and against the exact position once the statement has been identified.
-        Statement = AnyFunction | Local | TypeAlias | Class | Assignment | Chain | Return,
+        Statement = AnyFunction | Local | TypeAlias | TypeFunction | Class | Assignment | Chain | Return,
 
-        Any = AnyFunction | Local | TypeAlias | TableField | TableTypeField | TableIndexer | Class | ClassField | Parameter | Assignment,
+        Any = AnyFunction | Local | TypeAlias | TypeFunction | TableField | TableTypeField | TableIndexer | Class | ClassField | Parameter | Assignment,
     };
 
     // Is `one` (a single position) a member of `set` (an attribute's allowed positions)?
@@ -371,6 +372,16 @@ public:
     bool comment = false;
     // Written as `@name` instead of in a `@[...]` list. Only the list form takes arguments.
     bool bare = false;
+
+    // An edit that writes the attribute as a `--@[...]` comment, for a lint to offer as a quick fix.
+    struct CommentFix
+    {
+        AstArray<char> title;
+        Location range;
+        AstArray<char> replacement;
+    };
+    // Null in a Luwu file, and where the attribute can't become a comment by itself.
+    CommentFix* commentFix = nullptr;
 };
 
 // The `@deprecated` attribute's payload, or nullopt when the array has no `@deprecated`.
@@ -390,6 +401,11 @@ struct AttributeInfo
     // The arguments the attribute can't be written without, as an editor inserts them after its name
     // (`("reason")`); nullptr when it needs none.
     const char* requiredArguments;
+    // True for an attribute that changes how a function compiles. It does nothing when it's written as a comment, such as
+    // `--@[native]`.
+    bool changesCompilation;
+    // Upstream Luau has the attribute too. Otherwise only Luwu can parse it.
+    bool inLuau;
 };
 
 // Every attribute this build accepts, including flag-gated ones whose flag is currently on.
@@ -1222,6 +1238,8 @@ public:
     // Location of the leading `const` or `local` keyword token only.
     // Luwu: none on an exported local without one, `export value = y`, which is const.
     std::optional<Location> keywordLocation;
+    // The `export` keyword of an exported local. Attributes go before it.
+    std::optional<Location> exportLocation;
     std::optional<Location> equalsSignLocation;
 
     // Attributes written above this declaration, e.g. `@deprecated`. Empty when there are none.
@@ -1405,6 +1423,8 @@ public:
     AstArray<AstGenericTypePack*> genericPacks;
     AstType* type;
     bool exported;
+    // The `export` keyword, when the parser recorded where it's written. Attributes go before it.
+    std::optional<Location> exportLocation;
 
     // Location of the leading 'type' keyword token only.
     Location typeLocation;
@@ -1433,7 +1453,12 @@ public:
     Location nameLocation;
     AstExprFunction* body = nullptr;
     bool exported = false;
+    // The `export` keyword, when the parser recorded where it's written. Attributes go before it.
+    std::optional<Location> exportLocation;
     bool hasErrors = false;
+
+    // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): attributes written above the type function.
+    AstArray<AstAttr*> attributes{nullptr, 0};
 };
 
 class AstStatDeclareGlobal : public AstStat
@@ -1510,6 +1535,9 @@ public:
     AstArray<AstGenericTypePack*> genericPacks;
     AstTypeList params;
     AstArray<AstArgumentName> paramNames;
+    // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): the attributes of each parameter, in order. Parameters
+    // past the end of the array have none.
+    AstArray<AstArray<AstAttr*>> paramAttributes{nullptr, 0};
     bool vararg = false;
     Location varargLocation;
     AstTypePack* retTypes;
@@ -1756,6 +1784,8 @@ public:
     AstLocal* name;
     AstArray<AstClassMember> members;
     bool exported;
+    // The `export` keyword, when the parser recorded where it's written. Attributes go before it.
+    std::optional<Location> exportLocation;
     AstArray<AstGenericType*> generics;
     AstArray<AstGenericTypePack*> genericPacks;
     // Null when the class has no primary constructor, i.e. it uses the default table constructor.
@@ -2030,6 +2060,9 @@ public:
     AstArray<AstGenericTypePack*> genericPacks;
     AstTypeList argTypes;
     AstArray<std::optional<AstArgumentName>> argNames;
+    // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): the attributes of each parameter, in order. Parameters
+    // past the end of the array have none.
+    AstArray<AstArray<AstAttr*>> argAttributes{nullptr, 0};
     AstTypePack* returnTypes;
 };
 

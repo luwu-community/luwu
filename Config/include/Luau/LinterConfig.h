@@ -122,6 +122,7 @@ struct LintWarning
         Code_PlacementKeyword = 85,        // Luwu: `inherit(own & classes)`, a pattern a keyword spells (`static`) or no modifier at all
         Code_NonExhaustive = 86,           // Luwu: an `if` or `match` testing a value for the members of its union type, all but a few
         Code_UnreachableArm = 87,          // Luwu: an arm of an `if` or `match` that never runs because earlier arms take every value it matches
+        Code_LuwuOnlyAttribute = 88,       // Luwu: a Luwu-only attribute (`@noinline`) in a `.luau` or `.lua` file
 
         Code__Count
     };
@@ -275,6 +276,7 @@ inline constexpr const char* kWarningNames[] = {
     "PlacementKeyword",
     "NonExhaustive",
     "UnreachableArm",
+    "LuwuOnlyAttribute",
 };
 // clang-format on
 
