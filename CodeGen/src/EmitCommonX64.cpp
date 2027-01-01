@@ -378,7 +378,6 @@ void emitInterrupt(AssemblyBuilderX64& build)
     // note: rbx is non-volatile so it will be saved across interrupt call automatically
 
     RegisterX64 rArg1 = IrCallWrapperX64::suggestArgumentRegister<0>(SizeX64::qword, build);
-    RegisterX64 rArg2 = IrCallWrapperX64::suggestArgumentRegister<1>(SizeX64::qword, build);
 
     Label skip;
 
@@ -396,8 +395,7 @@ void emitInterrupt(AssemblyBuilderX64& build)
 
     // Call interrupt
     build.mov(rArg1, rState);
-    build.mov(dwordReg(rArg2), -1);
-    build.call(rax);
+    build.call(qword[rNativeContext + offsetof(NativeContext, luaD_callinterrupt)]);
 
     // Check if we need to exit
     build.mov(al, byte[rState + offsetof(lua_State, status)]);
