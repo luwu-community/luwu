@@ -966,46 +966,13 @@ static int class_members(lua_State* L)
 // traits written in the declaration of `cls` come first, followed by the traits they need. No trait is repeated.
 static void pushtraitlist(lua_State* L, Class* cls)
 {
+    int count = luaR_counttraits(L, cls);
     lua_checkstack(L, 2);
-
-    if (!cls->istrait)
+    lua_createtable(L, count, 0);
+    for (int i = 1; i <= count; i++)
     {
-        lua_createtable(L, int(cls->traitcount), 0);
-        for (uint32_t i = 0; i < cls->traitcount; i++)
-        {
-            luaA_pushclass(L, cls->traits[i].trait);
-            lua_rawseti(L, -2, int(i) + 1);
-        }
-        lua_setreadonly(L, -1, true);
-        return;
-    }
-
-    Trait* trait = luaR_astrait(cls);
-    luaR_resolvetraitcopies(L, trait);
-    // code inside a `needs` list can call class.traits on the trait being declared
-    if (trait->resolvestate != LUAR_TRAITCOPIES_RESOLVED)
-        luaG_raiseaboutclass(
-            L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_INVALIDSTATE, cls,
-            luaG_errortext(L, "can't list the traits of trait '%s' before its 'needs' list is read", getstr(cls->name))
-        );
-
-    lua_createtable(L, 0, 0);
-    if (trait->neededtraits)
-    {
-        lua_checkstack(L, 4);
-        int list = lua_gettop(L);
-        sethvalue(L, L->top, trait->neededtraits);
-        incr_top(L);
-        lua_pushnil(L);
-        while (lua_next(L, list + 1))
-        {
-            // the value is the trait's position in the list
-            int position = int(lua_tointeger(L, -1));
-            lua_pop(L, 1);
-            lua_pushvalue(L, -1);
-            lua_rawseti(L, list, position);
-        }
-        lua_pop(L, 1);
+        luaA_pushclass(L, luaR_traitat(L, cls, i));
+        lua_rawseti(L, -2, i);
     }
     lua_setreadonly(L, -1, true);
 }

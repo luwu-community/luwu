@@ -37,7 +37,7 @@ static bool luaR_hasreservedprefix(TString* name)
     return name->len >= 2 && getstr(name)[0] == '_' && getstr(name)[1] == '_';
 }
 
-static bool luaR_isvminternalname(TString* name)
+bool luaR_isvminternalname(TString* name)
 {
     if (!luaR_hasreservedprefix(name))
         return false;
@@ -1840,7 +1840,7 @@ static Closure* luaR_copytraitfunction(lua_State* L, const Closure* cl)
 
 // The function a trait's function member at `off` holds. A method's slot holds its dispatcher (see luaR_addclassmember),
 // which holds the trait's own closure.
-static const TValue* luaR_traitownfunction(const Class* trait, uint32_t off)
+const TValue* luaR_traitownfunction(const Class* trait, uint32_t off)
 {
     LUAU_ASSERT(off >= trait->fieldcount && off < trait->membercount);
 
@@ -2398,6 +2398,51 @@ void luaR_resolvetraitcopies(lua_State* L, Trait* trait)
     trait->needsobject = needsobject;
     trait->hasnontraitmembers = notontraits;
     trait->resolvestate = LUAR_TRAITCOPIES_RESOLVED;
+}
+
+int luaR_counttraits(lua_State* L, Class* cls)
+{
+    if (!cls->istrait)
+        return int(cls->traitcount);
+
+    Trait* trait = luaR_astrait(cls);
+    luaR_resolvetraitcopies(L, trait);
+    // code inside a `needs` list can ask for the traits of the trait being declared
+    if (trait->resolvestate != LUAR_TRAITCOPIES_RESOLVED)
+        luaG_raiseaboutclass(
+            L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_INVALIDSTATE, cls,
+            luaG_errortext(L, "can't list the traits of trait '%s' before its 'needs' list is read", getstr(cls->name))
+        );
+
+    int count = 0;
+    for (int i = 0; trait->neededtraits && i < sizenode(trait->neededtraits); i++)
+        count += ttisnil(gval(gnode(trait->neededtraits, i))) ? 0 : 1;
+    return count;
+}
+
+Class* luaR_traitat(lua_State* L, const Class* cls, int index)
+{
+    if (!cls->istrait)
+    {
+        LUAU_ASSERT(index >= 1 && uint32_t(index) <= cls->traitcount);
+        return cls->traits[index - 1].trait;
+    }
+
+    // maps each trait to its position
+    const LuaTable* needed = luaR_astrait(const_cast<Class*>(cls))->neededtraits;
+    for (int i = 0; needed && i < sizenode(needed); i++)
+    {
+        LuaNode* node = gnode(needed, i);
+        if (ttisnil(gval(node)) || int(nvalue(gval(node))) != index)
+            continue;
+
+        TValue key;
+        getnodekey(L, &key, node);
+        return classvalue(&key);
+    }
+
+    LUAU_ASSERT(!"the trait needs fewer traits than `index`");
+    return NULL;
 }
 
 const TValue* luaR_traitcopy(lua_State* L, Trait* trait, const TValue* key, const Closure* cl)
@@ -4799,7 +4844,8 @@ bool luaR_methodchecksself(const TValue* fn)
     return ttisfunction(fn) && !clvalue(fn)->isC && luaR_protochecksself(clvalue(fn)->l.p);
 }
 
-bool luaR_protochecksself(const Proto* p)
+// The LOP_CHECKSELFCLASS of a method's prologue, or NULL for a function without one
+static const Instruction* findselfcheck(const Proto* p)
 {
     // The compiler puts the check first, after PREPVARARGS in a vararg method. A breakpoint replaces an opcode with
     // LOP_BREAK and keeps the original in `debuginsn`.
@@ -4807,12 +4853,23 @@ bool luaR_protochecksself(const Proto* p)
     {
         uint8_t op = p->debuginsn ? p->debuginsn[pc] : uint8_t(LUAU_INSN_OP(p->code[pc]));
         if (op == LOP_CHECKSELFCLASS)
-            return LUAU_INSN_A(p->code[pc]) == 0;
+            return LUAU_INSN_A(p->code[pc]) == 0 ? &p->code[pc] : NULL;
         if (op != LOP_PREPVARARGS)
-            return false;
+            return NULL;
     }
 
-    return false;
+    return NULL;
+}
+
+bool luaR_protochecksself(const Proto* p)
+{
+    return findselfcheck(p) != NULL;
+}
+
+bool luaR_protochecksclass(const Proto* p)
+{
+    const Instruction* check = findselfcheck(p);
+    return check && LUAU_INSN_C(*check) == LBC_SELFCLASS_CLASSMETHOD;
 }
 
 Object* luaR_checknativeself(lua_State* L, const Class* classdef, const char* method)

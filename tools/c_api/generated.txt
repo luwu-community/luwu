@@ -1,5 +1,5 @@
 # The code of the headers tools/c_api/main.luwu wrote. The build compares the headers with this file.
-c_api.luwon b1c08837e01da6009d4573f46584b0c3aa2d3ea73eb491df22455fff97e56450
+c_api.luwon bca491ce993db574e461c34f40bf1266cb828bed39d7a3cc3585ff6126b69e15
 == VM/include/lua.h
 #pragma once
 #include <stdarg.h>
@@ -430,6 +430,12 @@ LUA_API int lua_getfieldcount(lua_State* L, int idx);
 LUA_API int lua_getfieldinfo(lua_State* L, int idx, int slot);
 LUA_API int lua_getfieldslot(lua_State* L, int idx, int slot);
 LUA_API void lua_setfieldslot(lua_State* L, int idx, int slot);
+LUA_API int lua_getmembercount(lua_State* L, int idx);
+LUA_API int lua_getmemberinfo(lua_State* L, int idx, int member);
+LUA_API int lua_getmembervalue(lua_State* L, int idx, int member);
+LUA_API int lua_getmemberdefault(lua_State* L, int idx, int member);
+LUA_API int lua_gettraitcount(lua_State* L, int idx);
+LUA_API int lua_gettrait(lua_State* L, int idx, int trait);
 LUA_API int lua_isopaque(lua_State* L, int idx);
 LUA_API void lua_setnativeobjectdtor(lua_State* L, int idx, lua_Destructor dtor);
 LUA_API void* lua_tonativeobject(lua_State* L, int idx);
