@@ -313,7 +313,7 @@ static Path argumentPackPath(const SubtypingReasoning& reason)
     return path;
 }
 
-static constexpr std::string_view kMayBeNoneEnding = "' value is optional and may be 'none', use an if condition to check";
+static constexpr std::string_view kMayBeNoneEnding = "' value may be 'none', use an if condition to check";
 
 static std::string mayBeNoneMessage(TypeId wanted)
 {

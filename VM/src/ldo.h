@@ -78,6 +78,8 @@ LUAI_FUNC void luaD_reallocCI(lua_State* L, int newsize);
 LUAI_FUNC void luaD_reallocstack(lua_State* L, int newsize, int fornewci);
 LUAI_FUNC void luaD_growstack(lua_State* L, int n);
 LUAI_FUNC void luaD_checkCstack(lua_State* L);
+// calls the interrupt callback, if one is set, and keeps the running frame's size
+LUAI_FUNC void luaD_callinterrupt(lua_State* L);
 LUAI_FUNC void luaD_seterrorobj(lua_State* L, int errcode, StkId oldtop);
 LUAI_FUNC void luaD_seterrorobj_multi(lua_State* L, int errcode, StkId oldtop, int num_err_results);
 

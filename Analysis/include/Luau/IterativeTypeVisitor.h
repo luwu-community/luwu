@@ -48,6 +48,13 @@ struct IterativeTypeVisitor
     virtual void cycle(TypeId);
     virtual void cycle(TypePackId);
 
+protected:
+    /// Luwu: set this in a visitor that doesn't override cycle(). If it also visits each type once, it skips the walk up
+    /// a type's ancestors that tells a cycle from a second visit.
+    bool ignoresCycles = false;
+
+public:
+
     virtual bool visit(TypeId ty);
     virtual bool visit(TypeId ty, const BoundType& btv);
     virtual bool visit(TypeId ty, const FreeType& ftv);

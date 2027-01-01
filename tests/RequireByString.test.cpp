@@ -1,5 +1,6 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/Common.h"
+#include "Luau/Compiler.h"
 #include "Luau/Config.h"
 
 #include "ScopedFlags.h"
@@ -1039,6 +1040,125 @@ TEST_CASE_FIXTURE(ReplWithPathFixture, "RequireCyclicDependencyPlaceholderMetata
     std::string path = getLuauDirectory(PathType::Relative) + "/tests/require/without_config/cyclic_locked_mt_requirer";
     runProtectedRequire(path);
     assertOutputContainsAll({"true"});
+}
+
+TEST_CASE_FIXTURE(ReplWithPathFixture, "RequireModuleWithSyntaxErrorRaises")
+{
+    std::string path = getLuauDirectory(PathType::Relative) + "/tests/require/without_config/syntax_error_requirer";
+    runProtectedRequire(path);
+    assertOutputContainsAll({"true"});
+}
+
+TEST_CASE_FIXTURE(ReplWithPathFixture, "RequireAfterFreezingExports")
+{
+    ScopedFastFlag sff{FFlag::LuauCyclicRequireShortCircuit, true};
+    std::string path = getLuauDirectory(PathType::Relative) + "/tests/require/without_config/frozen_exports_requirer";
+    runProtectedRequire(path);
+    assertOutputContainsAll({"true"});
+}
+
+TEST_CASE_FIXTURE(ReplWithPathFixture, "RequireFailedModuleLoadsAgain")
+{
+    ScopedFastFlag sff{FFlag::LuauCyclicRequireShortCircuit, true};
+    std::string path = getLuauDirectory(PathType::Relative) + "/tests/require/without_config/failing_module_requirer";
+    runProtectedRequire(path);
+    assertOutputContainsAll({"true"});
+}
+
+// Every module of this host yields while loading until the test resumes or fails it
+static void yieldingRequireInit(luarequire_Configuration* config)
+{
+    config->is_require_allowed = [](lua_State*, void*, const char*)
+    {
+        return true;
+    };
+    config->reset = [](lua_State*, void*, const char*)
+    {
+        return NAVIGATE_SUCCESS;
+    };
+    config->jump_to_alias = [](lua_State*, void*, const char*)
+    {
+        return NAVIGATE_SUCCESS;
+    };
+    config->to_parent = [](lua_State*, void*)
+    {
+        return NAVIGATE_SUCCESS;
+    };
+    config->to_child = [](lua_State*, void*, const char*)
+    {
+        return NAVIGATE_SUCCESS;
+    };
+    config->is_module_present = [](lua_State*, void*)
+    {
+        return true;
+    };
+
+    const auto writeName = [](lua_State*, void*, char* buffer, size_t bufferSize, size_t* sizeOut)
+    {
+        *sizeOut = 3;
+        if (bufferSize < *sizeOut)
+            return WRITE_BUFFER_TOO_SMALL;
+
+        memcpy(buffer, "mod", *sizeOut);
+        return WRITE_SUCCESS;
+    };
+    config->get_chunkname = writeName;
+    config->get_loadname = writeName;
+    config->get_cache_key = writeName;
+
+    config->get_config_status = [](lua_State*, void*)
+    {
+        return CONFIG_ABSENT;
+    };
+    config->get_alias = [](lua_State*, void*, const char*, char*, size_t, size_t*)
+    {
+        return WRITE_FAILURE;
+    };
+    config->load = [](lua_State*, void*, const char*, const char*, const char*)
+    {
+        return -1;
+    };
+}
+
+TEST_CASE("RequireModuleThatYieldsThenFails")
+{
+    ScopedFastFlag sff{FFlag::LuauCyclicRequireShortCircuit, true};
+    std::unique_ptr<lua_State, void (*)(lua_State*)> globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+    luaopen_require(L, yieldingRequireInit, nullptr);
+
+    const std::string source = R"(
+        local caught, first_error = pcall(require, "./mod")
+        assert(not caught and first_error == "load failed", tostring(first_error))
+
+        -- the second require loads the module again, and this load fails outside any pcall
+        require("./mod")
+    )";
+    const std::string bytecode = Luau::compile(source);
+
+    lua_State* thread = lua_newthread(L);
+    REQUIRE(luau_load(thread, "=requirer", bytecode.data(), bytecode.size(), 0) == LUA_OK);
+
+    for (int load = 0; load < 2; load++)
+    {
+        const int status = load == 0 ? lua_resume(thread, nullptr, 0) : lua_status(thread);
+        REQUIRE(status == LUA_YIELD);
+
+        lua_pushliteral(thread, "load failed");
+        const int resumed = lua_resumeerror(thread, nullptr);
+        CHECK(resumed == (load == 0 ? LUA_YIELD : LUA_ERRRUN));
+    }
+
+    // a later require on another thread still loads the module, and succeeds
+    lua_State* again = lua_newthread(L);
+    const std::string retry = Luau::compile(R"(return require("./mod"))");
+    REQUIRE(luau_load(again, "=requirer", retry.data(), retry.size(), 0) == LUA_OK);
+    REQUIRE(lua_resume(again, nullptr, 0) == LUA_YIELD);
+
+    lua_pushliteral(again, "loaded");
+    REQUIRE(lua_resume(again, nullptr, 1) == LUA_OK);
+    CHECK_EQ(std::string(lua_tostring(again, -1)), "loaded");
 }
 
 TEST_CASE_FIXTURE(ReplWithPathFixture, "RequireFailedModuleRaisesAgain")

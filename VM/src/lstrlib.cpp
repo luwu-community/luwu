@@ -5,6 +5,7 @@
 #include "ldo.h"
 #include "lstate.h"
 #include "lstring.h"
+#include "ldo.h"
 #include "lnumutils.h"
 
 #include <ctype.h>
@@ -435,7 +436,12 @@ static const char* match(MatchState* ms, const char* s, const char* p)
 
     lua_State* L = ms->L;
     if (LUAU_UNLIKELY(!!L->global->cb.interrupt))
-        luaD_interruptny(L);
+    {
+        // this interrupt is not yieldable
+        L->nCcalls++;
+        luaD_callinterrupt(L);
+        L->nCcalls--;
+    }
 
 init: // using goto's to optimize tail recursion
     if (p != ms->p_end)
