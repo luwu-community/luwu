@@ -208,29 +208,35 @@ void luaV_getpositional(lua_State* L, const TValue* t, int position, StkId val)
 {
     if (LUAU_UNLIKELY(FFlag::LuwuClasses && ttisobject(t)))
     {
-        LuauObject* inst = objectvalue(t);
-        LuauClass* lco = inst->lclass;
+        Object* inst = objectvalue(t);
+        Class* lco = inst->lclass;
 
         // a class without a primary constructor has -1 positions
-        if (position >= lco->numberofpositional)
+        if (position >= lco->objectpositioncount)
             luaG_positionalerror(L, lco, position);
 
-        uint32_t offset = lco->positionalmembers[position];
-        TValue key;
-        setsvalue(L, &key, lco->offsettomember[offset]);
-        luaR_checkprivateaccessfast(L, &key, lco, isLua(L->ci) ? clvalue(L->ci->func) : nullptr, offset);
+        uint32_t offset = lco->objectpositions[position];
+        if (LUAU_UNLIKELY(luaR_needsaccesscheck(lco, offset)))
+            luaR_checkprivateaccessat(L, lco, offset);
         setobj2s(L, val, luaR_lookupmemberatoffset(inst, offset));
         return;
     }
 
     // only objects have positions: a table's numbers are keys
-    luaG_runerror(
+    TString* message = luaG_errortext(
         L,
         "value of type %s does not have a constant positional member at offset %d; did you mean to use runtime indexing syntax [%d] instead?",
         luaT_objtypename(L, t),
         position + 1,
         position + 1
     );
+    // a NotIndexable has the name of what was indexed, the kind of name, the value and the key
+    TValue fields[4];
+    setnilvalue(&fields[0]);
+    setnilvalue(&fields[1]);
+    setobj(L, &fields[2], t);
+    setnvalue(&fields[3], position + 1);
+    luaG_raisewithvalues(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_NOTINDEXABLE, LUWU_NAME_NONE, fields, 4, message);
 }
 
 // Luwu bundles: whether `.(...)` can build a bundle; when it can't, building one raises

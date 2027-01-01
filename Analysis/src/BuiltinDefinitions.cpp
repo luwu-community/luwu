@@ -4,6 +4,7 @@
 #include "Luau/ApplyTypeFunction.h"
 #include "Luau/Ast.h"
 #include "Luau/BuiltinTypeFunctions.h"
+#include "Luau/ClassMemberWords.h"
 #include "Luau/Clone.h"
 #include "Luau/Common.h"
 #include "Luau/ConstraintGenerator.h"
@@ -23,6 +24,7 @@
 #include "Luau/TypeInfer.h"
 #include "Luau/TypePack.h"
 #include "Luau/TypeUtils.h"
+#include "Luau/VisitType.h"
 
 #include <algorithm>
 #include <cmath>
@@ -194,6 +196,45 @@ struct MagicFind final : MagicFunction
         WithPredicate<TypePackId>
     ) override;
     bool infer(const MagicFunctionCallContext& context) override;
+};
+
+// Luwu class reflection (rfcs/classes): types the lists of `class.fields` and `class.members` as `{ class.Member<T> }`.
+// `T` is the union of the listed members' types. The declared `class.Member<unknown>` stays when a member isn't known.
+struct MagicClassList final : MagicFunction
+{
+    enum class Lists
+    {
+        Fields,
+        Members,
+    };
+
+    explicit MagicClassList(Lists lists)
+        : lists(lists)
+    {
+    }
+
+    std::optional<WithPredicate<TypePackId>> handleOldSolver(
+        struct TypeChecker&,
+        const std::shared_ptr<struct Scope>&,
+        const class AstExprCall&,
+        WithPredicate<TypePackId>
+    ) override;
+    bool infer(const MagicFunctionCallContext& context) override;
+
+    Lists lists;
+};
+
+// Luwu class reflection (rfcs/classes): reports a `member:is(...)` call with two words that no member can have together
+struct MagicMemberIs final : MagicFunction
+{
+    std::optional<WithPredicate<TypePackId>> handleOldSolver(
+        struct TypeChecker&,
+        const std::shared_ptr<struct Scope>&,
+        const class AstExprCall&,
+        WithPredicate<TypePackId>
+    ) override;
+    bool infer(const MagicFunctionCallContext& context) override;
+    bool typeCheck(const MagicFunctionTypeCheckContext& context) override;
 };
 
 struct MagicPcall final : MagicFunction
@@ -1262,6 +1303,52 @@ static void prepareBundleTypes(GlobalTypes& globals)
     }
 }
 
+// `class.Member`, or the global `Member` where the class library isn't a module (classLibraryIsModule)
+static std::optional<TypeFun> lookupClassMemberType(const Scope& scope)
+{
+    if (std::optional<TypeFun> member = scope.lookupImportedType("class", "Member"))
+        return member;
+    return scope.lookupType("Member");
+}
+
+// Attaches MagicMemberIs to the `is` of `class.Member` and of each `class.Member<T>` that the class library returns.
+// `class.members` returns a `class.Member<unknown>` with a copy of the method.
+static void attachMagicMemberIs(GlobalTypes& globals)
+{
+    struct Attacher final : TypeOnceVisitor
+    {
+        TypeId member;
+
+        explicit Attacher(TypeId member)
+            : TypeOnceVisitor("attachMagicMemberIs", /* skipBoundTypes */ true)
+            , member(member)
+        {
+        }
+
+        bool visit(TypeId ty, const ExternType& etv) override
+        {
+            if (ty != member && (!etv.genericTemplate || follow(*etv.genericTemplate) != member))
+                return false;
+
+            auto method = etv.props().find("is");
+            if (method != etv.props().end() && method->second.readTy)
+                attachMagicFunction(*method->second.readTy, std::make_shared<MagicMemberIs>());
+            return false;
+        }
+    };
+
+    std::optional<TypeFun> member = lookupClassMemberType(*globals.globalScope);
+    if (!member)
+        return;
+
+    // `class.Member<string>` is a `class.Member<unknown>` because nothing can change what a member holds
+    attachTag(follow(member->type), kCovariantArgumentsTagName);
+
+    Attacher attacher{follow(member->type)};
+    attacher.traverse(member->type);
+    attacher.traverse(getGlobalBinding(globals, "class"));
+}
+
 // Luwu Try Expressions: code names the variants of the builtin enums without a prefix, `Some<T>` for `Option.Some<T>`
 static void exportEnumVariants(GlobalTypes& globals)
 {
@@ -1501,8 +1588,19 @@ void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeC
     {
         if (TableType* ctv = getMutable<TableType>(getGlobalBinding(globals, "class")))
         {
+            // Luwu class reflection (rfcs/classes): with it, `class.fields` lists `class.Member`s
             if (auto it = ctv->props.find("fields"); it != ctv->props.end() && it->second.readTy)
-                attachMagicFunction(*it->second.readTy, std::make_shared<MagicClassFields>());
+            {
+                if (classReflectionEnabled())
+                    attachMagicFunction(*it->second.readTy, std::make_shared<MagicClassList>(MagicClassList::Lists::Fields));
+                else
+                    attachMagicFunction(*it->second.readTy, std::make_shared<MagicClassFields>());
+            }
+            if (auto it = ctv->props.find("members"); it != ctv->props.end() && it->second.readTy)
+                attachMagicFunction(*it->second.readTy, std::make_shared<MagicClassList>(MagicClassList::Lists::Members));
+            if (auto it = ctv->props.find("member"); it != ctv->props.end() && it->second.readTy)
+                attachMagicFunction(*it->second.readTy, std::make_shared<MagicClassMember>());
+            attachMagicMemberIs(globals);
             if (auto it = ctv->props.find("name"); it != ctv->props.end() && it->second.readTy)
                 attachMagicFunction(*it->second.readTy, std::make_shared<MagicClassName>());
             if (auto it = ctv->props.find("of"); it != ctv->props.end() && it->second.readTy)
@@ -3254,6 +3352,346 @@ bool MagicClassFields::infer(const MagicFunctionCallContext& context)
     asMutable(context.result)->ty.emplace<BoundTypePack>(resultPack);
 
     return true;
+}
+
+// Luwu class reflection (rfcs/classes): the types whose members `class.member` and the lists of `class.fields` and
+// `class.members` read
+struct ReflectedType
+{
+    // The type of the objects, or nullptr for a class value that doesn't say what its objects are
+    const ExternType* objects = nullptr;
+    // The type of the class or trait itself, or nullptr when an object is passed
+    const ExternType* value = nullptr;
+};
+
+// The types that reflection on a value of type `classOrObject` reads, or nullopt when it isn't a class, a trait, or an object
+static std::optional<ReflectedType> reflectedTypeOf(NotNull<BuiltinTypes> builtinTypes, TypeId classOrObject)
+{
+    const ExternType* etv = get<ExternType>(follow(classOrObject));
+    if (!etv)
+        return std::nullopt;
+
+    bool isClassValue = etv->root == builtinTypes->classType || etv->root == builtinTypes->traitType;
+    if (!isClassValue)
+        return ReflectedType{etv, nullptr};
+
+    const Obj* made = etv->relation ? get_if<Obj>(&*etv->relation) : nullptr;
+    return ReflectedType{made ? get<ExternType>(follow(made->ty)) : nullptr, etv};
+}
+
+// The member `name` of a class, trait, or object type: a field, or a function the class or its objects have. nullopt when
+// the type isn't known or has no such member.
+static std::optional<Property> classMemberProperty(NotNull<BuiltinTypes> builtinTypes, TypeId classOrObject, const std::string& name)
+{
+    std::optional<ReflectedType> reflected = reflectedTypeOf(builtinTypes, classOrObject);
+    if (!reflected)
+        return std::nullopt;
+
+    for (const ExternType* type : {reflected->objects, reflected->value})
+    {
+        const Property* prop = type ? findNominalMember(type, name) : nullptr;
+        if (prop)
+            return *prop;
+    }
+
+    return std::nullopt;
+}
+
+// Whether `reflected` names the class or trait that the value has at runtime. An object known only by a trait (`x: Named`) also
+// has the members of its class, and any object or class can be an `object`, a `class`, or a `trait`.
+static bool knowsItsClass(NotNull<BuiltinTypes> builtinTypes, const ReflectedType& reflected)
+{
+    const ExternType* objects = reflected.objects;
+    if (!objects || objects->root != builtinTypes->objectType || !objects->traitIntersection.empty())
+        return false;
+
+    if (objects == get<ExternType>(follow(builtinTypes->objectType)))
+        return false;
+
+    if (!objects->traitInfo)
+        return true;
+
+    // `class<Named>` is some class implementing the trait, and `trait<Named>` some trait needing it
+    bool isTraitItself = reflected.value && reflected.value->root == builtinTypes->traitType;
+    const std::optional<TypeId>& needing = objects->traitInfo->implementorTrait;
+    return isTraitItself && (!needing || get<ExternType>(follow(*needing)) != reflected.value);
+}
+
+// The type of every member that `class.fields` or `class.members` lists for `reflected`, as a union. It's `never` when
+// nothing is listed, and nullopt when the members aren't all known.
+static std::optional<TypeId> listedMembersType(
+    NotNull<BuiltinTypes> builtinTypes,
+    TypeArena* arena,
+    const ReflectedType& reflected,
+    MagicClassList::Lists lists,
+    bool withPrivate
+)
+{
+    // the members of a generic class without its type arguments (`Box`) have its generics in their types
+    bool isGenericClass = reflected.value && reflected.objects && reflected.objects->isGenericTemplate();
+    if (isGenericClass || !knowsItsClass(builtinTypes, reflected))
+        return std::nullopt;
+
+    const ClassFieldUserData* fields = dynamic_cast<const ClassFieldUserData*>(reflected.objects->userData.get());
+    if (!fields)
+        return std::nullopt;
+
+    std::vector<TypeId> options;
+    DenseHashSet<TypeId> seen;
+    auto add = [&](const Property& prop)
+    {
+        if (!prop.readTy || (prop.isPrivate && !withPrivate))
+            return;
+
+        TypeId ty = follow(*prop.readTy);
+        auto addOption = [&](TypeId option)
+        {
+            option = follow(option);
+            if (seen.insert(option))
+                options.push_back(option);
+        };
+
+        if (const UnionType* members = get<UnionType>(ty))
+            std::for_each(begin(members), end(members), addOption);
+        else
+            addOption(ty);
+    };
+    auto addMetamethods = [&](const ExternType* type)
+    {
+        const TableType* metatable = type->metatable ? get<TableType>(follow(*type->metatable)) : nullptr;
+        if (!metatable)
+            return;
+
+        for (const auto& [name, prop] : metatable->props)
+        {
+            // the `__call` of a class value is its constructor
+            if (type != reflected.value || name != "__call")
+                add(prop);
+        }
+    };
+
+    for (const auto& [name, prop] : reflected.objects->props())
+    {
+        // the VM doesn't list constructors
+        if (name == "__init")
+            continue;
+
+        if (lists == MagicClassList::Lists::Members || fields->fieldNames.count(name))
+            add(prop);
+    }
+
+    if (lists == MagicClassList::Lists::Members)
+    {
+        addMetamethods(reflected.objects);
+        if (reflected.value)
+        {
+            for (const auto& [name, prop] : reflected.value->props())
+            {
+                if (name != "__init")
+                    add(prop);
+            }
+            addMetamethods(reflected.value);
+        }
+
+        // the list also has the members that neither the objects nor the trait read by name: scoped ones, and ones that only
+        // implementing classes have
+        if (reflected.objects->traitInfo)
+        {
+            for (const ExternType::Member& member : reflected.objects->traitInfo->members)
+            {
+                bool isReadByName = !member.hasModifiers(ExternType::Member::Scoped) &&
+                                    (findNominalMember(reflected.objects, member.name) || findNominalMember(reflected.value, member.name));
+                if (!isReadByName && member.name != "__init")
+                    add(member.prop);
+            }
+        }
+    }
+
+    if (options.empty())
+        return builtinTypes->neverType;
+    if (seen.contains(builtinTypes->unknownType))
+        return builtinTypes->unknownType;
+    return options.size() == 1 ? options[0] : arena->addType(UnionType{std::move(options)});
+}
+
+// Whether a call of `class.fields` or `class.members` lists private members: what the literal passed for `private` says, or
+// true for any other expression because its value can be true
+static bool mayListPrivateMembers(const AstExprCall* call, size_t argumentCount)
+{
+    if (!call || call->args.size < 2)
+        return argumentCount > 1;
+
+    AstExpr* withPrivate = unwrapGroup(call->args.data[1]);
+    if (const AstExprConstantBool* literal = withPrivate->as<AstExprConstantBool>())
+        return literal->value;
+    return !withPrivate->is<AstExprConstantNil>();
+}
+
+// `class.Member<member>`, or nullopt when the class library doesn't declare it
+static std::optional<TypeId> classMemberOf(NotNull<ConstraintSolver> solver, TypeId member)
+{
+    std::optional<TypeFun> classMember = lookupClassMemberType(*solver->rootScope);
+    if (!classMember)
+        return std::nullopt;
+
+    std::vector<TypeId> copiedReferences;
+    TypeId result = instantiateGenericNominal(solver->arena, classMember->type, {member}, {}, copiedReferences);
+    return copiedReferences.empty() ? std::optional<TypeId>(result) : std::nullopt;
+}
+
+std::optional<WithPredicate<TypePackId>> MagicClassList::handleOldSolver(
+    struct TypeChecker&,
+    const std::shared_ptr<struct Scope>&,
+    const class AstExprCall&,
+    WithPredicate<TypePackId>
+)
+{
+    return std::nullopt;
+}
+
+bool MagicClassList::infer(const MagicFunctionCallContext& context)
+{
+    const auto& [paramTypes, paramTail] = flatten(context.arguments);
+    if (paramTypes.empty())
+        return false;
+
+    NotNull<BuiltinTypes> builtinTypes = context.solver->builtinTypes;
+    TypeArena* arena = context.solver->arena;
+    std::optional<ReflectedType> reflected = reflectedTypeOf(builtinTypes, paramTypes[0]);
+    if (!reflected)
+        return false;
+
+    bool withPrivate = mayListPrivateMembers(context.callSite, paramTypes.size());
+    std::optional<TypeId> listed = listedMembersType(builtinTypes, arena, *reflected, lists, withPrivate);
+    std::optional<TypeId> member = listed ? classMemberOf(context.solver, *listed) : std::nullopt;
+    if (!member)
+        return false;
+
+    // the types of fields and methods can still be unsolved here: this merges the equal ones once they are solved
+    if (get<UnionType>(*listed))
+        context.solver->pushConstraint(context.constraint->scope, context.constraint->location, SimplifyConstraint{*listed});
+
+    TypeId list = arena->addType(
+        TableType{TableType::Props{}, TableIndexer{builtinTypes->numberType, *member}, TypeLevel{}, context.constraint->scope.get(), TableState::Sealed}
+    );
+    asMutable(context.result)->ty.emplace<BoundTypePack>(arena->addTypePack({list}));
+    return true;
+}
+
+// The string a call's second argument is written as, when it's a literal
+static std::optional<std::string> literalMemberName(const AstExprCall* call)
+{
+    if (!call || call->args.size < 2)
+        return std::nullopt;
+
+    const AstExprConstantString* name = call->args.data[1]->as<AstExprConstantString>();
+    if (!name)
+        return std::nullopt;
+
+    return std::string(name->value.data, name->value.size);
+}
+
+std::optional<WithPredicate<TypePackId>> MagicClassMember::handleOldSolver(
+    struct TypeChecker&,
+    const std::shared_ptr<struct Scope>&,
+    const class AstExprCall&,
+    WithPredicate<TypePackId>
+)
+{
+    return std::nullopt;
+}
+
+bool MagicClassMember::infer(const MagicFunctionCallContext& context)
+{
+    const auto& [paramTypes, paramTail] = flatten(context.arguments);
+    std::optional<std::string> name = literalMemberName(context.callSite);
+    if (paramTypes.empty() || !name)
+        return false;
+
+    NotNull<BuiltinTypes> builtinTypes = context.solver->builtinTypes;
+    std::optional<Property> prop = classMemberProperty(builtinTypes, paramTypes[0], *name);
+    if (!prop || !prop->readTy)
+        return false;
+
+    // `class.member(Box, "value")` doesn't say what the `T` of the generic class `Box` is
+    std::optional<ReflectedType> reflected = reflectedTypeOf(builtinTypes, paramTypes[0]);
+    bool isGenericClass = reflected->value && reflected->objects && reflected->objects->isGenericTemplate();
+    if (isGenericClass && !findNominalMember(reflected->value, *name))
+        return false;
+
+    std::optional<TypeId> result = classMemberOf(context.solver, *prop->readTy);
+    if (!result)
+        return false;
+
+    asMutable(context.result)->ty.emplace<BoundTypePack>(context.solver->arena->addTypePack({*result}));
+    return true;
+}
+
+bool MagicClassMember::typeCheck(const MagicFunctionTypeCheckContext& context)
+{
+    // `arguments` has the parameters' declared types; the receiver's own type is the argument's
+    std::optional<std::string> name = literalMemberName(context.callSite);
+    TypeId* receiver = name ? context.typechecker->module->astTypes.find(context.callSite->args.data[0]) : nullptr;
+    if (!receiver)
+        return false;
+
+    std::optional<ReflectedType> reflected = reflectedTypeOf(context.builtinTypes, *receiver);
+    bool known = reflected && knowsItsClass(context.builtinTypes, *reflected);
+    if (known && !classMemberProperty(context.builtinTypes, *receiver, *name))
+        context.typechecker->reportError(UnknownProperty{*receiver, *name}, context.callSite->args.data[1]->location);
+
+    return false;
+}
+
+std::optional<WithPredicate<TypePackId>> MagicMemberIs::handleOldSolver(
+    struct TypeChecker&,
+    const std::shared_ptr<struct Scope>&,
+    const class AstExprCall&,
+    WithPredicate<TypePackId>
+)
+{
+    return std::nullopt;
+}
+
+bool MagicMemberIs::infer(const MagicFunctionCallContext&)
+{
+    return false;
+}
+
+// The word that `argument` of a `member:is(...)` call passes: a string literal, or a value whose type is one string
+static std::optional<std::string> memberWord(TypeChecker2& typechecker, AstExpr* argument)
+{
+    if (const AstExprConstantString* literal = unwrapGroup(argument)->as<AstExprConstantString>())
+        return std::string(literal->value.data, literal->value.size);
+
+    const TypeId* ty = typechecker.module->astTypes.find(argument);
+    const SingletonType* singleton = ty ? get<SingletonType>(follow(*ty)) : nullptr;
+    const StringSingleton* word = singleton ? get<StringSingleton>(singleton) : nullptr;
+    return word ? std::optional<std::string>(word->value) : std::nullopt;
+}
+
+bool MagicMemberIs::typeCheck(const MagicFunctionTypeCheckContext& context)
+{
+    std::vector<std::string> words;
+    for (AstExpr* argument : context.callSite->args)
+    {
+        std::optional<std::string> word = memberWord(*context.typechecker, argument);
+        // the signature reports a word with a zero byte, and comparing it as a C string would cut it short
+        if (!word || word->find('\0') != std::string::npos)
+            continue;
+
+        for (const std::string& earlier : words)
+        {
+            if (classMemberWordsContradict(earlier.c_str(), word->c_str()))
+            {
+                context.typechecker->reportError(ContradictoryMemberWords{earlier, *word}, argument->location);
+                break;
+            }
+        }
+        words.push_back(std::move(*word));
+    }
+    // `false` also checks the arguments against the signature of `is`. That check reports a misspelled word.
+    return false;
 }
 
 std::optional<WithPredicate<TypePackId>> MagicClassName::handleOldSolver(

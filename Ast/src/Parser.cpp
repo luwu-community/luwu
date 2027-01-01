@@ -3356,6 +3356,8 @@ AstStat* Parser::parseLocal(
     }
     else
     {
+        // The attributes were parsed before we knew this was a plain binding rather than a local
+        // function, so this is where they get checked against the position they landed on.
         if (destructuringFollows())
         {
             if (attributes.size != 0)
@@ -3364,8 +3366,6 @@ AstStat* Parser::parseLocal(
             return parseDestructuring(start, start, isConst);
         }
 
-        // The attributes were parsed before we knew this was a plain binding rather than a local
-        // function, so this is where they get checked against the position they landed on.
         if (attributes.size != 0)
         {
             if (!FFlag::LuwuAttributesEverywhere)
@@ -4366,8 +4366,7 @@ void Parser::describeGlobs(const AstDestructurePattern& pattern, const GlobSourc
     }
 }
 
-// Makes the errors' made up names camelCase when most of the file's locals with several words are
-void Parser::useCamelCaseInGlobs(AstStatBlock* root)
+bool prefersCamelCase(AstStatBlock* root)
 {
     struct LocalStyles : AstVisitor
     {
@@ -4404,7 +4403,13 @@ void Parser::useCamelCaseInGlobs(AstStatBlock* root)
 
     LocalStyles styles;
     root->visit(&styles);
-    if (styles.camelCase <= styles.snakeCase)
+    return styles.camelCase > styles.snakeCase;
+}
+
+// Makes the errors' made up names camelCase when the file's style is camelCase
+void Parser::useCamelCaseInGlobs(AstStatBlock* root)
+{
+    if (!prefersCamelCase(root))
         return;
 
     for (AstExprGlobDestructure* glob : globs)
@@ -4603,7 +4608,12 @@ AstStat* Parser::parseTypeAlias(
 // Nothing when the type isn't one.
 std::optional<Parser::Name> Parser::parseModulePath()
 {
+    // a path to a module isn't a nested type, so it needs no feature flag
+    bool outerModulePath = parsingModulePath;
+    parsingModulePath = true;
     AstType* value = parseType();
+    parsingModulePath = outerModulePath;
+
     AstTypeReference* reference = value->as<AstTypeReference>();
     if (!reference || reference->hasParameterList)
     {
@@ -4614,17 +4624,17 @@ std::optional<Parser::Name> Parser::parseModulePath()
     if (!reference->prefix)
         return Name(reference->name, reference->location);
 
-    std::string path = std::string(reference->prefix->value) + "." + reference->name.value;
-    Location location = reference->location;
-
-    while (lexer.current().type == '.' && lexer.lookahead().type == Lexeme::Name)
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): a longer path (`hub.a.b`) is a reference's qualifiers
+    std::string path;
+    for (const AstTypeReferenceQualifier& qualifier : reference->qualifiers)
     {
-        nextLexeme();
-        Name field = parseName("module name");
+        path += qualifier.name.value;
         path += ".";
-        path += field.name.value;
-        location = Location(location, field.location);
     }
+    if (reference->qualifiers.size == 0)
+        path = std::string(reference->prefix->value) + ".";
+    path += reference->name.value;
+    Location location = reference->location;
 
     // No code can spell a name with a dot in it, so the path names nothing but the module
     return Name(AstName(copy(path).data), location);
@@ -5073,6 +5083,7 @@ AstStat* Parser::parseExportValue(
         {
             localStat->isExported = true;
             exportLocals(localStat);
+            localStat->exportLocation = exportLocation;
             localStat->keywordLocation = keywordLocation;
             localStat->exportLocation = exportLocation;
 
@@ -7181,7 +7192,8 @@ AstTypeOrPack Parser::parseSimpleType(bool allowPack, bool inDeclarationContext)
             prefix = qualifiers[0].name;
             prefixLocation = qualifiers[0].location;
             prefixPointPosition = qualifiers[0].dotPosition;
-            checkLuwuFeature(Location(start, name.location), kNestedDeclarationsFeature, FFlag::DebugLuwuNestedDeclarations);
+            if (!parsingModulePath)
+                checkLuwuFeature(Location(start, name.location), kNestedDeclarationsFeature, FFlag::DebugLuwuNestedDeclarations);
         }
 
         Location end = lexer.previousLocation();
@@ -8019,7 +8031,10 @@ AstExpr* Parser::parseMethodCall(Position start, AstExpr* expr)
         index = parseIndexName("method name", opPosition);
 
         Lexeme::Type afterName = lexer.current().type;
-        if (FFlag::LuwuTraits && index.name != nameError && (afterName == ':' || afterName == '.'))
+        // Luwu Destructuring (rfcs/destructuring.md): `obj:method.{...}` and `obj:method.(...)` pass a dot table or bundle
+        Lexeme::Type afterDot = lexer.lookahead().type;
+        bool dotArguments = afterName == '.' && (afterDot == '{' || afterDot == '(');
+        if (FFlag::LuwuTraits && index.name != nameError && (afterName == ':' || afterName == '.') && !dotArguments)
         {
             // `Trait:Self.name`'s `Self` isn't the class of `self`, so it's kept as written, even in a trait function without
             // `self` where `Self` alone is an error

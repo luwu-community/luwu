@@ -329,6 +329,16 @@ struct ConstraintGenerator final : TraitConstraints
     TraitValueFunctions traitValueFunctions;
     // Luwu Destructuring (rfcs/destructuring.md): locals bindImportedTypes gave an imported type
     DenseHashSet<const AstLocal*> importedTypeLocals{nullptr};
+    // Luwu Traits (rfcs/classes/traits.md): the functions of traits whose `Self` isn't the value of an implementing class
+    struct TraitValueFunctions
+    {
+        // Only the traits needing the declaring one get these (`inherit(traits)` without `classes`). `Self` is `trait<Trait>`
+        // (TraitInfo::implementorTrait).
+        DenseHashSet<AstExprFunction*> forTraitsOnly{nullptr};
+        // `own` functions. `Self` is the value of the declaring trait.
+        DenseHashSet<AstExprFunction*> own{nullptr};
+    };
+    TraitValueFunctions traitValueFunctions;
 
     DcrLogger* logger;
 

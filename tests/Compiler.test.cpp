@@ -4303,6 +4303,42 @@ end
 )");
 }
 
+// Luwu: the instructions after an inlined call get the same debug line as they do after a CALL
+TEST_CASE("DebugLineInfoAfterInlinedCall")
+{
+    Luau::BytecodeBuilder bcb;
+    bcb.setDumpFlags(Luau::BytecodeBuilder::Dump_Code | Luau::BytecodeBuilder::Dump_Lines);
+
+    Luau::CompileOptions options;
+    options.optimizationLevel = 2;
+    Luau::compileOrThrow(bcb, R"(
+local function g(x)
+    if x == nil then
+        return 1
+    end
+    return x
+end
+
+local function f(a, b)
+    return g(a)
+        + g(b)
+end
+)", options);
+
+    CHECK_EQ("\n" + bcb.dumpFunction(1), R"(
+3: JUMPXEQKNIL R0 L0 NOT
+4: LOADN R3 1
+4: JUMP L1
+6: L0: MOVE R3 R0
+3: L1: JUMPXEQKNIL R1 L2 NOT
+4: LOADN R4 1
+4: JUMP L3
+6: L2: MOVE R4 R1
+11: L3: ADD R2 R3 R4
+11: RETURN R2 1
+)");
+}
+
 TEST_CASE("DebugSource")
 {
     const char* source = R"(
@@ -12430,6 +12466,168 @@ function imported() const guest = Guest() return guest:legs() end
         CHECK_MESSAGE(calls(name), name);
 }
 
+// `Cat():meow()` inlines like a call on a local that holds `Cat()`
+TEST_CASE("ClassConstructionInPlaceInlinesMethods")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag luwuTraits{FFlag::LuwuTraits, true};
+
+    BytecodeBuilder bcb;
+    bcb.setDumpFlags(BytecodeBuilder::Dump_Code);
+
+    CompileOptions options;
+    options.optimizationLevel = 2;
+
+    compileOrThrow(
+        bcb,
+        R"(
+trait Greets
+    function hello(self): string
+        return "hello"
+    end
+end
+
+class Cat(public name: string) implements Greets
+    public function meow(self, volume: number?): string?
+        return if volume then self.name else nil
+    end
+    private function secret(self): string
+        return self.name
+    end
+end
+
+function statement(name)
+    const heard = Cat(name):meow(1)
+    return heard
+end
+
+function argument(name, show)
+    show((Cat(name)):meow(1))
+end
+
+function missingArgument(name)
+    const heard = Cat(name):meow()
+    return heard
+end
+
+function private(name)
+    return Cat(name):secret()
+end
+
+function traitOnLocal(name)
+    const cat = Cat(name)
+    return cat:hello()
+end
+
+function traitInPlace(name)
+    return Cat(name):hello()
+end
+)",
+        options
+    );
+
+    std::string all = bcb.dumpEverything();
+    auto dumpOf = [&](const char* name)
+    {
+        size_t start = all.find(std::string("(") + name + ")");
+        REQUIRE_MESSAGE(start != std::string::npos, all);
+        return all.substr(start, all.find("\nFunction", start) - start);
+    };
+
+    for (const char* name : {"statement", "argument", "missingArgument"})
+    {
+        std::string code = dumpOf(name);
+        INFO(code);
+        CHECK(code.find("NAMECALL") == std::string::npos);
+        CHECK(code.find("CHECKSELFCLASS") == std::string::npos);
+    }
+
+    // the runtime refuses the call, as it does on a local
+    CHECK(dumpOf("private").find("NAMECALL") != std::string::npos);
+
+    for (const char* name : {"traitOnLocal", "traitInPlace"})
+    {
+        std::string code = dumpOf(name);
+        INFO(code);
+        CHECK(code.find("NAMECALL") == std::string::npos);
+        CHECK(code.find("CHECKSELFCLASS") == std::string::npos);
+    }
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a call is inlined when the compiler can tell which member the class gets
+TEST_CASE("TraitMethodsInlineOnProvenReceivers")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag luwuTraits{FFlag::LuwuTraits, true};
+
+    BytecodeBuilder bcb;
+    bcb.setDumpFlags(BytecodeBuilder::Dump_Code);
+
+    CompileOptions options;
+    options.optimizationLevel = 2;
+
+    compileOrThrow(
+        bcb,
+        R"(
+const Imported = require("./imported")
+
+trait Animal
+    function legs(self) return 4 end
+    function sound(self) return "..." end
+    function speak(self) return self:sound() end
+    expect function color?(self): string
+    scoped function weight(self) return 1 end
+end
+trait Winged needs Animal
+    function legs(self) return 2 end
+end
+trait Vault
+    private function unlock(self) return 7 end
+    public function open(self) return self:unlock() end
+end
+
+class Cat implements Animal
+    function sound(self) return "meow" end
+end
+class Crow implements Winged
+end
+class Bank implements Vault
+end
+class Guest implements Animal, Imported
+end
+
+function provided() const cat = Cat() return cat:legs() end
+function throughNeeds() const crow = Crow() return crow:speak() end
+function overridden() const crow = Crow() return crow:legs() end
+function nestedCall() const cat = Cat() return cat:speak() end
+
+function optional() const cat = Cat() return cat:color() end
+function scoped() const cat = Cat() return cat:weight() end
+function qualified() const cat = Cat() return cat:[Animal]:weight() end
+function private() const bank = Bank() return bank:unlock() end
+function imported() const guest = Guest() return guest:legs() end
+)",
+        options
+    );
+
+    std::string all = bcb.dumpEverything();
+    auto calls = [&](const char* name)
+    {
+        size_t start = all.find(std::string("(") + name + ")");
+        REQUIRE_MESSAGE(start != std::string::npos, all);
+        std::string code = all.substr(start, all.find("\nFunction", start) - start);
+        INFO(code);
+        CHECK(code.find("RETURN") != std::string::npos);
+        return code.find("CALL ") != std::string::npos;
+    };
+
+    for (const char* name : {"provided", "throughNeeds", "overridden", "nestedCall"})
+        CHECK_MESSAGE(!calls(name), name);
+
+    for (const char* name : {"optional", "scoped", "qualified", "private", "imported"})
+        CHECK_MESSAGE(calls(name), name);
+}
+
 TEST_CASE("ClassReceiverTrustTiersDecideSelfCheck")
 {
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
@@ -15576,18 +15774,18 @@ TEST_CASE("ExportDestructuringStoresTheNamesItBinds")
     ScopedFastFlag sffs[] = {{FFlag::LuauExportValueSyntax, true}, {FFlag::LuwuDestructuring, true}};
 
     CHECK_EQ(
-        "\n" + compileFunction0("export const .{x, y} = ..."),
+        "\n" + compileFunction0("export .{x, y} = ..."),
         R"(
 GETVARARGS R0 1
-GETTABLEKS R1 R0 K0 ['x']
-NEWTABLE R2 0 0
-SETTABLEKS R1 R2 K0 ['x']
-GETTABLEKS R3 R0 K1 ['y']
-SETTABLEKS R3 R2 K1 ['y']
-GETIMPORT R4 4 [table.freeze]
-MOVE R5 R2
-CALL R4 1 1
-RETURN R4 1
+NEWTABLE R1 0 0
+GETTABLEKS R2 R0 K0 ['x']
+SETTABLEKS R2 R1 K0 ['x']
+GETTABLEKS R2 R0 K1 ['y']
+SETTABLEKS R2 R1 K1 ['y']
+GETIMPORT R2 4 [table.freeze]
+MOVE R3 R1
+CALL R2 1 1
+RETURN R2 1
 )"
     );
 }
