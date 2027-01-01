@@ -1419,6 +1419,121 @@ int lua_costatus(lua_State* L, lua_State* co)
     return LUA_COSUS; // initial state
 }
 
+int lua_hasfinalizers(lua_State* L)
+{
+    return L->finalizers ? 1 : 0;
+}
+
+static int runfinalizery(lua_State* L)
+{
+    lua_State* co = lua_tothread(L, lua_upvalueindex(1));
+    FinallyResult result = (FinallyResult)lua_tointeger(L, lua_upvalueindex(2));
+
+    if (!co)
+    {
+        // TODO: replace with Error.InvalidOperation in try-expressions
+        luaG_runerror(L, "finalizer function has already been called");
+    }
+
+    if (co == L)
+    {
+        // TODO: replace with Error.InvalidOperation in try-expressions
+        luaG_runerror(L, "cannot finalize running thread");
+    }
+
+    if (!co->finalizers)
+    {
+        // TODO: replace with Error.InvalidOperation in try-expressions
+        luaG_runerror(L, "coroutine has no pending finalizers");
+    }
+
+    // luaD_runfinalizers expects a thread, followed by the finalizer state
+    lua_settop(L, 0);
+    lua_pushvalue(L, lua_upvalueindex(1));
+
+    // clear the thread upvalue so that future calls will error immediately
+    setnilvalue(index2addr(L, lua_upvalueindex(1)));
+
+    if (result == FinallyResult::Cancelled)
+    {
+        luaD_preparefinalizestate(L, co, result);
+        lua_resetthread(co);
+    }
+    else
+    {
+        luaD_preparefinalize(L, co, result);
+    }
+
+    return luaD_runfinalizers(L, /* returnstatus */ false);
+}
+
+static int runfinalizercont(lua_State* L, int status)
+{
+    if (status != LUA_OK)
+        luaD_throw(L, status);
+
+    return luaD_runfinalizers(L, /* returnstatus */ false);
+}
+
+void lua_pushfinalizerfunction(lua_State* L, lua_State* co, int toclose)
+{
+    api_check(L, L->status == LUA_OK);
+    api_check(L, co != nullptr && co != L);
+    api_check(L, L->global == co->global);
+    api_check(L, co->finalizers != nullptr);
+
+    if (toclose)
+        api_check(L, co->status == LUA_OK || co->status == LUA_YIELD);
+    else
+        api_check(L, co->status != LUA_YIELD && co->status != LUA_BREAK);
+
+    // push thread
+    luaC_threadbarrier(L);
+    ensure_stack(L, 1);
+    setthvalue(L, L->top, co);
+    api_incr_top(L);
+
+    lua_pushinteger(L, toclose ? FinallyResult::Cancelled : (co->status == LUA_OK ? FinallyResult::Finished : FinallyResult::Error));
+
+    lua_pushcclosurek(L, runfinalizery, "finalize", 2, runfinalizercont);
+}
+
+void lua_addfinalizer(lua_State* L, lua_State* co, int idx)
+{
+    api_check(L, co != nullptr);
+    api_check(L, !lua_isnoneornil(L, idx));
+
+    if (co == lua_mainthread(L))
+    {
+        // TODO: replace with Error.InvalidOperation in try-expressions
+        luaG_runerror(L, "cannot register a finalizer on the main thread");
+    }
+
+    int status = lua_costatus(L, co);
+    if (status == LUA_COFIN || status == LUA_COERR)
+    {
+        // TODO: replace with Error.InvalidOperation in try-expressions
+        luaG_runerror(L, "cannot register a finalizer on dead coroutine");
+    }
+
+    if (LUAU_UNLIKELY(!!L->global->cb.userfinalizer))
+        L->global->cb.userfinalizer(L, co);
+
+    StkId cb = index2addr(L, idx);
+
+    // create a callback table if it's not ready
+    if (co->finalizers == nullptr)
+    {
+        co->finalizers = luaH_new(L, 1, 0);
+        luaC_objbarrier(L, co, co->finalizers);
+    }
+
+    // add a new item
+    TValue* slot = luaH_setnum(L, co->finalizers, luaH_getn(co->finalizers) + 1);
+    setobj2t(L, slot, cb);
+    luaC_barriert(L, co->finalizers, cb);
+}
+
 void* lua_getthreaddata(lua_State* L)
 {
     return L->userdata;
