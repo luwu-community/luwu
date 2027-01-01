@@ -122,6 +122,37 @@ struct ConstraintGenerator final : TraitConstraints
     // define the scope hierarchy.
     std::vector<std::pair<Location, ScopePtr>> scopes;
 
+    // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): the `do` expressions being checked, innermost last. `outer` is the
+    // scope the expression is checked in; `gives` collects the type of each `give` in its block. `exitScopes` lists each
+    // scope a `give` leaves through once, and `exitScopeSet` holds the same scopes for lookups.
+    struct GiveContext
+    {
+        Scope* outer;
+        std::optional<TypeId> expectedType;
+        std::vector<TypeId> gives;
+        std::vector<Scope*> exitScopes;
+        DenseHashSet<Scope*> exitScopeSet{nullptr};
+    };
+    std::vector<GiveContext> giveContexts;
+
+    // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): for `x or return` and `x and return`, keyed by the right operand, what
+    // holds when the expression completes: `x`'s truthiness refinement, or its negation after `and`. A statement whose
+    // whole value (or a declaration's or assignment's value) is such an expression applies it to the code after it
+    // (applyOrLeaveRefinements).
+    DenseHashMap<const AstExpr*, RefinementId> orLeaveRefinements{nullptr};
+    void applyOrLeaveRefinements(const ScopePtr& scope, const AstArray<AstExpr*>& values);
+
+    // Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): the comprehensions being checked, innermost last. The
+    // expected key and value types come from an annotation; the item's types are collected when there is none.
+    struct ComprehensionContext
+    {
+        std::optional<TypeId> expectedKey;
+        std::optional<TypeId> expectedValue;
+        std::optional<TypeId> keyType;
+        std::optional<TypeId> valueType;
+    };
+    std::vector<ComprehensionContext> comprehensionContexts;
+
     ModulePtr module;
     NotNull<BuiltinTypes> builtinTypes;
     const NotNull<TypeArena> arena;
@@ -325,8 +356,8 @@ private:
      * @param parent the parent scope of the new scope. Must not be null.
      */
     ScopePtr childScope(AstNode* node, const ScopePtr& parent);
-    // Luwu: a child scope of `parent` for something that isn't an AST node, like a primary constructor's parameter list or
-    // a trait's `needs` entry. It is registered under `location` alone and encloses nothing else.
+    // Luwu: a child scope of `parent` for something that isn't an AST node, like a primary constructor's parameter list,
+    // a trait's `needs` entry or the rest of a `match`'s arms. It is registered under `location` alone.
     ScopePtr childScope(Location location, const ScopePtr& parent);
 
     std::optional<TypeId> lookup(const ScopePtr& scope, Location location, DefId def, bool prototype = true);
@@ -367,6 +398,37 @@ private:
     };
 
     using RefinementContext = InsertionOrderedMap<DefId, RefinementPartition>;
+
+    // Luwu If Local (rfcs/control-flow/if-local.md): what a chain of conditions says about one value when at least one of them failed
+    struct FailedConditions
+    {
+        // The union of the discriminant types that can be simplified right away
+        TypeId simplified;
+
+        // The discriminant types that are type function instances. The solver has to run before any of them simplifies.
+        // They go in one union after the last condition because a union per condition would copy every earlier member.
+        std::vector<TypeId> unsolved = {};
+
+        // The same as in RefinementPartition
+        bool shouldAppendNilType = false;
+        bool isProperty = false;
+    };
+
+    TypeId intersectDiscriminants(const ScopePtr& scope, Location location, const std::vector<TypeId>& types);
+    void addFailedCondition(
+        const ScopePtr& scope,
+        Location location,
+        const RefinementPartition& partition,
+        FailedConditions& failed
+    );
+    void refineFailedChain(
+        const ScopePtr& scope,
+        Location location,
+        const std::vector<RefinementId>& conditions,
+        RefinementContext& refis,
+        bool eq,
+        std::vector<ConstraintV>* constraints
+    );
     void unionRefinements(
         const ScopePtr& scope,
         Location location,
@@ -516,9 +578,31 @@ private:
     ControlFlow visit(const ScopePtr& scope, AstStatLocalFunction* function);
     ControlFlow visit(const ScopePtr& scope, AstStatFunction* function);
     ControlFlow visit(const ScopePtr& scope, AstStatReturn* ret);
+    ControlFlow visit(const ScopePtr& scope, AstStatGive* give);
+    ControlFlow visit(const ScopePtr& scope, AstStatComprehensionItem* item);
     ControlFlow visit(const ScopePtr& scope, AstStatAssign* assign);
     ControlFlow visit(const ScopePtr& scope, AstStatCompoundAssign* assign);
     ControlFlow visit(const ScopePtr& scope, AstStatIf* ifStatement);
+
+    // The scopes of a branch with a condition: `chain` for a `when` chain's bindings (null without one), `body` for
+    // the branch, and the refinement the code after a failed condition may assume the negation of
+    struct BranchScopes
+    {
+        ScopePtr chain;
+        ScopePtr body;
+        RefinementId refinement = nullptr;
+    };
+    ControlFlow joinBranches(const ScopePtr& scope, const BranchScopes& then, const ScopePtr& elseScope, ControlFlow thencf, ControlFlow elsecf);
+
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md)
+    ControlFlow visit(const ScopePtr& scope, AstStatMatch* match);
+    ControlFlow visitMatchArms(const ScopePtr& scope, AstStatMatch* match);
+    BranchScopes checkMatchArmCondition(const ScopePtr& scope, const AstMatchArm& arm, AstNode* branch);
+    ScopePtr matchRestScope(const ScopePtr& scope, const AstArray<AstMatchArm>& arms, size_t index, const Location& matchLocation, RefinementId refinement);
+    void checkMatchSubject(const ScopePtr& scope, const AstMatchSubject& subject);
+    Inference checkMatchArms(const ScopePtr& scope, AstExprMatch* match, std::optional<TypeId> expectedType);
+    ScopePtr ifClausesScope(const AstArray<AstIfClause>& clauses, AstNode* branch, const ScopePtr& parent);
+    RefinementId checkIfClauses(const ScopePtr& chainScope, const AstArray<AstIfClause>& clauses);
     ControlFlow visit(const ScopePtr& scope, AstStatTypeAlias* alias);
     ControlFlow visit(const ScopePtr& scope, AstStatTypeFunction* function);
     ControlFlow visit(const ScopePtr& scope, AstStatDeclareGlobal* declareGlobal);
@@ -595,6 +679,9 @@ private:
         std::optional<TypeId> expectedType
     );
     Inference check(const ScopePtr& scope, AstExprIfElse* ifElse, std::optional<TypeId> expectedType);
+    Inference check(const ScopePtr& scope, AstExprDo* doExpr, std::optional<TypeId> expectedType);
+    Inference check(const ScopePtr& scope, AstExprMatch* match, std::optional<TypeId> expectedType);
+    Inference check(const ScopePtr& scope, AstExprTableComprehension* comprehension, std::optional<TypeId> expectedType);
     Inference check(const ScopePtr& scope, AstExprTypeAssertion* typeAssert);
     Inference check(const ScopePtr& scope, AstExprInterpString* interpString);
     Inference check(const ScopePtr& scope, AstExprInstantiate* explicitTypeInstantiation);
