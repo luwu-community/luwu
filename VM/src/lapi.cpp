@@ -2418,7 +2418,7 @@ static void newnativeclass(
         if (!ttisfunction(value))
             nativeclasserror(L, name, luaG_errortext(L, "member '%s' of %s '%s' needs a function, got %s", members[i].name, kind, name, luaT_objtypename(L, value)));
         if (const Class* owner = declaringclass(value))
-            nativeclasserror(L, name, luaG_errortext(L, "member '%s' of %s '%s' can't be a function of '%s': use a C function that calls it", members[i].name, kind, name, getstr(owner->name)));
+            nativeclasserror(L, name, luaG_errortext(L, "member '%s' of %s '%s' can't be a function of '%s': wrap the function in a C function", members[i].name, kind, name, getstr(owner->name)));
     }
 
     luaC_checkGC(L);
@@ -2675,7 +2675,7 @@ void lua_setqualified(lua_State* L, int idx, int traitidx, const char* name)
     if (const Class* owner = declaringclass(L->top - 1))
         luaG_contracterror(
             L, classdef,
-            luaG_errortext(L, "class '%s' can't implement '%s' with a function of '%s': use a C function that calls it", getstr(classdef->name), name, getstr(owner->name))
+            luaG_errortext(L, "class '%s' can't implement '%s' with a function of '%s': wrap the function in a C function", getstr(classdef->name), name, getstr(owner->name))
         );
 
     // the class can't construct anything until lua_implementtraits checks this against the trait
