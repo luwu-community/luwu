@@ -1318,6 +1318,45 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "or_an_empty_table_is_the_table_type")
     CHECK_EQ(toString(requireType("comments")), "{Comment}");
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "or_an_empty_table_fits_a_member_of_a_union_of_tables")
+{
+    ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        --!strict
+        type Parameter = { name: string }
+        type Method = { size: number }
+        type A = { items: { Parameter }? }
+        type B = { items: { Parameter }?, b: number }
+        type C = { items: { Parameter }?, c: number }
+        type D = { items: { Method }?, d: number }
+
+        local function same(entry: A | B | C)
+            for _, item in entry.items or {} do
+                local same_item = item
+            end
+        end
+
+        local function different(entry: A | B | D)
+            for _, item in entry.items or {} do
+                local either_item = item
+            end
+        end
+
+        local function literal_first(entry: A | B | C, fresh: boolean)
+            local items = if fresh or not entry.items then {} else entry.items
+            for _, item in items do
+                local last_item = item
+            end
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireTypeAtPosition({11, 35})), "Parameter");
+    CHECK_EQ(toString(requireTypeAtPosition({17, 37})), "Method | Parameter");
+    CHECK_EQ(toString(requireTypeAtPosition({24, 35})), "Parameter");
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "arrays_of_different_types_stay_apart_in_a_union")
 {
     ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};

@@ -2475,6 +2475,61 @@ TEST_CASE("InterruptInspection")
     );
 }
 
+// Luwu: a callback that pushes and pops a value leaves the running frame the size it was
+TEST_CASE("InterruptPushKeepsFrame")
+{
+    std::string source = R"(
+local function run()
+    for i = 1, 100000 do
+        math.max(i, i)
+        tostring(i)
+    end
+
+    -- a pattern match calls the callback too
+    local text = string.rep("ab", 20000)
+    local count = 0
+
+    for _ in string.gmatch(text, "(a)b") do
+        count += 1
+    end
+
+    return count
+end
+
+assert(run() == 20000)
+)";
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+
+    if (codegen && luau_codegen_supported())
+        luau_codegen_create(L);
+
+    luaL_openlibs(L);
+
+    size_t bytecodeSize = 0;
+    char* bytecode = luwu_compile(source.data(), source.size(), nullptr, &bytecodeSize);
+    int result = luau_load(L, "=InterruptPushKeepsFrame", bytecode, bytecodeSize, 0);
+    free(bytecode);
+
+    REQUIRE(result == LUA_OK);
+
+    if (codegen && luau_codegen_supported())
+        luau_codegen_compile(L, -1);
+
+    lua_callbacks(L)->interrupt = [](lua_State* L, int gc)
+    {
+        if (gc >= 0)
+            return;
+
+        lua_pushstring(L, "x");
+        lua_pop(L, 1);
+    };
+
+    int status = lua_pcall(L, 0, 0, 0);
+    CHECK_MESSAGE(status == LUA_OK, (status == LUA_OK ? "" : lua_tostring(L, -1)));
+}
+
 TEST_CASE("InterruptErrorInspection")
 {
     // for easy access in no-capture lambda
@@ -3418,6 +3473,117 @@ TEST_CASE("ExceptionObject")
     {
         ExceptionResult result = captureException(L, "large_allocation_error");
         CHECK(result.exceptionGenerated);
+    }
+}
+
+// A host's exception that isn't a std::exception, like a Rust panic
+struct HostException
+{
+    int value;
+};
+
+TEST_CASE("HostExceptionUnwindsThroughProtectedCalls")
+{
+    ScopedFastFlag pcallMulti{FFlag::LuwuPcallMulti, true};
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    if (codegen && luau_codegen_supported())
+        luau_codegen_create(L);
+    luaL_openlibs(L);
+
+    static int reached;
+    reached = 0;
+    lua_pushcfunction(
+        L,
+        [](lua_State* L) -> int
+        {
+            throw HostException{7};
+        },
+        "boom"
+    );
+    lua_setglobal(L, "boom");
+    lua_pushcfunction(
+        L,
+        [](lua_State* L) -> int
+        {
+            reached++;
+            return 0;
+        },
+        "reached"
+    );
+    lua_setglobal(L, "reached");
+
+    auto load = [&](const char* source)
+    {
+        size_t size = 0;
+        char* bytecode = luau_compile(source, strlen(source), nullptr, &size);
+        int status = luau_load(L, "=test", bytecode, size, 0);
+        free(bytecode);
+        REQUIRE(status == 0);
+        if (codegen && luau_codegen_supported())
+            luau_codegen_compile(L, -1);
+    };
+
+    const char* sources[] = {
+        "pcall(boom) reached()",
+        "xpcall(boom, reached) reached()",
+        "xpcall(error, boom) reached()",
+        "pcall(function() pcall(boom) reached() end) reached()",
+        "local x = 1 pcall(function() local f = function() x += 1 end pcall(boom) f() end) reached()",
+        "pcall(table.sort, { 3, 2, 1 }, boom) reached()",
+        "co = coroutine.create(function() pcall(boom) reached() end) coroutine.resume(co) reached()",
+        "co = coroutine.create(function() pcall(function() coroutine.yield() boom() end) reached() end)"
+        " coroutine.resume(co) coroutine.resume(co) reached()",
+    };
+
+    for (const char* source : sources)
+    {
+        CAPTURE(source);
+        for (bool multi : {false, true})
+        {
+            lua_pushnil(L);
+            lua_setglobal(L, "co");
+            lua_pushinteger(L, 11);
+            load(source);
+
+            int caught = 0;
+            try
+            {
+                if (multi)
+                    lua_pcallmulti(L, 0, 0, 0);
+                else
+                    lua_pcall(L, 0, 0, 0);
+            }
+            catch (HostException& e)
+            {
+                caught = e.value;
+            }
+            CHECK(caught == 7);
+            CHECK(reached == 0);
+
+            // only the value below the function is left
+            REQUIRE(lua_gettop(L) == 1);
+            CHECK(lua_tointeger(L, 1) == 11);
+            lua_settop(L, 0);
+
+            // a coroutine the exception left has failed
+            lua_getglobal(L, "co");
+            if (lua_State* co = lua_tothread(L, -1))
+            {
+                CHECK(lua_costatus(L, co) == LUA_COERR);
+                CHECK(lua_isnil(co, -1));
+            }
+            lua_pop(L, 1);
+
+            load("local ok, err = pcall(error, 'x') assert(not ok and err == 'x')"
+                 " assert(coroutine.wrap(function() return coroutine.yield(5) end)() == 5)"
+                 " if co then assert(coroutine.status(co) == 'dead' and not coroutine.resume(co)) end"
+                 " assert(coroutine.isyieldable() == false)");
+            CHECK(lua_pcall(L, 0, 0, 0) == LUA_OK);
+            lua_settop(L, 0);
+            lua_gc(L, LUA_GCCOLLECT, 0);
+        }
     }
 }
 #endif
