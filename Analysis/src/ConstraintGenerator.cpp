@@ -7502,6 +7502,18 @@ void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExprIndexExpr* e
     TypeId indexTy = check(scope, expr->index).ty;
     TypeId propTy = arena->addType(BlockedType{});
     module->astTypes[expr] = propTy;
+
+    // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): `pos.1 = value` has the
+    // type of the field at that position, and TypeChecker2 checks the value against that type
+    const AstExprConstantNumber* number = expr->positional ? expr->index->as<AstExprConstantNumber>() : nullptr;
+    if (number && number->value >= 1)
+    {
+        size_t position = size_t(number->value) - 1;
+        auto read = addConstraint(scope, expr->expr->location, HasIndexerConstraint{propTy, lhsTy, indexTy, position});
+        getMutable<BlockedType>(propTy)->setOwner(read);
+        return;
+    }
+
     auto aic = addConstraint(scope, expr->location, AssignIndexConstraint{lhsTy, indexTy, rhsType, propTy});
     getMutable<BlockedType>(propTy)->setOwner(aic);
 }

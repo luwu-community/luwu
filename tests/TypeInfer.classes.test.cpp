@@ -3351,6 +3351,64 @@ pos.2 = 13
     CHECK_EQ(toString(requireType("age")), "number");
 }
 
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a positional write is checked
+// like a write to the field's name
+TEST_CASE_FIXTURE(ClassesFixture, "positional_writes_check_the_value_and_const_fields")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuDestructuring, true}};
+    CheckResult result = check(R"(
+class Cat(public const name: string, public age: number | string) end
+const cat = Cat("Taz", 12)
+cat.1 = "Nanuk"
+cat.2 = true
+cat.2 = "twelve"
+function renumber(other: Cat)
+    while other.2 ~= 12 do end
+    other.2 = "thirteen"
+    return other.2
+end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    const ConstPropertyAssignment* constant = get<ConstPropertyAssignment>(result.errors[0]);
+    REQUIRE(constant);
+    CHECK_EQ(constant->key, "name");
+    CHECK_EQ(result.errors[0].location.begin.line, 3);
+    CHECK(get<TypeMismatch>(result.errors[1]));
+    CHECK_EQ(result.errors[1].location.begin.line, 4);
+    // the write ends what the test on `other.2` refined
+    CHECK(toString(requireType("renumber")).find("string") != std::string::npos);
+}
+
+// Luwu bundles: `b.1 = value` is reported like `b[1] = value`, once
+TEST_CASE_FIXTURE(BuiltinsFixture, "positional_writes_to_bundles_are_errors")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+    };
+    CheckResult result = check(R"(
+        --!strict
+        const b = bundle.pack(1, 2)
+        b.1 = 2
+        b[1] = 2
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    for (const TypeError& error : result.errors)
+    {
+        const PropertyAccessViolation* violation = get<PropertyAccessViolation>(error);
+        REQUIRE(violation);
+        CHECK_EQ(violation->context, PropertyAccessViolation::CannotWrite);
+    }
+}
+
 // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a class value's positions
 // are its `static` fields', the positions a trait gives go where their placement puts them, and a POD constructor's table
 // may give positions as array items

@@ -4937,7 +4937,7 @@ static std::optional<std::string> readPathName(const AstExpr* expr)
 // Luwu Destructuring (rfcs/destructuring.md): a position read (`x.1`, or an element of `.(a, b)`) from an object, or a
 // union of objects, reads the field each class's primary constructor takes at that position. Anything else has no
 // positions. Returns false only when the position isn't a number literal.
-bool TypeChecker2::checkPositionalElement(AstExprIndexExpr* indexExpr)
+bool TypeChecker2::checkPositionalElement(AstExprIndexExpr* indexExpr, ValueContext context)
 {
     const AstExprConstantNumber* number = indexExpr->index->as<AstExprConstantNumber>();
     if (!number || number->value < 1)
@@ -4976,6 +4976,14 @@ bool TypeChecker2::checkPositionalElement(AstExprIndexExpr* indexExpr)
     for (TypeId option : options)
     {
         const ExternType* cls = get<ExternType>(option);
+
+        // Luwu bundles: no position of a bundle can be assigned
+        if (context == ValueContext::LValue && cls && isBundle(cls))
+        {
+            reportError(PropertyAccessViolation{option, "indexer", PropertyAccessViolation::CannotWrite}, indexExpr->location);
+            continue;
+        }
+
         const ClassFieldUserData* data = getClassFieldUserData(option);
         if (!data)
         {
@@ -4996,7 +5004,9 @@ bool TypeChecker2::checkPositionalElement(AstExprIndexExpr* indexExpr)
         bool hasPosition = data->positionalFields && position < data->positionalFields->size();
         if (hasPosition)
         {
-            checkPrivatePropertyAccess(option, (*data->positionalFields)[position], indexExpr->location);
+            const std::string& field = (*data->positionalFields)[position];
+            checkPrivatePropertyAccess(option, field, indexExpr->location);
+            checkConstPropertyAssignment(option, indexExpr->expr, field, context, indexExpr->location);
             continue;
         }
 
@@ -5562,7 +5572,7 @@ void TypeChecker2::visit(AstExprIndexExpr* indexExpr, ValueContext context)
         return;
     }
 
-    if (indexExpr->positional && checkPositionalElement(indexExpr))
+    if (indexExpr->positional && checkPositionalElement(indexExpr, context))
         return;
 
     visit(indexExpr->expr, ValueContext::RValue);
