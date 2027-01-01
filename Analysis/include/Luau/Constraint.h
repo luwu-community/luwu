@@ -291,6 +291,17 @@ struct PushConstraint
     TypePackId valuesPack;
 };
 
+// Luwu Generic Nominals (rfcs/generics-on-extern-types.md): `t.b = Box(1)` and `boxes[1] = Box(1)` make the `Box` that the
+// assigned property or indexer holds. `call` waits until this constraint has looked that type up and recorded it.
+struct ExpectAssignedTypeConstraint
+{
+    // The table or object on the left: `t` in `t.b = Box(1)`
+    TypeId objectType;
+    // Not set for an index that isn't a constant string
+    std::optional<std::string> propName;
+    NotNull<const AstExprCall> call;
+};
+
 // resultTypes ~ unpack sourceTypePack
 //
 // Similar to PackSubtypeConstraint, but with one important difference: If the
@@ -432,6 +443,7 @@ using ConstraintV = Variant<
     AssignPropConstraint,
     AssignIndexConstraint,
     PushConstraint,
+    ExpectAssignedTypeConstraint,
     UnpackConstraint,
     ReduceConstraint,
     ReducePackConstraint,
