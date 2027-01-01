@@ -1201,8 +1201,8 @@ int luaopen_class(lua_State* L)
 {
     luaL_register(L, LUA_CLASSLIBNAME, classlib);
 
-    // Luwu class reflection (rfcs/classes): a class.Member's value is an option, and errors are Error variants. The class
-    // is named ClassMember and exposed as class.Member, so the library's name doesn't stutter.
+    // Luwu class reflection (rfcs/classes) needs both flags because class.Member's `value` is an Option and these
+    // functions raise Error variants. The class is named ClassMember, and class.Member is where users find the class.
     if (FFlag::DebugLuwuTryExpressions && FFlag::LuwuNonePrimitive)
     {
         Class* classmember =

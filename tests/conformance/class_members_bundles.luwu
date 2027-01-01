@@ -41,7 +41,7 @@ const eighth = class.member(big, "8")
 assert(eighth:get(bundle.pack(9, 9, 9, 9, 9, 9, 9, 10)) == 10)
 expectfail("position past a smaller BigBundle", "out of range", eighth.get, eighth, bundle.pack(1, 2, 3, 4, 5, 6, 7))
 
--- a bundle lists its positions, then its methods
+-- `class.members` of a bundle gives the members for its positions first and its methods last
 const pair = class.members(bundle.pack(1, 2))
 assert(pair[1].name == "1" and pair[2].name == "2" and pair[3].kind == "function")
 
