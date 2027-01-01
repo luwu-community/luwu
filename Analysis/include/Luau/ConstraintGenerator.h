@@ -867,13 +867,20 @@ private:
     );
 
     std::optional<TypeId> expectedTypeOfAssignedBundle(const ScopePtr& scope, AstExpr* target, AstExpr* value);
-    // `deprecatedInfo` is the `@deprecated` attribute above the assignment. It applies to the assigned property.
+    // `objectType` is the type of `t` in `t.x = value` when it has been checked already. `deprecatedInfo` is the
+    // `@deprecated` attribute above the assignment, which applies to the assigned property.
     using DeprecatedInfoPtr = std::shared_ptr<const AstAttr::DeprecatedInfo>;
-    void visitLValue(const ScopePtr& scope, AstExpr* expr, TypeId rhsType, const DeprecatedInfoPtr& deprecatedInfo = nullptr);
+    void visitLValue(
+        const ScopePtr& scope,
+        AstExpr* expr,
+        TypeId rhsType,
+        std::optional<TypeId> objectType = std::nullopt,
+        const DeprecatedInfoPtr& deprecatedInfo = nullptr
+    );
     void visitLValue(const ScopePtr& scope, AstExprLocal* local, TypeId rhsType);
     void visitLValue(const ScopePtr& scope, AstExprGlobal* global, TypeId rhsType);
-    void visitLValue(const ScopePtr& scope, AstExprIndexName* expr, TypeId rhsType, const DeprecatedInfoPtr& deprecatedInfo = nullptr);
-    void visitLValue(const ScopePtr& scope, AstExprIndexExpr* indexExpr, TypeId rhsType, const DeprecatedInfoPtr& deprecatedInfo = nullptr);
+    void visitLValue(const ScopePtr& scope, AstExprIndexName* expr, TypeId rhsType, std::optional<TypeId> objectType, const DeprecatedInfoPtr& deprecatedInfo);
+    void visitLValue(const ScopePtr& scope, AstExprIndexExpr* indexExpr, TypeId rhsType, std::optional<TypeId> objectType, const DeprecatedInfoPtr& deprecatedInfo);
 
     struct FunctionSignature
     {
