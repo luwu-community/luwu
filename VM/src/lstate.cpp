@@ -13,6 +13,8 @@
 #include "ludata.h"
 #include "lclass.h"
 
+#include "Luau/RuntimeInliner.h"
+
 #include <string.h>
 
 LUAU_FASTFLAG(LuauDirectFieldGet)
@@ -343,12 +345,14 @@ lua_State* lua_newstate(lua_Alloc f, void* ud)
     g->cb = lua_Callbacks();
 
     g->ecb = lua_ExecutionCallbacks();
+    Luau::RuntimeInliner::setup(L);
 
     memset(g->ecbdata, 0, LUA_EXECUTION_CALLBACK_STORAGE * sizeof(g->ecbdata[0]));
 
     g->gcstats = GCStats();
     g->lastprotoid = 1;
     g->openingbuiltins = 0;
+    g->hasinlinedcode = false;
 
 #ifdef LUAI_GCMETRICS
     g->gcmetrics = GCMetrics();
