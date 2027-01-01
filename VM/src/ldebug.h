@@ -90,6 +90,19 @@ LUAI_FUNC l_noret luaG_raiseerror(
     const TValue* own,
     int count
 );
+// Raises `variant` without a message as a failure, whatever blame the variant starts with
+LUAI_FUNC l_noret luaG_raisefailure(
+    lua_State* L,
+    LuwuBuiltinClass variant,
+    LuwuErrorAt at,
+    const TValue* context
+);
+// Sets `context` to a context that has only `value`. NULL is no value.
+LUAI_FUNC void luaG_setvaluecontext(
+    lua_State* L,
+    TValue* context,
+    const TValue* value
+);
 // Luwu structured runtime errors: raises `variant` at the caller, from a C function that code calls to raise an error, like
 // `unreachable`. `pcall` gets the variant instead of the message.
 LUAI_FUNC l_noret luaG_raiseonpurpose(

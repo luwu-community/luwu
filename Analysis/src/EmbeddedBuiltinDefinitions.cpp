@@ -341,7 +341,7 @@ static const char* const kBuiltinDefinitionIntegerSrc = R"BUILTIN_SRC(
 class type Mode<T = "int" | "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "i64" | "u64">
     public const min: integer<T>
     public const max: integer<T>
-    public function __call(self, from: unknown): integer<T> ! Error.Overflow<unknown> | Error.Underflow<unknown> | Error.CannotBeParsed | Error.Fractional | Error.InvalidValue
+    public function __call(self, from: unknown): integer<T> ! Error.Overflow<unknown> | Error.Underflow<unknown> | Error.CannotBeParsed | Error.Fractional | Error.NaN
     public function __tostring(self): string
 end
 
@@ -368,7 +368,7 @@ declare integer: {
     u64: Mode<"u64">,
     suffixes: unknown,
 
-    cast: <T>(from: unknown, to: Mode<T>?) -> integer<T> ! Error.Overflow<unknown> | Error.Underflow<unknown> | Error.CannotBeParsed | Error.Fractional | Error.InvalidValue,
+    cast: <T>(from: unknown, to: Mode<T>?) -> integer<T> ! Error.Overflow<unknown> | Error.Underflow<unknown> | Error.CannotBeParsed | Error.Fractional | Error.NaN,
     tonumber: @checked (i: integer) -> Result<number, number>,
     mode: <T>(i: integer<T>) -> Mode<T>,
     isbig: @checked (i: int) -> boolean,
@@ -448,7 +448,7 @@ static std::string nestedDeclarationEntries()
                                               : "    parent: @checked (c: class | trait) -> (class | trait)?,\n";
 
     const char* child = FFlag::DebugLuwuTags ? "class | trait | tag" : "class | trait";
-    return parent + "    children: @checked (c: class | trait, include_private: boolean?) -> { " + child + " },\n";
+    return parent + "    children: @checked (c: class | trait, private: boolean?) -> { " + child + " },\n";
 }
 
 // The `class` library's entries with traits, without its closing brace

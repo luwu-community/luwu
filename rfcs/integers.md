@@ -1,6 +1,6 @@
 # Integers
 
-Status: Proposed
+Status: Implemented (Flagged)
 
 FFlag: DebugLuwuIntegers
 

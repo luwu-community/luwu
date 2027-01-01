@@ -111,6 +111,7 @@ struct LintWarning
         Code_TryTruthiness = 76,           // Luwu: `if try f() then`, which is always true since `Ok` and `Err` are both truthy
         Code_FinalFunction = 77,           // Luwu: a function that `final function` would hoist
         Code_MisplacedTraitFunction = 78,  // Luwu: `final function` with a `self` parameter outside a trait
+        Code_LuwuOnlyAttribute = 79,       // Luwu: a Luwu-only attribute (`@noinline`) in a `.luau` or `.lua` file
 
         Code__Count
     };
@@ -252,6 +253,7 @@ inline constexpr const char* kWarningNames[] = {
     "TryTruthiness",
     "FinalFunction",
     "MisplacedTraitFunction",
+    "LuwuOnlyAttribute",
 };
 // clang-format on
 

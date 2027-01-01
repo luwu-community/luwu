@@ -35,6 +35,7 @@ LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuwuExportedClassIsNilWorkaround)
+LUAU_FASTFLAG(LuwuAttributesEverywhere)
 LUAU_FASTFLAG(LuwuNoinlineAttribute)
 LUAU_FASTFLAG(DebugLuwuFinalBindings)
 LUAU_FASTFLAG(DebugLuwuEncourageInline)
@@ -14124,6 +14125,32 @@ CALL R3 -1 -1
 RETURN R2 -1
 )"
     );
+}
+
+TEST_CASE("commented_out_noinline_still_inlines")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuwuNoinlineAttribute, true},
+    };
+
+    auto compileWith = [](const std::string& line)
+    {
+        const std::string source = line + R"(
+local function double(x)
+    return x * 2
+end
+
+local y = ...
+return double(y)
+)";
+        return compileFunction(source.c_str(), 1, 2);
+    };
+
+    const std::string inlined = compileWith("-- a comment");
+    CHECK(inlined.find("CALL") == std::string::npos);
+    CHECK_EQ(compileWith("--@[noinline]"), inlined);
+    CHECK_NE(compileWith("@noinline"), inlined);
 }
 
 TEST_CASE("NoinlineAttribute")

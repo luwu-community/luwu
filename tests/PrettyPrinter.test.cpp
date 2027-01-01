@@ -2,6 +2,7 @@
 #include "Luau/Common.h"
 #include "Luau/Parser.h"
 #include "Luau/PrettyPrinter.h"
+#include "Luau/TypeAttach.h"
 
 #include "Fixture.h"
 #include "ScopedFlags.h"
@@ -2572,12 +2573,34 @@ end
 
 TEST_CASE("prettyPrint_attributes_beyond_functions")
 {
-    ScopedFastFlag fflags[] = {{FFlag::LuauCstAttr, true}, {FFlag::LuwuAttributesEverywhere, true}};
+    ScopedFastFlag fflags[] = {
+        {FFlag::LuauCstAttr, true},
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuauExportValueSyntax, true},
+    };
 
     // Type alias.
     std::string code = R"(
         @deprecated
         type Puppy = string
+    )";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+
+    // Type functions.
+    code = R"(
+        @deprecated
+        type function same(t)
+            return t
+        end
+        @deprecated
+        export type function exported(t) return t end
+    )";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+
+    // Parameters of a function type.
+    code = R"(
+        type Speak = (@deprecated volume: number) -> ()
+        type Sing = (string, @[deprecated { use = "pitch" }] volume: number, pitch: number) -> ()
     )";
     CHECK_EQ(code, prettyPrint(code, {}, true).code);
 
@@ -2950,6 +2973,36 @@ TEST_CASE("pretty_print_explicit_type_instantiations")
     CHECK_EQ("f              () t.f              () t:f           ()", prettyPrint(code).code);
 
     code = "f < < A , B , C... > >( ) t.f < < A, B, C... > >  ( )  t:f< < A, B, C > > ( )";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+}
+
+TEST_CASE("attributes_on_exported_types_and_classes")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauCstAttr, true},
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuauExportValueSyntax, true},
+    };
+
+    std::string code = R"(
+@[deprecated { use = "Dog" }]
+export type Puppy = string
+
+@deprecated   export   type Pup = string
+
+@deprecated
+export class Kitten
+end
+
+@deprecated   export   class Kit
+end
+
+@deprecated
+export sound = "woof"
+
+@deprecated   export   volume: number = 1
+    )";
     CHECK_EQ(code, prettyPrint(code, {}, true).code);
 }
 
@@ -3340,6 +3393,181 @@ TEST_CASE("prettyPrint_drops_comment_attributes")
     std::string printed = prettyPrint(code, {}, true).code;
     CHECK(printed.find('@') == std::string::npos);
     CHECK(printed.find("local puppy = \"whimper\"") != std::string::npos);
+}
+
+// A union can reach itself through a negation without a table in between. Writing it as an annotation recursed until
+// the stack ran out.
+TEST_CASE_FIXTURE(Fixture, "rehydrating_a_cyclic_union_writes_a_cycle_marker")
+{
+    TypeArena arena;
+    TypeId u = arena.addType(BlockedType{});
+    TypeId negation = arena.addType(NegationType{u});
+    TypeId intersection = arena.addType(IntersectionType{{negation, getBuiltins()->stringType}});
+    asMutable(u)->ty.emplace<UnionType>(UnionType{{getBuiltins()->numberType, intersection}});
+
+    Allocator allocator;
+    AstType* annotation = rehydrateAnnotation(u, &allocator);
+    CHECK(toString(annotation).find("*CYCLE*") != std::string::npos);
+}
+
+namespace
+{
+
+// Annotates a program with its inferred types, then checks the annotated program like any other source
+struct ReannotateFixture : BuiltinsFixture
+{
+    ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};
+
+    std::string annotate(const std::string& code)
+    {
+        std::string annotated = decorateWithTypes(code);
+        INFO(annotated);
+        LUAU_REQUIRE_NO_ERRORS(check(annotated));
+        return annotated;
+    }
+
+    static bool contains(const std::string& text, const char* part)
+    {
+        return text.find(part) != std::string::npos;
+    }
+};
+
+} // namespace
+
+TEST_CASE_FIXTURE(ReannotateFixture, "annotating_a_recursive_alias_writes_its_name_at_the_cycle")
+{
+    std::string annotated = annotate(R"(
+        type Tree = number | { Tree }
+        type Both = { a: Both? } & { b: number }
+        type Next = () -> Next
+        local function f(tree: Tree, both: Both, next: Next)
+            local t = tree
+            local b = both
+            local n = next
+        end
+    )");
+
+    CHECK(contains(annotated, "local t:number|{Tree}="));
+    CHECK(contains(annotated, "&{b:number}="));
+    CHECK(contains(annotated, "local n:()->(Next)="));
+}
+
+TEST_CASE_FIXTURE(ReannotateFixture, "annotating_a_generic_recursive_alias_writes_its_type_arguments")
+{
+    std::string annotated = annotate(R"(
+        type Nested<T> = T | { Nested<T> }
+        type Callback<T...> = number | { f: (T...) -> Callback<T...> }
+        type Mixed<U, T...> = U | { f: (T...) -> Mixed<U, T...> }
+        local function f(nested: Nested<string>, callback: Callback<string, boolean>, mixed: Mixed<boolean, string, number>)
+            local n = nested
+            local c = callback
+            local m = mixed
+        end
+    )");
+
+    CHECK(contains(annotated, "{Nested<string>}"));
+    CHECK(contains(annotated, "Callback<(string,boolean)>"));
+    CHECK(contains(annotated, "Mixed<boolean,(string,number)>"));
+}
+
+TEST_CASE_FIXTURE(ReannotateFixture, "annotating_a_table_alias_writes_its_type_pack_arguments")
+{
+    std::string annotated = annotate(R"(
+        type Signal<U, T...> = { value: U, connect: (T...) -> () }
+        local function f(signal: Signal<boolean, string, number>)
+            local s = signal
+        end
+    )");
+
+    CHECK(contains(annotated, "local s:Signal<boolean,(string,number)> ="));
+}
+
+// Starting inside the alias, the first type to repeat is the unnamed table
+TEST_CASE_FIXTURE(ReannotateFixture, "annotating_part_of_a_recursive_alias_writes_the_alias")
+{
+    std::string annotated = annotate(R"(
+        type Tree = number | { Tree }
+        local function f(tree: Tree)
+            if type(tree) == "table" then
+                local t = tree
+            end
+        end
+    )");
+
+    CHECK(contains(annotated, "local t:{Tree}="));
+}
+
+TEST_CASE_FIXTURE(ReannotateFixture, "annotating_an_imported_recursive_alias_writes_the_module_prefix")
+{
+    fileResolver.source["game/Trees"] = R"(
+        export type Tree = number | { Tree }
+        export type Nested<T> = T | { Nested<T> }
+        local function tree(): Tree
+            return 1
+        end
+        local function nested(): Nested<string>
+            return "leaf"
+        end
+        return { tree = tree, nested = nested }
+    )";
+
+    std::string annotated = annotate(R"(
+        local Trees = require(game.Trees)
+        local t = Trees.tree()
+        local n = Trees.nested()
+    )");
+
+    CHECK(contains(annotated, "local Trees = require("));
+    CHECK(contains(annotated, "local t:number|{Trees.Tree}="));
+    CHECK(contains(annotated, "{Trees.Nested<string>}"));
+}
+
+TEST_CASE_FIXTURE(ReannotateFixture, "annotating_keeps_the_cycle_marker_where_the_alias_is_not_visible")
+{
+    // The return annotation of `make` is outside the body that declares `Inner`. `shadowed` is where `Tree` means
+    // another type.
+    std::string annotated = decorateWithTypes(R"(
+        type Tree = number | { Tree }
+        local outer: Tree = 1
+        local function make()
+            type Inner = number | { Inner }
+            local inner: Inner = 1
+            local visible = inner
+            return inner
+        end
+        do
+            type Tree = string | { Tree }
+            local mine: Tree = "leaf"
+            local kept = mine
+            local shadowed = outer
+        end
+    )");
+    INFO(annotated);
+
+    CHECK(contains(annotated, "make(): number|{*CYCLE*}"));
+    CHECK(contains(annotated, "local visible:number|{Inner}="));
+    CHECK(contains(annotated, "local kept:string|{Tree}="));
+    CHECK(contains(annotated, "local shadowed:number|{*CYCLE*}="));
+}
+
+TEST_CASE_FIXTURE(Fixture, "rehydrating_a_recursive_alias_honours_banned_names")
+{
+    ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};
+
+    LUAU_REQUIRE_NO_ERRORS(check("type Tree = number | { Tree }"));
+
+    ScopePtr scope = getMainModule()->getModuleScope();
+    std::optional<TypeFun> tree = scope->lookupType("Tree");
+    REQUIRE(tree);
+
+    TypeRehydrationOptions options;
+    options.site = TypeAnnotationSite{scope.get(), Position{0, 0}};
+
+    Allocator allocator;
+    CHECK(toString(rehydrateAnnotation(follow(tree->type), &allocator, options)).find("*CYCLE*") == std::string::npos);
+
+    options.bannedNames.insert("Tree");
+    CHECK(toString(rehydrateAnnotation(follow(tree->type), &allocator, options)).find("*CYCLE*") != std::string::npos);
 }
 
 TEST_SUITE_END();

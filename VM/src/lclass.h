@@ -788,6 +788,15 @@ LUAI_FUNC l_noret luaR_raisevariant(
     int nargs
 );
 
+// luaR_raisevariant for a variant without other positions, raised as a failure whatever blame the variant starts with.
+// `try` catches it.
+LUAI_FUNC l_noret luaR_raisefailure(
+    lua_State* L,
+    LuwuBuiltinClass kind,
+    int argument,
+    int value
+);
+
 // Luwu structured runtime errors: raises error variant `kind` at the code that called the running C function. The context
 // names the function `functionname` and the argument `argument`, and holds `value`. The last two can be NULL. `text` is the
 // variant's first position that the context doesn't have.

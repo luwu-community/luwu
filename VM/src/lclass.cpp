@@ -2411,6 +2411,28 @@ static l_noret luaR_contracterror(lua_State* L, const TraitImplementer& who, TSt
     luaG_raiseabout(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_CONTRACTBROKEN, &who.value, message);
 }
 
+// Raises for `function Trait.name` in `who` when `trait` has no function of that name
+static l_noret luaR_noqualifiedfunctionerror(
+    lua_State* L,
+    const Class* trait,
+    const TString* name,
+    const TraitImplementer& who
+)
+{
+    luaR_contracterror(
+        L,
+        who,
+        luaG_errortext(
+            L,
+            "trait '%s' has no function '%s' for %s '%s' to implement",
+            getstr(trait->name),
+            getstr(name),
+            who.istrait() ? "trait" : "class",
+            getstr(who.name)
+        )
+    );
+}
+
 // Luwu Enums (rfcs/nested-declarations.md): raises unless `entry`, the `index`th entry of `user`'s `implements` or
 // `needs` list, may be implemented or needed by it. Only an enum's variants may, through their first entry.
 static void luaR_checkenumentry(lua_State* L, const TraitImplementer& user, const Trait* entry, int index)
@@ -3525,11 +3547,15 @@ void luaR_addqualified(lua_State* L, Class* classdef, const TValue* trait, TStri
     }
 
     // A trait's version is checked here, since nothing checks it later against the trait's own declaration
-    if (classdef->istrait && (traitdef->members[offset].flags & LBC_CLASSMEMBER_FINAL))
+    if (classdef->istrait)
     {
-        TValue definer;
-        setclassvalue(L, &definer, classdef);
-        luaR_finalmembererror(L, &definer, name, traitdef);
+        TraitImplementer definer = luaR_implementerof(L, classdef);
+
+        if (!luaR_isqualifiable(L, traitdef, offset, name))
+            luaR_noqualifiedfunctionerror(L, traitdef, name, definer);
+
+        if (traitdef->members[offset].flags & LBC_CLASSMEMBER_FINAL)
+            luaR_finalmembererror(L, &definer.value, name, traitdef);
     }
 
     // the compiler gives each per-object value an unnamed slot of the class's own fields
@@ -3784,16 +3810,7 @@ static void luaR_checkqualified(
             // luaR_addqualified checked that a function implements a function and a scoped field gets a value
             uint32_t offset = luaR_qualifiedoffset(trait, name);
             if (!luaR_isqualifiable(L, trait, offset, name))
-                luaR_contracterror(
-                    L, who,
-                    luaG_errortext(
-                        L,
-                        "trait '%s' has no function '%s' for class '%s' to implement",
-                        getstr(trait->name),
-                        getstr(name),
-                        getstr(who.name)
-                    )
-                );
+                luaR_noqualifiedfunctionerror(L, trait, name, who);
 
             if (trait->members[offset].flags & LBC_CLASSMEMBER_FINAL)
                 luaR_finalmembererror(L, &who.value, name, trait);

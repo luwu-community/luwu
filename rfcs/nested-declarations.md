@@ -31,9 +31,9 @@ or trait value can now do the same.
 
 ### Entries in table types
 
-A `type Name = T` entry inside a table type's braces declares a member type of the type alias the table belongs to. Entries
-are separated from fields and other entries by `,` or `;`, like fields. A union or intersection value ends at the entry's
-separator or the closing `}`:
+We allow a table type to declare other types inside its braces, next to its properties. Each of these declarations is an entry, written
+`type Name = T`. When the table type belongs to a type alias, the entry declares a member type of that alias. Here, `Reason` is a member type of
+`Response.Failure`:
 
 ```luwu
 export type Response.Failure = {
@@ -45,15 +45,31 @@ export type Response.Failure = {
 }
 ```
 
-Entries in the same braces name each other without a qualifier, and so does the rest of the type they're declared in.
-Everywhere else a member type is named through its outer type: `Response.Failure.Reason`. An entry of an entry is a member of
-that entry, nested to any depth.
+Syntax:
 
-A table type outside a type alias (a local's annotation, a parameter's type) can have entries too. Only its braces can name
-them.
+- An entry is the contextual keyword `type`, a name, optional generic parameters (`type Pair<T> = { first: T, second: T }`), `=`, and a type.
+- Entries are separated from properties and from other entries by `,` or `;`, the same separators that properties use.
+- A union or intersection after the `=` ends at the entry's separator or at the closing `}`. In the example, the `,` after
+  `"BraincellsAreMisaligned"` ends `Reason`.
+- An entry's type can be a table type with entries too, nested to any depth.
 
-A declaration is never written at a field's type or at a parameter's type. `err: type Reason = ...` and
-`class Player(gold: type Gold = number)` are syntax errors that say where to move the declaration.
+We chose to keep names short where they're declared and qualified everywhere else, because each part would otherwise need a top-level alias with a
+made-up prefix like `ResponseFailureReason`:
+
+- Entries in the same braces name each other without a qualifier.
+- The rest of the type that the entries are declared in also names them without a qualifier, as `err: Reason` does.
+- Everywhere else, a member type is named through its outer type: `Response.Failure.Reason`.
+- An entry of an entry is a member of that entry. If `Reason` were a table type with an entry `Code`, the full name of `Code` would be
+  `Response.Failure.Reason.Code`.
+- A table type outside a type alias, such as a local's annotation or a parameter's type, can have entries too. They can only be named inside that
+  table type's braces.
+
+We don't allow a declaration in the place of a property's type, a field's type, or a parameter's type. These are syntax errors, and the error message
+says where to move the declaration:
+
+- `err: type Reason = ...` in a table type
+- `public gold: type Gold = number` in a class body
+- `class Player(gold: type Gold = number)` in a parameter list
 
 ### Dotted declarations
 
@@ -411,8 +427,8 @@ variant's.
 Two functions are added to the `class` library:
 
 - `class.parent(C)` returns the class or trait that the class, trait or tag `C` is declared in, or `nil` for one declared at the top level.
-- `class.children(C, include_private: boolean?)` returns the classes, traits and tags declared in `C`'s body, in declaration order.
-  Private ones are left out unless `include_private` is `true`, which only code inside `C` may pass: anywhere else
+- `class.children(C, private: boolean?)` returns the classes, traits and tags declared in `C`'s body, in declaration order.
+  Private ones are left out unless `private` is `true`, which only code inside `C` may pass: anywhere else
   the call raises, so a private class is as hidden from reflection as a private field.
 
 ### Type system
@@ -433,7 +449,7 @@ Nothing yet. An embedder that wants to walk nested classes reads `class.parent` 
 ## Compatibility
 
 `type`, `class` and `trait` were already contextual keywords. `type Name` in a class body or a table type was a syntax error
-before: a field named `type` is followed by `:` or `=`. Upstream Luau has none of this syntax, and a `.luau` file reports
+before: a field or property named `type` is followed by `:` or `=`. Upstream Luau has none of this syntax, and a `.luau` file reports
 it as a Luwu feature.
 
 `enum` is a keyword only where a statement starts with `enum` and a name, which no valid statement did before, so a
@@ -454,7 +470,7 @@ before a member.
 - **Declarations standing for themselves inside a type** (`| type Success = { ... }` as a union arm, `err: type Reason = ...`).
   They read badly once nested, and Luwu doesn't use declarations as values elsewhere.
 - **Labeled union arms** (`| Success: { ... }`). This is a declaration used as itself without even the `type` keyword, and the `:`
-  makes it look like a field.
+  makes it look like a property.
 - **TypeScript-style namespaces merged with a type.** Two declarations for one name, and nothing ties the namespace's contents
   to the type's shape.
 

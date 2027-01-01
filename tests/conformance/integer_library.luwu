@@ -51,7 +51,12 @@ do
     end, Error.Fractional))
     assert(raisesvariant(function()
         cast(0 / 0, integer.u8)
-    end, Error.InvalidValue))
+    end, Error.NaN))
+    -- both are failures, which `try` catches
+    const fraction = try integer.u8(1.5)
+    const nan = try integer.u8(0 / 0)
+    assert(class.isinstance(fraction, Err) and class.isinstance(fraction.error, Error.Fractional))
+    assert(class.isinstance(nan, Err) and class.isinstance(nan.error, Error.NaN))
 
     assert(integer.mode(5u8) == integer.u8 and integer.mode(id(5int)) == integer.dynamic)
     assert(integer.mode(100000000000000000000int) == integer.dynamic and integer.mode(id(-1i64)) == integer.i64)
@@ -90,7 +95,7 @@ do
         end, Error.Fractional))
         assert(raisesvariant(function()
             tou8(0 / 0)
-        end, Error.InvalidValue))
+        end, Error.NaN))
         assert(raisesvariant(function()
             tou8(-1i8)
         end, Error.Underflow))
@@ -234,7 +239,11 @@ do
         integer.cast(1.5, integer.u8)
     end)
     assert(class.isinstance(err, Error.Fractional) and err.context.value == Some(1.5))
-    assert(tostring(err) == "argument #1 must be a whole number, got 1.5")
+    assert(string.find(tostring(err), "argument #1 isn't a whole number: 1.5", 1, true), tostring(err))
+    -- calling a mode names the value as the caller's first argument
+    assert(string.find(tostring(raised(function()
+        integer.u8(1.5)
+    end)), "argument #1 ", 1, true))
     assert(raisesvariant(function()
         integer.u8(256)
     end, Error.Overflow))
@@ -249,11 +258,41 @@ do
     end, Error.Underflow))
     assert(raisesvariant(function()
         integer.cast(0 / 0)
-    end, Error.InvalidValue))
+    end, Error.NaN))
 end
 
 -- casting strings
 do
+    assert(integer.cast("1.0") == 1int and integer.cast("1e8") == 100000000int and integer.cast("-1.4e3") == -1400int)
+    assert(integer.cast("1.40e1u8") == 14u8 and integer.cast("100e-2") == 1int and integer.cast("0e999999999999") == 0int)
+    assert(integer.cast("1e23") == 100000000000000000000000int)
+    for _, text in { "1.4e0", "1.2345e3", "1.5u8", "1e-3", "1e-999999999999" } do
+        assert(raisesvariant(function()
+            integer.cast(text)
+        end, Error.Fractional), text)
+    end
+    assert(raisesvariant(function()
+        integer.cast("1e3u8")
+    end, Error.Overflow))
+    assert(raisesvariant(function()
+        integer.cast("1e999999999")
+    end, Error.CannotBeParsed))
+    assert(1e8int == 100000000int and 1.4e3int == 1400int and 1.0u8 == 1u8 and .5e1int == 5int and -1e2i8 == -100i8)
+    assert(1e23int == 100000000000000000000000int and 0x1e8int == 488int and 1_000e+2int == 100000int)
+    for text, got in { ["1.5"] = 1.5, ["-2.25"] = -2.25, [".5"] = 0.5, ["1_000.5"] = 1000.5 } do
+        const fraction = raised(function()
+            integer.cast(text)
+        end)
+        assert(class.isinstance(fraction, Error.Fractional) and fraction.context.value == Some(got), text)
+    end
+    assert(class.isinstance(raised(function()
+        integer.u8("1.5")
+    end), Error.Fractional))
+    for _, text in { "abc", "1.5.5", "1.x", ".", "0x1.5" } do
+        assert(raisesvariant(function()
+            integer.cast(text)
+        end, Error.CannotBeParsed), text)
+    end
     assert(integer.cast("100", integer.u64) == 100u64 and integer.cast("-42") == -42int)
     assert(integer.cast("0xff", integer.u8) == 255u8 and integer.cast("0b1010") == 10int and integer.cast("0o17") == 15int)
     assert(integer.cast("1_000_000") == 1000000int and integer.cast("255u8") == 255u8)
@@ -276,7 +315,7 @@ do
         assert(class.isinstance(failed, Error.CannotBeParsed) and failed.context.value == Some(text), text)
     end
 
-    for _, text in { "", "abc", "12abc", "1.5", "- 5", "_1", "1_", "0x", "u8", "0xfffffffffffffffff" } do
+    for _, text in { "", "abc", "12abc", "1e", "1e+", "- 5", "_1", "1_", "0x", "u8", "0xfffffffffffffffff" } do
         local failed = raised(function()
             integer.cast(text)
         end)
