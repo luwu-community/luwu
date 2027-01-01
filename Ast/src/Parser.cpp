@@ -169,6 +169,9 @@ struct AttributeEntry
     // The arguments the attribute can't be written without, for editors to insert with its name; nullptr
     // when it needs none.
     const char* requiredArguments = nullptr;
+    // True for an attribute that changes how a function compiles. Written as a comment (`--@[native]`) it's off: people
+    // comment such an attribute out to turn it off.
+    bool changesCompilation = false;
 };
 
 // A table entry, in a value or a type, may itself *be* a table or a string, so `@deprecated {1, 2}`
@@ -193,6 +196,8 @@ static const char* attributeContextName(AstAttr::Context context)
         return "a local variable";
     case AstAttr::Context::TypeAlias:
         return "a type alias";
+    case AstAttr::Context::TypeFunction:
+        return "a type function";
     case AstAttr::Context::TableField:
         return "a table field";
     case AstAttr::Context::TableTypeField:
@@ -270,7 +275,7 @@ std::vector<std::pair<Location, std::string>> inlineArgsValidator(Location attrL
 
 AttributeEntry kAttributeEntries[] = {
     {"checked", AstAttr::Type::Checked, AstAttr::Context::AnyFunction, "functions", nullptr, {}},
-    {"native", AstAttr::Type::Native, AstAttr::Context::AnyFunction, "functions", nullptr, {}},
+    {"native", AstAttr::Type::Native, AstAttr::Context::AnyFunction, "functions", nullptr, {}, nullptr, /* changesCompilation */ true},
     {"deprecated", AstAttr::Type::Deprecated, AstAttr::Context::Any, nullptr, kDeprecatedArgumentFields, deprecatedArgsValidator},
     {nullptr, AstAttr::Type::Checked, AstAttr::Context::None, nullptr, nullptr, {}}
 };
@@ -292,7 +297,9 @@ FlaggedAttributeEntry kFlaggedAttributeEntries[] = {
       AstAttr::Context::InlinableFunction,
       "a local function, a const function, a class method or a function expression",
       nullptr,
-      {}},
+      {},
+      nullptr,
+      /* changesCompilation */ true},
      &FFlag::LuwuNoinlineAttribute},
     {{"inline",
       AstAttr::Type::Inline,
@@ -300,7 +307,8 @@ FlaggedAttributeEntry kFlaggedAttributeEntries[] = {
       "a local function, a const function, a class method or a function expression",
       nullptr,
       inlineArgsValidator,
-      "(\"why this function should be inlined\")"},
+      "(\"why this function should be inlined\")",
+      /* changesCompilation */ true},
      &FFlag::DebugLuwuEncourageInline},
 };
 
@@ -342,6 +350,19 @@ static const AttributeEntry* findAttributeEntry(const char* attributeName)
     }
 
     return nullptr;
+}
+
+// Whether `text`, a comment that starts with `@[`, names an attribute that works as a comment.
+static bool startsWithCommentAttribute(std::string_view text)
+{
+    size_t start = 2;
+    while (start < text.size() && isSpace(text[start]))
+        start++;
+
+    size_t end = std::min(text.find_first_of(" \t,(){}[]\"'", start), text.size());
+
+    const AttributeEntry* entry = findAttributeEntry(std::string(text.substr(start, end - start)).c_str());
+    return entry && !entry->changesCompilation;
 }
 
 ParseError::ParseError(const Location& location, std::string message)
@@ -872,10 +893,7 @@ AstStat* Parser::parseStat()
 
     if (ident == "type")
     {
-        if (lexer.current().type == Lexeme::ReservedFunction)
-            reportStatementAttributes(commentAttributes);
-        else
-            validateAttributeContexts(commentAttributes, AstAttr::Context::TypeAlias);
+        validateTypeAttributes(commentAttributes);
 
         return parseTypeAlias(expr->location, /* exported= */ false, expr->location.begin, expr->location, commentAttributes);
     }
@@ -933,12 +951,7 @@ AstStat* Parser::parseStat()
             }
             else if (current.type == Lexeme::Name && AstName(current.name) == "type")
             {
-                validateAttributeContexts(commentAttributes, AstAttr::Context::TypeAlias);
-
-                Position typeKeywordPosition = current.location.begin;
-                Location typeKeywordLocation = current.location;
-                nextLexeme();
-                return parseTypeAlias(expr->location, /* exported= */ true, typeKeywordPosition, typeKeywordLocation, commentAttributes);
+                return parseExportedType(expr->location, expr->location, commentAttributes);
             }
         }
         // TODO: remove with LuauExportValueSyntax
@@ -1449,6 +1462,9 @@ std::optional<AstAttr::Type> Parser::validateAttribute(
 
     if (const AttributeEntry* entry = findAttributeEntry(attributeName))
     {
+        if (parsingCommentAttributes && entry->changesCompilation)
+            return entry->type;
+
         type = entry->type;
         allowedContexts = entry->allowedContexts;
         allowedPositionsHint = entry->allowedPositionsHint;
@@ -1473,7 +1489,7 @@ std::optional<AstAttr::Type> Parser::validateAttribute(
         // check that attribute is not duplicated
         for (const AstAttr* attr : attributes)
         {
-            if (attr->type == *type && reportsAttributeErrors(attr))
+            if (attr->type == *type)
                 report(loc, "Cannot duplicate attribute '@%s'", attributeName);
         }
         if (argsValidator)
@@ -1805,9 +1821,6 @@ void Parser::validateAttributeContexts(const AstArray<AstAttr*>& attributes, Ast
         if (attr->type == AstAttr::Type::Unknown)
             continue;
 
-        if (!reportsAttributeErrors(attr))
-            continue;
-
         const AttributeEntry* entry = findAttributeEntry(attr->name.value);
         if (entry && !AstAttr::contextAllows(entry->allowedContexts, context))
             reportAttributeNotAllowed(attr->location, attr->name.value, entry->allowedPositionsHint, context);
@@ -1816,17 +1829,12 @@ void Parser::validateAttributeContexts(const AstArray<AstAttr*>& attributes, Ast
     }
 }
 
-bool Parser::reportsAttributeErrors(const AstAttr* attr) const
-{
-    return !attr->comment || options.analysisErrors;
-}
-
 void Parser::reportStatementAttributes(const AstArray<AstAttr*>& attributes)
 {
     for (const AstAttr* attr : attributes)
     {
         // An unknown attribute was already reported when it was parsed
-        if (attr->type != AstAttr::Type::Unknown && reportsAttributeErrors(attr))
+        if (attr->type != AstAttr::Type::Unknown)
             report(attr->location, "Attribute '@%s' cannot be applied to this statement", attr->name.value);
     }
 }
@@ -1869,12 +1877,16 @@ bool Parser::attributeLexemeFollows() const
 
 AstArray<AstAttr*> Parser::takeCommentAttributes(AstAttr::Context context)
 {
-    if (pendingCommentAttributes.empty())
+    // A compiler skips these comments. Only static analysis reads an attribute written as a comment.
+    if (pendingCommentAttributes.empty() || !options.analysisErrors)
         return {nullptr, 0};
 
     TempVector<AstAttr*> attributes(scratchAttr);
     for (const Lexeme& comment : pendingCommentAttributes)
     {
+        if (!startsWithCommentAttribute(std::string_view(comment.data, comment.getLength())))
+            continue;
+
         // Parsing the text after `--` at the comment's position makes every location point into the comment.
         const Position textStart(comment.location.begin.line, comment.location.begin.column + 2);
         FragmentParseResumeSettings resume{DenseHashMap<AstName, AstLocal*>{AstName()}, {}, textStart};
@@ -1890,13 +1902,12 @@ AstArray<AstAttr*> Parser::takeCommentAttributes(AstAttr::Context context)
         // Text after the closing `]` is ignored.
         AstArray<AstAttr*> parsed = parser.parseAttributes(context);
 
-        // A compiler skips a comment it can't read: valid Luau has to keep compiling. reportsAttributeErrors does the same
-        // for the checks made after parsing.
-        if (!parser.parseErrors.empty() && !options.analysisErrors)
-            continue;
-
         for (AstAttr* attribute : parsed)
         {
+            const AttributeEntry* entry = findAttributeEntry(attribute->name.value);
+            if (entry && entry->changesCompilation)
+                continue;
+
             attribute->comment = true;
             attributes.push_back(attribute);
         }
@@ -1932,6 +1943,10 @@ void Parser::checkAttributeLanguage(const Location& location, const char* attrib
 // at `location` as a comment. It needs an attribute that starts its line, alone in its brackets.
 void Parser::addCommentAttributeFix(const Location& location)
 {
+    // A `--@[...]` comment ends with its line.
+    if (location.begin.line != location.end.line)
+        return;
+
     size_t begin = lexer.offsetOf(location.begin);
     size_t end = lexer.offsetOf(location.end);
     Location written = location;
@@ -2029,6 +2044,11 @@ AstStat* Parser::parseAttributeStat()
         {
             Location keywordLoc = lexer.current().location;
             nextLexeme();
+
+            const bool exportsType = lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "type";
+            if (FFlag::LuwuAttributesEverywhere && exportsType)
+                return parseExportedType(attributeStart, keywordLoc, attributes);
+
             return parseExportValue(attributeStart, keywordLoc, attributes, FFlag::LuauCstAttr ? &cstAttrLists : nullptr);
         }
 
@@ -2075,12 +2095,7 @@ AstStat* Parser::parseAttributeStat()
 
             if (ident == "type")
             {
-                // A type function is not a position any attribute allows, and it has nowhere to keep
-                // them, so they are refused rather than dropped.
-                if (lexer.current().type == Lexeme::ReservedFunction)
-                    report(Location(attributeStart, expr->location), "Attributes cannot be applied to a type function");
-                else
-                    validateAttributeContexts(attributes, AstAttr::Context::TypeAlias);
+                validateTypeAttributes(attributes);
 
                 return parseTypeAlias(attributeStart, /* exported= */ false, expr->location.begin, expr->location, attributes);
             }
@@ -2308,6 +2323,27 @@ AstStat* Parser::parseReturn()
     return node;
 }
 
+void Parser::validateTypeAttributes(const AstArray<AstAttr*>& attributes)
+{
+    const bool declaresFunction = lexer.current().type == Lexeme::ReservedFunction;
+    validateAttributeContexts(attributes, declaresFunction ? AstAttr::Context::TypeFunction : AstAttr::Context::TypeAlias);
+}
+
+AstStat* Parser::parseExportedType(const Location& start, const Location& exportLocation, const AstArray<AstAttr*>& attributes)
+{
+    const Location typeKeywordLocation = lexer.current().location;
+    nextLexeme();
+
+    validateTypeAttributes(attributes);
+
+    AstStat* stat = parseTypeAlias(start, /* exported= */ true, typeKeywordLocation.begin, typeKeywordLocation, attributes);
+    if (AstStatTypeAlias* alias = stat->as<AstStatTypeAlias>())
+        alias->exportLocation = exportLocation;
+    else if (AstStatTypeFunction* function = stat->as<AstStatTypeFunction>())
+        function->exportLocation = exportLocation;
+    return stat;
+}
+
 // type Name [`<' varlist `>'] `=' Type
 AstStat* Parser::parseTypeAlias(
     const Location& start,
@@ -2319,7 +2355,7 @@ AstStat* Parser::parseTypeAlias(
 {
     // parsing a type function
     if (lexer.current().type == Lexeme::ReservedFunction)
-        return parseTypeFunction(start, exported, typeKeywordPosition);
+        return parseTypeFunction(start, exported, typeKeywordPosition, attributes);
 
     // parsing a type alias
 
@@ -2946,12 +2982,23 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             bool isConst = false;
             // As with the access specifiers above, `const` is only the modifier when a field name
             // follows it; `const = 1` declares a field named `const`.
+            const Lexeme::Type afterConst = lexer.lookahead().type;
+            const bool attributeAfterConst =
+                FFlag::LuwuAttributesEverywhere && (afterConst == Lexeme::Attribute || afterConst == Lexeme::AttributeOpen);
             if (lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "const" &&
-                lexer.lookahead().type == Lexeme::Name)
+                (afterConst == Lexeme::Name || attributeAfterConst))
             {
                 constLocation = lexer.current().location;
                 isConst = true;
                 nextLexeme();
+            }
+
+            // The attributes are kept, and the field behaves as if they were written before `const`.
+            if (isConst && attributeAfterConst)
+            {
+                report(lexer.current().location, "Attributes on a class field must be written before 'const'");
+                AstArray<AstAttr*> after = parseAttributes(AstAttr::Context::ClassMember, FFlag::LuauCstAttr ? &cstAttrLists : nullptr);
+                attributes = concatAttributes(attributes, after);
             }
 
             std::optional<Name> propName = parseNameOpt("class field name");
@@ -3333,7 +3380,12 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 }
 
 // type function Name `(' arglist `)' `=' funcbody `end'
-AstStat* Parser::parseTypeFunction(const Location& start, bool exported, Position typeKeywordPosition)
+AstStat* Parser::parseTypeFunction(
+    const Location& start,
+    bool exported,
+    Position typeKeywordPosition,
+    const AstArray<AstAttr*>& attributes
+)
 {
     Lexeme matchFn = lexer.current();
     nextLexeme();
@@ -3363,6 +3415,7 @@ AstStat* Parser::parseTypeFunction(const Location& start, bool exported, Positio
 
     AstStatTypeFunction* node =
         allocator.alloc<AstStatTypeFunction>(Location(start, body->location), fnName->name, fnName->location, body, exported, hasErrors);
+    node->attributes = attributes;
     if (options.storeCstData)
         cstNodeMap[node] = allocator.alloc<CstStatTypeFunction>(typeKeywordPosition, matchFn.location.begin);
     return node;
@@ -3400,10 +3453,7 @@ AstDeclaredExternTypeProperty Parser::parseDeclaredExternTypeMethod(const AstArr
     Location varargLocation;
     AstTypePack* varargAnnotation = nullptr;
     if (lexer.current().type != ')')
-    {
-        DeclaredParameters declaredParameters(*this);
-        std::tie(vararg, varargLocation, varargAnnotation) = parseBindingList(args, /* allowDot3 */ true, /* allowDefault= */ false);
-    }
+        std::tie(vararg, varargLocation, varargAnnotation) = parseDeclaredParameters(args);
 
     expectMatchAndConsume(')', matchParen);
 
@@ -3414,6 +3464,7 @@ AstDeclaredExternTypeProperty Parser::parseDeclaredExternTypeMethod(const AstArr
 
     TempVector<AstType*> vars(scratchType);
     TempVector<std::optional<AstArgumentName>> varNames(scratchOptArgName);
+    std::vector<AstArray<AstAttr*>> parameterAttributes;
 
     if (args.size() == 0 || args[0].name.name != "self" || args[0].annotation != nullptr)
     {
@@ -3426,6 +3477,7 @@ AstDeclaredExternTypeProperty Parser::parseDeclaredExternTypeMethod(const AstArr
     for (size_t i = 1; i < args.size(); ++i)
     {
         varNames.push_back(AstArgumentName{args[i].name.name, args[i].name.location});
+        parameterAttributes.push_back(args[i].attributes);
 
         if (args[i].annotation)
             vars.push_back(args[i].annotation);
@@ -3436,9 +3488,10 @@ AstDeclaredExternTypeProperty Parser::parseDeclaredExternTypeMethod(const AstArr
     if (vararg && !varargAnnotation)
         report(start, "All declaration parameters aside from 'self' must be annotated");
 
-    AstType* fnType = allocator.alloc<AstTypeFunction>(
+    AstTypeFunction* fnType = allocator.alloc<AstTypeFunction>(
         Location(start, end), attributes, generics, genericPacks, AstTypeList{copy(vars), varargAnnotation}, copy(varNames), retTypes
     );
+    fnType->argAttributes = copy(parameterAttributes.data(), parameterAttributes.size());
 
     return AstDeclaredExternTypeProperty{fnName.name, fnName.location, fnType, true, Location(start, end)};
 }
@@ -3582,10 +3635,7 @@ AstStat* Parser::parseDeclaration(const Location& start, const AstArray<AstAttr*
         AstTypePack* varargAnnotation = nullptr;
 
         if (lexer.current().type != ')')
-        {
-            DeclaredParameters declaredParameters(*this);
-            std::tie(vararg, varargLocation, varargAnnotation) = parseBindingList(args, /* allowDot3= */ true, /* allowDefault= */ false);
-        }
+            std::tie(vararg, varargLocation, varargAnnotation) = parseDeclaredParameters(args);
 
         expectMatchAndConsume(')', matchParen);
 
@@ -3599,6 +3649,7 @@ AstStat* Parser::parseDeclaration(const Location& start, const AstArray<AstAttr*
 
         TempVector<AstType*> vars(scratchType);
         TempVector<AstArgumentName> varNames(scratchArgName);
+        std::vector<AstArray<AstAttr*>> parameterAttributes;
 
         // Luwu Declare Statements (rfcs/declare-statements.md): a declared *value* may leave its types out, so an
         // untyped parameter is `any` and an untyped `...` is `...any`. Upstream requires every parameter's type.
@@ -3615,6 +3666,7 @@ AstStat* Parser::parseDeclaration(const Location& start, const AstArray<AstAttr*
 
             vars.push_back(annotation);
             varNames.push_back({args[i].name.name, args[i].name.location});
+            parameterAttributes.push_back(args[i].attributes);
         }
 
         if (vararg && !varargAnnotation)
@@ -3627,7 +3679,7 @@ AstStat* Parser::parseDeclaration(const Location& start, const AstArray<AstAttr*
 
         checkDuplicateDeclaration(globalName);
 
-        return allocator.alloc<AstStatDeclareFunction>(
+        AstStatDeclareFunction* declaration = allocator.alloc<AstStatDeclareFunction>(
             Location(start, end),
             attributes,
             globalName.name,
@@ -3642,6 +3694,8 @@ AstStat* Parser::parseDeclaration(const Location& start, const AstArray<AstAttr*
             start,
             functionLocation
         );
+        declaration->paramAttributes = copy(parameterAttributes.data(), parameterAttributes.size());
+        return declaration;
     }
     // When FFlag::LuauAllowGlobalDeclarationToBeCalledClass is set, `declare class : T` is parsed as a
     // global variable declaration whose name is `class`, not as a malformed class declaration. This allows
@@ -4228,13 +4282,26 @@ AstStat* Parser::parseExportValue(
         return stat;
     };
 
-    if (attributes.size != 0 && lexer.current().type != Lexeme::ReservedFunction)
+    const bool exportsClass = lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "class";
+    const bool takesAttributes = lexer.current().type == Lexeme::ReservedFunction || (FFlag::LuwuAttributesEverywhere && exportsClass);
+
+    if (attributes.size != 0 && !takesAttributes)
     {
-        report(
+        AstStatError* error = reportStatError(
             lexer.current().location,
+            {},
+            {},
             "Expected 'function' after export declaration with attribute, but got %s instead",
             lexer.current().toString().c_str()
         );
+
+        // The word in a half-typed `@deprecated export typ` is skipped because parsing it as a statement reports a second error.
+        const bool halfTyped = lexer.current().type == Lexeme::Name && AstName(lexer.current().name) != "const";
+        if (FFlag::LuwuAttributesEverywhere && halfTyped)
+        {
+            nextLexeme();
+            return error;
+        }
     }
 
     if (lexer.current().type == Lexeme::ReservedLocal)
@@ -4281,16 +4348,21 @@ AstStat* Parser::parseExportValue(
 
         return exportLocalStat(parseLocal(start, constKeywordLocation, {nullptr, 0}, true), constKeywordLocation);
     }
-    else if (lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "class")
+    else if (exportsClass)
     {
         if (!FFlag::LuwuClasses)
             return reportLuwuFeatureStat(start, {}, kClassesFeature);
 
+        if (FFlag::LuwuAttributesEverywhere)
+            validateAttributeContexts(attributes, AstAttr::Context::Class);
+
         Location classKeywordLocation = lexer.current().location;
         nextLexeme();
-        auto stat = parseClassStat(start, /*exported*/ true, classKeywordLocation);
+        auto stat = parseClassStat(start, /*exported*/ true, classKeywordLocation, attributes);
         if (auto classStat = stat->as<AstStatClass>())
         {
+            classStat->exportLocation = keywordLocation;
+
             if (!checkDuplicateExport(classStat->name->name, classStat->name->location))
                 report(classStat->name->location, "Duplicate exported class '%s'", classStat->name->name.value);
 
@@ -4618,6 +4690,21 @@ AstArray<Position> Parser::extractAnnotationColonPositions(const TempVector<Bind
     return copy(annotationColonPositions);
 }
 
+std::tuple<bool, Location, AstTypePack*> Parser::parseDeclaredParameters(TempVector<Binding>& result)
+{
+    DeclaredParameters declaredParameters(*this);
+    return parseBindingList(
+        result,
+        /* allowDot3= */ true,
+        /* allowDefault= */ false,
+        nullptr,
+        nullptr,
+        nullptr,
+        /* isConst= */ false,
+        /* allowAttributes= */ true
+    );
+}
+
 // bindinglist ::= (binding | `...') [`,' bindinglist]
 LUAU_NOINLINE std::tuple<bool, Location, AstTypePack*> Parser::parseBindingList(
     TempVector<Binding>& result,
@@ -4692,16 +4779,52 @@ AstType* Parser::parseOptionalType()
         return nullptr;
 }
 
+// Parses the attributes of a function type's parameter and reports them when the parameter has no name:
+// `(@deprecated volume: number) -> ()`.
+AstArray<AstAttr*> Parser::parseTypeParameterAttributes()
+{
+    const size_t errorsBefore = parseErrors.size();
+    AstArray<AstAttr*> attributes = parseAttributes(AstAttr::Context::Parameter);
+
+    const bool named = lexer.current().type == Lexeme::Name && lexer.lookahead().type == ':';
+    if (!named && attributes.size != 0 && parseErrors.size() == errorsBefore)
+    {
+        const AstAttr* attribute = attributes.data[0];
+        report(attribute->location, "Attribute '@%s' can only be applied to a parameter with a name, like 'name: number'", attribute->name.value);
+    }
+
+    return attributes;
+}
+
 // TypeList ::= Type [`,' TypeList] | ...Type
 AstTypePack* Parser::parseTypeList(
     TempVector<AstType*>& result,
     TempVector<std::optional<AstArgumentName>>& resultNames,
+    std::vector<AstArray<AstAttr*>>& resultAttributes,
     TempVector<Position>* commaPositions,
     TempVector<Position>* nameColonPositions
 )
 {
     while (true)
     {
+        if (FFlag::LuwuAttributesEverywhere && attributesFollow())
+        {
+            resultAttributes.resize(result.size());
+            const size_t errorsBefore = parseErrors.size();
+            resultAttributes.push_back(parseTypeParameterAttributes());
+
+            // The attributes of a parameter that isn't typed yet have already reported an error
+            if (lexer.current().type == ')' && parseErrors.size() != errorsBefore)
+            {
+                result.push_back(missingTypeHere());
+                if (!resultNames.empty())
+                    resultNames.push_back({});
+                if (nameColonPositions && !nameColonPositions->empty())
+                    nameColonPositions->push_back(Position::missing());
+                break;
+            }
+        }
+
         if (shouldParseTypePack(lexer))
             return parseTypePack();
 
@@ -4817,15 +4940,16 @@ AstTypePack* Parser::parseReturnType()
     TempVector<std::optional<AstArgumentName>> resultNames(scratchOptArgName);
     TempVector<Position> commaPositions(scratchPosition);
     TempVector<Position> nameColonPositions(scratchPosition2);
+    std::vector<AstArray<AstAttr*>> parameterAttributes;
     AstTypePack* varargAnnotation = nullptr;
 
     // possibly () -> ReturnType
     if (lexer.current().type != ')')
     {
         if (options.storeCstData)
-            varargAnnotation = parseTypeList(result, resultNames, &commaPositions, &nameColonPositions);
+            varargAnnotation = parseTypeList(result, resultNames, parameterAttributes, &commaPositions, &nameColonPositions);
         else
-            varargAnnotation = parseTypeList(result, resultNames);
+            varargAnnotation = parseTypeList(result, resultNames, parameterAttributes);
     }
 
     const Location location{begin.location, lexer.current().location};
@@ -4877,6 +5001,8 @@ AstTypePack* Parser::parseReturnType()
 
     Position returnArrowPosition = lexer.current().location.begin;
     AstType* tail = parseFunctionTypeTail(begin, {nullptr, 0}, {}, {}, copy(result), copy(resultNames), varargAnnotation);
+    if (AstTypeFunction* function = tail->as<AstTypeFunction>())
+        function->argAttributes = copy(parameterAttributes.data(), parameterAttributes.size());
 
     if (options.storeCstData && tail->is<AstTypeFunction>())
     {
@@ -5170,14 +5296,15 @@ AstTypeOrPack Parser::parseFunctionType(bool allowPack, const AstArray<AstAttr*>
     TempVector<std::optional<AstArgumentName>> names(scratchOptArgName);
     TempVector<Position> nameColonPositions(scratchPosition);
     TempVector<Position> argCommaPositions(scratchPosition2);
+    std::vector<AstArray<AstAttr*>> parameterAttributes;
     AstTypePack* varargAnnotation = nullptr;
 
     if (lexer.current().type != ')')
     {
         if (options.storeCstData)
-            varargAnnotation = parseTypeList(params, names, &argCommaPositions, &nameColonPositions);
+            varargAnnotation = parseTypeList(params, names, parameterAttributes, &argCommaPositions, &nameColonPositions);
         else
-            varargAnnotation = parseTypeList(params, names);
+            varargAnnotation = parseTypeList(params, names, parameterAttributes);
     }
 
     Location closeArgsLocation = lexer.current().location;
@@ -5233,6 +5360,8 @@ AstTypeOrPack Parser::parseFunctionType(bool allowPack, const AstArray<AstAttr*>
 
     Position returnArrowPosition = lexer.current().location.begin;
     AstType* node = parseFunctionTypeTail(begin, attributes, generics, genericPacks, paramTypes, paramNames, varargAnnotation);
+    if (AstTypeFunction* function = node->as<AstTypeFunction>())
+        function->argAttributes = copy(parameterAttributes.data(), parameterAttributes.size());
     if (options.storeCstData && node->is<AstTypeFunction>())
     {
         cstNodeMap[node] = allocator.alloc<CstTypeFunction>(
