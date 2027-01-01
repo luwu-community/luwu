@@ -862,6 +862,37 @@ LUA_API int lua_getfieldslot(lua_State* L, int idx, int slot);
 // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pops a value into field slot `slot` of the object at `idx`. Like every C
 // write, it ignores `private` and `const`.
 LUA_API void lua_setfieldslot(lua_State* L, int idx, int slot);
+// Luwu class reflection (rfcs/classes/reflection.md): the number of members of the class, trait, or object at `idx`, or 0 for
+// any other value. It counts private members and the ones that traits give the class. lua_getmemberinfo returns -1 for the numbers
+// that the VM uses itself. This function and the five after it ignore `private` and work on opaque and builtin classes
+// too.
+LUA_API int lua_getmembercount(lua_State* L, int idx);
+// Luwu class reflection (rfcs/classes/reflection.md): pushes the name of member `member` of the class, trait, or object at `idx`, and
+// returns the member's LUA_CLASSMEMBER_* flags. lua_newclass takes the flags of a class's member, and lua_newtrait those of a
+// trait's. Members are numbered from 1, and the number of a field of each object is its field slot too. A class's
+// constructor is its member `__init`. Returns -1 and pushes nothing for a number without a member or out of range.
+// Implementing traits changes the numbers of a class's members. An expected function of a Luwu trait is always a
+// LUA_CLASSMEMBER_FUNCTION because the trait doesn't store whether it takes `self`.
+LUA_API int lua_getmemberinfo(lua_State* L, int idx, int member);
+// Luwu class reflection (rfcs/classes/reflection.md): pushes the function or value of member `member` (lua_getmemberinfo) and returns
+// 1. Returns 0 and pushes nothing for an expected member, a field of each object read through its class, or a number
+// without a member. lua_newclass and lua_newtrait take the C functions it pushes, and refuse the ones that Luwu classes
+// and traits declare.
+LUA_API int lua_getmembervalue(lua_State* L, int idx, int member);
+// Luwu class reflection (rfcs/classes/reflection.md): pushes the value that lua_setmemberdefault gives field `member` (lua_getmemberinfo)
+// and returns 1. For a field of each object that's its constant default, and for a field on the class value its current
+// value. Returns 0 and pushes nothing for a function, a field without a default, or a number without a member. When a
+// Luwu class computes any field's default for each object, such as `items = {}`, it returns 0 for all of its object
+// fields.
+LUA_API int lua_getmemberdefault(lua_State* L, int idx, int member);
+// Luwu class reflection (rfcs/classes/reflection.md): the number of traits that the class at `idx` or the class of the object at
+// `idx` implements, or that the trait at `idx` needs. 0 for any other value. The first call on a trait reads what it needs.
+// Call lua_traitneeds before that.
+LUA_API int lua_gettraitcount(lua_State* L, int idx);
+// Luwu class reflection (rfcs/classes/reflection.md): pushes trait `trait` of the ones that lua_gettraitcount counts, from 1, and
+// returns 1. The traits written in the declaration come first, followed by the traits they need. Returns 0 and pushes
+// nothing for a number out of range.
+LUA_API int lua_gettrait(lua_State* L, int idx, int trait);
 // Luwu opaque values: whether the value at `idx` is opaque (`class.Opaque`, lua_setclassopaque, or a metatable's
 // `__opaque`), which formats and other reflection refuse
 LUA_API int lua_isopaque(lua_State* L, int idx);

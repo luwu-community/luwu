@@ -4,8 +4,69 @@
 --!nocheck
 print("testing class members")
 
+trait Named
+    public name = "main"
+end
+
+class Account(
+    public owner: string,
+    private pin: number
+) implements Named
+    public class Receipt end
+    private class Ledger end
+end
+
+class Concealed implements class.Opaque end
+
+const account = Account("Ada", 1234)
+
+-- code can check whether a class has a member with a plain `try` because the errors of class.member are failures
+do
+    const function has_member(x, name: string): boolean
+        const found = try class.member(x, name)
+        return class.isinstance(found, Ok)
+    end
+
+    for _, target in { Account, account } do
+        assert(has_member(target, "owner") and has_member(target, "name"))
+        assert(not has_member(target, "address") and not has_member(target, "__init"))
+        assert(not has_member(target, "pin"))
+    end
+    assert(has_member(Named, "name") and not has_member(Named, "owner"))
+    assert(not has_member(Concealed, "owner"))
+end
+
 -- a plain `try` doesn't catch the bugs that this raises
 catchbugs()
+
+do
+    const failure = Error.NotFound().blame
+    const missing = (try class.member(Account, "nope")):err()
+    assert(class.isinstance(missing, Error.MissingMember))
+    assert(missing.blame == failure and missing.object == Account and missing.name == "nope")
+
+    const denied = {
+        (try class.member(account, "pin")):err(),
+        (try class.members(Account, true)):err(),
+        (try class.fields(account, true)):err(),
+        (try class.children(Account, true)):err(),
+        (try class.member(Concealed, "x")):err(),
+        (try class.members(Concealed)):err(),
+        (try class.fields(Concealed())):err(),
+        (try class.traits(Concealed)):err(),
+    }
+    assert(#denied == 8)
+    for i, err in denied do
+        assert(class.isinstance(err, Error.PermissionDenied), i)
+        assert(err.blame == failure, i)
+    end
+
+    -- reading a missing or a private member is still a defect
+    for _, name in { "nope", "pin" } do
+        const err = (try account[name]):err()
+        assert(err.blame ~= failure, name)
+    end
+end
 
 local function expectfail(s, expected, f, ...)
     local ok, err = pcall(f, ...)
@@ -118,38 +179,6 @@ expectfail("const field", "const", function()
     x.name = "z"
 end)
 
--- a bundle's positions are public const fields named "1" to "n"
-local b = bundle.pack(5, "s", nil)
-local positions = class.fields(b)
-assert(#positions == 3 and table.isfrozen(positions))
-assert(positions[1].name == "1" and positions[3].name == "3")
-assert(positions[2].position == 2 and positions[2]:is("public", "field", "const") and positions[2].visibility == "public")
-assert(positions[1].value:get() == 5 and positions[3].value ~= none and positions[3].value:get() == nil)
-assert(positions[2]:get(b) == "s" and positions[2]:get(bundle.pack(1, 2, 3)) == 2)
-assert(tostring(positions[1]) == "public const 1 = 5" and tostring(positions[2]) == 'public const 2 = "s"')
-assert(class.member(b, "2").value:get() == "s" and class.member(b, 2).position == 2)
-assert(#class.fields(bundle.pack()) == 0)
-
--- through a bundle class, a position has no value, and members are made once
-local Bundle3 = class.of(b)
-assert(#class.fields(Bundle3) == 3 and class.fields(Bundle3)[1].value == none)
-assert(class.fields(Bundle3) == class.fields(Bundle3) and class.member(Bundle3, "1") == class.fields(Bundle3)[1])
-assert(tostring(class.member(Bundle3, "1")) == "public const 1")
-
--- a bundle's methods are still members, and positions past its size aren't
-assert(class.member(b, "sub").value:get() ~= nil)
-expectfail("position past the size", "has no member '4'", class.member, b, "4")
-expectfail("position zero", "has no member '0'", class.member, b, "0")
-expectfail("leading zero", "has no member '01'", class.member, b, "01")
-
--- BigBundle's size is its object's: through the class it has no positions
-local big = bundle.pack(1, 2, 3, 4, 5, 6, 7, 8)
-assert(#class.fields(big) == 8 and class.fields(big)[8].value:get() == 8)
-assert(#class.fields(class.of(big)) == 0)
-local eighth = class.member(big, "8")
-assert(eighth:get(bundle.pack(9, 9, 9, 9, 9, 9, 9, 10)) == 10)
-expectfail("position past a smaller BigBundle", "out of range", eighth.get, eighth, bundle.pack(1, 2, 3, 4, 5, 6, 7))
-
 --- Luwu opaque values: nothing reflects on an opaque class or its objects
 class Sealed implements class.Opaque
     public label = "sealed"
@@ -219,7 +248,7 @@ assert(tostring(class.member(Npc, "hp")) == "public hp")
 -- a member's placement is `own`, `static`, or `shared`. Any other placement is an `inherit(...)` pattern.
 assert(class.member(Npc, "make").placement == "static" and class.member(Npc, "max").placement == "shared")
 assert(class.member(Npc, "wave").placement == "inherit(objects)" and class.member(Npc, "hp").placement == "inherit(objects)")
-assert(points.placement == "own" and class.member(bundle.pack(1), "1").placement == "inherit(objects)")
+assert(points.placement == "own")
 
 --- member:is(...) is true when all of its words describe the member
 trait Limits
@@ -240,7 +269,6 @@ assert(most:is("inherit(classes & own)") and most:is("static", "inherit(classes 
 assert(points:is("own") and points:is("inherit(own)") and not points:is("static"))
 assert(class.member(Npc, "heal"):is("shared") and class.member(Npc, "heal"):is("inherit(own & classes & objects)"))
 assert(class.member(Npc, "hp"):is("inherit(objects)", "field") and class.member(Npc, "wave"):is("inherit(objects)", "function"))
-assert(class.member(bundle.pack(1), "1"):is("inherit(objects)", "const"))
 
 trait Reaching
     inherit(classes & traits) limit = 1
@@ -417,10 +445,6 @@ assert(Secretive():listallthroughclass() ~= class.members(Secretive))
 assert(class.members(Npc) == class.members(Npc) and table.isfrozen(class.members(Npc("b"))))
 assert(class.members(Npc("c"))[1].value:get() == "c")
 assert(class.members(Npc)[1] == class.member(Npc, "name"))
-
--- a bundle lists its positions, then its methods
-local pair = class.members(bundle.pack(1, 2))
-assert(pair[1].name == "1" and pair[2].name == "2" and pair[3].kind == "function")
 
 expectfail("members of an opaque class", "can't list the members of class 'Sealed': it's opaque", class.members, Sealed)
 collectgarbage()
@@ -675,7 +699,6 @@ assert(readby(Contract, "traits") == "step everywhere")
 assert(readby(Contract, "objects", "classes") == "run stop helper limit everywhere")
 assert(readby(Contract, "objects", "traits") == "step everywhere")
 assert(not class.member(Contract, "NAME"):on("objects") and not class.member(Contract, "NAME"):on("traits"))
-assert(class.member(bundle.pack(1), "1"):on("objects") and not class.member(bundle.pack(1), "1"):on("classes"))
 
 -- a class's member on the class value is there for `classes`, whichever keyword placed it
 assert(class.member(Placed, "a"):on("classes") and class.member(Placed, "b"):on("classes") and not class.member(Placed, "b"):on("objects"))
@@ -684,6 +707,13 @@ assert(class.member(Placed, "a"):on("classes") and class.member(Placed, "b"):on(
 assert(named(Contract, "expect") == "label run" and named(Contract, "expect", "function") == "run")
 assert(named(Contract, "class to implement") == "stop" and named(Contract, "trait to implement") == "make")
 assert(tostring(class.member(Contract, "run")) == "public expect shared function run")
+
+-- class.fields lists the fields that a trait declares or expects. It leaves out an enum's variants.
+const contract_fields = class.fields(Contract)
+assert(#contract_fields == 1 and contract_fields[1].name == "label")
+assert(contract_fields[1]:is("expect") and contract_fields[1].value == none)
+assert(contract_fields == class.fields(Contract))
+assert(#class.fields(Shape) == 0)
 assert(tostring(class.member(Contract, "stop")) == "public expect class to implement shared function stop")
 assert(tostring(class.member(Contract, "make")) == "public expect trait to implement own function make")
 assert(class.member(Contract, "run").value == None and class.member(Contract, "label").value == None)

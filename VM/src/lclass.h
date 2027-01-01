@@ -350,6 +350,24 @@ LUAU_FORCEINLINE void luaR_checkobjectreadfast(
  */
 LUAI_FUNC void luaR_resolvetraitcopies(lua_State* L, Trait* trait);
 
+/**
+ * Luwu Traits (rfcs/classes/traits.md): the number of traits that the class `cls` implements or the trait `cls` needs. The
+ * traits written in its declaration come first, followed by the traits they need. Resolves a trait first
+ * (luaR_resolvetraitcopies) and raises while its `needs` list is being read.
+ */
+LUAI_FUNC int luaR_counttraits(lua_State* L, Class* cls);
+
+// Luwu Traits (rfcs/classes/traits.md): the trait at `index` of the traits that luaR_counttraits counted for `cls`, from 1
+LUAI_FUNC Class* luaR_traitat(lua_State* L, const Class* cls, int index);
+
+// Luwu class reflection (rfcs/classes/reflection.md): whether `name` names a function that only the VM calls, such as
+// `__defaults`. Reflection doesn't list those.
+LUAI_FUNC bool luaR_isvminternalname(TString* name);
+
+// Luwu class reflection (rfcs/classes/reflection.md): the function that the trait's function member at `offset` was declared
+// with. Reading a method through the trait gives a function that calls the receiver's version instead.
+LUAI_FUNC const TValue* luaR_traitownfunction(const Class* trait, uint32_t offset);
+
 /*
  * Luwu Traits (rfcs/classes/traits.md): runs the `__implemented` hooks luaR_implementtraits left pending, given the
  * finished class (LBC_NEWCLASSMEMBER_IMPLEMENTED). May run any code.
@@ -795,6 +813,10 @@ LUAI_FUNC bool luaR_methodchecksself(const TValue* fn);
 
 // Luwu Classes (rfcs/classes): luaR_methodchecksself for a function's proto
 LUAI_FUNC bool luaR_protochecksself(const Proto* p);
+
+// Luwu Traits (rfcs/classes/traits.md): whether `p` is a class method (`function f(Self)`), whose prologue checks that it was
+// passed its class
+LUAI_FUNC bool luaR_protochecksclass(const Proto* p);
 
 /**
  * Luwu collections: sets up a generic for loop over the object at `ra` when it's a builtin container, and returns

@@ -17,7 +17,6 @@
 #include "Luau/Common.h"
 
 LUAU_FASTFLAG(LuwuNonePrimitive)
-LUAU_FASTFLAG(DebugLuwuBundles)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 
@@ -72,8 +71,8 @@ static int class_of(lua_State* L)
 static void checkreflectable(lua_State* L, const Class* cls, const char* what)
 {
     if (cls->isopaque)
-        luaG_raiseaboutclass(
-            L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_PERMISSIONDENIED, cls,
+        luaG_raiseclassdenied(
+            L, cls,
             luaG_errortext(L, "can't %s of class '%s': it's opaque", what, getstr(cls->name))
         );
 
@@ -763,18 +762,22 @@ static int class_member(lua_State* L)
     const TValue* offset = luaH_getstr(cls->offsetsbyname, luaS_new(L, name));
     bool member = !ttisnil(offset) && strcmp(name, "__init") != 0;
     if (!member)
-        luaG_raiseclassmember(
-            L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_MISSINGMEMBER, cls, luaS_new(L, name),
+    {
+        TValue target;
+        setclassvalue(L, &target, cls);
+        luaG_raisenotfoundmember(
+            L, &target, luaS_new(L, name),
             luaG_errortext(L, "class '%s' has no member '%s'", getstr(cls->name), name)
         );
+    }
 
     uint32_t off = uint32_t(nvalue(offset));
     // Luwu Traits (rfcs/classes/traits.md): a trait's code may read the members the trait declares private
     const Closure* caller = luaR_callinglua(L);
     bool mayread = callerreadsprivate(L, cls) || (caller && luaR_traitownsprivateaccess(cls, caller, off));
     if ((cls->members[off].flags & LBC_CLASSMEMBER_PRIVATE) && !mayread)
-        luaG_raiseaboutclass(
-            L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_PERMISSIONDENIED, cls,
+        luaG_raiseclassdenied(
+            L, cls,
             luaG_errortext(L, "'%s' is private to class '%s'", name, getstr(cls->name))
         );
 
@@ -838,16 +841,16 @@ static bool checkincludeprivate(lua_State* L, const Class* cls, int arg, const c
 {
     bool includeprivate = luaL_optboolean(L, arg, false);
     if (includeprivate && !callerreadsprivate(L, cls))
-        luaG_raiseaboutclass(
-            L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_PERMISSIONDENIED, cls,
+        luaG_raiseclassdenied(
+            L, cls,
             luaG_errortext(L, "only code inside '%s' can list its private %s", getstr(cls->name), what)
         );
 
     return includeprivate;
 }
 
-// class.fields(x, include_private): the fields of the class or object `x` as ClassMembers (pushfieldlist). Private ones
-// only with include_private (checkincludeprivate). Through the class, the list and its members are the same every call.
+// class.fields(x, private): the fields of the class or object `x` as ClassMembers (pushfieldlist). Private ones
+// only when `private` is true (checkincludeprivate). Through the class, the list and its members are the same every call.
 static int class_memberfields(lua_State* L)
 {
     Object* object = NULL;
@@ -923,8 +926,8 @@ static bool listsreassignable(const Class* cls, bool withprivate)
     return false;
 }
 
-// class.members(x, include_private): the members of the class, trait or object `x` as ClassMembers (pushmemberlist).
-// Private ones only with include_private (checkincludeprivate). Through the class, the list is the same every call unless
+// class.members(x, private): the members of the class, trait or object `x` as ClassMembers (pushmemberlist).
+// Private ones only when `private` is true (checkincludeprivate). Through the class, the list is the same every call unless
 // the class has a field that can be reassigned (listsreassignable).
 static int class_members(lua_State* L)
 {
@@ -955,46 +958,13 @@ static int class_members(lua_State* L)
 // traits written in the declaration of `cls` come first, followed by the traits they need. No trait is repeated.
 static void pushtraitlist(lua_State* L, Class* cls)
 {
+    int count = luaR_counttraits(L, cls);
     lua_checkstack(L, 2);
-
-    if (!cls->istrait)
+    lua_createtable(L, count, 0);
+    for (int i = 1; i <= count; i++)
     {
-        lua_createtable(L, int(cls->traitcount), 0);
-        for (uint32_t i = 0; i < cls->traitcount; i++)
-        {
-            luaA_pushclass(L, cls->traits[i].trait);
-            lua_rawseti(L, -2, int(i) + 1);
-        }
-        lua_setreadonly(L, -1, true);
-        return;
-    }
-
-    Trait* trait = luaR_astrait(cls);
-    luaR_resolvetraitcopies(L, trait);
-    // code inside a `needs` list can call class.traits on the trait being declared
-    if (trait->resolvestate != LUAR_TRAITCOPIES_RESOLVED)
-        luaG_raiseaboutclass(
-            L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_INVALIDSTATE, cls,
-            luaG_errortext(L, "can't list the traits of trait '%s' before its 'needs' list is read", getstr(cls->name))
-        );
-
-    lua_createtable(L, 0, 0);
-    if (trait->neededtraits)
-    {
-        lua_checkstack(L, 4);
-        int list = lua_gettop(L);
-        sethvalue(L, L->top, trait->neededtraits);
-        incr_top(L);
-        lua_pushnil(L);
-        while (lua_next(L, list + 1))
-        {
-            // the value is the trait's position in the list
-            int position = int(lua_tointeger(L, -1));
-            lua_pop(L, 1);
-            lua_pushvalue(L, -1);
-            lua_rawseti(L, list, position);
-        }
-        lua_pop(L, 1);
+        luaA_pushclass(L, luaR_traitat(L, cls, i));
+        lua_rawseti(L, -2, i);
     }
     lua_setreadonly(L, -1, true);
 }
@@ -1157,8 +1127,8 @@ static int class_children(lua_State* L)
         const Closure* caller = luaR_callinglua(L);
         bool readsprivate = !caller || luaR_closureownsprivateaccess(lclass, caller);
         if (!readsprivate)
-            luaG_raiseabout(
-                L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_PERMISSIONDENIED, L->base,
+            luaG_raisedenied(
+                L, L->base,
                 luaG_errortext(L, "only code inside '%s' can list its private classes and traits", getstr(lclass->name))
             );
     }
@@ -1224,9 +1194,9 @@ int luaopen_class(lua_State* L)
 {
     luaL_register(L, LUA_CLASSLIBNAME, classlib);
 
-    // Luwu class reflection (rfcs/classes): a class.Member's modifiers are a bundle and its value an option. The class
-    // is named ClassMember and exposed as class.Member, so the library's name doesn't stutter.
-    if (FFlag::DebugLuwuBundles && FFlag::DebugLuwuTryExpressions && FFlag::LuwuNonePrimitive)
+    // Luwu class reflection (rfcs/classes) needs both flags because class.Member's `value` is an Option and these
+    // functions raise Error variants. The class is named ClassMember, and class.Member is where users find the class.
+    if (FFlag::DebugLuwuTryExpressions && FFlag::LuwuNonePrimitive)
     {
         Class* classmember =
             luaR_newbuiltinclass(L, "ClassMember", kClassMemberMembers, int(sizeof(kClassMemberMembers) / sizeof(kClassMemberMembers[0])), classmember_init);

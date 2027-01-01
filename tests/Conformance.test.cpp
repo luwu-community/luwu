@@ -5189,7 +5189,7 @@ TEST_CASE("ClassMembers")
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuTraits, true},
         {FFlag::LuwuNonePrimitive, true},
-        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuBundles, false},
         {FFlag::DebugLuwuTryExpressions, true},
         {FFlag::LuwuDefaultArguments, true},
         {FFlag::DebugLuwuNestedDeclarations, true},
@@ -5201,6 +5201,21 @@ TEST_CASE("ClassMembers")
     luwu_CompileOptions optimized = defaultOptions();
     optimized.optimizationLevel = 2;
     runConformance("class_members.luwu", setcatchbugs, nullptr, nullptr, &optimized);
+}
+
+// Luwu class reflection (rfcs/classes) of Luwu bundles, which have members only when the `bundle` library is on
+TEST_CASE("ClassMembersOfBundles")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    runConformance("class_members_bundles.luwu");
 }
 
 TEST_CASE("Traits")
@@ -8534,6 +8549,290 @@ TEST_CASE("NativeClassesRefuseMethodsOfLuwuClasses")
 
         -- the refused calls left the method with its class
         assert(Point():get() == 1)
+    )";
+    int status = runNativeClassSource(L, source, 0);
+    INFO(std::string(status == LUA_OK ? "" : lua_tostring(L, -1)));
+    CHECK(status == LUA_OK);
+}
+
+// Returns a map from the name of each member of the value at index 1 to a table with its `flags`, `number`, `value`, and
+// `default`, followed by a list of its traits
+static int readClass(lua_State* L)
+{
+    lua_settop(L, 1);
+    lua_newtable(L);
+    for (int member = 1; member <= lua_getmembercount(L, 1); member++)
+    {
+        int flags = lua_getmemberinfo(L, 1, member);
+        if (flags == -1)
+        {
+            CHECK(lua_gettop(L) == 2);
+            continue;
+        }
+
+        lua_newtable(L);
+        lua_pushinteger(L, flags);
+        lua_setfield(L, -2, "flags");
+        lua_pushinteger(L, member);
+        lua_setfield(L, -2, "number");
+        if (lua_getmembervalue(L, 1, member))
+            lua_setfield(L, -2, "value");
+        if (lua_getmemberdefault(L, 1, member))
+            lua_setfield(L, -2, "default");
+        lua_settable(L, 2);
+    }
+
+    // numbers out of range push nothing
+    for (int member : {-1, 0, lua_getmembercount(L, 1) + 1})
+    {
+        CHECK(lua_getmemberinfo(L, 1, member) == -1);
+        CHECK(lua_getmembervalue(L, 1, member) == 0);
+        CHECK(lua_getmemberdefault(L, 1, member) == 0);
+    }
+    CHECK(lua_gettrait(L, 1, 0) == 0);
+    CHECK(lua_gettrait(L, 1, lua_gettraitcount(L, 1) + 1) == 0);
+    CHECK(lua_gettop(L) == 2);
+
+    lua_newtable(L);
+    for (int trait = 1; trait <= lua_gettraitcount(L, 1); trait++)
+    {
+        CHECK(lua_gettrait(L, 1, trait) == 1);
+        lua_rawseti(L, 3, trait);
+    }
+    return 2;
+}
+
+static int callWrapped(lua_State* L)
+{
+    lua_pushvalue(L, lua_upvalueindex(1));
+    lua_insert(L, 1);
+    lua_call(L, lua_gettop(L) - 1, LUA_MULTRET);
+    return lua_gettop(L);
+}
+
+// Builds a native class named by index 2 with the members of the class at index 1. Skips
+// the constructor and the methods written in Luwu, and wraps the other Luwu functions in C functions.
+static int copyClass(lua_State* L)
+{
+    std::string copyname = luaL_checkstring(L, 2);
+    lua_settop(L, 1);
+    std::vector<std::string> names;
+    std::vector<int> flags;
+    std::vector<int> numbers;
+    for (int member = 1; member <= lua_getmembercount(L, 1); member++)
+    {
+        int memberflags = lua_getmemberinfo(L, 1, member);
+        if (memberflags == -1)
+            continue;
+
+        std::string name = lua_tostring(L, -1);
+        lua_pop(L, 1);
+        bool isfunction = memberflags & (LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_CLASSMETHOD);
+        if (isfunction)
+        {
+            REQUIRE(lua_getmembervalue(L, 1, member) == 1);
+            bool isluwu = !lua_iscfunction(L, -1);
+            if (name == "__init" || (isluwu && !(memberflags & LUA_CLASSMEMBER_FUNCTION)))
+            {
+                lua_pop(L, 1);
+                continue;
+            }
+            if (isluwu)
+                lua_pushcclosure(L, callWrapped, "callWrapped", 1);
+        }
+
+        names.push_back(name);
+        flags.push_back(memberflags);
+        numbers.push_back(member);
+    }
+
+    std::vector<lua_ClassMember> members;
+    for (size_t i = 0; i < names.size(); i++)
+        members.push_back({names[i].c_str(), flags[i]});
+    lua_newclass(L, "@test/copies", copyname.c_str(), members.data(), int(members.size()), 0);
+
+    for (size_t i = 0; i < names.size(); i++)
+    {
+        if (lua_getmemberdefault(L, 1, numbers[i]))
+            lua_setmemberdefault(L, -2, names[i].c_str());
+    }
+    return 1;
+}
+
+static int nativeGaugeDouble(lua_State* L)
+{
+    lua_getfield(L, 1, "level");
+    lua_pushnumber(L, lua_tonumber(L, -1) * 2);
+    return 1;
+}
+
+static int nativeGaugeUnit(lua_State* L)
+{
+    lua_pushliteral(L, "bar");
+    return 1;
+}
+
+static int newGauge(lua_State* L)
+{
+    const lua_ClassMember members[] = {
+        {"level", LUA_CLASSMEMBER_FIELD},
+        {"secret", LUA_CLASSMEMBER_FIELD | LUA_CLASSMEMBER_PRIVATE},
+        {"limit", LUA_CLASSMEMBER_FIELD | LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_CONST},
+        {"double", LUA_CLASSMEMBER_METHOD},
+        {"unit", LUA_CLASSMEMBER_FUNCTION},
+    };
+    lua_pushcfunction(L, nativeGaugeDouble, "double");
+    lua_pushcfunction(L, nativeGaugeUnit, "unit");
+    lua_newclass(L, "@test/native", "Gauge", members, 5, 0);
+    lua_pushnumber(L, 21);
+    lua_setmemberdefault(L, -2, "level");
+    lua_pushnumber(L, 100);
+    lua_setmemberdefault(L, -2, "limit");
+    return 1;
+}
+
+// Luwu class reflection (rfcs/classes/reflection.md)
+TEST_CASE("ClassMembersCApi")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    lua_pushcfunction(L, readClass, "readClass");
+    lua_setglobal(L, "read_class");
+    lua_pushcfunction(L, copyClass, "copyClass");
+    lua_setglobal(L, "copy_class");
+    lua_pushcfunction(L, newGauge, "newGauge");
+    lua_setglobal(L, "new_gauge");
+
+    const std::pair<const char*, int> flags[] = {
+        {"METHOD", LUA_CLASSMEMBER_METHOD},
+        {"FUNCTION", LUA_CLASSMEMBER_FUNCTION},
+        {"CLASSMETHOD", LUA_CLASSMEMBER_CLASSMETHOD},
+        {"CONST", LUA_CLASSMEMBER_CONST},
+        {"PRIVATE", LUA_CLASSMEMBER_PRIVATE},
+        {"EXPECTED", LUA_CLASSMEMBER_EXPECTED},
+        {"CLASSES", LUA_CLASSMEMBER_CLASSES},
+        {"OBJECTS", LUA_CLASSMEMBER_OBJECTS},
+    };
+    for (const auto& [name, flag] : flags)
+    {
+        lua_pushinteger(L, flag);
+        lua_setglobal(L, name);
+    }
+
+    const char* source = R"(
+        const function has(member, ...)
+            assert(member, `no member to check on line {debug.info(2, "l")}`)
+            for _, flag in { ... } do
+                if bit32.band(member.flags, flag) == 0 then
+                    return false
+                end
+            end
+            return true
+        end
+        const ANY_FUNCTION = bit32.bor(METHOD, FUNCTION, CLASSMETHOD)
+
+        -- a native class, and a class built from what was read
+        const Gauge = new_gauge()
+        const gauge = read_class(Gauge)
+        assert(gauge.level.number == 1 and not has(gauge.level, ANY_FUNCTION))
+        assert(gauge.level.value == nil and gauge.level.default == 21)
+        assert(has(gauge.secret, PRIVATE) and gauge.secret.default == nil)
+        assert(has(gauge.limit, CONST, CLASSES) and gauge.limit.value == 100)
+        assert(has(gauge.double, METHOD) and has(gauge.unit, FUNCTION))
+        assert(read_class(Gauge()).level.value == 21)
+
+        const Copy = copy_class(Gauge, "GaugeCopy")
+        assert(Copy ~= Gauge and Copy.limit == 100 and Copy.unit() == "bar")
+        assert(Copy():double() == 42)
+        for name, member in read_class(Copy) do
+            assert(member.flags == gauge[name].flags, name)
+            assert(member.default == gauge[name].default, name)
+        end
+
+        -- a Luwu class
+        trait Base
+            public base = 1
+        end
+        trait Named needs Base
+            expect public function name(self): string
+            public function greet(self)
+                return "hi " .. self:name()
+            end
+        end
+        class Player implements Named
+            private gold = 5
+            public items = {}
+            public const id = 7
+            public function name(self)
+                return "ada"
+            end
+            public static function origin()
+                return "home"
+            end
+        end
+
+        const player, traits = read_class(Player)
+        assert(#traits == 2 and traits[1] == Named and traits[2] == Base)
+        assert(has(player.gold, PRIVATE) and player.gold.value == nil)
+        -- `items` is computed for each object, and so are the other defaults of its class
+        assert(player.gold.default == nil and player.items.default == nil)
+        assert(has(player.id, CONST))
+        assert(has(player.name, METHOD) and has(player.greet, METHOD))
+        assert(has(player.origin, FUNCTION) and player.origin.value() == "home")
+        assert(player.__defaults == nil)
+        const ada = read_class(Player())
+        assert(ada.gold.value == 5 and type(ada.items.value) == "table")
+        assert(ada.gold.number == player.gold.number)
+
+        const PlayerCopy = copy_class(Player, "PlayerCopy")
+        assert(PlayerCopy.origin() == "home" and read_class(PlayerCopy).name == nil)
+        assert(Player():greet() == "hi ada")
+
+        class Settings
+            public volume = 5
+            public const id = 7
+        end
+        assert(read_class(Settings).volume.default == 5)
+        const settings = copy_class(Settings, "SettingsCopy")()
+        assert(settings.volume == 5 and settings.id == 7)
+
+        -- traits
+        const named, needed = read_class(Named)
+        assert(has(named.name, FUNCTION, EXPECTED) and named.name.value == nil)
+        assert(has(named.greet, METHOD) and type(named.greet.value) == "function")
+        assert(#needed == 1 and needed[1] == Base)
+
+        -- constructors, class methods, and operators of the class value
+        class Ordered(public rank: number)
+            public function make(Self)
+                return Self(1)
+            end
+            public static function __lt(Self, other)
+                return true
+            end
+        end
+        const ordered = read_class(Ordered)
+        assert(has(ordered.__init, METHOD) and has(ordered.make, CLASSMETHOD))
+        assert(ordered.__lt ~= nil and type(ordered.__lt.value) == "function")
+
+        -- builtin classes have members, and other values have none
+        const builtin = read_class(Error)
+        assert(has(builtin.blame, OBJECTS) and has(builtin.failure, METHOD) and builtin.NotFound.value == Error.NotFound)
+        assert(has(read_class(Error.NotFound).raise, METHOD))
+        for _, value in { 1, "text", {}, print } do
+            const members, none = read_class(value)
+            assert(next(members) == nil and #none == 0)
+        end
     )";
     int status = runNativeClassSource(L, source, 0);
     INFO(std::string(status == LUA_OK ? "" : lua_tostring(L, -1)));

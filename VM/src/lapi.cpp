@@ -2567,23 +2567,37 @@ static void checkclassmember(lua_State* L, const char* classname, const lua_Clas
         nativeclasserror(L, classname, luaG_errortext(L, "'%s' of %s '%s' must be private", name, kind, classname));
 }
 
+// The LUA_CLASSMEMBER_* flags that mean the same as one LBC_CLASSMEMBER_* bit on every kind of member
+struct MemberFlag
+{
+    int flag;
+    uint32_t bit;
+};
+static const MemberFlag kMemberFlags[] = {
+    {LUA_CLASSMEMBER_PRIVATE, LBC_CLASSMEMBER_PRIVATE},
+    {LUA_CLASSMEMBER_CONST, LBC_CLASSMEMBER_CONST},
+    {LUA_CLASSMEMBER_FINAL, LBC_CLASSMEMBER_FINAL},
+    {LUA_CLASSMEMBER_EXPECTED, LBC_CLASSMEMBER_EXPECTED},
+    {LUA_CLASSMEMBER_OPTIONAL, LBC_CLASSMEMBER_OPTIONAL},
+    {LUA_CLASSMEMBER_SCOPED, LBC_CLASSMEMBER_SCOPED},
+};
+
+// The flags of kMemberFlags that `bits` has
+static int flagsofbits(uint32_t bits)
+{
+    int flags = 0;
+    for (const MemberFlag& entry : kMemberFlags)
+        flags |= (bits & entry.bit) ? entry.flag : 0;
+    return flags;
+}
+
 // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the LBC_CLASSMEMBER_* bits for a member's LUA_CLASSMEMBER_* flags
 static uint32_t nativememberflags(const lua_ClassMember& member)
 {
     int flags = member.flags;
     uint32_t bits = memberplacement(member).memberFlags();
-    if (flags & LUA_CLASSMEMBER_PRIVATE)
-        bits |= LBC_CLASSMEMBER_PRIVATE;
-    if (flags & LUA_CLASSMEMBER_CONST)
-        bits |= LBC_CLASSMEMBER_CONST;
-    if (flags & LUA_CLASSMEMBER_FINAL)
-        bits |= LBC_CLASSMEMBER_FINAL;
-    if (flags & LUA_CLASSMEMBER_EXPECTED)
-        bits |= LBC_CLASSMEMBER_EXPECTED;
-    if (flags & LUA_CLASSMEMBER_OPTIONAL)
-        bits |= LBC_CLASSMEMBER_OPTIONAL;
-    if (flags & LUA_CLASSMEMBER_SCOPED)
-        bits |= LBC_CLASSMEMBER_SCOPED;
+    for (const MemberFlag& entry : kMemberFlags)
+        bits |= (flags & entry.flag) ? entry.bit : 0;
     if (flags & LUA_CLASSMEMBER_METHOD)
         bits |= LBC_CLASSMEMBER_TAKESSELF;
     if (flags & LUA_CLASSMEMBER_CLASSMETHOD)
@@ -3055,6 +3069,227 @@ void lua_setfieldslot(lua_State* L, int idx, int slot)
     setobj(L, member, L->top - 1);
     luaC_barrier(L, objectvalue(index2addr(L, idx)), L->top - 1);
     L->top--;
+}
+
+// Luwu class reflection (rfcs/classes/reflection.md): the class of the class or object at `idx`, or NULL for any other value
+static Class* reflectedclass(lua_State* L, int idx)
+{
+    const TValue* o = index2addr(L, idx);
+    if (ttisobject(o))
+        return objectvalue(o)->lclass;
+    return ttisclass(o) ? classvalue(o) : NULL;
+}
+
+// Luwu class reflection (rfcs/classes/reflection.md): a member that lua_getmemberinfo numbers
+struct ReflectedMember
+{
+    Class* owner;
+    TString* name;
+    uint32_t bits; // LBC_CLASSMEMBER_*
+    // LUAR_NOMEMBER for an operator of the class value, which has no slot
+    uint32_t offset;
+    // NULL for a field that each object holds
+    const TValue* stored;
+};
+
+static bool isfieldmember(const ReflectedMember& member)
+{
+    return !member.stored || (member.bits & LBC_CLASSMEMBER_FIELD) != 0;
+}
+
+// Finds member `number` of the class or object at `idx`. The numbers are the class's slots from 1, followed by the operators
+// of the class value. False for a number out of range, and for a slot that holds no member a declaration can write.
+static bool findmember(
+    lua_State* L,
+    int idx,
+    int number,
+    ReflectedMember* member
+)
+{
+    Class* cls = reflectedclass(L, idx);
+    if (!cls || number < 1)
+        return false;
+
+    uint32_t offset = uint32_t(number) - 1;
+    if (offset < cls->membercount)
+    {
+        // the slot of `__init` has no name (luaR_sealclassshape)
+        TString* name = offset == cls->initoffset ? luaS_newliteral(L, "__init") : cls->members[offset].name;
+        bool isinternal = name && offset != cls->initoffset && luaR_isvminternalname(name);
+        if (!name || isinternal)
+            return false;
+
+        const TValue* stored = offset < cls->fieldcount ? NULL : &cls->slots[offset - cls->fieldcount];
+        *member = {cls, name, cls->members[offset].flags, offset, stored};
+        return true;
+    }
+
+    uint32_t metamethod = offset - cls->membercount;
+    if (metamethod >= cls->valuemetamethods.count)
+        return false;
+
+    const Member& record = cls->valuemetamethods.records[metamethod];
+    // skip an operator that was numbered already because it also has a slot
+    for (uint32_t i = cls->fieldcount; i < cls->membercount; i++)
+    {
+        if (cls->members[i].name == record.name && (cls->members[i].flags & LBC_CLASSMEMBER_VALUEMETAMETHOD))
+            return false;
+    }
+
+    *member = {cls, record.name, record.flags, LUAR_NOMEMBER, luaH_getstr(cls->classmetatable, record.name)};
+    return true;
+}
+
+// LUA_CLASSMEMBER_METHOD, LUA_CLASSMEMBER_CLASSMETHOD, or LUA_CLASSMEMBER_FUNCTION for a function member
+static int functionkind(const ReflectedMember& member)
+{
+    const Class* owner = member.owner;
+    if (member.offset != LUAR_NOMEMBER && member.offset == owner->initoffset)
+        return LUA_CLASSMEMBER_METHOD;
+    if (member.bits & LBC_CLASSMEMBER_TAKESSELF)
+        return LUA_CLASSMEMBER_METHOD;
+    if (member.bits & LBC_CLASSMEMBER_TAKESCLASS)
+        return LUA_CLASSMEMBER_CLASSMETHOD;
+
+    // a class statement doesn't say which of its functions are methods, but their prologues do
+    bool isluwu = ttisfunction(member.stored) && !clvalue(member.stored)->isC;
+    if (isluwu && luaR_protochecksclass(clvalue(member.stored)->l.p))
+        return LUA_CLASSMEMBER_CLASSMETHOD;
+    if (isluwu && luaR_protochecksself(clvalue(member.stored)->l.p))
+        return LUA_CLASSMEMBER_METHOD;
+
+    bool isbuiltinmethod = owner->madeby == MadeBy::Builtin && luaR_placement(member.bits).isPlacedOn(Luau::PlacementWord::Objects);
+    return isbuiltinmethod ? LUA_CLASSMEMBER_METHOD : LUA_CLASSMEMBER_FUNCTION;
+}
+
+// The LUA_CLASSMEMBER_* flags of a placement
+static int placementflags(Luau::Placement placement)
+{
+    using Luau::PlacementWord;
+
+    int flags = 0;
+    if (placement.isPlacedOn(PlacementWord::Own))
+        flags |= LUA_CLASSMEMBER_OWN;
+    if (placement.isPlacedOn(PlacementWord::Classes))
+        flags |= LUA_CLASSMEMBER_CLASSES;
+    if (placement.isPlacedOn(PlacementWord::Objects))
+        flags |= LUA_CLASSMEMBER_OBJECTS;
+    if (placement.isPlacedOn(PlacementWord::Traits))
+        flags |= LUA_CLASSMEMBER_TRAITS;
+    return flags;
+}
+
+int lua_getmembercount(lua_State* L, int idx)
+{
+    const Class* cls = reflectedclass(L, idx);
+    return cls ? int(cls->membercount + cls->valuemetamethods.count) : 0;
+}
+
+int lua_getmemberinfo(lua_State* L, int idx, int member)
+{
+    luaC_threadbarrier(L);
+    ensure_stack(L, 1);
+    ReflectedMember found;
+    if (!findmember(L, idx, member, &found))
+        return -1;
+
+    bool isfield = isfieldmember(found);
+    bool isinit = found.offset != LUAR_NOMEMBER && found.offset == found.owner->initoffset;
+    uint32_t bits = found.bits;
+    // on `__init`, the bit of OPTIONAL says that a primary constructor implied it
+    if (isinit)
+        bits &= ~uint32_t(LBC_CLASSMEMBER_OPTIONAL);
+
+    int flags = flagsofbits(bits) | (isfield ? LUA_CLASSMEMBER_FIELD : functionkind(found));
+    if (!found.stored)
+        flags |= LUA_CLASSMEMBER_OBJECTS;
+    else if (!isinit)
+        flags |= placementflags(luaR_placement(bits));
+    if (found.offset == LUAR_NOMEMBER && luaR_placement(bits).empty())
+        flags |= LUA_CLASSMEMBER_OWN;
+
+    // a class's copy of a trait's member keeps bits that only a trait can declare
+    if (!found.owner->istrait)
+        flags &= ~(LUA_CLASSMEMBER_FINAL | LUA_CLASSMEMBER_EXPECTED | LUA_CLASSMEMBER_OPTIONAL | LUA_CLASSMEMBER_SCOPED | LUA_CLASSMEMBER_TRAITS);
+
+    setsvalue(L, L->top, found.name);
+    api_incr_top(L);
+    return flags;
+}
+
+int lua_getmembervalue(lua_State* L, int idx, int member)
+{
+    luaC_threadbarrier(L);
+    ensure_stack(L, 1);
+    ReflectedMember found;
+    if (!findmember(L, idx, member, &found) || (found.bits & LBC_CLASSMEMBER_EXPECTED))
+        return 0;
+
+    const TValue* value = found.stored;
+    const TValue* o = index2addr(L, idx);
+    if (!value && !ttisobject(o))
+        return 0;
+
+    if (!value)
+    {
+        // the `module` and `traceback` of an `Err` are made from raw stack frames when they're first read
+        Object* object = objectvalue(o);
+        luaR_writeerrorigin(L, object);
+        value = &luaR_members(object)[found.offset];
+    }
+    else if (found.owner->istrait && !isfieldmember(found) && found.offset != LUAR_NOMEMBER)
+    {
+        // A trait's Luwu method only works as a class's copy, and the function stored for it calls that copy. A C function
+        // works as it is.
+        const TValue* own = luaR_traitownfunction(found.owner, found.offset);
+        if (clvalue(own)->isC)
+            value = own;
+    }
+
+    setobj2s(L, L->top, value);
+    api_incr_top(L);
+    return 1;
+}
+
+int lua_getmemberdefault(lua_State* L, int idx, int member)
+{
+    luaC_threadbarrier(L);
+    ensure_stack(L, 1);
+    ReflectedMember found;
+    if (!findmember(L, idx, member, &found) || !isfieldmember(found) || (found.bits & LBC_CLASSMEMBER_EXPECTED))
+        return 0;
+
+    const TValue* value = found.stored;
+    if (!value)
+    {
+        if (!(found.bits & LBC_CLASSMEMBER_CONSTDEFAULT))
+            return 0;
+        LUAU_ASSERT(found.owner->fielddefaults);
+        value = &found.owner->fielddefaults[found.offset];
+    }
+
+    setobj2s(L, L->top, value);
+    api_incr_top(L);
+    return 1;
+}
+
+int lua_gettraitcount(lua_State* L, int idx)
+{
+    Class* cls = reflectedclass(L, idx);
+    return cls ? luaR_counttraits(L, cls) : 0;
+}
+
+int lua_gettrait(lua_State* L, int idx, int trait)
+{
+    Class* cls = reflectedclass(L, idx);
+    if (!cls || trait < 1 || trait > luaR_counttraits(L, cls))
+        return 0;
+
+    luaC_threadbarrier(L);
+    ensure_stack(L, 1);
+    setclassvalue(L, L->top, luaR_traitat(L, cls, trait));
+    api_incr_top(L);
+    return 1;
 }
 
 int lua_isopaque(lua_State* L, int idx)
