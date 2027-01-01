@@ -11959,18 +11959,6 @@ TEST_CASE_FIXTURE(Fixture, "nested_declaration_parse_errors")
 {
     ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
 
-    matchParseError(
-        "type T = { err: type Reason = string }",
-        "Declare 'Reason' as an entry in these braces and write 'Reason' here: types can't be declared at a field's type"
-    );
-    matchParseError(
-        "class P(gold: type Gold = number) end",
-        "Declare 'Gold' in the class body and write 'Gold' here: types can't be declared at a parameter's type"
-    );
-    matchParseError(
-        "local x: type X = number",
-        "Declare 'X' in a 'type' statement and write 'X' here: types can't be declared where a type is expected"
-    );
     matchParseError("class C const type X = number end", "Remove 'const': types are always immutable");
     matchParseError("class C type X.Y = number end", "Write 'type Y' here: a type in a class body declares a member of the class");
     matchParseError("class C inherit(traits) class D end end", "Remove 'traits': a class has no traits that need it, only a trait does");
@@ -11986,6 +11974,98 @@ TEST_CASE_FIXTURE(Fixture, "nested_declaration_parse_errors")
         "class C\n    private x = 1\n    class D end\nend",
         "This class contains non-public members; put the 'public' or 'private' keyword in front of this class to prevent ambiguity"
     );
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): `type X = T` where a type is expected
+TEST_CASE_FIXTURE(Fixture, "misplaced_type_declaration_errors")
+{
+    ScopedFastFlag flags[4]{
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuDefaultArguments, true},
+    };
+
+    const std::string tableError = "Did you mean 'type Reason = ..., err: Reason'? A type can't be declared after 'err:'";
+    matchParseError("type T = { err: type Reason = string }", tableError);
+    matchParseError("type T = { read err: type Reason = string }", tableError);
+    matchParseError(
+        "type T = { [string]: type Value = number }",
+        "Did you mean 'type Value = ..., [string]: Value'? A type can't be declared after '[string]:'"
+    );
+
+    const std::string unmarked = "Did you mean 'gold: Gold'? Declare 'type Gold = ...' in the class body";
+    matchParseError("class P(gold: type Gold = number) end", unmarked);
+    matchParseError("class P gold: type Gold = number end", unmarked);
+
+    const std::string isPrivate = "Did you mean 'private gold: Gold'? Declare 'private type Gold = ...' in the class body";
+    matchParseError("class P(private gold: type Gold = number) end", isPrivate);
+    matchParseError("class P(private const gold: type Gold = number) end", isPrivate);
+    matchParseError("class P private gold: type Gold = number end", isPrivate);
+    matchParseError(
+        "class P public gold: type Gold = number end", "Did you mean 'public gold: Gold'? Declare 'public type Gold = ...' in the class body"
+    );
+
+    matchParseError("trait P gold: type Gold = number end", "Did you mean 'gold: Gold'? Declare 'type Gold = ...' in the trait body");
+    matchParseError("enum P gold: type Gold = number end", "Did you mean 'gold: Gold'? Declare 'type Gold = ...' in the enum body");
+    matchParseError(
+        "class P(private gold: (type Gold = number)?) end", "Did you mean 'Gold'? Declare 'private type Gold = ...' in the class body"
+    );
+
+    const std::string statementError = "Did you mean 'X'? Declare 'type X = ...' in a separate statement";
+    matchParseError("local x: type X = number", statementError);
+    matchParseError("local x: { (type X = number)? }", statementError);
+    // a function in a parameter's default isn't the parameter
+    matchParseError("class P(f: unknown = function(x: type X = number) end) end", statementError);
+}
+
+TEST_CASE("misplaced_type_declaration_fixes")
+{
+    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+    ParseOptions comments;
+    comments.captureComments = true;
+
+    const std::string beforeErr = "Declare 'type Reason' before 'err'";
+    checkParseFix(beforeErr, "type T = { err: type Reason = string }", "type T = { type Reason = string, err: Reason }");
+    checkParseFix(
+        beforeErr,
+        "type T = {\n    ok: false,\n    -- why\n    read err: type Reason = | \"A\" | \"B\",\n}",
+        "type T = {\n    ok: false,\n    type Reason = | \"A\" | \"B\",\n    -- why\n    read err: Reason,\n}",
+        comments
+    );
+
+    const std::string unmarked = "Declare 'type Gold' in the class body";
+    const std::string isPrivate = "Declare 'private type Gold' in the class body";
+    checkParseFix(unmarked, "class P(gold: type Gold = number) end", "class P(gold: Gold) type Gold = number end");
+    checkParseFix(unmarked, "class P(gold: type Gold = number)end", "class P(gold: Gold) type Gold = number end");
+    checkParseFix(unmarked, "class P(gold: type Gold = number)\nend", "class P(gold: Gold)\n    type Gold = number\nend");
+    checkParseFix(
+        isPrivate,
+        "class P(private const gold: type Gold = number, private x: number) -- a player\n  private y = 1\nend",
+        "class P(private const gold: Gold, private x: number) -- a player\n  private type Gold = number\n  private y = 1\nend"
+    );
+    checkParseFix(
+        isPrivate,
+        "class P\n    --- coins\n    private gold: type Gold = number = 5\nend",
+        "class P\n    private type Gold = number\n    --- coins\n    private gold: Gold = 5\nend",
+        comments
+    );
+    checkParseFix(
+        "Declare 'type Gold' in the trait body", "trait P\n    expect gold: type Gold = number\nend", "trait P\n    type Gold = number\n    expect gold: Gold\nend"
+    );
+
+    const std::string statement = "Declare 'type X' in a separate statement";
+    checkParseFix(statement, "local x: type X = number", "type X = number\nlocal x: X");
+    checkParseFix(statement, "do local x: type X = number end", "do type X = number local x: X end");
+    checkParseFix(
+        statement,
+        "--!strict\n-- the x\nfunction f(x: (type X = number)?)\nend",
+        "--!strict\ntype X = number\n-- the x\nfunction f(x: (X)?)\nend",
+        comments
+    );
+
+    // a generic type has no fix: its use needs type arguments
+    CHECK(!applyParseFix("local x: type X<T> = { T }", statement));
 }
 
 // Luwu Enums (rfcs/nested-declarations.md): an enum's nested classes, traits and enums are its variants unless they're
