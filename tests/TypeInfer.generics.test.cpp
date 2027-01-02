@@ -2224,4 +2224,24 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "generic_pack_and_variadic_mismatch_error")
     CHECK_EQ(toString(res.errors[4]), "Generic pack 'FT...' is used like a generic type; consider changing it to 'FT' in the generic argument list or using it as 'FT...'");
 }
 
+// Luwu: the parameters of a function with a syntax error have an error type. A generic pack passed to them has no mismatch
+// error to add the variadic advice to.
+TEST_CASE_FIXTURE(BuiltinsFixture, "generic_pack_passed_to_a_function_with_a_syntax_error")
+{
+    ScopedFastFlag betterErrors{FFlag::LuauBetterPackAndVariadicMismatchErrors, true};
+
+    CheckResult result = check(R"(
+        local function f:any)
+            function g<T...>(...: T...)
+                f(...)
+            end
+        end
+    )");
+
+    REQUIRE(!result.errors.empty());
+    CHECK(get<SyntaxError>(result.errors[0]));
+    for (const TypeError& error : result.errors)
+        CHECK(!get<TypePackMismatch>(error));
+}
+
 TEST_SUITE_END();

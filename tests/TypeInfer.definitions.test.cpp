@@ -507,6 +507,23 @@ TEST_CASE_FIXTURE(Fixture, "class_definition_indexer")
     CHECK_EQ(toString(requireType("y")), "string");
 }
 
+TEST_CASE_FIXTURE(Fixture, "class_definition_indexer_with_typeof")
+{
+    loadDefinition(R"(
+        declare a: number
+        declare extern type Foo with
+            [typeof(a)]: typeof(a)
+        end
+    )");
+
+    CheckResult result = check(R"(
+        local x: Foo
+        local y = x[1]
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
 TEST_CASE_FIXTURE(Fixture, "class_definitions_reference_other_extern_types")
 {
     loadDefinition(R"(
@@ -687,6 +704,31 @@ end
     CHECK_EQ(result.errors[0].location.begin.line, 7);
     CHECK_EQ(result.errors[1].location.begin.line, 8);
     CHECK_EQ(result.errors[2].location.begin.line, 9);
+}
+
+TEST_CASE_FIXTURE(Fixture, "repeated_extern_property_of_its_own_type_is_an_error")
+{
+    for (bool oldSolver : {false, true})
+    {
+        ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, oldSolver};
+
+        for (const char* member : {"y: X", "write y: X"})
+        {
+            unfreeze(getFrontend().globals.globalTypes);
+            LoadDefinitionFileResult result = getFrontend().loadDefinitionFile(
+                getFrontend().globals,
+                getFrontend().globals.globalScope,
+                std::string{"declare extern type X with\n    "} + member + "\n    " + member + "\nend\n",
+                "@test",
+                /* captureComments */ false
+            );
+            freeze(getFrontend().globals.globalTypes);
+
+            // Luwu loads a definition file that has type errors and keeps them on the module
+            const bool reported = !result.success || (result.module && !result.module->errors.empty());
+            CHECK(reported);
+        }
+    }
 }
 
 TEST_CASE_FIXTURE(Fixture, "extern_read_write_dual_attribute")

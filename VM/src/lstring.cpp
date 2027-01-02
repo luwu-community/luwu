@@ -45,10 +45,26 @@ unsigned int luaS_hash(const char* str, size_t len)
     return h;
 }
 
-void luaS_resize(lua_State* L, int newsize)
+static int stringbucket(unsigned int h, uint32_t saltmult, uint32_t saltadd, uint8_t hashshift)
+{
+    return int(uint32_t(saltmult * h + saltadd) >> hashshift);
+}
+
+static int stringbucket(const stringtable* tb, unsigned int h)
+{
+    return stringbucket(h, tb->saltmult, tb->saltadd, tb->hashshift);
+}
+
+static void rehashstrings(
+    lua_State* L,
+    int newsize,
+    uint32_t saltmult,
+    uint32_t saltadd
+)
 {
     TString** newhash = luaM_newarray(L, newsize, TString*, 0);
     stringtable* tb = &L->global->strt;
+    uint8_t hashshift = uint8_t(32 - luaO_log2(unsigned(newsize)));
     for (int i = 0; i < newsize; i++)
         newhash[i] = NULL;
     // rehash
@@ -59,8 +75,8 @@ void luaS_resize(lua_State* L, int newsize)
         {                            // for each node in the list
             TString* next = p->next; // save next
             unsigned int h = p->hash;
-            int h1 = lmod(h, newsize); // new position
-            LUAU_ASSERT(cast_int(h % newsize) == lmod(h, newsize));
+            int h1 = stringbucket(h, saltmult, saltadd, hashshift); // new position
+            LUAU_ASSERT(unsigned(h1) < unsigned(newsize));
             p->next = newhash[h1]; // chain it
             newhash[h1] = p;
             p = next;
@@ -69,6 +85,24 @@ void luaS_resize(lua_State* L, int newsize)
     luaM_freearray(L, tb->hash, tb->size, TString*, 0);
     tb->size = newsize;
     tb->hash = newhash;
+    tb->saltmult = saltmult;
+    tb->saltadd = saltadd;
+    tb->hashshift = hashshift;
+}
+
+void luaS_resize(lua_State* L, int newsize)
+{
+    rehashstrings(L, newsize, L->global->strt.saltmult, L->global->strt.saltadd);
+}
+
+void luaS_sethashsalt(lua_State* L, uint32_t saltmult, uint32_t saltadd)
+{
+    saltmult |= 1; // the multiplier has to be odd
+
+    stringtable* tb = &L->global->strt;
+
+    if (tb->saltmult != saltmult || tb->saltadd != saltadd)
+        rehashstrings(L, tb->size, saltmult, saltadd);
 }
 
 static TString* newlstr(lua_State* L, const char* str, size_t l, unsigned int h)
@@ -87,9 +121,9 @@ static TString* newlstr(lua_State* L, const char* str, size_t l, unsigned int h)
     ts->data[l] = '\0'; // ending 0
 
     stringtable* tb = &L->global->strt;
-    h = lmod(h, tb->size);
-    ts->next = tb->hash[h]; // chain new entry
-    tb->hash[h] = ts;
+    int bucket = stringbucket(tb, h);
+    ts->next = tb->hash[bucket]; // chain new entry
+    tb->hash[bucket] = ts;
 
     tb->nuse++;
     if (tb->nuse > cast_to(uint32_t, tb->size) && tb->size <= INT_MAX / 2)
@@ -119,7 +153,7 @@ TString* luaS_buffinish(lua_State* L, TString* ts)
 {
     unsigned int h = luaS_hash(ts->data, ts->len);
     stringtable* tb = &L->global->strt;
-    int bucket = lmod(h, tb->size);
+    int bucket = stringbucket(tb, h);
 
     // search if we already have this string in the hash table
     for (TString* el = tb->hash[bucket]; el != NULL; el = el->next)
@@ -152,7 +186,7 @@ TString* luaS_buffinish(lua_State* L, TString* ts)
 TString* luaS_newlstr(lua_State* L, const char* str, size_t l)
 {
     unsigned int h = luaS_hash(str, l);
-    for (TString* el = L->global->strt.hash[lmod(h, L->global->strt.size)]; el != NULL; el = el->next)
+    for (TString* el = L->global->strt.hash[stringbucket(&L->global->strt, h)]; el != NULL; el = el->next)
     {
         if (el->len == l && (memcmp(str, getstr(el), l) == 0))
         {
@@ -176,7 +210,7 @@ TString* luaS_newexternallstr(lua_State* L, const char* str, size_t l, void* use
     }
 
     unsigned int h = luaS_hash(str, l);
-    for (TString* el = L->global->strt.hash[lmod(h, L->global->strt.size)]; el != NULL; el = el->next)
+    for (TString* el = L->global->strt.hash[stringbucket(&L->global->strt, h)]; el != NULL; el = el->next)
     {
         if (el->len == l && (memcmp(str, getstr(el), l) == 0))
         {
@@ -231,9 +265,9 @@ TString* luaS_newexternallstr(lua_State* L, const char* str, size_t l, void* use
     L->global->memcatbytes[L->activememcat] += l;
 
     stringtable* tb = &L->global->strt;
-    h = lmod(h, tb->size);
-    ts->next = tb->hash[h]; // chain new entry
-    tb->hash[h] = ts;
+    int bucket = stringbucket(tb, h);
+    ts->next = tb->hash[bucket]; // chain new entry
+    tb->hash[bucket] = ts;
 
     tb->nuse++;
     if (tb->nuse > cast_to(uint32_t, tb->size) && tb->size <= INT_MAX / 2)
@@ -246,7 +280,7 @@ static bool unlinkstr(lua_State* L, TString* ts)
 {
     global_State* g = L->global;
 
-    TString** p = &g->strt.hash[lmod(ts->hash, g->strt.size)];
+    TString** p = &g->strt.hash[stringbucket(&g->strt, ts->hash)];
 
     while (TString* curr = *p)
     {

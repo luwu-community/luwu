@@ -2,6 +2,7 @@
 // This code is based on Lua 5.x implementation licensed under MIT License; see lua_LICENSE.txt for details
 #include "lualib.h"
 
+#include "lstate.h"
 #include "lvm.h"
 
 #include <string.h>
@@ -139,6 +140,8 @@ static const luaL_Reg dblib[] = {
 
 int luaopen_debug(lua_State* L)
 {
+    LuaOpeningBuiltins opening(L);
+
     luaL_register(L, LUA_DBLIBNAME, dblib);
     return 1;
 }

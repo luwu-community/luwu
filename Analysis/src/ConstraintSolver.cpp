@@ -735,7 +735,10 @@ void ConstraintSolver::run()
 void ConstraintSolver::finalizeTypeFunctions()
 {
     // At this point, we've generalized. Let's try to finish reducing as much as we can, we'll leave warning to the typechecker
-    for (auto [t, constraint] : typeFunctionsToFinalize)
+
+    // Luwu: this loops over a copy because reducing a type function can add another one to the map.
+    const InsertionOrderedMap<TypeId, const Constraint*> toFinalize = typeFunctionsToFinalize;
+    for (const auto& [t, constraint] : toFinalize)
     {
         TypeId ty = follow(t);
         if (get<TypeFunctionInstanceType>(ty))
@@ -3526,6 +3529,22 @@ bool ConstraintSolver::tryDispatch(const PushTypeConstraint& c, NotNull<const Co
     return true;
 }
 
+// Whether following the tables of `ty`'s metatables, a metatable whose table is another metatable, leads back to one of
+// them. `x = setmetatable(setmetatable(x, {}), {})` with `x` unknown makes such a cycle.
+static bool metatableTablesCycle(TypeId ty)
+{
+    DenseHashSet<TypeId> seen{nullptr};
+    while (const MetatableType* metatable = get<MetatableType>(ty))
+    {
+        if (seen.contains(ty))
+            return true;
+
+        seen.insert(ty);
+        ty = follow(metatable->table);
+    }
+    return false;
+}
+
 bool ConstraintSolver::tryDispatchIterableTable(TypeId iteratorTy, const IterableConstraint& c, NotNull<const Constraint> constraint, bool force)
 {
     iteratorTy = follow(iteratorTy);
@@ -3750,8 +3769,9 @@ bool ConstraintSolver::tryDispatchIterableTable(TypeId iteratorTy, const Iterabl
     {
         // If the metatable does not contain a `__iter` metamethod, then we iterate over the table part of the metatable.
         // Upstream 0.749 (LuauIterableMetatableSelfReference): a degenerate metatable whose table is the type itself
-        // (`x = setmetatable(x, {})` with `x` unknown) would recurse until the stack overflows.
-        if (follow(iteratorMetatable->table) == iteratorTy)
+        // (`x = setmetatable(x, {})` with `x` unknown) would recurse until the stack overflows, and so would a longer
+        // cycle through metatables whose tables are metatables.
+        if (metatableTablesCycle(iteratorTy))
         {
             unpack(builtinTypes->errorType);
             return true;
@@ -4044,7 +4064,8 @@ TablePropLookupResult ConstraintSolver::lookupTableProp(
     else if (auto utv = get<UnionType>(subjectType))
     {
         std::vector<TypeId> blocked;
-        std::set<TypeId> options;
+        // Luwu: a TypeIds keeps insertion order. Upstream's std::set orders the options by address.
+        TypeIds options;
 
         for (TypeId ty : utv)
         {
@@ -4060,11 +4081,11 @@ TablePropLookupResult ConstraintSolver::lookupTableProp(
         if (options.empty())
             return {{}, std::nullopt};
         else if (options.size() == 1)
-            return {{}, *begin(options)};
+            return {{}, options.front()};
         else if (options.size() == 2 && !suppressSimplification)
         {
-            TypeId one = *begin(options);
-            TypeId two = *(++begin(options));
+            TypeId one = options.front();
+            TypeId two = *(options.begin() + 1);
 
             // if we're in an lvalue context, we need the _common_ type here.
             if (context == ValueContext::LValue)
@@ -4074,14 +4095,15 @@ TablePropLookupResult ConstraintSolver::lookupTableProp(
         }
         // if we're in an lvalue context, we need the _common_ type here.
         else if (context == ValueContext::LValue)
-            return {{}, arena->addType(IntersectionType{std::vector<TypeId>(begin(options), end(options))})};
+            return {{}, arena->addType(IntersectionType{options.take()})};
         else
-            return {{}, arena->addType(UnionType{std::vector<TypeId>(begin(options), end(options))})};
+            return {{}, arena->addType(UnionType{options.take()})};
     }
     else if (auto itv = get<IntersectionType>(subjectType))
     {
         std::vector<TypeId> blocked;
-        std::set<TypeId> options;
+        // Luwu: a TypeIds keeps insertion order. Upstream's std::set orders the options by address.
+        TypeIds options;
 
         for (TypeId ty : itv)
         {
@@ -4097,15 +4119,15 @@ TablePropLookupResult ConstraintSolver::lookupTableProp(
         if (options.empty())
             return {{}, std::nullopt};
         else if (options.size() == 1)
-            return {{}, *begin(options)};
+            return {{}, options.front()};
         else if (options.size() == 2 && !suppressSimplification)
         {
-            TypeId one = *begin(options);
-            TypeId two = *(++begin(options));
+            TypeId one = options.front();
+            TypeId two = *(options.begin() + 1);
             return {{}, simplifyIntersection(constraint->scope, constraint->location, one, two)};
         }
         else
-            return {{}, arena->addType(IntersectionType{std::vector<TypeId>(begin(options), end(options))})};
+            return {{}, arena->addType(IntersectionType{options.take()})};
     }
     else if (auto pt = get<PrimitiveType>(subjectType))
     {

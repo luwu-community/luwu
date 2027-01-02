@@ -2106,6 +2106,16 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_loop_over_a_self_referential_metatabl
     )"));
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_loop_over_metatables_whose_tables_form_a_cycle")
+{
+    // each metatable's table is the other metatable
+    LUAU_REQUIRE_ERRORS(check(R"(
+        x = setmetatable(setmetatable(x, {}), {})
+        for _ in x do
+        end
+    )"));
+}
+
 // Luwu: a table filled with `table.insert` is iterated once the inserts are solved. Its element type is then what
 // was inserted. Upstream iterates it before the call is solved (the call waits for its table argument's expected type)
 // and binds the loop's variables to the error type.

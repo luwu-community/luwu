@@ -10520,6 +10520,68 @@ end
     );
 }
 
+TEST_CASE("TypeAliasSelfReference")
+{
+    // both uses of t inside its definition have to end the search
+    CHECK_EQ(
+        "\n" + compileTypeTable(R"(
+type t = (t) | (t)
+type a = b | b
+type b = a | a
+
+function myfunc(f1: t, f2: a, f3: number)
+end
+)"),
+        R"(
+0: function(any, any, number)
+)"
+    );
+}
+
+TEST_CASE("TypeAliasUsedTwice")
+{
+    CHECK_EQ(
+        "\n" + compileTypeTable(R"(
+type Id = number
+type Pair = Id | Id
+type Maybe = Id | nil
+
+function myfunc(f1: Pair, f2: Maybe, f3: Pair | Id)
+end
+)"),
+        R"(
+0: function(number, number?, number)
+)"
+    );
+}
+
+TEST_CASE("TypeAliasChain")
+{
+    // resolving an alias again at each use would take 2^64 steps
+    std::string doubling = "type a0 = number\n";
+    for (int i = 1; i <= 64; ++i)
+        doubling += "type a" + std::to_string(i) + " = a" + std::to_string(i - 1) + " | a" + std::to_string(i - 1) + "\n";
+
+    CHECK_EQ(
+        "\n" + compileTypeTable((doubling + "function myfunc(f: a64)\nend\n").c_str()),
+        R"(
+0: function(number)
+)"
+    );
+
+    // a chain this long would overflow the native stack
+    std::string chain = "type a0 = number\n";
+    for (int i = 1; i <= 200000; ++i)
+        chain += "type a" + std::to_string(i) + " = a" + std::to_string(i - 1) + "\n";
+
+    CHECK_EQ(
+        "\n" + compileTypeTable((chain + "function myfunc(f1: a200000, f2: a10)\nend\n").c_str()),
+        R"(
+0: function(any, number)
+)"
+    );
+}
+
 TEST_CASE("TypeUnionIntersection")
 {
     CHECK_EQ(
@@ -11514,6 +11576,45 @@ end
     // proven: construction, and a class.isinstance branch
     CHECK(bcb.dumpFunction(2).find("CHECKSELFCLASS") == std::string::npos);
     CHECK(bcb.dumpFunction(4).find("CHECKSELFCLASS") == std::string::npos);
+}
+
+// Luwu Classes (rfcs/classes): every field read checks the object in code compiled with local names, because a debugger can replace the object
+TEST_CASE("ClassFieldsAreCheckedWithLocalNames")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+
+    const char* source = R"(
+class Box
+    public inner: number
+    private secret: number
+
+    public function bump(self)
+        self.inner += self.secret
+        return self.inner
+    end
+end
+
+local function read(box)
+    if class.isinstance(box, Box) then
+        return box:bump() + box.inner
+    end
+    return 0
+end
+)";
+
+    for (int debugLevel = 1; debugLevel <= 2; debugLevel++)
+    {
+        BytecodeBuilder bcb;
+        bcb.setDumpFlags(BytecodeBuilder::Dump_Code);
+
+        CompileOptions options;
+        options.optimizationLevel = 2;
+        options.debugLevel = debugLevel;
+        compileOrThrow(bcb, source, options);
+
+        bool unchecked = bcb.dumpEverything().find("OBJECTMEMBER") != std::string::npos;
+        CHECK(unchecked == (debugLevel == 1));
+    }
 }
 
 TEST_CASE("ClassIsinstanceProvenReceiverInlinesWithoutSelfCheck")

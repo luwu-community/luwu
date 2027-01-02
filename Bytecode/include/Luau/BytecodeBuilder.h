@@ -393,6 +393,7 @@ protected:
     void validate() const;
     void validateInstructions() const;
     void validateVariadic() const;
+    void validateCaptures() const;
     virtual void validateConst(int32_t cid) const;
     virtual void validateConst(int32_t cid, Constant::Type constType) const;
     virtual uint8_t validateProto(int32_t pid) const;

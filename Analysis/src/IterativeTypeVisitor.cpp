@@ -560,9 +560,28 @@ void IterativeTypeVisitor::unsee(const void* tv)
         seen.erase(tv);
 }
 
+bool IterativeTypeVisitor::mayBeCyclic(TypeId ty) const
+{
+    if (!visitOnce)
+        return true;
+
+    // process() records the type it reaches by following `ty` when it skips bound types
+    return seen.contains(skipBoundTypes ? follow(ty) : ty);
+}
+
+bool IterativeTypeVisitor::mayBeCyclic(TypePackId tp) const
+{
+    return !visitOnce || seen.contains(tp);
+}
+
 template<typename TID>
 bool IterativeTypeVisitor::isCyclic(TID ty) const
 {
+    // Luwu: every type above this one is in `seen` because it was processed. Upstream compares each type with the whole
+    // chain above it and takes quadratic time on a deeply nested type.
+    if (!mayBeCyclic(ty))
+        return false;
+
     const IterativeTypeVisitor::WorkItem* item = &workQueue[workCursor];
     int32_t cursor = workCursor;
 

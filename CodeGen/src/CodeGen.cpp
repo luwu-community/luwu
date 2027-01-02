@@ -159,6 +159,16 @@ unsigned int getCpuFeaturesA64()
         result |= A64::Feature_AdvSIMD;
 #endif
 
+    // Native code must sign and check pointers exactly when the host binary does.
+    // The compiler's target decides that because an arm64 process on a CPU with PAC still passes unsigned pointers.
+    // Linux's -mbranch-protection=pac-ret sets neither macro. Its binaries also run on CPUs without `retab`.
+#ifdef CODEGEN_TARGET_A64_PTRAUTH_CALLS
+    result |= A64::Feature_PtrAuthCall;
+#endif
+#ifdef CODEGEN_TARGET_A64_PTRAUTH_RETURNS
+    result |= A64::Feature_PtrAuthRet;
+#endif
+
     return result;
 }
 #else

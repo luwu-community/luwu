@@ -3,6 +3,7 @@
 #include "Luau/ApplyTypeFunction.h"
 #include "Luau/ConstraintSolver.h"
 #include "Luau/IterativeTypeFunctionTypeVisitor.h"
+#include "Luau/NativeStackGuard.h"
 #include "Luau/Normalize.h"
 #include "Luau/StringUtils.h"
 #include "Luau/TimeTrace.h"
@@ -95,6 +96,31 @@ struct FreezeTypeFunctionTypes : IterativeTypeFunctionTypeVisitor
     }
 };
 
+// The most calls of type aliases from type functions that are reduced inside each other. An alias whose type calls a type
+// function that calls the alias again (`type b<T> = c<T>` where `c` calls `b`) would otherwise recurse until the stack
+// overflows.
+static constexpr int kMaxAliasCallDepth = 100;
+
+// The C stack each nested alias call must leave free. A level takes about 5KB in optimized builds and several times that
+// in MSVC debug builds, whose 1MB stack runs out before `kMaxAliasCallDepth` levels.
+static constexpr uintptr_t kAliasCallStackMargin = 256 * 1024;
+
+struct AliasCallDepth
+{
+    TypeFunctionRuntime* runtime;
+
+    explicit AliasCallDepth(TypeFunctionRuntime* runtime)
+        : runtime(runtime)
+    {
+        runtime->aliasCallDepth++;
+    }
+
+    ~AliasCallDepth()
+    {
+        runtime->aliasCallDepth--;
+    }
+};
+
 static int evaluateTypeAliasCall(lua_State* L)
 {
     TypeFun* tf = static_cast<TypeFun*>(lua_tolightuserdata(L, lua_upvalueindex(1)));
@@ -172,6 +198,13 @@ static int evaluateTypeAliasCall(lua_State* L)
 
     TypeId target = follow(*maybeInstantiated);
 
+    if (runtime->aliasCallDepth >= kMaxAliasCallDepth)
+        luaL_error(L, "type alias calls are nested more than %d deep", kMaxAliasCallDepth);
+
+    if (!NativeStackGuard().hasRemaining(kAliasCallStackMargin))
+        luaL_error(L, "type alias calls are nested too deep for the stack");
+
+    AliasCallDepth depth{runtime};
     FunctionGraphReductionResult result = reduceTypeFunctions(target, Location{}, runtimeBuilder->ctx);
 
     if (!result.errors.empty())

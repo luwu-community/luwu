@@ -313,15 +313,24 @@ inline float perlin_grad(int hash, float x, float y, float z)
     return g[0] * x + g[1] * y + g[2] * z;
 }
 
+// The lattice cell of a floored coordinate. fmodf brings it into int range, and inf and nan take cell 0.
+static int perlin_cell(float floored)
+{
+    if (!isfinite(floored))
+        return 0;
+
+    return int(fmodf(floored, 256.0f)) & 255;
+}
+
 static float perlin(float x, float y, float z)
 {
     float xflr = floorf(x);
     float yflr = floorf(y);
     float zflr = floorf(z);
 
-    int xi = int(xflr) & 255;
-    int yi = int(yflr) & 255;
-    int zi = int(zflr) & 255;
+    int xi = perlin_cell(xflr);
+    int yi = perlin_cell(yflr);
+    int zi = perlin_cell(zflr);
 
     float xf = x - xflr;
     float yf = y - yflr;
@@ -499,6 +508,8 @@ static const luaL_Reg mathlib[] = {
 */
 int luaopen_math(lua_State* L)
 {
+    LuaOpeningBuiltins opening(L);
+
     uint64_t seed = lua_encodepointer(L, uintptr_t(L));
     seed ^= time(NULL);
     seed ^= clock();

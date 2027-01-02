@@ -166,21 +166,40 @@ bool luaR_closureownsprivateaccess(const LuauClass* classdef, const Closure* cl)
     return !cl->isC && cl->l.p->ownerclass == classdef;
 }
 
-// Finds the Luwu code on whose behalf a VM-internal C function is acting: the nearest Lua frame,
-// looking through any C frames above it. NULL means there is none, i.e. native code drove this
-// through the C API.
-//
-// This exists for `luaR_createobject`, which is the class's `__call` metamethod and therefore performs
-// construction *on behalf of whoever called the class*. Its immediate caller is not that: for
-// `pcall(SomeClass, ...)` it is `pcall`, and a builtin's C frame is not authority for anything. Note
-// this is not the rule for an access a C function performs itself -- see luaR_checkprivateaccess.
-static const Closure* luaR_callinglua(lua_State* L)
+const Closure* luaR_accessor(lua_State* L)
 {
-    for (CallInfo* ci = L->ci; ci > L->base_ci; ci--)
-        if (isLua(ci))
-            return clvalue(ci->func);
+    const Closure* builtin = NULL;
 
-    return NULL;
+    // A coroutine acts on behalf of the thread that resumed it, so the search goes on in the resumer's frames
+    for (lua_State* thread = L; thread; thread = thread->resumer)
+    {
+        for (CallInfo* ci = thread->ci; ci > thread->base_ci; ci--)
+        {
+            const Closure* cl = clvalue(ci->func);
+            if (!cl->isC || !cl->isbuiltin)
+                return cl;
+
+            builtin = cl;
+        }
+    }
+
+    return builtin;
+}
+
+bool luaR_isnativeaccessor(const Closure* cl)
+{
+    return !cl || (cl->isC && !cl->isbuiltin);
+}
+
+bool luaR_canreplacelocal(const TString* name, const TValue* current, const TValue* replacement)
+{
+    if (ttisobject(current))
+        return name || (ttisobject(replacement) && objectvalue(replacement)->lclass == objectvalue(current)->lclass);
+
+    if (ttisclass(current))
+        return (name && name != classvalue(current)->name) || (ttisclass(replacement) && classvalue(replacement) == classvalue(current));
+
+    return true;
 }
 
 void luaR_checkprivateaccess(lua_State* L, const TValue* key, const LuauClass* classdef, const Closure* cl, uint32_t offset)
@@ -200,9 +219,9 @@ void luaR_checkprivateaccess(lua_State* L, const TValue* key, const LuauClass* c
     // for embedder provided code written in luwu, embedders could try to use debug apis to see
     // if any suspicious luwu/c stack frames exist and reject suspicious ones via runtime error from within truly private code.
     
-    // A builtin doesn't count as native code here: Luwu code reaching a member through one (pcall, xpcall, coroutine lib fns)
-    // is still checked (see luaR_callinglua).
-    if (!cl || cl->isC)
+    // A builtin doesn't count as native code here: Luwu code reaching a member through one (pcall, string.gsub, a coroutine
+    // whose body is a builtin) is still checked (see luaR_accessor).
+    if (luaR_isnativeaccessor(cl))
         return;
 
     if (luaR_closureownsprivateaccess(classdef, cl))
@@ -216,7 +235,7 @@ void luaR_checkprivateconstructor(lua_State* L, const LuauClass* classdef, const
     LUAU_ASSERT(luaR_hasprivateconstructor(classdef));
 
     // See luaR_checkprivateaccess for why native code is trusted.
-    if (!cl || cl->isC || luaR_closureownsprivateaccess(classdef, cl))
+    if (luaR_isnativeaccessor(cl) || luaR_closureownsprivateaccess(classdef, cl))
         return;
 
     luaG_privateconstructorerror(L, classdef->name);
@@ -366,7 +385,7 @@ static void luaR_applyobjectfieldsas(lua_State* L, LuauClass* classdef, LuauObje
 
 void luaR_applyobjectfieldsslow(lua_State* L, LuauClass* classdef, LuauObject* object, const TValue* arg)
 {
-    luaR_applyobjectfieldsas(L, classdef, object, arg, isLua(L->ci) ? clvalue(L->ci->func) : NULL);
+    luaR_applyobjectfieldsas(L, classdef, object, arg, luaR_accessor(L));
 }
 
 // Initializes the object with the POD constructor, from the user-provided table at `args` mapping
@@ -377,7 +396,15 @@ void luaR_applyobjectfieldsslow(lua_State* L, LuauClass* classdef, LuauObject* o
 // and copied by luaR_newobject, while a class with any non-constant default (`= {}`, a call, ...)
 // calls its synthesized `__defaults` closure here, since those have to be re-evaluated on every
 // construction. Only the latter pays for a `lua_call` here.
-void luaR_initpodobject(lua_State* L, LuauClass* classdef, LuauObject* object, StkId args, int nargs, const Closure* accessor)
+// allow(similar-code): the default constructor that was here, renamed so the guard below can wrap it
+static void luaR_initpodobjectny(
+    lua_State* L,
+    LuauClass* classdef,
+    LuauObject* object,
+    StkId args,
+    int nargs,
+    const Closure* accessor
+)
 {
     if (nargs > 1)
         luaL_error(
@@ -428,6 +455,20 @@ void luaR_initpodobject(lua_State* L, LuauClass* classdef, LuauObject* object, S
     {
         luaR_applyobjectfieldsas(L, classdef, object, arg, accessor);
     }
+}
+
+// Initializes the object without letting `__defaults` or an argument's `__index` yield: neither lua_newobject nor
+// luaR_createobject has a continuation that finishes the object after one.
+//
+// A yield doesn't stop the C code that made the call: the call returns early. The C code then treats whatever the stack holds
+// as the results of a finished call. One C call level more than the thread was resumed with makes
+// lua_yield refuse; an error unwinds that level with the rest (luaD_pcall and resume restore nCcalls).
+// allow(copied-code): the guard the traits branch has, moved down to master; the two merge into one definition
+void luaR_initpodobject(lua_State* L, LuauClass* classdef, LuauObject* object, StkId args, int nargs, const Closure* accessor)
+{
+    L->nCcalls++;
+    luaR_initpodobjectny(L, classdef, object, args, nargs, accessor);
+    L->nCcalls--;
 }
 
 LuauObject* luaR_newobjectuninit(lua_State* L, LuauClass* classdef)
@@ -482,12 +523,11 @@ int luaR_createobject(lua_State* L)
 
     // Ensure a private constructor is only callable from within its own class.
     //
-    // Construction happens on behalf of whoever called the class, so authority is the nearest Lua
-    // frame rather than the frame directly below: for `pcall(SomeClass, ...)` that frame is `pcall`,
-    // and a builtin is not authority for anything. Native code with no Lua frame under it at all is
-    // trusted, same as an access it performs itself. That authority decides both whether a private
-    // constructor may be called and whether the POD constructor may read an argument's private fields.
-    const Closure* constructing = luaR_callinglua(L);
+    // Construction happens on behalf of whoever called the class: for `pcall(SomeClass, ...)` the frame
+    // below is `pcall`, and a builtin is not authority for anything (luaR_accessor). That authority
+    // decides both whether a private constructor may be called and whether the POD constructor may read
+    // an argument's private fields.
+    const Closure* constructing = luaR_accessor(L);
 
     if (luaR_hasprivateconstructor(classdef))
         luaR_checkprivateconstructor(L, classdef, constructing);

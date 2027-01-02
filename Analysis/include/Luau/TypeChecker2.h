@@ -288,6 +288,7 @@ private:
     void visit(AstExprFunction* fn);
     void visit(AstExprTable* expr);
     void visit(AstExprUnary* expr);
+    TypeId checkBinaryOperator(AstExprBinary* expr, AstNode* overrideKey);
     TypeId visit(AstExprBinary* expr, AstNode* overrideKey = nullptr);
     void visit(AstExprTypeAssertion* expr);
     void visit(AstExprIfElse* expr);
