@@ -2658,94 +2658,187 @@ static void runWithLocalNames(lua_State* L, const std::string& source, int optim
     REQUIRE_MESSAGE(status == LUA_OK, (status == LUA_OK ? "" : lua_tostring(L, -1)));
 }
 
-// Luwu Classes (rfcs/classes): field reads in a method trust the check of `self` at its start. Replacing `self` with a number while the
-// method runs would make the next read use the number as an object pointer.
-TEST_CASE("InterruptCannotReplaceCheckedObject")
+// Pops a value and gives it to the local `name` of the function at `level`. Returns whether lua_setlocal allowed it.
+static bool replaceLocal(lua_State* L, int level, const char* name)
+{
+    for (int n = 1; const char* local = lua_getlocal(L, level, n); n++)
+    {
+        lua_pop(L, 1);
+
+        if (strcmp(local, name) == 0)
+            return lua_setlocal(L, level, n) != nullptr;
+    }
+
+    lua_pop(L, 1);
+    return false;
+}
+
+// Luwu Classes (rfcs/classes): a debugger can replace an object in a running function with any value. Code that reads a field of the
+// local afterwards has to check the new value.
+TEST_CASE("DebuggerCanReplaceCheckedObject")
 {
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
 
-    static int attempts = 0;
-    attempts = 0;
-
+    // `replace` does what a debugger stopped at that line would do
     std::string source = R"(
 class Other
-    public inner: string = "other"
+    public inner: number = 100
 end
 
 class Box
     public inner: number
+    private secret: number = 1
 
-    public function spin(self, n: number)
-        local other = Other()
-        local twin = Box({ inner = 10 })
-        local total = 0
+    public function get(self)
+        return self.inner
+    end
 
-        for i = 1, n do
-            total += self.inner
-        end
+    public function reveal(self)
+        return self.secret
+    end
 
-        return total
+    public function swap_self(self, value)
+        local before = self.inner
+        replace("self", value)
+        return before + self.inner
+    end
+
+    public function write_self(self, value)
+        self.inner = 2
+        replace("self", value)
+        self.inner = 3
+        return self.inner
     end
 end
 
-return Box({ inner = 1 }):spin(5)
+local function swap_proven(box, value)
+    if class.isinstance(box, Box) then
+        local before = box.inner
+        replace("box", value)
+        return before + box.inner
+    end
+    return nil
+end
+
+local function swap_inlined(box, value)
+    if class.isinstance(box, Box) then
+        local before = box:get()
+        replace("box", value)
+        return before + box:get()
+    end
+    return nil
+end
+
+local function reveal_outside(box)
+    if class.isinstance(box, Box) then
+        return box:reveal()
+    end
+    return nil
+end
+
+local function box(inner: number)
+    return Box({ inner = inner })
+end
+
+for _, swap in { function(b, value) return b:swap_self(value) end, swap_proven, swap_inlined } do
+    assert(swap(box(1), box(10)) == 11)
+
+    for _, value in { 12345, "text", false } do
+        assert(not pcall(swap, box(1), value))
+    end
+
+    assert(not pcall(swap, box(1), nil))
+end
+
+-- an object of another class and a table work wherever their field does
+assert(box(1):swap_self(Other()) == 101)
+assert(box(1):swap_self({ inner = 5 }) == 6)
+assert(swap_proven(box(1), Other()) == 101)
+assert(box(1):write_self(Other()) == 3)
+assert(box(1):write_self({ inner = 5 }) == 3)
+assert(not pcall(function() return box(1):write_self(12345) end))
+
+-- a method can still read a private field when the function that calls it can't
+assert(reveal_outside(box(1)) == 1)
+
+-- a local can hold a class without being the class's declaration
+local function swap_class(value)
+    local chosen = Other
+    assert(replace("chosen", value))
+    return chosen
+end
+assert(swap_class(5) == 5)
 )";
 
-    for (int optimizationLevel = 0; optimizationLevel <= 1; optimizationLevel++)
+    for (int optimizationLevel = 0; optimizationLevel <= 2; optimizationLevel++)
     {
+        CAPTURE(optimizationLevel);
+
         StateRef globalState(luaL_newstate(), lua_close);
         lua_State* L = globalState.get();
         luaL_openlibs(L);
-        attempts = 0;
 
-        lua_callbacks(L)->interrupt = [](lua_State* L, int gc)
-        {
-            if (gc >= 0 || attempts > 0)
-                return;
-
-            // wait until `spin` has declared its fifth local, `total`, right before the loop
-            const char* total = lua_getlocal(L, 0, 5);
-
-            if (!total)
-                return;
-
-            lua_pop(L, 1);
-
-            if (strcmp(total, "total") != 0)
-                return;
-
-            attempts++;
-
-            int top = lua_gettop(L);
-
-            lua_pushnumber(L, 12345);
-            CHECK(lua_setlocal(L, 0, 1) == nullptr);
-
-            lua_pushnil(L);
-            CHECK(lua_setlocal(L, 0, 1) == nullptr);
-
-            REQUIRE(lua_getlocal(L, 0, 3) == std::string("other"));
-            CHECK(lua_setlocal(L, 0, 1) == nullptr);
-
-            // another object of the same class is fine
-            REQUIRE(lua_getlocal(L, 0, 4) == std::string("twin"));
-            CHECK(lua_setlocal(L, 0, 1) == std::string("self"));
-
-            // so is any value in a local that holds no object
-            lua_pushnumber(L, 100);
-            CHECK(lua_setlocal(L, 0, 5) == std::string("total"));
-
-            CHECK(lua_gettop(L) == top);
-        };
+        lua_pushcfunction(
+            L,
+            [](lua_State* L) -> int
+            {
+                const char* name = luaL_checkstring(L, 1);
+                lua_settop(L, 2);
+                lua_pushboolean(L, replaceLocal(L, 1, name));
+                return 1;
+            },
+            "replace"
+        );
+        lua_setglobal(L, "replace");
 
         runWithLocalNames(L, source, optimizationLevel);
+    }
+}
 
-        CHECK(attempts == 1);
+// Luwu Classes (rfcs/classes): construction trusts the local of a class declaration. It can't be replaced once it holds the class, and
+// code that runs before the declaration checks it.
+TEST_CASE("DebuggerCannotBreakConstruction")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
 
-        // the callback ran before one of the five reads or after it, and every read since then is from `twin`
-        double total = lua_tonumber(L, -1);
-        CHECK(total > 100);
-        CHECK(int(total) % 10 == 0);
+    std::string source = R"(
+local function early()
+    return Box(1).inner
+end
+
+assert(replace_in_main(12345))
+assert(not pcall(early))
+
+class Box(public inner: number)
+end
+
+assert(early() == 1)
+assert(not replace_in_main(12345))
+assert(not replace_in_main(nil))
+assert(Box(2).inner == 2)
+)";
+
+    for (int optimizationLevel = 0; optimizationLevel <= 2; optimizationLevel++)
+    {
+        CAPTURE(optimizationLevel);
+
+        StateRef globalState(luaL_newstate(), lua_close);
+        lua_State* L = globalState.get();
+        luaL_openlibs(L);
+
+        lua_pushcfunction(
+            L,
+            [](lua_State* L) -> int
+            {
+                lua_settop(L, 1);
+                lua_pushboolean(L, replaceLocal(L, 1, "Box"));
+                return 1;
+            },
+            "replace_in_main"
+        );
+        lua_setglobal(L, "replace_in_main");
+
+        runWithLocalNames(L, source, optimizationLevel);
     }
 }
 

@@ -191,13 +191,13 @@ bool luaR_isnativeaccessor(const Closure* cl)
     return !cl || (cl->isC && !cl->isbuiltin);
 }
 
-bool luaR_canreplacelocal(const TValue* current, const TValue* replacement)
+bool luaR_canreplacelocal(const TString* name, const TValue* current, const TValue* replacement)
 {
     if (ttisobject(current))
-        return ttisobject(replacement) && objectvalue(replacement)->lclass == objectvalue(current)->lclass;
+        return name || (ttisobject(replacement) && objectvalue(replacement)->lclass == objectvalue(current)->lclass);
 
     if (ttisclass(current))
-        return ttisclass(replacement) && classvalue(replacement) == classvalue(current);
+        return (name && name != classvalue(current)->name) || (ttisclass(replacement) && classvalue(replacement) == classvalue(current));
 
     return true;
 }

@@ -11578,6 +11578,45 @@ end
     CHECK(bcb.dumpFunction(4).find("CHECKSELFCLASS") == std::string::npos);
 }
 
+// Luwu Classes (rfcs/classes): every field read checks the object in code compiled with local names, because a debugger can replace the object
+TEST_CASE("ClassFieldsAreCheckedWithLocalNames")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+
+    const char* source = R"(
+class Box
+    public inner: number
+    private secret: number
+
+    public function bump(self)
+        self.inner += self.secret
+        return self.inner
+    end
+end
+
+local function read(box)
+    if class.isinstance(box, Box) then
+        return box:bump() + box.inner
+    end
+    return 0
+end
+)";
+
+    for (int debugLevel = 1; debugLevel <= 2; debugLevel++)
+    {
+        BytecodeBuilder bcb;
+        bcb.setDumpFlags(BytecodeBuilder::Dump_Code);
+
+        CompileOptions options;
+        options.optimizationLevel = 2;
+        options.debugLevel = debugLevel;
+        compileOrThrow(bcb, source, options);
+
+        bool unchecked = bcb.dumpEverything().find("OBJECTMEMBER") != std::string::npos;
+        CHECK(unchecked == (debugLevel == 1));
+    }
+}
+
 TEST_CASE("ClassIsinstanceProvenReceiverInlinesWithoutSelfCheck")
 {
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};

@@ -1940,7 +1940,10 @@ const char* lua_setupvalue(lua_State* L, int funcindex, int n)
         const TValue* ref = &clvalue(fi)->l.uprefs[n - 1];
         bool isrunninglocal = ttisupval(ref) && upisopen(upvalue(ref));
 
-        if ((isrunninglocal || ttisclass(val)) && !luaR_canreplacelocal(val, L->top - 1))
+        const Proto* p = clvalue(fi)->l.p;
+        const TString* varname = n <= p->sizeupvalues ? p->upvalues[n - 1] : NULL;
+
+        if ((isrunninglocal || ttisclass(val)) && !luaR_canreplacelocal(varname, val, L->top - 1))
             return NULL;
     }
 

@@ -118,10 +118,13 @@ LUAI_FUNC bool luaR_isnativeaccessor(const Closure* cl);
 /**
  * Whether the C API can overwrite a running function's local that holds `current` with `replacement`.
  *
- * An object can only be replaced with another object of the same class, and a class can't be replaced. Compiled code checks the
- * class of an object once before reading any number of fields (GETOBJECTMEMBER). Construction (NEWOBJECT) doesn't check that it was given a class.
+ * `name` is the local's name, or NULL in code compiled without local names. An object in a local without a name can only be replaced
+ * with another object of the same class, because that code checks the object once and then reads fields unchecked (GETOBJECTMEMBER).
+ *
+ * The local that a class declaration creates is const and has the name of the class. It can't be replaced because construction
+ * (NEWOBJECT) doesn't check that it was given a class. Without names, any local that holds a class could be that one.
  */
-LUAI_FUNC bool luaR_canreplacelocal(const TValue* current, const TValue* replacement);
+LUAI_FUNC bool luaR_canreplacelocal(const TString* name, const TValue* current, const TValue* replacement);
 
 /**
  * Errors (via luaG_privateaccesserror) if the member at `offset` is private and `cl` is not one

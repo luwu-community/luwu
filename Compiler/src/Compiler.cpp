@@ -1814,6 +1814,19 @@ struct Compiler
         return decl ? *decl : nullptr;
     }
 
+    // Luwu Classes (rfcs/classes): whether a debugger can replace the value of a local while its function runs. lua_setlocal needs
+    // the local names that only debugLevel 2 keeps. Code compiled with them has to check a value each time it uses one.
+    bool localsCanBeReplaced()
+    {
+        return options.debugLevel >= 2;
+    }
+
+    // The offset of a member that the compiled code can access without checking the object, or -1 when it has to check.
+    int uncheckedMemberOffset(AstStatClass* decl, const AstName& name, bool forWrite)
+    {
+        return localsCanBeReplaced() ? -1 : classInstanceMemberOffset(decl, name, forWrite);
+    }
+
     // The constant offset to use for `recv.<name>`, or -1 to compile the access the ordinary way. `recv` must
     // be a proven `self` (a method's own, or an inlined method's; see provenSelfClass), or a local proven by
     // `class.isinstance` in an enclosing `if` or a preceding `assert` (see provenIsinstanceClass).
@@ -1823,11 +1836,11 @@ struct Compiler
     int provenSelfMemberOffset(AstExpr* recv, const AstName& name, bool forWrite)
     {
         if (AstStatClass* decl = provenSelfClass(recv))
-            return classInstanceMemberOffset(decl, name, forWrite);
+            return uncheckedMemberOffset(decl, name, forWrite);
 
         if (AstStatClass* decl = provenIsinstanceClass(recv))
         {
-            int offset = classInstanceMemberOffset(decl, name, forWrite);
+            int offset = uncheckedMemberOffset(decl, name, forWrite);
 
             if (offset >= 0 && classInstanceMemberIsPrivate(decl, name))
             {
@@ -2268,7 +2281,7 @@ struct Compiler
 
             bool isWrite = writeTargets.contains(node);
 
-            if (isProvenSelf(object) && self->classInstanceMemberOffset(cls, name, isWrite) >= 0)
+            if (isProvenSelf(object) && self->uncheckedMemberOffset(cls, name, isWrite) >= 0)
                 return;
 
             keeps = false;
@@ -3808,6 +3821,10 @@ struct Compiler
 
         // a class with non-constant field defaults needs its `__defaults` closure called
         if (classPodDefaultsFn.contains(*decl))
+            return false;
+
+        // A debugger can give the class's local any value before the declaration runs. A call checks what it calls.
+        if (localsCanBeReplaced() && !isClassBoundAt(expr->func))
             return false;
 
         const AstClassMethod* init = findClassInit(*decl);
