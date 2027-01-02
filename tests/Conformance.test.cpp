@@ -2703,7 +2703,7 @@ return Box({ inner = 1 }):spin(5)
             if (gc >= 0 || attempts > 0)
                 return;
 
-            // `total` is the fifth local, so the loop has started once it has a name
+            // wait until `spin` has declared its fifth local, `total`, right before the loop
             const char* total = lua_getlocal(L, 0, 5);
 
             if (!total)
@@ -2789,7 +2789,7 @@ end
         }
         else
         {
-            // compiled code checks an object it reads from an upvalue, so this one can change
+            // `box` can be replaced because compiled code checks an object that it reads from an upvalue
             objects++;
             CHECK(lua_setupvalue(L, top, n) != nullptr);
         }
