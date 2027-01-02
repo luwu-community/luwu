@@ -191,6 +191,17 @@ bool luaR_isnativeaccessor(const Closure* cl)
     return !cl || (cl->isC && !cl->isbuiltin);
 }
 
+bool luaR_canreplacelocal(const TValue* current, const TValue* replacement)
+{
+    if (ttisobject(current))
+        return ttisobject(replacement) && objectvalue(replacement)->lclass == objectvalue(current)->lclass;
+
+    if (ttisclass(current))
+        return ttisclass(replacement) && classvalue(replacement) == classvalue(current);
+
+    return true;
+}
+
 void luaR_checkprivateaccess(lua_State* L, const TValue* key, const LuauClass* classdef, const Closure* cl, uint32_t offset)
 {
     // deviaze: unlike upstream, we reject all user code calls to __init. We may relax this if a usecase appears later.

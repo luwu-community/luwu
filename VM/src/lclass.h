@@ -116,6 +116,14 @@ LUAI_FUNC const Closure* luaR_accessor(lua_State* L);
 LUAI_FUNC bool luaR_isnativeaccessor(const Closure* cl);
 
 /**
+ * Whether the C API can overwrite a running function's local that holds `current` with `replacement`.
+ *
+ * An object can only be replaced with another object of the same class, and a class can't be replaced. Compiled code checks the
+ * class of an object once before reading any number of fields (GETOBJECTMEMBER). Construction (NEWOBJECT) doesn't check that it was given a class.
+ */
+LUAI_FUNC bool luaR_canreplacelocal(const TValue* current, const TValue* replacement);
+
+/**
  * Errors (via luaG_privateaccesserror) if the member at `offset` is private and `cl` is not one
  * of `classdef`'s own methods, or (via luaG_blockedinitaccesserror) if it is `__init`
  * (LBC_CLASSMEMBER_INITBLOCKED), whoever `cl` is. `key` is only used for the error message.

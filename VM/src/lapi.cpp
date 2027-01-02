@@ -1932,6 +1932,18 @@ const char* lua_setupvalue(lua_State* L, int funcindex, int n)
     StkId fi = index2addr(L, funcindex);
     TValue* val;
     const char* name = aux_upvalue(fi, n, &val);
+
+    // Luwu Classes (rfcs/classes): an open upvalue is a local of a running function. In a closed one, only a class needs
+    // protecting: compiled code checks an object that it reads from an upvalue.
+    if (name && !clvalue(fi)->isC)
+    {
+        const TValue* ref = &clvalue(fi)->l.uprefs[n - 1];
+        bool isrunninglocal = ttisupval(ref) && upisopen(upvalue(ref));
+
+        if ((isrunninglocal || ttisclass(val)) && !luaR_canreplacelocal(val, L->top - 1))
+            return NULL;
+    }
+
     if (name)
     {
         L->top--;

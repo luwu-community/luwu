@@ -2640,6 +2640,171 @@ assert(run() == 20000)
     CHECK_MESSAGE(status == LUA_OK, (status == LUA_OK ? "" : lua_tostring(L, -1)));
 }
 
+// Loads `source` with local names and leaves what it returns on the stack
+static void runWithLocalNames(lua_State* L, const std::string& source, int optimizationLevel)
+{
+    luwu_CompileOptions options;
+    luwu_init_compile_options(&options);
+    options.optimizationLevel = optimizationLevel;
+    options.debugLevel = 2;
+
+    size_t bytecodeSize = 0;
+    char* bytecode = luwu_compile(source.data(), source.size(), &options, &bytecodeSize);
+    int result = luau_load(L, "=runWithLocalNames", bytecode, bytecodeSize, 0);
+    free(bytecode);
+    REQUIRE(result == LUA_OK);
+
+    int status = lua_pcall(L, 0, 1, 0);
+    REQUIRE_MESSAGE(status == LUA_OK, (status == LUA_OK ? "" : lua_tostring(L, -1)));
+}
+
+// Luwu Classes (rfcs/classes): field reads in a method trust the check of `self` at its start. Replacing `self` with a number while the
+// method runs would make the next read use the number as an object pointer.
+TEST_CASE("InterruptCannotReplaceCheckedObject")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+
+    static int attempts = 0;
+    attempts = 0;
+
+    std::string source = R"(
+class Other
+    public inner: string = "other"
+end
+
+class Box
+    public inner: number
+
+    public function spin(self, n: number)
+        local other = Other()
+        local twin = Box({ inner = 10 })
+        local total = 0
+
+        for i = 1, n do
+            total += self.inner
+        end
+
+        return total
+    end
+end
+
+return Box({ inner = 1 }):spin(5)
+)";
+
+    for (int optimizationLevel = 0; optimizationLevel <= 1; optimizationLevel++)
+    {
+        StateRef globalState(luaL_newstate(), lua_close);
+        lua_State* L = globalState.get();
+        luaL_openlibs(L);
+        attempts = 0;
+
+        lua_callbacks(L)->interrupt = [](lua_State* L, int gc)
+        {
+            if (gc >= 0 || attempts > 0)
+                return;
+
+            // `total` is the fifth local, so the loop has started once it has a name
+            const char* total = lua_getlocal(L, 0, 5);
+
+            if (!total)
+                return;
+
+            lua_pop(L, 1);
+
+            if (strcmp(total, "total") != 0)
+                return;
+
+            attempts++;
+
+            int top = lua_gettop(L);
+
+            lua_pushnumber(L, 12345);
+            CHECK(lua_setlocal(L, 0, 1) == nullptr);
+
+            lua_pushnil(L);
+            CHECK(lua_setlocal(L, 0, 1) == nullptr);
+
+            REQUIRE(lua_getlocal(L, 0, 3) == std::string("other"));
+            CHECK(lua_setlocal(L, 0, 1) == nullptr);
+
+            // another object of the same class is fine
+            REQUIRE(lua_getlocal(L, 0, 4) == std::string("twin"));
+            CHECK(lua_setlocal(L, 0, 1) == std::string("self"));
+
+            // so is any value in a local that holds no object
+            lua_pushnumber(L, 100);
+            CHECK(lua_setlocal(L, 0, 5) == std::string("total"));
+
+            CHECK(lua_gettop(L) == top);
+        };
+
+        runWithLocalNames(L, source, optimizationLevel);
+
+        CHECK(attempts == 1);
+
+        // the callback ran before one of the five reads or after it, and every read since then is from `twin`
+        double total = lua_tonumber(L, -1);
+        CHECK(total > 100);
+        CHECK(int(total) % 10 == 0);
+    }
+}
+
+// Luwu Classes (rfcs/classes): constructing an object doesn't check the class in the upvalue it comes from
+TEST_CASE("SetUpvalueCannotReplaceClass")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    std::string source = R"(
+class Box(public inner: number)
+end
+
+local box = Box(1)
+
+return function()
+    return Box(2).inner, box
+end
+)";
+
+    runWithLocalNames(L, source, 1);
+
+    int top = lua_gettop(L);
+    int classes = 0;
+    int objects = 0;
+
+    for (int n = 1; lua_getupvalue(L, top, n); n++)
+    {
+        bool isclass = lua_type(L, -1) == LUA_TCLASS;
+        lua_pop(L, 1);
+        lua_pushnil(L);
+
+        if (isclass)
+        {
+            classes++;
+            CHECK(lua_setupvalue(L, top, n) == nullptr);
+            lua_pop(L, 1);
+        }
+        else
+        {
+            // compiled code checks an object it reads from an upvalue, so this one can change
+            objects++;
+            CHECK(lua_setupvalue(L, top, n) != nullptr);
+        }
+
+        CHECK(lua_gettop(L) == top);
+    }
+
+    CHECK(classes == 1);
+    CHECK(objects == 1);
+
+    REQUIRE(lua_pcall(L, 0, 2, 0) == LUA_OK);
+    CHECK(lua_tonumber(L, -2) == 2);
+    CHECK(lua_isnil(L, -1));
+}
+
 TEST_CASE("InterruptErrorInspection")
 {
     // for easy access in no-capture lambda

@@ -8,6 +8,7 @@
 #include "lgc.h"
 #include "ldo.h"
 #include "lbytecode.h"
+#include "lclass.h"
 #include "lvm.h"
 
 #include <string.h>
@@ -108,6 +109,11 @@ const char* lua_setlocal(lua_State* L, int level, int n)
 
     Proto* fp = getluaproto(ci);
     const LocVar* var = fp ? luaF_getlocal(fp, n, currentpc(L, ci)) : NULL;
+
+    // Luwu Classes (rfcs/classes): the running function may already have checked the object in this local
+    if (var && !luaR_canreplacelocal(ci->base + var->reg, L->top - 1))
+        var = NULL;
+
     if (var)
         setobj2s(L, ci->base + var->reg, L->top - 1);
     L->top--; // pop value
