@@ -2148,7 +2148,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "oss_negation_of_nontestable_type_doesnt_cras
     )");
 
     LUAU_REQUIRE_ERRORS(result);
-    CHECK(get<NormalizationTooComplex>(result.errors[0]));
+    CHECK(get<UserDefinedTypeFunctionError>(result.errors[0]));
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "oss_2634_negation_of_nontestable_type_doesnt_crash_2")
@@ -2166,7 +2166,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "oss_2634_negation_of_nontestable_type_doesnt
     )");
 
     LUAU_REQUIRE_ERRORS(result);
-    CHECK(get<NormalizationTooComplex>(result.errors[0]));
+    CHECK(get<UserDefinedTypeFunctionError>(result.errors[0]));
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "oss_2634_negation_of_nontestable_type_doesnt_crash_3")
@@ -2183,7 +2183,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "oss_2634_negation_of_nontestable_type_doesnt
     )");
 
     LUAU_REQUIRE_ERRORS(result);
-    CHECK(get<NormalizationTooComplex>(result.errors[0]));
+    CHECK(get<UserDefinedTypeFunctionError>(result.errors[0]));
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "index_type_function_reduced_after_its_error_was_reported")
